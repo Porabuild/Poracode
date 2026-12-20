@@ -21,6 +21,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poracode_custody::{FencingEpoch, HostRootId};
@@ -45,6 +46,133 @@ pub const HOST_ROOT_MANIFEST_FILE: &str = "host-root.json";
 /// `<namespace>.host-owner.sqlite` in the same parent directory.
 const HOST_V1_SUFFIX: &str = ".host-v1";
 
+// The native CLI also accepts the already-suffixed data root as PORACODE_BASE_DIR.
+fn manifest_namespace<'a>(root: &'a str, supplied: Option<&'a str>) -> &'a str {
+    let derived = root.strip_suffix(HOST_V1_SUFFIX).unwrap_or(root);
+    supplied
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && Path::new(s) != Path::new(root))
+        .unwrap_or(derived)
+}
+
+// Compare the launcher spelling first. Resolve only the trusted launch path,
+// never a path taken from a manifest (which could point at a remote share).
+fn manifest_paths_match(record: &serde_json::Value, root: &Path, supplied: Option<&str>) -> bool {
+    let stored = record["profileNamespace"].as_str().map(Path::new);
+    let data_root = record["dataRoot"].as_str().map(Path::new);
+    let original = root.to_string_lossy();
+    let namespace = manifest_namespace(&original, supplied);
+    let matches = |path: &Path| {
+        if data_root != Some(path) {
+            return false;
+        }
+        let text = path.to_string_lossy();
+        let derived = manifest_namespace(&text, None);
+        let from_root = namespace == manifest_namespace(&original, None);
+        stored == Some(Path::new(namespace))
+            || (from_root && (stored == Some(path) || stored == Some(Path::new(derived))))
+    };
+    if matches(root) {
+        return true;
+    }
+    let Ok(canonical) = root.canonicalize() else {
+        return false;
+    };
+    #[cfg(windows)]
+    if let Some(text) = canonical.to_str() {
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            return matches(Path::new(&format!(r"\\{unc}")));
+        }
+        if let Some(drive) = text.strip_prefix(r"\\?\") {
+            return matches(Path::new(drive));
+        }
+    }
+    matches(&canonical)
+}
+
+/// Validate an existing manifest before opening the database. A delegated
+/// desktop owner may validate the root but must not initialize it.
+fn validate_host_root_manifest(
+    root: &Path,
+    profile_namespace: Option<&str>,
+) -> std::io::Result<bool> {
+    use std::io::{Error, ErrorKind, Read};
+
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidData,
+            "invalid or inactive host root manifest",
+        )
+    };
+    let file = match crate::managed_supervisor::scanner_file::open_regular_file(
+        &root.join(HOST_ROOT_MANIFEST_FILE),
+    ) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            // An interrupted import must never be treated as an empty root.
+            for marker in [
+                "host-import.json",
+                "host-activation.json",
+                "poracode-backup.json",
+            ] {
+                match std::fs::symlink_metadata(root.join(marker)) {
+                    Ok(_) => return Err(invalid()),
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(4097).read_to_end(&mut bytes)?;
+    if bytes.len() > 4096 {
+        return Err(invalid());
+    }
+    let record: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let timestamp = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .and_then(crate::child_media::parse_iso8601_ms)
+            .is_some()
+    };
+    let source = &record["source"];
+    if !matches!(record["layoutVersion"].as_u64(), Some(1 | 2))
+        || !manifest_paths_match(&record, root, profile_namespace)
+        || !timestamp(&record["createdAt"])
+        || source["activation"] != "ready"
+    {
+        return Err(invalid());
+    }
+    match source["kind"].as_str() {
+        Some("empty") => {}
+        Some("offline-backup")
+            if source["activationVersion"] == 1
+                && timestamp(&source["activatedAt"])
+                && source["receiptSha256"].as_str().is_some_and(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }) => {}
+        _ => return Err(invalid()),
+    }
+    Ok(true)
+}
+
+pub fn require_host_root_manifest(
+    root: &Path,
+    profile_namespace: Option<&str>,
+) -> std::io::Result<()> {
+    if !validate_host_root_manifest(root, profile_namespace)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing host root manifest",
+        ));
+    }
+    Ok(())
+}
+
 /// Publish `host-root.json` on an owned data root when no manifest exists yet.
 /// Existing manifests (including activated offline-backup receipts) are left untouched.
 pub fn ensure_host_root_manifest(
@@ -52,16 +180,11 @@ pub fn ensure_host_root_manifest(
     profile_namespace: Option<&str>,
 ) -> std::io::Result<()> {
     let path = root.join(HOST_ROOT_MANIFEST_FILE);
-    if std::fs::symlink_metadata(&path).is_ok() {
+    if validate_host_root_manifest(root, profile_namespace)? {
         return Ok(());
     }
     let root_str = root.to_string_lossy();
-    let namespace = profile_namespace
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| root_str.strip_suffix(HOST_V1_SUFFIX).map(str::to_owned))
-        .unwrap_or_else(|| root_str.as_ref().to_owned());
+    let namespace = manifest_namespace(&root_str, profile_namespace);
     let payload = json!({
         "layoutVersion": 1,
         "profileNamespace": namespace,
@@ -707,12 +830,34 @@ impl Drop for OwnerLease {
     }
 }
 
+/// A root-bound permit revoked before the data fence is released.
+#[derive(Clone)]
+pub struct EnvironmentWritePermit {
+    root: PathBuf,
+    live: Arc<RwLock<bool>>,
+}
+
+impl EnvironmentWritePermit {
+    /// Hold the permit throughout a root-local environment store transaction.
+    pub fn acquire(&self, root: &Path) -> Option<RwLockReadGuard<'_, bool>> {
+        if std::fs::canonicalize(root).ok().as_ref() != Some(&self.root) {
+            return None;
+        }
+        let guard = self.live.read().unwrap_or_else(|e| e.into_inner());
+        if !*guard {
+            return None;
+        }
+        Some(guard)
+    }
+}
+
 /// The sibling data fence: a second exclusive SQLite lease over
 /// `.host-data.sqlite`, held for the same lifetime as the owner lease and
 /// released before it.
 pub struct DataFence {
     conn: Connection,
     released: bool,
+    environment_permit: EnvironmentWritePermit,
 }
 
 impl DataFence {
@@ -725,10 +870,19 @@ impl DataFence {
 
     fn lock(root: &Path) -> Result<Self, OwnershipError> {
         let conn = open_exclusive(&root.join(DATA_DB_FILE), "data fence")?;
+        let environment_permit = EnvironmentWritePermit {
+            root: std::fs::canonicalize(root)?,
+            live: Arc::new(RwLock::new(true)),
+        };
         Ok(DataFence {
             conn,
             released: false,
+            environment_permit,
         })
+    }
+
+    pub fn environment_write_permit(&self) -> EnvironmentWritePermit {
+        self.environment_permit.clone()
     }
 
     /// Release the fence now rather than at drop. Safe to call twice.
@@ -737,6 +891,11 @@ impl DataFence {
             return;
         }
         self.released = true;
+        *self
+            .environment_permit
+            .live
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = false;
         rollback_quietly(&self.conn);
     }
 }
@@ -802,6 +961,12 @@ impl DelegatedCustody {
 
     pub fn custody(&self) -> CustodyGuard {
         self.custody
+    }
+
+    pub fn environment_write_permit(&self) -> Option<EnvironmentWritePermit> {
+        self.inner_fence
+            .as_ref()
+            .map(DataFence::environment_write_permit)
     }
 
     pub fn release(&mut self) {
@@ -938,6 +1103,18 @@ mod tests {
         );
         drop(fence_err);
         assert!(!real.join(OWNER_DB_FILE).exists());
+    }
+
+    #[test]
+    fn environment_write_permit_is_root_bound_and_revoked_on_release() {
+        let root = tempfile::tempdir().expect("root");
+        let other = tempfile::tempdir().expect("other root");
+        let mut fence = DataFence::acquire(root.path()).expect("data fence");
+        let permit = fence.environment_write_permit();
+        assert!(permit.acquire(other.path()).is_none());
+        assert!(permit.acquire(root.path()).is_some());
+        fence.release();
+        assert!(permit.acquire(root.path()).is_none());
     }
 
     #[test]
@@ -1091,6 +1268,58 @@ mod tests {
     }
 
     #[test]
+    fn native_root_alias_reopens_the_same_namespace_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo.host-v1");
+        std::fs::create_dir(&root).unwrap();
+        ensure_host_root_manifest(&root, root.to_str()).unwrap();
+        let path = root.join(HOST_ROOT_MANIFEST_FILE);
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record["profileNamespace"], json!(dir.path().join("demo")));
+        ensure_host_root_manifest(&root, None).unwrap();
+        let alias = dir.path().join("child");
+        std::fs::create_dir(&alias).unwrap();
+        ensure_host_root_manifest(&alias.join("../demo.host-v1"), None).unwrap();
+        record["profileNamespace"] = json!(root);
+        std::fs::write(&path, record.to_string()).unwrap();
+        ensure_host_root_manifest(&root, None).unwrap();
+        assert!(ensure_host_root_manifest(&root, Some("another")).is_err());
+    }
+
+    #[test]
+    fn manifest_requires_activation_and_rejects_orphaned_receipts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let path = root.join(HOST_ROOT_MANIFEST_FILE);
+        let receipt = root.join("host-import.json");
+        std::fs::write(&receipt, "{}").unwrap();
+        assert!(ensure_host_root_manifest(root, None).is_err());
+        assert!(!path.exists());
+        let mut record = json!({
+            "profileNamespace":root,"dataRoot":root,"layoutVersion":2,
+            "createdAt":"2026-03-01T10:00:00.000Z",
+            "source":{"kind":"offline-backup","activation":"ready",
+                "activationVersion":1,"activatedAt":"2026-03-01T11:00:00.000Z",
+                "receiptSha256":"a".repeat(64)}
+        });
+        let write = |record: &serde_json::Value| std::fs::write(&path, record.to_string()).unwrap();
+        write(&record);
+        ensure_host_root_manifest(root, None).expect("activated v2 profile");
+        record["source"]["activationVersion"] = json!(2);
+        write(&record);
+        assert!(ensure_host_root_manifest(root, None).is_err());
+        record["source"]["activationVersion"] = json!(1);
+        record["layoutVersion"] = json!(3);
+        write(&record);
+        assert!(ensure_host_root_manifest(root, None).is_err());
+        record["layoutVersion"] = json!(1);
+        record["extra"] = json!("x".repeat(4096));
+        write(&record);
+        assert!(ensure_host_root_manifest(root, None).is_err());
+    }
+
+    #[test]
     fn ensure_host_root_manifest_writes_once_and_preserves_existing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("demo.host-v1");
@@ -1106,9 +1335,11 @@ mod tests {
         assert_eq!(parsed["dataRoot"], root.to_string_lossy().as_ref());
         assert_eq!(parsed["source"]["kind"], "empty");
         assert_eq!(parsed["source"]["activation"], "ready");
+        ensure_host_root_manifest(&root, Some("/custom/ns")).expect("reopen");
+        assert!(ensure_host_root_manifest(&root, Some("/other/ns")).is_err());
 
         std::fs::write(&manifest_path, "{\"keep\":true}\n").expect("custom manifest");
-        ensure_host_root_manifest(&root, Some("/other/ns")).expect("preserve existing");
+        assert!(ensure_host_root_manifest(&root, Some("/other/ns")).is_err());
         assert_eq!(
             std::fs::read_to_string(&manifest_path).expect("read preserved"),
             "{\"keep\":true}\n"

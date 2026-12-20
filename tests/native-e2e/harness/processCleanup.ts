@@ -8,6 +8,7 @@ export interface Disposable {
 export class ProcessCleanup {
   private readonly disposers: Array<() => Promise<void> | void> = [];
   private readonly children = new Set<ChildProcess>();
+  private readonly childStops = new Map<ChildProcess, () => Promise<void>>();
   private readonly tempDirs = new Set<string>();
   private readonly signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   private readonly shutdownTimeoutMs: number;
@@ -26,10 +27,14 @@ export class ProcessCleanup {
     this.disposers.push(disposer);
   }
 
-  trackChild(child: ChildProcess): void {
+  trackChild(child: ChildProcess, stop?: () => Promise<void>): void {
     if (child.pid === undefined) return;
     this.children.add(child);
-    child.once("exit", () => this.children.delete(child));
+    if (stop) this.childStops.set(child, stop);
+    child.once("exit", () => {
+      this.children.delete(child);
+      this.childStops.delete(child);
+    });
   }
 
   trackTempDir(dir: string): void {
@@ -54,10 +59,19 @@ export class ProcessCleanup {
     if (this.stopping) return;
     this.stopping = true;
     void reason;
+    await Promise.all([...this.childStops.values()].map((stop) => stop().catch(() => undefined)));
     this.killChildren("SIGTERM");
-    const deadline = Date.now() + this.shutdownTimeoutMs;
-    while (this.children.size > 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    if (this.children.size > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, this.shutdownTimeoutMs);
+        for (const child of this.children) {
+          child.once("exit", () => {
+            if (this.children.size > 0) return;
+            clearTimeout(timer);
+            resolve();
+          });
+        }
+      });
     }
     this.killChildren("SIGKILL");
     for (const disposer of [...this.disposers].reverse()) {

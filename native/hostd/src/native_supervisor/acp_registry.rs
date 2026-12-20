@@ -137,6 +137,59 @@ fn agent_install_dir(base_dir: &Path, agent_id: &str) -> PathBuf {
     install_root(base_dir).join(agent_id)
 }
 
+fn validate_install_component(value: &str) -> Result<(), String> {
+    let stem = value
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if !value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || value.ends_with('.')
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+        || reserved
+    {
+        return Err("Invalid ACP install path component.".to_owned());
+    }
+    Ok(())
+}
+
+fn check_install_directory(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err("ACP install directory is a reparse point.".to_owned());
+                }
+            }
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err("ACP install directory is not a regular directory.".to_owned());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    Ok(())
+}
+
+fn checked_agent_install_dir(base_dir: &Path, agent_id: &str) -> Result<PathBuf, String> {
+    validate_install_component(agent_id)?;
+    check_install_directory(&install_root(base_dir))?;
+    let dir = agent_install_dir(base_dir, agent_id);
+    check_install_directory(&dir)?;
+    Ok(dir)
+}
+
 fn icons_dir(base_dir: &Path) -> PathBuf {
     install_root(base_dir).join("icons")
 }
@@ -196,6 +249,7 @@ pub fn install_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Val
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "agentId is required".to_owned())?;
+    validate_install_component(agent_id)?;
 
     if let Some(reason) = acp_registry_retired_reason(agent_id) {
         return Err(reason.to_owned());
@@ -207,6 +261,7 @@ pub fn install_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Val
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    check_install_directory(&install_root(ctx.base_dir))?;
     prune_acp_registry_pending_deletes(ctx.base_dir);
 
     let manifest = list_registry(ctx)?;
@@ -230,6 +285,7 @@ pub fn install_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Val
         .and_then(Value::as_str)
         .unwrap_or("0.0.0")
         .to_owned();
+    validate_install_component(&agent_version)?;
 
     let (initial_settings, _) = read_compat_shared_object(ctx.settings, Some(ctx.db))?;
     if respect_opt_out && has_auto_install_opt_out(&initial_settings, agent_id) {
@@ -260,6 +316,8 @@ pub fn install_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Val
             }
         });
 
+    check_install_directory(&install_root(ctx.base_dir))?;
+    check_install_directory(&icons_dir(ctx.base_dir))?;
     let resolved_icon = agent
         .get("icon")
         .and_then(Value::as_str)
@@ -376,6 +434,7 @@ pub fn remove_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Valu
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "agentId is required".to_owned())?;
+    validate_install_component(agent_id)?;
 
     let (snapshot, _) = read_compat_shared_object(ctx.settings, Some(ctx.db))?;
     let wsl_distros: Vec<String> = if cfg!(windows) {
@@ -390,7 +449,8 @@ pub fn remove_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Valu
         Vec::new()
     };
 
-    remove_acp_registry_install_dir(&agent_install_dir(ctx.base_dir, agent_id));
+    let install_dir = checked_agent_install_dir(ctx.base_dir, agent_id)?;
+    remove_acp_registry_install_dir(&install_dir);
     #[cfg(windows)]
     for distro in &wsl_distros {
         if let Some(home) = resolve_wsl_home(distro)
@@ -494,6 +554,7 @@ pub fn set_agent_auth(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Va
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "agentId is required".to_owned())?;
+    validate_install_component(agent_id)?;
 
     // Accept `environment` per shared TS contract and fall back to `auth` for
     // mobile parity (HostParityServices.swift).
@@ -754,6 +815,9 @@ fn build_binary_instance(
     );
     let archive_name = archive_file_name(archive_url);
     let clean_cmd = cmd_spec.trim_start_matches("./");
+    if !is_safe_relative_str(clean_cmd) {
+        return Err(format!("Unsafe command path in ACP manifest: {clean_cmd}"));
+    }
 
     let (
         install_dir,
@@ -764,7 +828,9 @@ fn build_binary_instance(
         wsl_distro,
     ) = match target {
         InstallTarget::Native => {
-            let version_root = install_root(base_dir).join(agent_id).join(agent_version);
+            validate_install_component(agent_version)?;
+            let version_root = checked_agent_install_dir(base_dir, agent_id)?.join(agent_version);
+            check_install_directory(&version_root)?;
             let install_dir = version_root.join("bin");
             let cmd_path = resolve_installed_command_path(&install_dir, clean_cmd)?
                 .to_string_lossy()
@@ -818,6 +884,8 @@ fn build_binary_instance(
     let version_dir = install_dir
         .parent()
         .ok_or_else(|| "Invalid ACP install directory layout".to_owned())?;
+    check_install_directory(version_dir)?;
+    check_install_directory(&install_dir)?;
     fs::create_dir_all(version_dir)
         .map_err(|e| format!("Failed creating ACP version directory: {e}"))?;
 
@@ -2080,8 +2148,10 @@ where
                 return Err(format!("Forbidden settings key: {k}"));
             }
             Err(CompatSettingsWriteError::Forbidden { message, .. })
-            | Err(CompatSettingsWriteError::Invalid(message))
-            | Err(CompatSettingsWriteError::Database(message)) => return Err(message),
+            | Err(CompatSettingsWriteError::Invalid(message)) => return Err(message),
+            Err(CompatSettingsWriteError::Failure { message, .. }) => {
+                return Err(message.to_owned());
+            }
         }
     }
     Err("Settings conflict persisted after retries".to_owned())
@@ -2505,6 +2575,55 @@ mod tests {
         let zip_err = extract_archive(&zip_path, &dir.path().join("extract-zip"))
             .expect_err("must reject zip slip");
         assert!(zip_err.contains("traversal"), "err: {zip_err}");
+    }
+
+    #[test]
+    fn install_components_reject_escape_and_reserved_names() {
+        for value in [
+            "",
+            ".",
+            "..",
+            "../outside",
+            "a/b",
+            "a\\b",
+            "/tmp",
+            "C:\\outside",
+            "CON",
+            "nul.txt",
+            "a.",
+            "a\0b",
+        ] {
+            assert!(validate_install_component(value).is_err(), "{value:?}");
+        }
+        for value in ["factory-droid", "acme_acp", "2.3.4-beta+1"] {
+            assert!(validate_install_component(value).is_ok(), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn agent_install_dir_stays_under_registry() {
+        let root = tempfile::tempdir().expect("isolated root");
+        let sentinel = root.path().join("sentinel");
+        fs::create_dir(&sentinel).expect("sentinel");
+        assert!(checked_agent_install_dir(root.path(), "../sentinel").is_err());
+        assert!(checked_agent_install_dir(root.path(), sentinel.to_str().expect("path")).is_err());
+        assert_eq!(
+            checked_agent_install_dir(root.path(), "acme-acp").expect("safe"),
+            install_root(root.path()).join("acme-acp")
+        );
+        assert!(sentinel.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_install_dir_rejects_symlinked_registry() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().expect("isolated root");
+        let outside = root.path().join("outside");
+        fs::create_dir(&outside).expect("outside");
+        symlink(&outside, install_root(root.path())).expect("registry link");
+        assert!(checked_agent_install_dir(root.path(), "acme-acp").is_err());
+        assert!(outside.is_dir());
     }
 
     #[test]

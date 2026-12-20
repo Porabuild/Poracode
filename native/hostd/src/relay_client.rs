@@ -20,14 +20,195 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+
+mod events;
+mod forward_ws;
+mod http_stream;
+pub use events::EventTarget;
+use events::Events;
+pub use http_stream::RelayStream;
+
+/// A TLS session is shared by the reader and writer. Plain sockets retain
+/// independent handles so reads never delay writes.
+enum RelayTransport {
+    Woken(Box<RelayTransport>, Arc<crate::ws::WsWake>),
+    Plain(TcpStream),
+    Tls(
+        Arc<Mutex<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>>,
+        TcpStream,
+    ),
+}
+
+impl RelayTransport {
+    fn tls(session: rustls::ClientConnection, socket: TcpStream) -> io::Result<Self> {
+        let readiness = socket.try_clone()?;
+        Ok(Self::Tls(
+            Arc::new(Mutex::new(rustls::StreamOwned::new(session, socket))),
+            readiness,
+        ))
+    }
+
+    fn socket(&self) -> &TcpStream {
+        match self {
+            Self::Plain(socket) | Self::Tls(_, socket) => socket,
+            Self::Woken(inner, _) => inner.socket(),
+        }
+    }
+
+    // Wait outside the TLS lock so a quiet reader never stalls a heartbeat or shutdown.
+    fn wait_tls_read(&self, deadline: Option<Instant>) -> io::Result<()> {
+        match self {
+            Self::Plain(_) => Ok(()),
+            Self::Tls(_, socket) => crate::http::wait_socket(socket, false, deadline),
+            Self::Woken(inner, _) => inner.wait_tls_read(deadline),
+        }
+    }
+
+    fn duplicate(&self) -> io::Result<Self> {
+        match self {
+            Self::Woken(inner, wake) => {
+                Ok(Self::Woken(Box::new(inner.duplicate()?), Arc::clone(wake)))
+            }
+            Self::Plain(socket) => Ok(Self::Plain(socket.try_clone()?)),
+            Self::Tls(session, socket) => Ok(Self::Tls(Arc::clone(session), socket.try_clone()?)),
+        }
+    }
+
+    fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        self.socket().shutdown(how)
+    }
+}
+
+impl Read for RelayTransport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.read(buf),
+            Self::Tls(session, _) => lock(session).read(buf),
+            Self::Woken(inner, _) => inner.read(buf),
+        }
+    }
+}
+
+impl Write for RelayTransport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Woken(inner, wake) => {
+                let deadline = Instant::now() + WRITE_TIMEOUT;
+                loop {
+                    let result = match inner.as_mut() {
+                        Self::Plain(socket) => socket.write(buf),
+                        Self::Tls(session, _) => lock(session).write(buf),
+                        Self::Woken(_, _) => return Err(io::ErrorKind::InvalidInput.into()),
+                    };
+                    match result {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            if remaining.is_zero() {
+                                return Err(io::ErrorKind::TimedOut.into());
+                            }
+                            let ms = remaining
+                                .as_nanos()
+                                .div_ceil(1_000_000)
+                                .min(i32::MAX as u128) as i32;
+                            if !wake.wait_writable(inner.socket(), ms) {
+                                return Err(io::ErrorKind::BrokenPipe.into());
+                            }
+                        }
+                        result => return result,
+                    }
+                }
+            }
+            Self::Plain(socket) => {
+                let deadline = Instant::now() + WRITE_TIMEOUT;
+                loop {
+                    match socket.write(buf) {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            if Instant::now() >= deadline {
+                                return Err(io::ErrorKind::TimedOut.into());
+                            }
+                            crate::http::wait_socket(socket, true, Some(deadline))?;
+                        }
+                        result => return result,
+                    }
+                }
+            }
+            Self::Tls(session, socket) => {
+                let deadline = Instant::now() + WRITE_TIMEOUT;
+                loop {
+                    match lock(session).write(buf) {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            if Instant::now() >= deadline {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "relay TLS write timed out",
+                                ));
+                            }
+                        }
+                        result => return result,
+                    }
+                    crate::http::wait_socket(socket, true, Some(deadline))?;
+                }
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Woken(inner, wake) => {
+                let deadline = Instant::now() + WRITE_TIMEOUT;
+                loop {
+                    let result = match inner.as_mut() {
+                        Self::Plain(socket) => socket.flush(),
+                        Self::Tls(session, _) => lock(session).flush(),
+                        Self::Woken(_, _) => return Err(io::ErrorKind::InvalidInput.into()),
+                    };
+                    match result {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            if remaining.is_zero() {
+                                return Err(io::ErrorKind::TimedOut.into());
+                            }
+                            let ms = remaining
+                                .as_nanos()
+                                .div_ceil(1_000_000)
+                                .min(i32::MAX as u128) as i32;
+                            if !wake.wait_writable(inner.socket(), ms) {
+                                return Err(io::ErrorKind::BrokenPipe.into());
+                            }
+                        }
+                        result => return result,
+                    }
+                }
+            }
+            Self::Plain(socket) => socket.flush(),
+            Self::Tls(session, socket) => {
+                let deadline = Instant::now() + WRITE_TIMEOUT;
+                loop {
+                    match lock(session).flush() {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            if Instant::now() >= deadline {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "relay TLS flush timed out",
+                                ));
+                            }
+                        }
+                        result => return result,
+                    }
+                    crate::http::wait_socket(socket, true, Some(deadline))?;
+                }
+            }
+        }
+    }
+}
 
 /// Exact relay control-protocol version (v3, binary `ws-data` fidelity).
 pub const RELAY_PROTOCOL_VERSION: u32 = 3;
@@ -47,20 +228,20 @@ const CLOSE_MESSAGE_TOO_BIG: u16 = 1009;
 const CLOSE_NORMAL: u16 = 1000;
 
 const RSV_MASK: u8 = 0x70;
-/// Read poll interval so `close()`/shutdown stays observable while idle.
-const READ_POLL: Duration = Duration::from_millis(250);
 /// Per-frame budget once the first byte of a frame has arrived.
 const FRAME_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// The relay accepts `register` within its 10 s registration window.
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const CONTROL_HEARTBEAT: Duration = Duration::from_secs(30);
 const MAX_HANDSHAKE_HEAD_BYTES: usize = 16 * 1024;
 /// Cumulative cap for one (possibly fragmented) control message. Matches the
 /// relay's default 64 MiB body budget after base64 expansion and JSON framing.
 const MAX_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 
 /// Configuration for one relay host link.
+#[derive(Clone)]
 pub struct RelayClientConfig {
     /// Relay control address: `host:port`, optionally prefixed with
     /// `ws://`/`http://`. TLS is not implemented here, so `wss://`/`https://`
@@ -122,6 +303,7 @@ pub struct RelayRegistration {
     pub server_id: String,
     pub public_url: String,
     pub forward_origin: Option<RelayForwardOrigin>,
+    pub http_streaming: bool,
 }
 
 /// Relay-advertised forward origin (`registered.forwardOrigin`).
@@ -180,7 +362,163 @@ impl From<io::Error> for RelayClientError {
     }
 }
 
-type RequestHandler = dyn Fn(RelayRequest) -> RelayResponse + Send + Sync;
+type RequestHandler = dyn Fn(RelayRequest, &mut dyn RelayStream) -> RelayResponse + Send + Sync;
+type StreamHandler = dyn Fn(RelayRequest, &mut dyn RelayStream) -> io::Result<()> + Send + Sync;
+
+struct RequestDispatch {
+    handler: Arc<RequestHandler>,
+    stream_handler: Option<Arc<StreamHandler>>,
+    streaming: bool,
+    requests: http_stream::Requests,
+}
+
+type ResolveResult = io::Result<Vec<std::net::SocketAddr>>;
+
+#[derive(Default)]
+struct LinkState {
+    stopped: bool,
+    disconnected: bool,
+    socket: Option<TcpStream>,
+    resolver: Option<std::sync::mpsc::Receiver<ResolveResult>>,
+    wake: Option<crate::ws::WsWakeSender>,
+}
+
+/// Signals link loss and interrupts a pending reconnect during shutdown.
+#[derive(Default)]
+pub struct RelayLinkSignal {
+    state: Mutex<LinkState>,
+    changed: Condvar,
+}
+
+impl RelayLinkSignal {
+    pub fn stop(&self) {
+        let mut state = lock(&self.state);
+        state.stopped = true;
+        if let Some(socket) = &state.socket {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        state.resolver = None;
+        if let Some(wake) = &state.wake {
+            wake.notify();
+        }
+        self.changed.notify_all();
+    }
+
+    pub fn wait_disconnected(&self) -> bool {
+        let mut state = lock(&self.state);
+        while !state.stopped && !state.disconnected {
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        !state.stopped
+    }
+
+    pub fn wait_retry(&self, delay: Duration) -> bool {
+        let state = lock(&self.state);
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, delay, |s| !s.stopped)
+            .unwrap_or_else(|e| e.into_inner());
+        !state.stopped
+    }
+
+    pub fn begin_attempt(&self) -> bool {
+        let mut state = lock(&self.state);
+        if state.stopped {
+            return false;
+        }
+        state.disconnected = false;
+        state.socket = None;
+        state.wake = None;
+        true
+    }
+
+    pub fn clear_socket(&self) {
+        lock(&self.state).socket = None;
+    }
+
+    fn track(&self, socket: &TcpStream) -> io::Result<()> {
+        let mut state = lock(&self.state);
+        if state.stopped {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        state.socket = Some(socket.try_clone()?);
+        Ok(())
+    }
+
+    fn resolve(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> io::Result<Vec<std::net::SocketAddr>> {
+        let deadline = Instant::now() + timeout;
+        let mut state = lock(&self.state);
+        if state.stopped {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if state.resolver.is_none() {
+            let host = host.to_owned();
+            let signal = Arc::downgrade(self);
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            thread::Builder::new()
+                .name("relay-resolve".into())
+                .spawn(move || {
+                    let result = (host.as_str(), port).to_socket_addrs().map(|a| a.collect());
+                    if let Some(signal) = signal.upgrade() {
+                        let _state = lock(&signal.state);
+                        let _ = tx.send(result);
+                        signal.changed.notify_all();
+                    }
+                })?;
+            state.resolver = Some(rx);
+        }
+        loop {
+            if state.stopped {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if let Some(receiver) = &state.resolver {
+                match receiver.try_recv() {
+                    Ok(result) => {
+                        state.resolver = None;
+                        return result;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        state.resolver = None;
+                        return Err(io::ErrorKind::NotFound.into());
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                // Keep the receiver so the next attempt joins this lookup instead
+                // of starting another potentially blocked system resolver.
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+        }
+    }
+
+    fn track_wake(&self, wake: crate::ws::WsWakeSender) -> io::Result<()> {
+        let mut state = lock(&self.state);
+        if state.stopped {
+            wake.notify();
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        state.wake = Some(wake);
+        Ok(())
+    }
+
+    fn disconnected(&self) {
+        let mut state = lock(&self.state);
+        state.disconnected = true;
+        self.changed.notify_all();
+    }
+}
 
 /// A connected, registered relay host link.
 ///
@@ -189,10 +527,12 @@ type RequestHandler = dyn Fn(RelayRequest) -> RelayResponse + Send + Sync;
 /// the client closes the link.
 pub struct RelayHostClient {
     registration: RelayRegistration,
-    writer: Arc<Mutex<TcpStream>>,
+    writer: Arc<Mutex<RelayTransport>>,
     shutdown: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     pump: Option<JoinHandle<()>>,
+    wake: crate::ws::WsWakeSender,
+    socket: TcpStream,
 }
 
 impl fmt::Debug for RelayHostClient {
@@ -214,6 +554,43 @@ impl RelayHostClient {
     where
         H: Fn(RelayRequest) -> RelayResponse + Send + Sync + 'static,
     {
+        Self::connect_inner(config, None, move |request, _| handler(request), None, None)
+    }
+
+    pub fn connect_with_events<H, S>(
+        config: RelayClientConfig,
+        target: EventTarget,
+        handler: H,
+        stream_handler: S,
+        signal: Arc<RelayLinkSignal>,
+        reconnecting: bool,
+    ) -> Result<Self, RelayClientError>
+    where
+        H: Fn(RelayRequest, &mut dyn RelayStream) -> RelayResponse + Send + Sync + 'static,
+        S: Fn(RelayRequest, &mut dyn RelayStream) -> io::Result<()> + Send + Sync + 'static,
+    {
+        if target.hop.is_empty() || !target.hop.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
+            return Err(RelayClientError::InvalidConfig("invalid relay hop"));
+        }
+        Self::connect_inner(
+            config,
+            Some(target),
+            handler,
+            Some(Arc::new(stream_handler)),
+            Some((signal, reconnecting)),
+        )
+    }
+
+    fn connect_inner<H>(
+        config: RelayClientConfig,
+        event_target: Option<EventTarget>,
+        handler: H,
+        stream_handler: Option<Arc<StreamHandler>>,
+        signal: Option<(Arc<RelayLinkSignal>, bool)>,
+    ) -> Result<Self, RelayClientError>
+    where
+        H: Fn(RelayRequest, &mut dyn RelayStream) -> RelayResponse + Send + Sync + 'static,
+    {
         if config.server_id.is_empty() {
             return Err(RelayClientError::InvalidConfig(
                 "server_id must not be empty",
@@ -227,16 +604,92 @@ impl RelayHostClient {
                 "origin_secret must not be empty when set",
             ));
         }
-        let authority = relay_authority(&config.relay_addr)?;
+        let endpoint = relay_endpoint(&config.relay_addr)?;
+        let authority = &endpoint.authority;
 
-        let mut stream = TcpStream::connect(authority.as_str())?;
-        stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(READ_POLL))?;
-        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        let write_stream = stream.try_clone()?;
+        let addresses: Vec<_> = if let Some((signal, true)) = &signal {
+            signal.resolve(&endpoint.host, endpoint.port, HANDSHAKE_TIMEOUT)?
+        } else {
+            (endpoint.host.as_str(), endpoint.port)
+                .to_socket_addrs()?
+                .collect()
+        };
+        let mut last_error = None;
+        let mut connected = None;
+        for address in addresses {
+            let reconnecting = matches!(&signal, Some((_, true)));
+            if let Some((signal, true)) = &signal
+                && lock(&signal.state).stopped
+            {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
+            let timeout = if reconnecting {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(10)
+            };
+            match TcpStream::connect_timeout(&address, timeout) {
+                Ok(socket) => {
+                    connected = Some(socket);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let socket = connected.ok_or_else(|| {
+            last_error.unwrap_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::AddrNotAvailable,
+                    "relay address did not resolve",
+                )
+            })
+        })?;
+        if let Some((signal, _)) = &signal {
+            signal.track(&socket)?;
+        }
+        socket.set_nodelay(true)?;
+        socket.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        socket.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        let mut stream = if endpoint.tls {
+            let config = crate::remote_http_bridge::build_unpinned_tls_config(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .map_err(io::Error::other)?;
+            let name = rustls::pki_types::ServerName::try_from(endpoint.host.clone())
+                .map_err(|_| RelayClientError::InvalidConfig("invalid relay TLS server name"))?;
+            let mut session =
+                rustls::ClientConnection::new(config, name).map_err(io::Error::other)?;
+            let mut socket = socket;
+            let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+            while session.is_handshaking() {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "relay TLS handshake timed out",
+                    )
+                    .into());
+                }
+                socket
+                    .set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+                match session.complete_io(&mut socket) {
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            socket.set_nonblocking(true)?;
+            RelayTransport::tls(session, socket)?
+        } else {
+            RelayTransport::Plain(socket)
+        };
+        let write_stream = stream.duplicate()?;
         let writer = Arc::new(Mutex::new(write_stream));
 
-        perform_handshake(&mut stream, &authority)?;
+        perform_handshake(&mut stream, authority, &endpoint.path)?;
 
         let register = register_frame(&config);
         write_text(&writer, &register)?;
@@ -244,31 +697,87 @@ impl RelayHostClient {
         let mut reader = FrameReader::new(stream);
         let shutdown = Arc::new(AtomicBool::new(false));
         let registration = await_registration(&mut reader, &writer, &config.server_id, &shutdown)?;
+        let wake = Arc::new(
+            crate::ws::WsWake::new()
+                .ok_or_else(|| io::Error::other("relay read wake unavailable"))?,
+        );
+        reader.stream.socket().set_nonblocking(true)?;
+        {
+            let mut stream = lock(&writer);
+            let transport = stream.duplicate()?;
+            *stream = RelayTransport::Woken(Box::new(transport), Arc::clone(&wake));
+        }
+        let reader_socket = reader.stream.socket().try_clone()?;
+        let wake_sender = wake.sender();
+        if let Some((signal, _)) = &signal {
+            signal.track_wake(wake_sender.clone())?;
+        }
+        reader.wake = Some(wake);
 
         let running = Arc::new(AtomicBool::new(true));
         let handler: Arc<RequestHandler> = Arc::new(handler);
+        let forward_registry = event_target
+            .as_ref()
+            .and_then(|target| target.forward_registry.clone());
+        let events = event_target
+            .map(|target| Events::new(target, Arc::clone(&writer)))
+            .transpose()?;
+        let publication = signal.as_ref().map(|(signal, _)| lock(&signal.state));
+        if publication.as_ref().is_some_and(|state| state.stopped) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        if let Some(registry) = &forward_registry {
+            let origin = verified_forward_origin(&config, &registration)?;
+            registry
+                .set_origin(origin)
+                .map_err(|_| RelayClientError::Protocol("invalid forward origin"))?;
+        }
+        let pump_signal = signal.as_ref().map(|(signal, _)| Arc::clone(signal));
+        let pump_registry = forward_registry.clone();
         let pump_writer = Arc::clone(&writer);
         let pump_shutdown = Arc::clone(&shutdown);
         let pump_running = Arc::clone(&running);
+        let registration_streaming = registration.http_streaming;
         let pump = thread::Builder::new()
             .name("relay-client-pump".to_owned())
             .spawn(move || {
                 pump_control_link(
                     &mut reader,
                     &pump_writer,
-                    &handler,
+                    &RequestDispatch {
+                        handler,
+                        stream_handler,
+                        streaming: registration_streaming,
+                        requests: http_stream::Requests::default(),
+                    },
                     &pump_shutdown,
                     &pump_running,
+                    events.as_ref(),
+                    CONTROL_HEARTBEAT,
                 );
+                if let Some(registry) = pump_registry {
+                    let _ = registry.set_origin(None);
+                }
+                if let Some(signal) = pump_signal {
+                    signal.disconnected();
+                }
             })
-            .map_err(RelayClientError::Io)?;
+            .map_err(|error| {
+                if let Some(registry) = &forward_registry {
+                    let _ = registry.set_origin(None);
+                }
+                RelayClientError::Io(error)
+            })?;
 
+        drop(publication);
         Ok(Self {
             registration,
             writer,
             shutdown,
             running,
             pump: Some(pump),
+            wake: wake_sender,
+            socket: reader_socket,
         })
     }
 
@@ -294,18 +803,17 @@ impl RelayHostClient {
         if self.pump.is_none() {
             return;
         }
-        {
-            // The pump shuts down this socket on exit. Hold the writer before
-            // signalling it so it cannot close the socket ahead of our frame.
-            let mut stream = lock(&self.writer);
-            self.shutdown.store(true, Ordering::SeqCst);
+        let stream = self.writer.try_lock();
+        self.shutdown.store(true, Ordering::SeqCst);
+        self.wake.notify();
+        if let Ok(mut stream) = stream {
             let _ = write_masked_frame(
-                &mut stream,
+                &mut *stream,
                 OP_CLOSE,
                 &close_payload(CLOSE_NORMAL, "client closed"),
             );
-            let _ = stream.shutdown(Shutdown::Both);
         }
+        let _ = self.socket.shutdown(Shutdown::Both);
         if let Some(pump) = self.pump.take() {
             let _ = pump.join();
         }
@@ -327,31 +835,63 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Normalize `relay_addr` to an `authority` suitable for `TcpStream::connect`
 /// and the HTTP `Host` header.
-fn relay_authority(raw: &str) -> Result<String, RelayClientError> {
-    let trimmed = raw.trim();
-    let without_scheme = if let Some(rest) = trimmed.strip_prefix("ws://") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        rest
-    } else if trimmed.starts_with("wss://") || trimmed.starts_with("https://") {
-        return Err(RelayClientError::InvalidConfig(
-            "relay_addr must not require TLS (wss/https unsupported)",
-        ));
+struct RelayEndpoint {
+    host: String,
+    port: u16,
+    authority: String,
+    path: String,
+    tls: bool,
+}
+
+fn relay_endpoint(raw: &str) -> Result<RelayEndpoint, RelayClientError> {
+    let raw = raw.trim();
+    let input = if raw.contains("://") {
+        raw.to_owned()
     } else {
-        trimmed
+        format!("ws://{raw}")
     };
-    let authority = without_scheme.split('/').next().unwrap_or_default();
-    if authority.is_empty()
-        || authority.contains(char::is_whitespace)
-        || authority.contains('?')
-        || authority.contains('#')
-        || authority.contains('@')
+    let url = url::Url::parse(&input)
+        .map_err(|_| RelayClientError::InvalidConfig("invalid relay URL"))?;
+    let tls = match url.scheme() {
+        "wss" | "https" => true,
+        "ws" | "http" => false,
+        _ => {
+            return Err(RelayClientError::InvalidConfig(
+                "unsupported relay URL scheme",
+            ));
+        }
+    };
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query().is_some()
     {
         return Err(RelayClientError::InvalidConfig(
-            "relay_addr must be host:port without credentials, path, or query",
+            "relay URL must not contain credentials, query, or fragment",
         ));
     }
-    Ok(authority.to_owned())
+    let host = url
+        .host_str()
+        .ok_or(RelayClientError::InvalidConfig("missing relay host"))?
+        .trim_matches(['[', ']'])
+        .to_owned();
+    let port = url.port().unwrap_or(if tls { 443 } else { 80 });
+    let authority = match url.port() {
+        Some(port) => format!("{}:{port}", url.host_str().unwrap_or_default()),
+        None => url.host_str().unwrap_or_default().to_owned(),
+    };
+    let path = if url.path() == "/" {
+        "/host".to_owned()
+    } else {
+        url.path().to_owned()
+    };
+    Ok(RelayEndpoint {
+        host,
+        port,
+        authority,
+        path,
+        tls,
+    })
 }
 
 fn register_frame(config: &RelayClientConfig) -> Value {
@@ -366,10 +906,14 @@ fn register_frame(config: &RelayClientConfig) -> Value {
     Value::Object(frame)
 }
 
-fn perform_handshake(stream: &mut TcpStream, authority: &str) -> Result<(), RelayClientError> {
+fn perform_handshake(
+    stream: &mut RelayTransport,
+    authority: &str,
+    path: &str,
+) -> Result<(), RelayClientError> {
     let key = base64_encode(&Uuid::new_v4().into_bytes());
     let request = format!(
-        "GET /host HTTP/1.1\r\n\
+        "GET {path} HTTP/1.1\r\n\
          Host: {authority}\r\n\
          Upgrade: websocket\r\n\
          Connection: Upgrade\r\n\
@@ -384,7 +928,7 @@ fn perform_handshake(stream: &mut TcpStream, authority: &str) -> Result<(), Rela
     validate_handshake(&head, &key)
 }
 
-fn read_handshake_head(stream: &mut TcpStream) -> Result<Vec<u8>, RelayClientError> {
+fn read_handshake_head(stream: &mut RelayTransport) -> Result<Vec<u8>, RelayClientError> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let mut head = Vec::with_capacity(512);
     let mut byte = [0u8; 1];
@@ -393,6 +937,9 @@ fn read_handshake_head(stream: &mut TcpStream) -> Result<Vec<u8>, RelayClientErr
             return Err(RelayClientError::Handshake(
                 "timed out reading the upgrade response".to_owned(),
             ));
+        }
+        if let RelayTransport::Plain(socket) = stream {
+            socket.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
         }
         match stream.read(&mut byte) {
             Ok(0) => {
@@ -415,6 +962,7 @@ fn read_handshake_head(stream: &mut TcpStream) -> Result<Vec<u8>, RelayClientErr
                 if error.kind() == io::ErrorKind::WouldBlock
                     || error.kind() == io::ErrorKind::TimedOut =>
             {
+                stream.wait_tls_read(Some(deadline))?;
                 continue;
             }
             Err(error) => return Err(RelayClientError::Io(error)),
@@ -469,7 +1017,7 @@ fn header_has_token(headers: &BTreeMap<String, String>, name: &str, token: &str)
 
 fn await_registration(
     reader: &mut FrameReader,
-    writer: &Arc<Mutex<TcpStream>>,
+    writer: &Arc<Mutex<RelayTransport>>,
     expected_server_id: &str,
     shutdown: &AtomicBool,
 ) -> Result<RelayRegistration, RelayClientError> {
@@ -480,7 +1028,7 @@ fn await_registration(
                 "timed out waiting for registered",
             ));
         }
-        match reader.read_frame(READ_POLL, shutdown) {
+        match reader.read_frame(Some(deadline), Some(deadline), shutdown) {
             ReadOutcome::Timeout => continue,
             ReadOutcome::Closed => {
                 return Err(RelayClientError::Handshake(
@@ -550,9 +1098,28 @@ fn parse_registered(
         server_id,
         public_url,
         forward_origin,
+        http_streaming: object.get("httpStreaming").and_then(Value::as_bool) == Some(true),
     })
 }
 
+fn verified_forward_origin(
+    config: &RelayClientConfig,
+    registration: &RelayRegistration,
+) -> Result<Option<RelayForwardOrigin>, RelayClientError> {
+    let Some(origin) = &registration.forward_origin else {
+        return Ok(None);
+    };
+    let secret = config
+        .origin_secret
+        .as_deref()
+        .ok_or(RelayClientError::Protocol("invalid forward owner"))?;
+    let owner = crate::forward_auth::derive_forward_owner(secret, &config.server_id)
+        .map_err(|_| RelayClientError::Protocol("invalid forward owner"))?;
+    if owner != origin.owner_id {
+        return Err(RelayClientError::Protocol("invalid forward owner"));
+    }
+    Ok(Some(origin.clone()))
+}
 fn parse_forward_origin(value: &Value) -> Result<RelayForwardOrigin, RelayClientError> {
     let object = value.as_object().ok_or(RelayClientError::Protocol(
         "forwardOrigin must be an object",
@@ -579,20 +1146,62 @@ fn valid_public_url(value: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
 }
 
+struct ControlHeartbeat {
+    interval: Duration,
+    next_tick: Instant,
+    awaiting_pong: bool,
+}
+
+impl ControlHeartbeat {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            next_tick: Instant::now() + interval,
+            awaiting_pong: false,
+        }
+    }
+
+    fn tick_due(&self) -> bool {
+        Instant::now() >= self.next_tick
+    }
+
+    fn sent_ping(&mut self) {
+        self.awaiting_pong = true;
+        self.next_tick = Instant::now() + self.interval;
+    }
+
+    fn received_pong(&mut self) {
+        self.awaiting_pong = false;
+    }
+}
+
 fn pump_control_link(
     reader: &mut FrameReader,
-    writer: &Arc<Mutex<TcpStream>>,
-    handler: &Arc<RequestHandler>,
+    writer: &Arc<Mutex<RelayTransport>>,
+    dispatch: &RequestDispatch,
     shutdown: &AtomicBool,
     running: &AtomicBool,
+    events: Option<&Events>,
+    heartbeat_interval: Duration,
 ) {
     let mut fragment_opcode: Option<u8> = None;
     let mut fragment_data: Vec<u8> = Vec::new();
+    let mut heartbeat = ControlHeartbeat::new(heartbeat_interval);
     loop {
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
-        match reader.read_frame(READ_POLL, shutdown) {
+        if heartbeat.tick_due() {
+            if heartbeat.awaiting_pong || write_control_frame(writer, OP_PING, &[]).is_err() {
+                break;
+            }
+            heartbeat.sent_ping();
+        }
+        match reader.read_frame(
+            Some(heartbeat.next_tick),
+            heartbeat.awaiting_pong.then_some(heartbeat.next_tick),
+            shutdown,
+        ) {
             ReadOutcome::Timeout => continue,
             ReadOutcome::Closed | ReadOutcome::Shutdown => break,
             ReadOutcome::ProtocolError(code) => {
@@ -603,7 +1212,7 @@ fn pump_control_link(
                 OP_CLOSE => {
                     {
                         let mut stream = lock(writer);
-                        let _ = write_masked_frame(&mut stream, OP_CLOSE, &frame.payload);
+                        let _ = write_masked_frame(&mut *stream, OP_CLOSE, &frame.payload);
                         let _ = stream.shutdown(Shutdown::Both);
                     }
                     break;
@@ -611,14 +1220,20 @@ fn pump_control_link(
                 OP_PING => {
                     send_pong(writer, &frame.payload);
                 }
-                OP_PONG => {}
+                OP_PONG => heartbeat.received_pong(),
                 OP_TEXT | OP_BINARY => {
                     if fragment_opcode.is_some() {
                         send_close(writer, CLOSE_PROTOCOL_ERROR, "protocol error");
                         break;
                     }
                     if frame.fin {
-                        if !handle_data_frame(writer, handler, frame.opcode, &frame.payload) {
+                        if !handle_data_frame(
+                            writer,
+                            dispatch,
+                            events,
+                            frame.opcode,
+                            &frame.payload,
+                        ) {
                             break;
                         }
                     } else {
@@ -639,7 +1254,7 @@ fn pump_control_link(
                     if frame.fin {
                         let complete = std::mem::take(&mut fragment_data);
                         fragment_opcode = None;
-                        if !handle_data_frame(writer, handler, opcode, &complete) {
+                        if !handle_data_frame(writer, dispatch, events, opcode, &complete) {
                             break;
                         }
                     }
@@ -648,16 +1263,27 @@ fn pump_control_link(
             },
         }
     }
+    dispatch.requests.cancel_all();
+    if let Some(events) = events {
+        events.close();
+    }
     running.store(false, Ordering::SeqCst);
     let _ = lock(writer).shutdown(Shutdown::Both);
 }
 
 fn handle_data_frame(
-    writer: &Arc<Mutex<TcpStream>>,
-    handler: &Arc<RequestHandler>,
+    writer: &Arc<Mutex<RelayTransport>>,
+    dispatch: &RequestDispatch,
+    events: Option<&Events>,
     opcode: u8,
     payload: &[u8],
 ) -> bool {
+    if opcode == OP_BINARY {
+        if let Some(events) = events {
+            events.binary(payload);
+        }
+        return true;
+    }
     if opcode != OP_TEXT {
         // Protocol v3 binary control messages carry ws-channel payloads; the
         // HTTP relay path implemented here drops them rather than corrupting
@@ -672,18 +1298,27 @@ fn handle_data_frame(
         return true;
     };
     match value.get("t").and_then(Value::as_str) {
+        Some("ws-open" | "ws-data" | "ws-close") => {
+            if let Some(events) = events {
+                events.frame(&value);
+            }
+        }
         Some("ping") => send_text_pong(writer, &value),
+        Some("req-cancel") => {
+            if let Some(id) = value.get("id").and_then(Value::as_str) {
+                dispatch.requests.cancel(id);
+            }
+        }
         Some("req") => {
-            let Some(request) = parse_request(&value) else {
-                return true;
-            };
-            let response = handler(request.clone());
-            let frame = if (100..=599).contains(&response.status) {
-                response_frame(&request.id, &response)
-            } else {
-                request_error_frame(&request.id, "invalid response status")
-            };
-            let _ = write_text(writer, &frame);
+            if let Some(request) = parse_request(&value) {
+                dispatch.requests.start(
+                    writer,
+                    &dispatch.handler,
+                    dispatch.stream_handler.as_ref(),
+                    dispatch.streaming,
+                    request,
+                );
+            }
         }
         _ => {}
     }
@@ -764,7 +1399,7 @@ fn request_error_frame(id: &str, message: &str) -> Value {
     json!({"t": "req-error", "id": id, "message": message})
 }
 
-fn send_text_pong(writer: &Arc<Mutex<TcpStream>>, ping: &Value) {
+fn send_text_pong(writer: &Arc<Mutex<RelayTransport>>, ping: &Value) {
     let mut pong = Map::new();
     pong.insert("t".to_owned(), json!("pong"));
     if let Some(id) = ping.get("id") {
@@ -773,26 +1408,37 @@ fn send_text_pong(writer: &Arc<Mutex<TcpStream>>, ping: &Value) {
     let _ = write_text(writer, &Value::Object(pong));
 }
 
-fn send_pong(writer: &Arc<Mutex<TcpStream>>, payload: &[u8]) {
-    let mut stream = lock(writer);
-    let _ = write_masked_frame(&mut stream, OP_PONG, payload);
+fn send_pong(writer: &Arc<Mutex<RelayTransport>>, payload: &[u8]) {
+    let _ = write_control_frame(writer, OP_PONG, payload);
 }
 
-fn send_close(writer: &Arc<Mutex<TcpStream>>, code: u16, reason: &str) {
-    let mut stream = lock(writer);
-    let _ = write_masked_frame(&mut stream, OP_CLOSE, &close_payload(code, reason));
+fn send_close(writer: &Arc<Mutex<RelayTransport>>, code: u16, reason: &str) {
+    let _ = write_control_frame(writer, OP_CLOSE, &close_payload(code, reason));
 }
 
-fn write_text(writer: &Arc<Mutex<TcpStream>>, value: &Value) -> io::Result<()> {
+fn write_control_frame(
+    writer: &Arc<Mutex<RelayTransport>>,
+    opcode: u8,
+    payload: &[u8],
+) -> io::Result<()> {
+    let mut stream = lock(writer);
+    let result = write_masked_frame(&mut *stream, opcode, payload);
+    if result.is_err() {
+        // A partial frame makes the shared link unusable for every channel.
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    result
+}
+
+fn write_text(writer: &Arc<Mutex<RelayTransport>>, value: &Value) -> io::Result<()> {
     let text = serde_json::to_string(value)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let mut stream = lock(writer);
-    write_masked_frame(&mut stream, OP_TEXT, text.as_bytes())
+    write_control_frame(writer, OP_TEXT, text.as_bytes())
 }
 
 /// Write one FIN, masked client frame. RFC 6455 requires client frames to be
 /// masked, and the relay closes the link with 1002 otherwise.
-fn write_masked_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+fn write_masked_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let mask = random_mask();
     let mut frame = Vec::with_capacity(payload.len() + 14);
     frame.push(0x80 | opcode);
@@ -858,32 +1504,44 @@ enum ReadOutcome {
 }
 
 /// Masked-client / unmasked-server RFC 6455 reader with fragmentation
-/// reassembly and shutdown-aware idle polling.
+/// reassembly and a per-frame deadline once the first byte arrives.
 struct FrameReader {
-    stream: TcpStream,
+    stream: RelayTransport,
     buffer: Vec<u8>,
     position: usize,
+    max_message: usize,
+    wake: Option<Arc<crate::ws::WsWake>>,
 }
 
 impl FrameReader {
-    fn new(stream: TcpStream) -> Self {
-        let _ = stream.set_read_timeout(Some(READ_POLL));
+    fn new(stream: RelayTransport) -> Self {
         Self {
             stream,
             buffer: Vec::new(),
             position: 0,
+            max_message: MAX_MESSAGE_BYTES,
+            wake: None,
         }
     }
 
-    fn read_frame(&mut self, idle: Duration, shutdown: &AtomicBool) -> ReadOutcome {
+    fn read_frame(
+        &mut self,
+        deadline: Option<Instant>,
+        frame_limit: Option<Instant>,
+        shutdown: &AtomicBool,
+    ) -> ReadOutcome {
         let mut first = [0u8; 1];
-        match self.read_exact(&mut first, Instant::now() + idle, shutdown) {
+        match self.read_exact(&mut first, deadline, shutdown) {
             ReadStatus::Ok => {}
             ReadStatus::Timeout => return ReadOutcome::Timeout,
             ReadStatus::Shutdown => return ReadOutcome::Shutdown,
             ReadStatus::Closed => return ReadOutcome::Closed,
         }
-        let frame_deadline = Instant::now() + FRAME_READ_TIMEOUT;
+        let frame_deadline = Some(
+            frame_limit.map_or(Instant::now() + FRAME_READ_TIMEOUT, |limit| {
+                limit.min(Instant::now() + FRAME_READ_TIMEOUT)
+            }),
+        );
         let mut head = [first[0], 0u8];
         match self.read_exact(&mut head[1..], frame_deadline, shutdown) {
             ReadStatus::Ok => {}
@@ -931,7 +1589,7 @@ impl FrameReader {
         if opcode == OP_CLOSE && length == 1 {
             return ReadOutcome::ProtocolError(CLOSE_PROTOCOL_ERROR);
         }
-        if length > MAX_MESSAGE_BYTES as u64 {
+        if length > self.max_message as u64 {
             return ReadOutcome::ProtocolError(CLOSE_MESSAGE_TOO_BIG);
         }
         let Ok(length) = usize::try_from(length) else {
@@ -956,7 +1614,7 @@ impl FrameReader {
     fn read_exact(
         &mut self,
         out: &mut [u8],
-        deadline: Instant,
+        deadline: Option<Instant>,
         shutdown: &AtomicBool,
     ) -> ReadStatus {
         let mut filled = 0usize;
@@ -976,8 +1634,15 @@ impl FrameReader {
             if shutdown.load(Ordering::SeqCst) {
                 return ReadStatus::Shutdown;
             }
-            if Instant::now() >= deadline {
+            let remaining = deadline.map(|limit| limit.saturating_duration_since(Instant::now()));
+            if remaining == Some(Duration::ZERO) {
                 return ReadStatus::Timeout;
+            }
+            if self.wake.is_none()
+                && let RelayTransport::Plain(socket) = &self.stream
+                && socket.set_read_timeout(remaining).is_err()
+            {
+                return ReadStatus::Closed;
             }
             let mut chunk = [0u8; 8192];
             match self.stream.read(&mut chunk) {
@@ -988,7 +1653,28 @@ impl FrameReader {
                 }
                 Err(error)
                     if error.kind() == io::ErrorKind::WouldBlock
-                        || error.kind() == io::ErrorKind::TimedOut => {}
+                        || error.kind() == io::ErrorKind::TimedOut =>
+                {
+                    if let Some(wake) = &self.wake {
+                        let socket = self.stream.socket();
+                        let timeout = deadline.map_or(-1, |limit| {
+                            limit
+                                .saturating_duration_since(Instant::now())
+                                .as_nanos()
+                                .div_ceil(1_000_000)
+                                .clamp(1, i32::MAX as u128) as i32
+                        });
+                        if !wake.wait_ready(socket, false, timeout) {
+                            return if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                                ReadStatus::Timeout
+                            } else {
+                                ReadStatus::Closed
+                            };
+                        }
+                    } else if self.stream.wait_tls_read(deadline).is_err() {
+                        return ReadStatus::Closed;
+                    }
+                }
                 Err(_) => return ReadStatus::Closed,
             }
         }
@@ -1168,6 +1854,333 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn reconnect_signal_wakes_waiters_and_closes_tracked_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (mut peer, _) = listener.accept().expect("accept");
+        peer.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let signal = Arc::new(RelayLinkSignal::default());
+        signal.track(&socket).expect("track");
+        let waiter = Arc::clone(&signal);
+        let thread = thread::spawn(move || waiter.wait_disconnected());
+        signal.disconnected();
+        assert!(thread.join().expect("waiter"));
+        signal.stop();
+        assert_eq!(peer.read(&mut [0]).expect("read closed socket"), 0);
+        assert!(!signal.begin_attempt());
+        assert!(!signal.wait_retry(Duration::from_secs(30)));
+        assert!(signal.track(&socket).is_err());
+    }
+
+    #[test]
+    fn reconnect_signal_stop_interrupts_backoff() {
+        let signal = Arc::new(RelayLinkSignal::default());
+        let waiter = Arc::clone(&signal);
+        let thread = thread::spawn(move || waiter.wait_retry(Duration::from_secs(30)));
+        signal.stop();
+        assert!(!thread.join().expect("waiter"));
+        assert!(!signal.wait_disconnected());
+    }
+
+    #[test]
+    fn reconnect_resolver_wakes_on_completion_and_shutdown() {
+        let signal = Arc::new(RelayLinkSignal::default());
+        let addr: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        assert_eq!(
+            signal
+                .resolve("127.0.0.1", 80, Duration::from_secs(2))
+                .unwrap(),
+            vec![addr]
+        );
+        let (_tx, rx) = mpsc::sync_channel(1);
+        lock(&signal.state).resolver = Some(rx);
+        let waiter = Arc::clone(&signal);
+        let worker =
+            thread::spawn(move || waiter.resolve("unused.invalid", 80, Duration::from_secs(5)));
+        signal.stop();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+
+    #[test]
+    fn reconnect_reuses_pending_resolver_after_timeout() {
+        let signal = Arc::new(RelayLinkSignal::default());
+        let (tx, rx) = mpsc::sync_channel(1);
+        lock(&signal.state).resolver = Some(rx);
+        for _ in 0..2 {
+            assert_eq!(
+                signal
+                    .resolve("unused.invalid", 80, Duration::from_millis(5))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::TimedOut
+            );
+        }
+        let address: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        tx.send(Ok(vec![address])).unwrap();
+        assert_eq!(
+            signal
+                .resolve("unused.invalid", 80, Duration::from_secs(1))
+                .unwrap(),
+            vec![address]
+        );
+        assert!(lock(&signal.state).resolver.is_none());
+        signal.stop();
+        assert_eq!(
+            signal
+                .resolve("unused.invalid", 80, Duration::from_secs(1))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+
+    #[test]
+    fn partial_frame_cannot_extend_registration_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (mut peer, _) = listener.accept().expect("accept");
+        socket.set_nonblocking(true).expect("nonblocking");
+        peer.write_all(&[0x80 | OP_TEXT]).expect("partial frame");
+        let mut reader = FrameReader::new(RelayTransport::Plain(socket));
+        reader.wake = Some(Arc::new(crate::ws::WsWake::new().expect("wake")));
+        let deadline = Instant::now() + Duration::from_millis(100);
+        assert!(matches!(
+            reader.read_frame(Some(deadline), Some(deadline), &AtomicBool::new(false)),
+            ReadOutcome::Closed
+        ));
+        assert!(Instant::now() < deadline + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn close_interrupts_a_saturated_writer() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (_peer, _) = listener.accept().expect("accept");
+        socket.set_nonblocking(true).expect("nonblocking");
+        let mut fill = socket.try_clone().expect("clone");
+        let data = [0u8; 65536];
+        loop {
+            match fill.write(&data) {
+                Ok(0) => panic!("socket closed"),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("fill socket: {error}"),
+            }
+        }
+        let wake = Arc::new(crate::ws::WsWake::new().expect("wake"));
+        let writer = Arc::new(Mutex::new(RelayTransport::Woken(
+            Box::new(RelayTransport::Plain(socket.try_clone().expect("clone"))),
+            Arc::clone(&wake),
+        )));
+        let worker_writer = Arc::clone(&writer);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut writer = lock(&worker_writer);
+            started_tx.send(()).expect("started");
+            let result = loop {
+                if let Err(error) = writer.write_all(&[1u8; 65536]) {
+                    break Err::<(), _>(error);
+                }
+            };
+            result_tx.send(result.is_err()).expect("result");
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("writer started");
+        let mut client = RelayHostClient {
+            registration: RelayRegistration {
+                server_id: String::new(),
+                public_url: String::new(),
+                forward_origin: None,
+                http_streaming: false,
+            },
+            writer,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(true)),
+            pump: Some(worker),
+            wake: wake.sender(),
+            socket,
+        };
+        let start = Instant::now();
+        client.close();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(
+            result_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("writer stopped")
+        );
+    }
+
+    #[test]
+    fn control_heartbeat_closes_a_half_open_link_after_a_missing_pong() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (mut peer, _) = listener.accept().expect("accept");
+        peer.set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
+        socket.set_nonblocking(true).expect("nonblocking");
+        let writer = Arc::new(Mutex::new(RelayTransport::Plain(
+            socket.try_clone().expect("clone"),
+        )));
+        let wake = Arc::new(crate::ws::WsWake::new().expect("wake"));
+        let mut reader = FrameReader::new(RelayTransport::Plain(socket));
+        reader.wake = Some(wake);
+        let worker = thread::spawn(move || {
+            let dispatch = RequestDispatch {
+                handler: Arc::new(|_, _| RelayResponse::default()),
+                stream_handler: None,
+                streaming: false,
+                requests: http_stream::Requests::default(),
+            };
+            pump_control_link(
+                &mut reader,
+                &writer,
+                &dispatch,
+                &AtomicBool::new(false),
+                &AtomicBool::new(true),
+                None,
+                Duration::from_millis(100),
+            );
+        });
+        let mut ping = [0u8; 6];
+        peer.read_exact(&mut ping).expect("first ping");
+        assert_eq!(ping[0], 0x80 | OP_PING);
+        peer.write_all(&[0x80 | OP_PONG, 0]).expect("pong");
+        peer.read_exact(&mut ping).expect("second ping");
+        assert_eq!(ping[0], 0x80 | OP_PING);
+        assert_eq!(peer.read(&mut [0]).expect("closed"), 0);
+        worker.join().expect("pump");
+    }
+
+    #[test]
+    fn quiet_relay_waits_for_readiness_or_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
+        let (_peer, _) = listener.accept().expect("accept");
+        let start = Instant::now();
+        crate::http::wait_socket(&socket, false, Some(start + Duration::from_millis(50)))
+            .expect("idle wait");
+        assert!(start.elapsed() >= Duration::from_millis(25));
+    }
+
+    #[test]
+    fn tls_transport_writes_while_reader_is_idle() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+        let cert = CertificateDer::from(base64_decode("MIICwjCCAaqgAwIBAgIIXUExsXYEh1IwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAxMJbG9jYWxob3N0MB4XDTI2MTIxNzA4MzYxMloXDTM2MTIxODA4MzYxMlowFDESMBAGA1UEAxMJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9hE0H31mNedVoQzGFIUdxOmC42WerKd1k2wHKiTlkJHC8WlHmRhc3Ojbi/r0rYBoavVWgOTTb9NbgUOvJNOcJolKN3/Wd5mexMu8XCJsJ9/0RAm+fQunGJc5C9exujkv9yA826EkxJOOlPUEBgXTnqV0Sc+BeTp1U1wqp4BpNLXcLcLxFTGprtdzvbY8JjpxguscLWMitfaX1+wx1jnXjbqlg0iYUXXePs/vbeNoKoeB1k+mwwPAJ60d5xyeX8sNcbpKB99DwjhLFIX8fJHbmy+DGJJ2YGlgCvwMC/gxnfewtJeQIyLq+gYRsYHwNSSkSmvvosLakS+O2tZELZJ9QQIDAQABoxgwFjAUBgNVHREEDTALgglsb2NhbGhvc3QwDQYJKoZIhvcNAQELBQADggEBAL5qrXmLJyhHxQrjVeHaPfJr5wwlO4/05Fn+VRUTFVJER/gQLCoLR2mfjTAy9AKhgC6/u4nIVPIkbVnKolaxpZdetItiz9Ele0EM1ICxe1kxsAJeIc5JPojtawBwWWSd566hB0PdUmaLvud4u7wtkW7CslKjDPYX8igk42ep6gRCmt5yirciwWaqqo3rqvyDiQrFqJ0O4Ol7ZBnQnzhPxt4ALA/JQOpW31SwBKcolXvRn3BGDQ4q9rzOlYETxyj2pyz/+zGKv/bc9In4/MZ12nvcW+lSSwJRO921MTy/35zchpLNjBMM9dOLKjWsuImQpjs3VkhdPGjm6A/CxAg0pYc=").expect("certificate"));
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(base64_decode("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQD2ETQffWY151WhDMYUhR3E6YLjZZ6sp3WTbAcqJOWQkcLxaUeZGFzc6NuL+vStgGhq9VaA5NNv01uBQ68k05wmiUo3f9Z3mZ7Ey7xcImwn3/RECb59C6cYlzkL17G6OS/3IDzboSTEk46U9QQGBdOepXRJz4F5OnVTXCqngGk0tdwtwvEVMamu13O9tjwmOnGC6xwtYyK19pfX7DHWOdeNuqWDSJhRdd4+z+9t42gqh4HWT6bDA8AnrR3nHJ5fyw1xukoH30PCOEsUhfx8kdubL4MYknZgaWAK/AwL+DGd97C0l5AjIur6BhGxgfA1JKRKa++iwtqRL47a1kQtkn1BAgMBAAECggEALHKDFcUS912oDAVAqmg5Ll53tBehB9Lf3BdBXA16IhkSO4Um17Kc45J0Rd6437Y4JknWrEWpI6Pr/Xd6ZY6LwDJAY7IFzWjEUwvyJDpbiwBbIQcZj4DRWBHIzijSA69cyKjcFVgQSinVMXbomSXoSdndHZAL9RfoJXyaf9MkLc7pHpRceykaJpWA+uD687/8/Ofd7JyZTuyTAOmgfXw+D3wuvGh4w53qPA1DN2G8BeGnJCTHXdBPJh0z7JLumqYP12OTv2Eun4Oztq0Y/lhBrDF7jeXjPes1iaYwNX5cnKuB9+9gPJ3cByNn60vQlsb5l32IRyqS/mkN1/8aSOEjeQKBgQD+OsOiBDv7E0jBBJofjJ2ydCXNgbpKyCmlZLLRFRQ/8/cX+NxY0YUTuhjR+pTAA+CD37wLn4wNFQH/8c/Aw5vsfTfwUNX2ROVNZJIFoNx4fayi29OxeSq2tV+KUNcycf43Iq/LQow4gWZmxmq0nV30YIT/w69q7hvi5rwin+WgxwKBgQD3x+NCcoq9BFFVxPYZH8xkeMJkPgISMp1ffu5wCob1gOO5/VA9VdfWtz4ouZGfHrODOPfI7ZWbqkwYQQNxqnE/i418CQTvMDOQg8bRXz/rFdS2H+i9pDJYyIizedn6IeUA6bfX/oQV4fN232s6U2gMBvxDuBa4O8AQGV0Tq535twKBgA6vwmF3sSdeA9PyuhycePe4Mf7fQa3URmOhn5rohtTy+RFPdRtEb1WmaIyo1zMIhk3X/PsG6oZO8mCgzYmrQzS0PykI4nNpo32HE9BzbIkhaXm3DVGxWEBZ1f0dknD9mNwCivlJDOSuxQWm7L8mYCkf8k78NQQOYVoITlIJvrA9AoGBAKepkDPUQeDo3QiGgGg7xhhuRkuCUfByY17NCxaxaOUS1AV0TSlTvvtBf0QbXVgodBvlHnXNniB5OYhn5aaySHNRQOmfSMF5AktVf+EI7L1sRkT+joRUaOT+vNGFMGQ7LzRQ8d+sD0CnZhEX2Pzcl1kcGPLRzD3Z4HqETyESTZE9AoGAT9ovpWXhP2XufpuGbky5g6HSDDHIyVG4KHOUmzIktbC5sWmKWaRKKo+CqCvnJ5Ar3diJsIxzNjM4KPz9Z3vJZkmdOnkjWuB+SLMsW4EnfKqTR5BODXuoElFjhMsYZkq8F22AdMr6dEXNxt71mwBQaJdmC3vjMAL5xL1iyB56xbw=").expect("key")));
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key)
+            .expect("server config");
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).expect("root");
+        let client_config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let addr = listener.local_addr().expect("address");
+        let server = thread::spawn(move || {
+            let (socket, _) = listener.accept().expect("accept");
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("timeout");
+            let session = rustls::ServerConnection::new(Arc::new(server_config)).expect("server");
+            let mut stream = rustls::StreamOwned::new(session, socket);
+            let mut data = [0; 4];
+            stream.read_exact(&mut data).expect("read");
+            assert_eq!(&data, b"ping");
+            stream.write_all(b"pong").expect("write");
+            stream.flush().expect("flush");
+        });
+        let mut socket = TcpStream::connect(addr).expect("connect");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let mut session = rustls::ClientConnection::new(
+            Arc::new(client_config),
+            ServerName::try_from("localhost").expect("name"),
+        )
+        .expect("client");
+        while session.is_handshaking() {
+            session.complete_io(&mut socket).expect("handshake");
+        }
+        socket.set_nonblocking(true).expect("nonblocking");
+        let mut reader = RelayTransport::tls(session, socket).expect("TLS transport");
+        let mut writer = reader.duplicate().expect("duplicate");
+        let start = Instant::now();
+        writer.write_all(b"ping").expect("write");
+        writer.flush().expect("flush");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut reply = [0; 4];
+        let mut filled = 0;
+        while filled < reply.len() {
+            assert!(Instant::now() < deadline);
+            match reader.read(&mut reply[filled..]) {
+                Ok(0) => panic!("closed"),
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    reader
+                        .wait_tls_read(Some(deadline))
+                        .expect("wait for TLS data");
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+        assert_eq!(&reply, b"pong");
+        server.join().expect("server thread");
+    }
+    #[test]
+    fn verified_registration_requires_the_local_origin_owner() {
+        let config = RelayClientConfig {
+            relay_addr: "localhost:1234".into(),
+            server_id: "srv-1".into(),
+            secret: "test".into(),
+            origin_secret: Some("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into()),
+        };
+        let mut registration = RelayRegistration {
+            server_id: "srv-1".into(),
+            public_url: "https://relay.example/s/srv-1/".into(),
+            http_streaming: false,
+            forward_origin: Some(RelayForwardOrigin {
+                base_url: "https://apps.example".into(),
+                owner_id: "4f1b56c1b0009ce9f47ea9ab".into(),
+            }),
+        };
+        assert!(verified_forward_origin(&config, &registration).is_ok());
+        if let Some(origin) = registration.forward_origin.as_mut() {
+            origin.owner_id = "000000000000000000000000".into();
+        }
+        assert!(verified_forward_origin(&config, &registration).is_err());
+    }
+
+    #[test]
+    fn relay_endpoint_preserves_secure_paths_and_rejects_credentials() {
+        let endpoint =
+            relay_endpoint("wss://relay.example.test/base/host").expect("secure endpoint");
+        assert!(endpoint.tls);
+        assert_eq!(endpoint.host, "relay.example.test");
+        assert_eq!(endpoint.port, 443);
+        assert_eq!(endpoint.path, "/base/host");
+        assert!(relay_endpoint("wss://user:password@relay.example.test/host").is_err());
+        assert!(relay_endpoint("https://relay.example.test/host?token=x").is_err());
+        let local = relay_endpoint("127.0.0.1:1234").expect("local endpoint");
+        assert!(!local.tls);
+        assert_eq!(local.port, 1234);
+        assert_eq!(local.path, "/host");
+    }
 
     fn config(addr: SocketAddr, server_id: &str) -> RelayClientConfig {
         RelayClientConfig {

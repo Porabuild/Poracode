@@ -11,7 +11,6 @@ import {
   pairingTokenFromPairingUrl,
   requestPairingJson,
   stopHeadlessChild,
-  supportsProcessGroups,
 } from "./realHostProcess.ts";
 import type { HarnessBlocker, PairingControlResponse } from "./types.ts";
 import { prepareRealHostFixture, trackRealHostPaths } from "./realHostRoot";
@@ -73,18 +72,6 @@ export async function startRealHost(options: RealHostOptions): Promise<RealHostH
       blocker: missingServerArtifactBlocker(repoRoot),
     });
   }
-  if (!supportsProcessGroups()) {
-    throw Object.assign(
-      new Error("The real-host harness currently requires POSIX process cleanup."),
-      {
-        blocker: {
-          code: "host-mode-unavailable",
-          message: "Windows process-tree cleanup is not qualified by this real-host harness.",
-        } satisfies HarnessBlocker,
-      },
-    );
-  }
-
   const host = assertLoopbackHost(options.host ?? LOOPBACK_HOST, "real host");
   const baseParent = options.baseDirRoot ?? join(findRepoRoot(), ".tmp", "native-e2e");
   if (!options.baseDir) mkdirSync(baseParent, { recursive: true, mode: 0o700 });
@@ -99,6 +86,7 @@ export async function startRealHost(options: RealHostOptions): Promise<RealHostH
     repoRoot,
     entrypoint,
     profileNamespace,
+    isolatePassiveDiscovery: true,
     startupTimeoutMs,
     ...(options.cleanup ? { cleanup: options.cleanup } : {}),
   });
@@ -177,6 +165,7 @@ export async function startRealHost(options: RealHostOptions): Promise<RealHostH
         repoRoot,
         entrypoint,
         profileNamespace,
+        isolatePassiveDiscovery: true,
         startupTimeoutMs,
         ...(options.cleanup ? { cleanup: options.cleanup } : {}),
       });

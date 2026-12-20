@@ -12,8 +12,17 @@ pub mod delegate;
 pub mod doctor;
 pub mod hello;
 pub mod logs;
+#[cfg(all(unix, any(target_os = "macos", test)))]
+mod macos_service;
 pub mod resolve;
 pub mod service;
+#[cfg(not(windows))]
+mod service_files;
+#[cfg(target_os = "macos")]
+use macos_service as service_native;
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(windows, path = "windows_service.rs")]
+mod service_native;
 pub mod standalone;
 pub mod status;
 
@@ -48,6 +57,7 @@ pub fn run(args: Vec<String>) -> i32 {
         }
         Ok(Command::Status(options)) => status::run(&options),
         Ok(Command::ServiceStatus(options)) => service::run(&options),
+        Ok(Command::ServiceUninstall(options)) => service::uninstall(&options),
         Ok(Command::Backup(options)) => backup::run(&options),
         Ok(Command::Doctor(options)) => doctor::run(&options),
         Ok(Command::Logs(options)) => logs::run(&options),

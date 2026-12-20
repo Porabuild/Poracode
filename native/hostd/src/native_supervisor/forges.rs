@@ -347,6 +347,7 @@ pub struct ForgeService {
     events: Arc<EventBus>,
     http_agent: ureq::Agent,
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
+    pub(super) azure_patch_flights: super::forges_bitbucket_azure::AzurePatchFlights,
     viewed_files_lock: Mutex<()>,
     review_guides_lock: Mutex<()>,
     #[cfg(test)]
@@ -378,6 +379,7 @@ impl ForgeService {
             events,
             http_agent,
             polling_problems: Mutex::new(HashMap::new()),
+            azure_patch_flights: Default::default(),
             viewed_files_lock: Mutex::new(()),
             review_guides_lock: Mutex::new(()),
             #[cfg(test)]

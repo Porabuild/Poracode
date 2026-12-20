@@ -47,12 +47,20 @@
 //!   served by `static_web`; everything else is
 //!   `404 {"error":{"code":"not_found","message":...}}`.
 //!
-//! Connections run on a bounded thread per accepted socket (64 concurrent
-//! handlers) so one slow or upgraded connection cannot starve the rest.
+//! Connections run on a bounded thread per accepted socket. Idle HTTP and
+//! upgraded connections have separate limits to leave room for new requests.
+
+#[path = "environment_media_grants.rs"]
+pub(crate) mod environment_media_grants;
+mod forward;
+mod transport;
+pub(crate) use transport::{Connection, wait_socket};
 
 use std::collections::HashSet;
-use std::io::{self, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::io::{Read, Write};
+#[cfg(test)]
+use std::net::TcpStream;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -78,6 +86,9 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 
 /// Max concurrent connection handlers (upgrade connections hold a slot).
 const MAX_HANDLERS: usize = 128;
+const MAX_IDLE_HTTP: usize = 16;
+const MAX_REQUESTS_PER_CONNECTION: usize = 100;
+const HTTP_IDLE_MS: i32 = 5_000;
 /// Max concurrent upgraded WebSocket connections; long-lived upgrades must
 /// not be able to exhaust `MAX_HANDLERS` and starve the HTTP API.
 pub(crate) const MAX_WS_HANDLERS: u64 = 64;
@@ -114,210 +125,6 @@ fn read_or_create_desktop_id(base_dir: &Path) -> String {
     read_or_create_identity(base_dir, "Poracode hostd").0
 }
 
-/// Transport stream for HTTP and upgraded WebSocket connections: either raw
-/// loopback/LAN TCP or a `rustls::ServerConnection` over TCP.
-pub(crate) struct TlsStreamState {
-    conn: rustls::ServerConnection,
-    tcp: TcpStream,
-}
-
-pub(crate) enum HttpStream {
-    Plain(TcpStream),
-    Tls(Arc<Mutex<TlsStreamState>>),
-}
-
-impl From<TcpStream> for HttpStream {
-    fn from(stream: TcpStream) -> Self {
-        Self::Plain(stream)
-    }
-}
-
-impl HttpStream {
-    pub(crate) fn from_tls(conn: rustls::ServerConnection, tcp: TcpStream) -> Self {
-        Self::Tls(Arc::new(Mutex::new(TlsStreamState { conn, tcp })))
-    }
-
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
-        match self {
-            Self::Plain(tcp) => tcp.try_clone().map(Self::Plain),
-            Self::Tls(state) => Ok(Self::Tls(Arc::clone(state))),
-        }
-    }
-
-    pub(crate) fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
-        match self {
-            Self::Plain(tcp) => tcp.set_nodelay(nodelay),
-            Self::Tls(state) => state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tcp
-                .set_nodelay(nodelay),
-        }
-    }
-
-    pub(crate) fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        match self {
-            Self::Plain(tcp) => tcp.set_nonblocking(nonblocking),
-            Self::Tls(state) => state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tcp
-                .set_nonblocking(nonblocking),
-        }
-    }
-
-    pub(crate) fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
-        match self {
-            Self::Plain(tcp) => tcp.set_read_timeout(dur),
-            Self::Tls(state) => state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tcp
-                .set_read_timeout(dur),
-        }
-    }
-
-    pub(crate) fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
-        match self {
-            Self::Plain(tcp) => tcp.set_write_timeout(dur),
-            Self::Tls(state) => state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tcp
-                .set_write_timeout(dur),
-        }
-    }
-
-    pub(crate) fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        match self {
-            Self::Plain(tcp) => tcp.shutdown(how),
-            Self::Tls(state) => state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tcp
-                .shutdown(how),
-        }
-    }
-}
-
-#[cfg(unix)]
-impl std::os::fd::AsRawFd for HttpStream {
-    fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        match self {
-            Self::Plain(tcp) => tcp.as_raw_fd(),
-            Self::Tls(state) => state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tcp
-                .as_raw_fd(),
-        }
-    }
-}
-
-impl Read for HttpStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(tcp) => tcp.read(buf),
-            Self::Tls(state) => {
-                let mut guard = state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let inner = &mut *guard;
-                while inner.conn.wants_write() {
-                    match inner.conn.write_tls(&mut inner.tcp) {
-                        Ok(0) => break,
-                        Ok(_) => {}
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                        Err(e) => return Err(e),
-                    }
-                }
-                loop {
-                    match inner.conn.reader().read(buf) {
-                        Ok(n) => return Ok(n),
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                            let read_n = loop {
-                                match inner.conn.read_tls(&mut inner.tcp) {
-                                    Ok(n) => break n,
-                                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                                    Err(err) => return Err(err),
-                                }
-                            };
-                            if read_n == 0 {
-                                return Ok(0);
-                            }
-                            inner
-                                .conn
-                                .process_new_packets()
-                                .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl Write for HttpStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(tcp) => tcp.write(buf),
-            Self::Tls(state) => {
-                let mut guard = state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let inner = &mut *guard;
-                while inner.conn.wants_write() {
-                    match inner.conn.write_tls(&mut inner.tcp) {
-                        Ok(0) => {
-                            return Err(io::Error::new(ErrorKind::WriteZero, "TLS write zero"));
-                        }
-                        Ok(_) => {}
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(e),
-                    }
-                }
-                let n = inner.conn.writer().write(buf)?;
-                while inner.conn.wants_write() {
-                    match inner.conn.write_tls(&mut inner.tcp) {
-                        Ok(0) => break,
-                        Ok(_) => {}
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                        Err(e) => return Err(e),
-                    }
-                }
-                Ok(n)
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Plain(tcp) => tcp.flush(),
-            Self::Tls(state) => {
-                let mut guard = state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let inner = &mut *guard;
-                inner.conn.writer().flush()?;
-                while inner.conn.wants_write() {
-                    match inner.conn.write_tls(&mut inner.tcp) {
-                        Ok(0) => {
-                            return Err(io::Error::new(ErrorKind::WriteZero, "TLS write zero"));
-                        }
-                        Ok(_) => {}
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(e),
-                    }
-                }
-                inner.tcp.flush()
-            }
-        }
-    }
-}
-
 /// State advertised by `/metrics` and shared by the HTTP handlers.
 pub struct ServerState {
     owner_generation: String,
@@ -326,6 +133,8 @@ pub struct ServerState {
     helpers: Value,
     db: Option<Arc<EmbeddedDb>>,
     auth: Option<Arc<AuthStore>>,
+    forwards: Option<Arc<crate::forward_registry::ForwardRegistry>>,
+    environments: crate::environment_proxy::EnvironmentRuntime,
     web: Option<Arc<StaticWeb>>,
     native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
@@ -347,6 +156,7 @@ pub struct ServerState {
     listen: Option<SocketAddr>,
     base_dir: Option<PathBuf>,
     identity: Mutex<Option<(String, String)>>,
+    relay_hop: String,
     exchange_limits: Mutex<crate::managed_auth::ExchangeLimits>,
     host_mode: String,
     app_version: String,
@@ -358,6 +168,13 @@ pub struct ServerState {
 }
 
 impl ServerState {
+    /// Start reconnects once the listener's SSH assets are available.
+    pub fn start_environment_reconnects(&self) {
+        if let Some(root) = self.base_dir.as_deref() {
+            self.environments.start(root);
+        }
+    }
+
     /// Start accounting from `helpers` (already-rendered JSON) and capture
     /// the uptime origin now. No database/auth/web surface until the
     /// `with_*` builders attach one.
@@ -369,6 +186,8 @@ impl ServerState {
             helpers,
             db: None,
             auth: None,
+            forwards: None,
+            environments: Default::default(),
             web: None,
             native_supervisor: None,
             supervisor_bridge: None,
@@ -390,6 +209,7 @@ impl ServerState {
             listen: None,
             base_dir: None,
             identity: Mutex::new(None),
+            relay_hop: uuid::Uuid::new_v4().simple().to_string(),
             exchange_limits: Mutex::new(crate::managed_auth::ExchangeLimits::default()),
             host_mode: "helper".to_owned(),
             app_version: crate::HELPER_VERSION.to_owned(),
@@ -527,6 +347,8 @@ impl ServerState {
             direct_loopback_peer,
             db: self.db.as_deref(),
             auth: self.auth.as_deref(),
+            forwards: self.forwards.as_deref(),
+            environments: Some(&self.environments),
             settings: self.settings.as_deref(),
             events: &self.events,
             native_supervisor: self.native_supervisor.as_deref(),
@@ -622,6 +444,28 @@ impl ServerState {
     /// Attach the remote-access auth store (`/oauth/token`, bearers, tickets).
     pub fn with_auth(mut self, auth: Arc<AuthStore>) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    pub fn with_environment_write_permit(
+        mut self,
+        permit: crate::ownership::EnvironmentWritePermit,
+    ) -> Self {
+        self.environments.permit = Some(permit);
+        self
+    }
+
+    pub fn with_managed_ssh(mut self, service: Arc<crate::managed_ssh::ManagedSshService>) -> Self {
+        self.environments.ssh = Some(service);
+        self
+    }
+
+    /// Share explicit disconnect decisions across desktop listener rebinds.
+    pub fn with_environment_reconnect_suppression(
+        mut self,
+        suppression: crate::environment_proxy::EnvironmentReconnectSuppression,
+    ) -> Self {
+        self.environments.suppression = suppression;
         self
     }
 
@@ -739,36 +583,47 @@ impl ServerState {
 }
 
 struct HandlerSlots {
+    idle: tokio::sync::Semaphore,
+    stop: Arc<crate::shutdown::ListenerStop>,
     active: Mutex<usize>,
     freed: Condvar,
 }
 
+struct HandlerPermit(Arc<HandlerSlots>);
+
+impl Drop for HandlerPermit {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 impl HandlerSlots {
-    fn new() -> Self {
-        HandlerSlots {
+    fn new(listener: &TcpListener) -> std::io::Result<Self> {
+        Ok(HandlerSlots {
+            idle: tokio::sync::Semaphore::new(MAX_IDLE_HTTP),
+            stop: crate::shutdown::ListenerStop::new(listener)?,
             active: Mutex::new(0),
             freed: Condvar::new(),
-        }
+        })
     }
 
-    fn acquire(&self, shutdown: &AtomicBool) -> bool {
+    fn acquire(self: &Arc<Self>, shutdown: &AtomicBool) -> Option<HandlerPermit> {
         let mut active = self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if shutdown.load(Ordering::SeqCst) {
-                return false;
+                return None;
             }
             if *active < MAX_HANDLERS {
                 *active += 1;
-                return true;
+                return Some(HandlerPermit(Arc::clone(self)));
             }
-            let (guard, _) = self
+            active = self
                 .freed
-                .wait_timeout(active, Duration::from_millis(50))
+                .wait(active)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            active = guard;
         }
     }
 
@@ -782,14 +637,33 @@ impl HandlerSlots {
     }
 }
 
-/// A bound, non-blocking HTTP listener. [`HttpServer::serve_with_signal`] polls
-/// the shutdown flag between accepts and spawns one bounded handler thread per
-/// accepted connection.
+/// A bound HTTP listener with a bounded number of connection handlers.
 pub struct HttpServer {
     listener: TcpListener,
+    slots: Arc<HandlerSlots>,
     state: Arc<ServerState>,
     shutdown: Arc<AtomicBool>,
     tls: Option<Arc<rustls::ServerConfig>>,
+}
+
+// Apply the standalone Node exposure policy to listeners without TLS.
+fn plaintext_bind_host(host: &str, lan_acknowledged: bool) -> std::io::Result<&str> {
+    let host = host.trim();
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok("127.0.0.1");
+    }
+    let host = if host == "[::1]" { "::1" } else { host };
+    let allowed = host.parse::<IpAddr>().is_ok_and(|ip| {
+        ip.is_loopback()
+            || matches!(ip, IpAddr::V4(v4) if matches!(v4.octets(), [100, 64..=127, _, _]))
+    });
+    if allowed || lan_acknowledged {
+        return Ok(host);
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "Refusing plaintext LAN access without PORACODE_ALLOW_PLAINTEXT_LAN=1",
+    ))
 }
 
 impl HttpServer {
@@ -806,20 +680,52 @@ impl HttpServer {
         mut state: ServerState,
         tls: Option<Arc<rustls::ServerConfig>>,
     ) -> std::io::Result<Self> {
+        let host = if tls.is_none() {
+            plaintext_bind_host(
+                host,
+                std::env::var("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Ok("1"),
+            )?
+        } else {
+            host
+        };
         let listener = TcpListener::bind((host, port))?;
-        state.listen = listener.local_addr().ok();
+        let address = listener.local_addr()?;
+        state.listen = Some(address);
+        if let Some(auth) = &state.auth {
+            let registry = crate::forward_registry::ForwardRegistry::new(Arc::clone(auth), address)
+                .map_err(std::io::Error::other)?;
+            if let Some(base_dir) = &state.base_dir
+                && let Ok(url) = std::env::var("PORACODE_REMOTE_FORWARD_BASE_URL")
+                && !url.trim().is_empty()
+            {
+                let origin =
+                    crate::forward_auth::direct_origin(base_dir, &state.resolve_identity().0, &url)
+                        .map_err(std::io::Error::other)?;
+                registry
+                    .set_direct_origin(Some(origin))
+                    .map_err(std::io::Error::other)?;
+            }
+            state.forwards = Some(Arc::new(registry));
+        }
         if tls.is_some() {
             state.tls_enabled = true;
         }
-        // Blocking listener: accept() returns immediately when a connection
-        // arrives (no 10ms poll sleep); shutdown wakes it via a loopback
-        // connect in `serve`'s watcher thread.
         Ok(HttpServer {
+            slots: Arc::new(HandlerSlots::new(&listener)?),
             listener,
             state: Arc::new(state),
             shutdown: Arc::new(AtomicBool::new(false)),
             tls,
         })
+    }
+
+    pub fn forwards(&self) -> Option<Arc<crate::forward_registry::ForwardRegistry>> {
+        self.state.forwards.clone()
+    }
+
+    /// Private marker for the in-process relay adapter.
+    pub fn relay_hop(&self) -> &str {
+        &self.state.relay_hop
     }
 
     /// Borrow the server's shared [`ServerState`].
@@ -832,9 +738,8 @@ impl HttpServer {
         self.listener.local_addr()
     }
 
-    /// Active upgraded WebSocket connections (drain check on shutdown).
-    pub fn ws_active(&self) -> u64 {
-        self.state.ws_active()
+    pub fn wait_for_ws_drain(&self, timeout: Duration) {
+        crate::ws::wait_for_ws_drain(&self.state.ws_active, timeout);
     }
 
     fn shutdown_flag(&self) -> &Arc<AtomicBool> {
@@ -848,66 +753,79 @@ impl HttpServer {
         shutdown: &AtomicBool,
         signal: &crate::shutdown::ShutdownSignal,
     ) {
-        let slots = Arc::new(HandlerSlots::new());
+        let slots = &self.slots;
         self.shutdown.store(false, Ordering::SeqCst);
-        let wake_addr = self
-            .listener
-            .local_addr()
-            .ok()
-            .map(crate::shutdown::wake_addr_for);
+        if !shutdown.load(Ordering::SeqCst) {
+            self.state.start_environment_reconnects();
+        }
         let wake_local = Arc::clone(self.shutdown_flag());
         let ws_wakers = Arc::clone(&self.state.ws_wakers);
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 signal.wait();
-                wake_local.store(true, Ordering::SeqCst);
+                {
+                    let _active = slots.active.lock().unwrap_or_else(|e| e.into_inner());
+                    wake_local.store(true, Ordering::SeqCst);
+                    slots.freed.notify_all();
+                }
+                slots.stop.trigger();
                 crate::ws::wake_all_ws(&ws_wakers);
-                if let Some(addr) = wake_addr {
-                    let _ = TcpStream::connect(addr);
+                if let Some(registry) = &self.state.forwards {
+                    registry.shutdown();
                 }
             });
-            self.accept_loop(shutdown, &slots);
+            self.accept_loop(shutdown, signal);
             // If `accept_loop` returns early on a fatal socket error, ensure the
             // scoped watcher unblocks instead of hanging `thread::scope`.
             signal.trigger();
         });
+        self.state.environments.shutdown();
     }
 
-    fn accept_loop(&self, shutdown: &AtomicBool, slots: &Arc<HandlerSlots>) {
+    fn accept_loop(&self, shutdown: &AtomicBool, signal: &crate::shutdown::ShutdownSignal) {
+        let slots = &self.slots;
+        let mut backoff = crate::shutdown::AcceptBackoff::default();
         loop {
-            if shutdown.load(Ordering::SeqCst) {
+            if shutdown.load(Ordering::SeqCst) || signal.is_triggered() {
                 self.shutdown.store(true, Ordering::SeqCst);
                 return;
             }
-            match self.listener.accept() {
-                Ok((stream, peer)) => {
+            let error = match slots.stop.accept(&self.listener) {
+                Ok(None) => return,
+                Ok(Some((stream, peer))) => {
                     let _ = stream.set_nodelay(true);
                     if shutdown.load(Ordering::SeqCst) {
                         self.shutdown.store(true, Ordering::SeqCst);
                         return;
                     }
-                    if !slots.acquire(shutdown) {
-                        self.shutdown.store(true, Ordering::SeqCst);
+                    let Some(permit) = slots.acquire(&self.shutdown) else {
                         return;
-                    }
+                    };
                     let state = Arc::clone(&self.state);
-                    let slots = Arc::clone(slots);
                     let shutdown_flag = Arc::clone(self.shutdown_flag());
                     let tls = self.tls.clone();
-                    std::thread::spawn(move || {
-                        handle_connection(stream, peer, state, &shutdown_flag, tls);
-                        slots.release();
-                    });
-                }
-                Err(error) => {
-                    if shutdown.load(Ordering::SeqCst) {
-                        self.shutdown.store(true, Ordering::SeqCst);
-                        return;
+                    match std::thread::Builder::new().spawn(move || {
+                        let stream = match tls {
+                            Some(config) => Connection::accept(stream, config, &shutdown_flag),
+                            None => Ok(Connection::from(stream)),
+                        };
+                        if let Ok(stream) = stream {
+                            handle_connection(stream, peer, state, &shutdown_flag, &permit.0);
+                        }
+                    }) {
+                        Ok(_) => {
+                            backoff.reset();
+                            continue;
+                        }
+                        Err(error) => error,
                     }
-                    eprintln!("poracode-hostd: accept error: {error}");
-                    std::thread::sleep(Duration::from_millis(1));
                 }
+                Err(error) => error,
+            };
+            if signal.is_triggered() || shutdown.load(Ordering::SeqCst) {
+                return;
             }
+            signal.wait_timeout(backoff.retry(&error, "accept error"));
         }
     }
 }
@@ -919,10 +837,14 @@ struct Request {
     path: String,
     query: Vec<(String, String)>,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    body: hyper::body::Bytes,
 }
 
 impl Request {
+    fn into_upgrade_parts(self) -> (String, Vec<(String, String)>) {
+        (self.raw_target, self.headers)
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -970,16 +892,29 @@ enum Dispatch {
         revocation: crate::ws::WsRevocation,
         options: crate::ws::WsConnectionOptions,
     },
+    ForwardHttp(crate::forward_registry::ForwardLifetime),
+    EnvMediaHttp {
+        base_dir: PathBuf,
+        target: crate::environment_proxy::ProxyTarget,
+        identity: (String, String),
+        lifetime: crate::forward_registry::ForwardLifetime,
+        deadline_ms: u64,
+        hold: Option<environment_media_grants::MediaHold>,
+    },
+    ForwardUpgrade {
+        lifetime: crate::forward_registry::ForwardLifetime,
+        key: String,
+        reservation: crate::ws::WsReservation,
+    },
     EnvProxyUpgrade {
+        session_id: String,
         target: crate::environment_proxy::ProxyTarget,
         base_dir: PathBuf,
-        headers: Vec<(String, String)>,
         key: String,
         reservation: crate::ws::WsReservation,
     },
     DevicePreviewWsUpgrade {
         binding: crate::device_workspace::PreviewTicketBinding,
-        headers: Vec<(String, String)>,
         key: String,
         reservation: crate::ws::WsReservation,
     },
@@ -989,8 +924,9 @@ struct Response {
     status: u16,
     content_type: String,
     body: Vec<u8>,
+    file: Option<std::sync::Arc<std::fs::File>>,
     content_length: Option<usize>,
-    cache_control: Option<String>,
+    cache_control: Option<Box<str>>,
     headers: Vec<(String, String)>,
 }
 
@@ -1000,6 +936,7 @@ impl From<crate::http_v3::V3Response> for Response {
             status: resp.status,
             content_type: resp.content_type,
             body: resp.body,
+            file: resp.file,
             content_length: resp.content_length,
             cache_control: resp.cache_control,
             headers: resp.headers,
@@ -1013,6 +950,7 @@ impl Response {
             status,
             content_type: "application/json".to_owned(),
             body: value.to_string().into_bytes(),
+            file: None,
             content_length: None,
             cache_control: None,
             headers: Vec::new(),
@@ -1027,7 +965,8 @@ impl Response {
             content_type: content_type.to_owned(),
             content_length: Some(body.len()),
             body,
-            cache_control: Some("private, max-age=31536000, immutable".to_owned()),
+            file: None,
+            cache_control: Some("private, max-age=31536000, immutable".into()),
             headers: Vec::new(),
         }
     }
@@ -1109,124 +1048,222 @@ fn default_error_message(code: &str) -> &'static str {
 }
 
 fn handle_connection(
-    tcp: TcpStream,
+    mut stream: Connection,
     peer: SocketAddr,
     state: Arc<ServerState>,
     shutdown: &AtomicBool,
-    tls: Option<Arc<rustls::ServerConfig>>,
+    slots: &HandlerSlots,
 ) {
-    state.requests_total.fetch_add(1, Ordering::SeqCst);
-    // Accepted sockets can inherit the listener's non-blocking mode
-    // (macOS/BSD); handlers block, so clear it before any read.
-    let _ = tcp.set_nonblocking(false);
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
-    let mut stream = if let Some(cfg) = tls {
-        let Ok(mut conn) = rustls::ServerConnection::new(cfg) else {
+    for number in 1..=MAX_REQUESTS_PER_CONNECTION {
+        if shutdown.load(Ordering::Acquire) {
             return;
-        };
-        let mut tcp = tcp;
-        while conn.is_handshaking() {
-            if conn.complete_io(&mut tcp).is_err() {
-                return;
+        }
+        let (head, body, leftover, reusable) =
+            match read_request_head(&mut stream, REQUEST_READ_DEADLINE, Some(&slots.stop.wake)) {
+                HeadRead::Complete(head, body, leftover, reusable) => {
+                    (head, body, leftover, reusable)
+                }
+                HeadRead::Oversized => {
+                    let response = Response::error(431, "request_head_too_large");
+                    write_response(&mut stream, &response, "GET");
+                    return;
+                }
+                HeadRead::BodyTooLarge => {
+                    let response = Response::error(413, "request_body_too_large");
+                    write_response(&mut stream, &response, "GET");
+                    return;
+                }
+                HeadRead::Malformed => {
+                    let response = Response::error(400, "malformed_request");
+                    write_response(&mut stream, &response, "GET");
+                    return;
+                }
+                HeadRead::TimedOut if shutdown.load(Ordering::Acquire) => return,
+                HeadRead::TimedOut => {
+                    let response = Response::error(408, "request_timeout");
+                    write_response(&mut stream, &response, "GET");
+                    return;
+                }
+                // A truncated head/body never becomes a request: close without a
+                // response rather than dispatch bytes we did not fully receive.
+                HeadRead::Incomplete => return,
+            };
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        state.requests_total.fetch_add(1, Ordering::SeqCst);
+        let request = parse_request(&head, body);
+        drop(head);
+        match dispatch(&request, peer, &state) {
+            Dispatch::Respond(mut response) => {
+                finalize_http_response(&request, &mut response);
+                // Do not discard over-read bytes and then resume at an unknown boundary.
+                // Upgrades and streaming responses below retain sole ownership of the socket.
+                let keep = number < MAX_REQUESTS_PER_CONNECTION
+                    && leftover.is_empty()
+                    && response.file.is_none()
+                    && response.content_length.is_none()
+                    && matches!(response.status, 200..=299 | 304)
+                    && !response.headers.iter().any(|(name, _)| {
+                        [
+                            "connection",
+                            "content-length",
+                            "transfer-encoding",
+                            "upgrade",
+                        ]
+                        .iter()
+                        .any(|h| name.eq_ignore_ascii_case(h))
+                    })
+                    && reusable
+                    && !stream.has_buffered_plaintext()
+                    && !shutdown.load(Ordering::Acquire);
+                if keep && let Ok(_idle) = slots.idle.try_acquire() {
+                    if send_response(&mut stream, &response, &request.method, true).is_err() {
+                        return;
+                    }
+                    drop((request, response));
+                    if !shutdown.load(Ordering::Acquire)
+                        && slots
+                            .stop
+                            .wake
+                            .wait_ready(stream.socket(), false, HTTP_IDLE_MS)
+                    {
+                        continue;
+                    }
+                    let _ = stream.close_http();
+                    return;
+                }
+                write_response(&mut stream, &response, &request.method);
             }
-        }
-        HttpStream::from_tls(conn, tcp)
-    } else {
-        HttpStream::Plain(tcp)
-    };
-    let (head, body, leftover) = match read_request_head(&mut stream, REQUEST_READ_DEADLINE) {
-        HeadRead::Complete(head, body, leftover) => (head, body, leftover),
-        HeadRead::Oversized => {
-            let response = Response::error(431, "request_head_too_large");
-            write_response(&mut stream, &response, "GET");
-            return;
-        }
-        HeadRead::BodyTooLarge => {
-            let response = Response::error(413, "request_body_too_large");
-            write_response(&mut stream, &response, "GET");
-            return;
-        }
-        HeadRead::Malformed => {
-            let response = Response::error(400, "malformed_request");
-            write_response(&mut stream, &response, "GET");
-            return;
-        }
-        HeadRead::TimedOut => {
-            let response = Response::error(408, "request_timeout");
-            write_response(&mut stream, &response, "GET");
-            return;
-        }
-        // A truncated head/body never becomes a request: close without a
-        // response rather than dispatch bytes we did not fully receive.
-        HeadRead::Incomplete => return,
-    };
-    let request = parse_request(&head, body);
-    match dispatch(&request, peer, &state) {
-        Dispatch::Respond(mut response) => {
-            finalize_http_response(&request, &mut response);
-            write_response(&mut stream, &response, &request.method);
-        }
-        Dispatch::Upgrade {
-            key,
-            reservation,
-            bus,
-            after_seq,
-            declared_epoch,
-            last_desktop_seq,
-            revocation,
-            options,
-        } => {
-            crate::ws::serve_connection_v3(
-                stream,
-                leftover,
-                &key,
+            Dispatch::Upgrade {
+                key,
                 reservation,
-                shutdown,
-                &bus,
-                crate::ws::ReplayCursor {
-                    after_seq,
-                    declared_epoch,
-                    last_desktop_seq,
-                },
+                bus,
+                after_seq,
+                declared_epoch,
+                last_desktop_seq,
                 revocation,
                 options,
-            );
-        }
-        Dispatch::EnvProxyUpgrade {
-            target,
-            base_dir,
-            headers,
-            key,
-            reservation,
-        } => {
-            crate::environment_proxy::serve_env_ws_proxy(
-                &base_dir,
-                &target,
-                stream,
-                leftover,
-                &headers,
-                &key,
+            } => {
+                drop(request);
+                crate::ws::serve_connection_v3(
+                    stream,
+                    leftover,
+                    &key,
+                    reservation,
+                    shutdown,
+                    &bus,
+                    crate::ws::ReplayCursor {
+                        after_seq,
+                        declared_epoch,
+                        last_desktop_seq,
+                    },
+                    revocation,
+                    options,
+                );
+            }
+            Dispatch::EnvMediaHttp {
+                base_dir,
+                target,
+                identity,
+                lifetime,
+                deadline_ms,
+                hold: _hold,
+            } => {
+                let Ok(_client_guard) = lifetime.register_socket(stream.socket()) else {
+                    return;
+                };
+                let mut cors = Response::json(200, Value::Null);
+                let (_, origin) = evaluate_cors_origin(&request, peer);
+                apply_cors_headers(&mut cors, origin.as_deref(), false);
+                drop((request.raw_target, request.path, request.query));
+                if let Err(response) = crate::environment_proxy::stream_media_request(
+                    &base_dir,
+                    Some(&state.environments),
+                    target,
+                    &request.method,
+                    request.headers,
+                    request.body,
+                    &identity,
+                    &lifetime,
+                    deadline_ms,
+                    &cors.headers,
+                    &mut stream,
+                ) {
+                    let mut response: Response = response.into();
+                    apply_cors_headers(&mut response, origin.as_deref(), false);
+                    write_response(&mut stream, &response, &request.method);
+                }
+            }
+            Dispatch::ForwardHttp(lifetime) => {
+                drop((request.path, request.query));
+                if let Err(response) = crate::forward_http::stream_http(
+                    &lifetime,
+                    &request.method,
+                    request.raw_target,
+                    request.headers,
+                    request.body,
+                    &mut stream,
+                ) {
+                    write_response(&mut stream, &response.into(), &request.method);
+                }
+            }
+            Dispatch::ForwardUpgrade {
+                lifetime,
+                key,
+                reservation: _reservation,
+            } => {
+                let (raw_target, headers) = request.into_upgrade_parts();
+                crate::environment_proxy::serve_forward_ws(
+                    &lifetime, raw_target, headers, stream, leftover, &key, shutdown,
+                );
+            }
+            Dispatch::EnvProxyUpgrade {
+                session_id,
+                target,
+                base_dir,
+                key,
                 reservation,
-                shutdown,
-            );
-        }
-        Dispatch::DevicePreviewWsUpgrade {
-            binding,
-            headers,
-            key,
-            reservation,
-        } => {
-            crate::device_workspace::serve_preview_ws_proxy(
-                &binding,
-                stream,
-                leftover,
-                &headers,
-                &key,
+            } => {
+                let Some(_guards) = register_proxy(&state, &session_id, &stream, shutdown) else {
+                    return;
+                };
+                let (_, headers) = request.into_upgrade_parts();
+                crate::environment_proxy::serve_env_ws_proxy(
+                    &base_dir,
+                    Some(&state.environments),
+                    target,
+                    stream,
+                    leftover,
+                    headers,
+                    &key,
+                    reservation,
+                    shutdown,
+                );
+            }
+            Dispatch::DevicePreviewWsUpgrade {
+                binding,
+                key,
                 reservation,
-                shutdown,
-            );
+            } => {
+                let Some(_guards) = register_proxy(&state, &binding.principal, &stream, shutdown)
+                else {
+                    return;
+                };
+                let (_, headers) = request.into_upgrade_parts();
+                crate::device_workspace::serve_preview_ws_proxy(
+                    state.base_dir.as_deref(),
+                    &binding,
+                    stream,
+                    leftover,
+                    headers,
+                    &key,
+                    reservation,
+                    shutdown,
+                );
+            }
         }
+        return;
     }
 }
 
@@ -1366,7 +1403,16 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
     }
 }
 
-fn write_response(stream: &mut HttpStream, response: &Response, method: &str) {
+fn write_response(stream: &mut Connection, response: &Response, method: &str) {
+    let _ = send_response(stream, response, method, false);
+}
+
+fn send_response(
+    stream: &mut Connection,
+    response: &Response,
+    method: &str,
+    keep_alive: bool,
+) -> std::io::Result<()> {
     let reason = reason_for(response.status);
     let content_length = response.content_length.unwrap_or(response.body.len());
     let mut head = format!(
@@ -1391,22 +1437,31 @@ fn write_response(stream: &mut HttpStream, response: &Response, method: &str) {
         .headers
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"));
-    if has_nosniff {
-        head.push_str(&format!(
-            "Content-Length: {content_length}\r\nConnection: close\r\n\r\n"
-        ));
+    if !has_nosniff {
+        head.push_str("X-Content-Type-Options: nosniff\r\n");
+    }
+    let connection = if keep_alive { "keep-alive" } else { "close" };
+    let no_content = matches!(response.status, 204 | 304);
+    if !no_content {
+        head.push_str(&format!("Content-Length: {content_length}\r\n"));
+    }
+    head.push_str(&format!("Connection: {connection}\r\n\r\n"));
+    stream.set_write_timeout(Some(REQUEST_READ_DEADLINE))?;
+    stream.write_all(head.as_bytes())?;
+    if !no_content
+        && method != "HEAD"
+        && let Some(file) = &response.file
+    {
+        let mut reader = file.as_ref().take(content_length as u64);
+        std::io::copy(&mut reader, stream)?;
+    } else if !no_content && method != "HEAD" && !response.body.is_empty() {
+        stream.write_all(&response.body)?;
+    }
+    if keep_alive {
+        stream.flush()
     } else {
-        head.push_str(&format!(
-            "X-Content-Type-Options: nosniff\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
-        ));
+        stream.close_http()
     }
-    if stream.write_all(head.as_bytes()).is_err() {
-        return;
-    }
-    if method != "HEAD" && !response.body.is_empty() {
-        let _ = stream.write_all(&response.body);
-    }
-    let _ = stream.flush();
 }
 
 fn reason_for(status: u16) -> &'static str {
@@ -1437,7 +1492,7 @@ fn reason_for(status: u16) -> &'static str {
 
 /// Outcome of reading a request head and body.
 enum HeadRead {
-    Complete(Vec<u8>, Vec<u8>, Vec<u8>),
+    Complete(Vec<u8>, Vec<u8>, Vec<u8>, bool),
     /// No `\r\n\r\n` terminator arrived within `MAX_HEAD_BYTES`; the caller
     /// answers 431 and closes without dispatching the truncated head.
     Oversized,
@@ -1462,19 +1517,13 @@ enum ReadStep {
 
 /// Read once, narrowing the socket timeout to the remaining total budget so a
 /// slow-drip peer cannot hold the handler past `deadline`.
-fn read_step(stream: &mut HttpStream, buffer: &mut [u8], deadline: Instant) -> ReadStep {
-    let now = Instant::now();
-    if now >= deadline {
-        return ReadStep::Timeout;
-    }
-    let timeout = (deadline - now).min(Duration::from_secs(5));
-    if stream
-        .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
-        .is_err()
-    {
-        return ReadStep::Error;
-    }
-    match stream.read(buffer) {
+fn read_step(
+    stream: &mut Connection,
+    buffer: &mut [u8],
+    deadline: Instant,
+    wake: Option<&crate::ws::WsWake>,
+) -> ReadStep {
+    match stream.read_http(buffer, deadline, wake) {
         Ok(count) => ReadStep::Data(count),
         Err(error)
             if error.kind() == std::io::ErrorKind::WouldBlock
@@ -1489,7 +1538,11 @@ fn read_step(stream: &mut HttpStream, buffer: &mut [u8], deadline: Instant) -> R
 /// Read a request head (up to `\r\n\r\n`) plus exactly `Content-Length`
 /// body bytes within a total wall-clock `deadline`. Extra bytes past the body
 /// (pipelined WS frames) are returned as `leftover` for the upgrade handler.
-fn read_request_head(stream: &mut HttpStream, deadline: Duration) -> HeadRead {
+fn read_request_head(
+    stream: &mut Connection,
+    deadline: Duration,
+    wake: Option<&crate::ws::WsWake>,
+) -> HeadRead {
     let deadline = Instant::now() + deadline;
     let mut data: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 8192];
@@ -1500,7 +1553,7 @@ fn read_request_head(stream: &mut HttpStream, deadline: Duration) -> HeadRead {
         if data.len() >= MAX_HEAD_BYTES {
             return HeadRead::Oversized;
         }
-        match read_step(stream, &mut buffer, deadline) {
+        match read_step(stream, &mut buffer, deadline, wake) {
             ReadStep::Data(0) => return HeadRead::Incomplete,
             ReadStep::Data(count) => data.extend_from_slice(&buffer[..count]),
             ReadStep::Timeout => return HeadRead::TimedOut,
@@ -1511,10 +1564,7 @@ fn read_request_head(stream: &mut HttpStream, deadline: Duration) -> HeadRead {
         return HeadRead::Oversized;
     }
     let head: Vec<u8> = data.drain(..head_end).collect();
-    if !plausible_head(&head) {
-        return HeadRead::Malformed;
-    }
-    let Some(content_length) = content_length_of(&head) else {
+    let Some((content_length, reusable)) = request_framing(&head) else {
         return HeadRead::Malformed;
     };
     let body_limit = if head_allows_large_body(&head) {
@@ -1526,7 +1576,7 @@ fn read_request_head(stream: &mut HttpStream, deadline: Duration) -> HeadRead {
         return HeadRead::BodyTooLarge;
     }
     while data.len() < content_length {
-        match read_step(stream, &mut buffer, deadline) {
+        match read_step(stream, &mut buffer, deadline, wake) {
             ReadStep::Data(0) => return HeadRead::Incomplete,
             ReadStep::Data(count) => data.extend_from_slice(&buffer[..count]),
             ReadStep::Timeout => return HeadRead::TimedOut,
@@ -1536,7 +1586,7 @@ fn read_request_head(stream: &mut HttpStream, deadline: Duration) -> HeadRead {
     let body_len = content_length.min(data.len());
     let leftover = data.split_off(body_len);
     let body = data;
-    HeadRead::Complete(head, body, leftover)
+    HeadRead::Complete(head, body, leftover, reusable)
 }
 
 /// Attachment uploads are the one route allowed a body larger than
@@ -1561,33 +1611,117 @@ fn head_allows_large_body(head: &[u8]) -> bool {
         || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package"))
 }
 
-/// A request line with exactly method, target, and an `HTTP/1.x` version.
-fn plausible_head(head: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(head);
-    let Some(request_line) = text.lines().next() else {
-        return false;
-    };
-    let mut parts = request_line.split_whitespace();
+fn http_token(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte)
+}
+
+/// Parse a single unambiguous length and determine if the socket can be reused.
+fn request_framing(head: &[u8]) -> Option<(usize, bool)> {
+    let text = std::str::from_utf8(head).ok()?.strip_suffix("\r\n\r\n")?;
+    let mut lines = text.split("\r\n");
+    let mut parts = lines.next()?.split(' ');
     let (Some(method), Some(target), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return false;
+        return None;
     };
-    !method.is_empty() && !target.is_empty() && version.starts_with("HTTP/1.")
-}
+    if method.is_empty()
+        || !method.bytes().all(http_token)
+        || target.is_empty()
+        || !target.bytes().all(|byte| byte > b' ' && byte != 127)
+        || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
+    {
+        return None;
+    }
+    let mut reusable = version == "HTTP/1.1"
+        && target.starts_with('/')
+        && !target.starts_with("//")
+        && target
+            .bytes()
+            .all(|byte| byte.is_ascii() && !matches!(byte, b'#' | b'\\'));
+    let mut length = None;
+    let mut host = None;
 
-/// Parse `Content-Length` (default 0); `None` when a value is not a number.
-fn content_length_of(head: &[u8]) -> Option<usize> {
-    let text = String::from_utf8_lossy(head);
-    let mut content_length = 0usize;
-    for line in text.lines().skip(1) {
-        if let Some((name, value)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
+    for line in lines {
+        let (name, value) = line.split_once(':')?;
+        if name.is_empty()
+            || !name.bytes().all(http_token)
+            || value
+                .bytes()
+                .any(|byte| (byte < b' ' && byte != b'\t') || byte == 127)
         {
-            content_length = value.trim().parse().ok()?;
+            return None;
+        }
+        let value = value.trim_matches([' ', '\t']);
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("host") {
+            if host.replace(value).is_some() || value.is_empty() {
+                return None;
+            }
+        } else if name.eq_ignore_ascii_case("upgrade")
+            || name.eq_ignore_ascii_case("proxy-connection")
+            || (name.eq_ignore_ascii_case("connection")
+                && value
+                    .split(',')
+                    .any(|token| !token.trim().eq_ignore_ascii_case("keep-alive")))
+        {
+            reusable = false;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.is_some()
+                || value.is_empty()
+                || !value.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            length = Some(value.parse::<usize>().ok()?);
         }
     }
-    Some(content_length)
+    Some((
+        length.unwrap_or(0),
+        reusable && host.is_some_and(valid_reuse_host),
+    ))
+}
+
+fn valid_reuse_host(host: &str) -> bool {
+    let (name, port) = if let Some(ipv6) = host.strip_prefix('[') {
+        let Some((address, rest)) = ipv6.split_once(']') else {
+            return false;
+        };
+        if address.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        (
+            None,
+            if rest.is_empty() {
+                None
+            } else if let Some(port) = rest.strip_prefix(':') {
+                Some(port)
+            } else {
+                return false;
+            },
+        )
+    } else {
+        let (name, port) = host
+            .split_once(':')
+            .map_or((host, None), |(name, port)| (name, Some(port)));
+        (Some(name), port)
+    };
+    if name.is_some_and(|name| {
+        name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    }) {
+        return false;
+    }
+    port.is_none_or(|port| {
+        !port.is_empty()
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok()
+    })
 }
 
 fn parse_request(head: &[u8], body: Vec<u8>) -> Request {
@@ -1627,7 +1761,7 @@ fn parse_request(head: &[u8], body: Vec<u8>) -> Request {
         path,
         query,
         headers,
-        body,
+        body: body.into(),
     }
 }
 
@@ -1689,14 +1823,15 @@ fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<St
     if raw_origin.is_empty() {
         return (true, None);
     }
-    if peer.ip().is_loopback() && raw_origin.eq_ignore_ascii_case("file://") {
+    if is_direct_loopback(request, peer) && raw_origin.eq_ignore_ascii_case("file://") {
         // Packaged Electron renders from file:// against the local loopback listener only.
         return (true, Some("file://".to_owned()));
     }
     let Some(origin) = crate::managed_routes::normalize_origin(raw_origin) else {
         return (false, None);
     };
-    let chrome_extension = peer.ip().is_loopback() && origin.starts_with("chrome-extension://");
+    let chrome_extension =
+        is_direct_loopback(request, peer) && origin.starts_with("chrome-extension://");
     let is_http = origin.starts_with("http://") || origin.starts_with("https://");
     let loopback = is_http
         && crate::managed_routes::origin_host(&origin)
@@ -1749,6 +1884,23 @@ fn apply_cors_headers(
 }
 
 fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
+    if request
+        .headers
+        .iter()
+        .any(|(name, _)| name.starts_with("x-poracode-environment-"))
+        && (!matches!(
+            crate::environment_proxy::parse_proxy_target(&request.raw_target),
+            Ok(Some(_))
+        ) || request.headers.iter().any(|(name, _)| {
+            name.starts_with("x-poracode-environment-")
+                && name != "x-poracode-environment-authorization"
+        }))
+    {
+        return Dispatch::Respond(Response::error(403, "environment_header_rejected"));
+    }
+    if let Some(result) = forward::dispatch(request, peer, state) {
+        return result;
+    }
     let method = request.method.as_str();
     let route_path = normalized_path(request.path.as_str());
     if method == "GET" && route_path == "/ws" {
@@ -1767,8 +1919,9 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             status: 204,
             content_type: "text/plain; charset=utf-8".to_owned(),
             body: Vec::new(),
+            file: None,
             content_length: Some(0),
-            cache_control: Some("no-store".to_owned()),
+            cache_control: Some("no-store".into()),
             headers: Vec::new(),
         };
         apply_cors_headers(&mut response, cors_origin.as_deref(), true);
@@ -1781,6 +1934,9 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             Dispatch::Respond(response)
         }
         upgrade @ (Dispatch::Upgrade { .. }
+        | Dispatch::ForwardHttp(_)
+        | Dispatch::EnvMediaHttp { .. }
+        | Dispatch::ForwardUpgrade { .. }
         | Dispatch::EnvProxyUpgrade { .. }
         | Dispatch::DevicePreviewWsUpgrade { .. }) => upgrade,
     }
@@ -1802,7 +1958,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         return Dispatch::Respond(Response::json(200, state.environment_descriptor()));
     }
     if method == "GET" && route_path == "/metrics" {
-        if !peer.ip().is_loopback() {
+        if !is_direct_loopback(request, peer) {
             return Dispatch::Respond(Response::error(403, "metrics_loopback_only"));
         }
         let schema_version = state.schema_version();
@@ -1837,21 +1993,13 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         && let Some(app_controls) = &state.app_controls
     {
         let raw_query = request
-            .query
-            .iter()
-            .map(|(k, v)| {
-                if v.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{k}={v}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("&");
+            .raw_target
+            .split_once('?')
+            .map_or("", |(_, query)| query);
         let resp = app_controls.handle_http_request(
             method,
             route_path,
-            &raw_query,
+            raw_query,
             &request.headers,
             &request.body,
         );
@@ -1859,8 +2007,9 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
             status: resp.status,
             content_type: resp.content_type.to_owned(),
             body: resp.body,
+            file: None,
             content_length: None,
-            cache_control: Some("no-store".to_owned()),
+            cache_control: Some("no-store".into()),
             headers: resp.headers,
         });
     }
@@ -1875,7 +2024,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
             &host_label,
             &http_base_url,
             &ws_base_url,
-            peer.ip().is_loopback(),
+            is_direct_loopback(request, peer),
         );
         let v3_req = crate::http_v3::V3Request {
             method,
@@ -1887,6 +2036,9 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         if let Some(resp) = crate::http_v3::dispatch_v3_api(&v3_req, &ctx) {
             return Dispatch::Respond(resp.into());
         }
+    }
+    if let Some(dispatch) = environment_media_dispatch(request, state) {
+        return dispatch;
     }
     if route_path == "/v1/agent-event" {
         return Dispatch::Respond(agent_event_ingress(request, peer, state));
@@ -1929,6 +2081,30 @@ fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
     )
 }
 
+fn is_direct_loopback(request: &Request, peer: SocketAddr) -> bool {
+    peer.ip().is_loopback() && request.header("x-poracode-relay-request").is_none()
+}
+
+fn register_proxy(
+    state: &ServerState,
+    principal: &str,
+    stream: &Connection,
+    shutdown: &AtomicBool,
+) -> Option<(crate::ws::WsRevocation, crate::ws::WsShutdownGuard)> {
+    let wake = crate::ws::WsWakeSender::Disconnect(Arc::new(stream.socket().try_clone().ok()?));
+    let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, principal.to_owned());
+    revocation.set_wake(wake.clone());
+    let guard = crate::ws::WsShutdownGuard::register(Some(&state.ws_wakers), wake);
+    // Close the race between ticket consumption and installing the wake handles.
+    if shutdown.load(Ordering::SeqCst)
+        || revocation.is_revoked()
+        || !state.auth.as_ref()?.session_exists(principal)
+    {
+        return None;
+    }
+    Some((revocation, guard))
+}
+
 fn validate_ws_upgrade_headers(request: &Request) -> Result<String, Response> {
     let connection_ok = request
         .headers
@@ -1954,6 +2130,11 @@ fn validate_ws_upgrade_headers(request: &Request) -> Result<String, Response> {
 }
 
 fn proxy_ws_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch> {
+    if request.headers.iter().any(|(name, value)| {
+        name == "x-poracode-relay-request" && !secret_matches(value, &state.relay_hop)
+    }) {
+        return Some(Dispatch::Respond(Response::error(403, "forbidden")));
+    }
     match crate::environment_proxy::parse_proxy_target(&request.raw_target) {
         Err((code, msg)) => {
             return Some(Dispatch::Respond(Response::error_with_message(
@@ -1977,21 +2158,35 @@ fn proxy_ws_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch>
             else {
                 return Some(Dispatch::Respond(Response::error(503, "ws_capacity")));
             };
-            let bearer = request.bearer_token();
-            if let Err((status, code, msg)) = crate::environment_proxy::authenticate_env_ws_upgrade(
-                state.auth.as_deref(),
-                &target.environment_id,
-                request.query_param("ticket"),
-                bearer.as_deref(),
-            ) {
-                return Some(Dispatch::Respond(Response::error_with_message(
-                    status, code, msg,
+            if request
+                .query
+                .iter()
+                .filter(|(k, _)| k == "parentTicket")
+                .count()
+                != 1
+            {
+                return Some(Dispatch::Respond(Response::error(
+                    401,
+                    "invalid_websocket_ticket",
                 )));
             }
+            let session = match crate::environment_proxy::authenticate_env_ws_upgrade(
+                state.auth.as_deref(),
+                &target.environment_id,
+                request.query_param("parentTicket"),
+            ) {
+                Ok(session) => session,
+                Err((status, code, msg)) => {
+                    return Some(Dispatch::Respond(Response::error_with_message(
+                        status, code, msg,
+                    )));
+                }
+            };
             return Some(Dispatch::EnvProxyUpgrade {
+                session_id: session.session_id,
+
                 target,
                 base_dir,
-                headers: request.headers.clone(),
                 key,
                 reservation,
             });
@@ -2000,12 +2195,21 @@ fn proxy_ws_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch>
     }
 
     let route_path = normalized_path(request.path.as_str());
-    if let Some((thread_id, session_id, _channel)) =
+    if let Some((thread_id, session_id, channel)) =
         crate::device_workspace::parse_preview_ws_route(route_path)
     {
         let key = match validate_ws_upgrade_headers(request) {
             Ok(k) => k,
             Err(resp) => return Some(Dispatch::Respond(resp)),
+        };
+        let Some(device) = request
+            .query_param("device")
+            .filter(|id| !id.is_empty() && request.query.len() == 2)
+        else {
+            return Some(Dispatch::Respond(Response::error(
+                401,
+                "invalid_device_preview_ticket",
+            )));
         };
         let Some(ticket) = request.query_param("ticket").filter(|s| !s.is_empty()) else {
             return Some(Dispatch::Respond(Response::error_with_message(
@@ -2024,6 +2228,9 @@ fn proxy_ws_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch>
             ticket,
             &thread_id,
             &session_id,
+            channel,
+            device,
+            state.auth.as_deref(),
         ) {
             Ok(b) => b,
             Err((code, msg)) => {
@@ -2034,7 +2241,6 @@ fn proxy_ws_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch>
         };
         return Some(Dispatch::DevicePreviewWsUpgrade {
             binding,
-            headers: request.headers.clone(),
             key,
             reservation,
         });
@@ -2044,6 +2250,12 @@ fn proxy_ws_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch>
 }
 
 fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
+    if request
+        .header("x-poracode-relay-request")
+        .is_some_and(|marker| !secret_matches(marker, &state.relay_hop))
+    {
+        return Dispatch::Respond(Response::error(403, "forbidden"));
+    }
     let Some(auth) = &state.auth else {
         return Dispatch::Respond(Response::error(404, "not_found"));
     };
@@ -2136,7 +2348,7 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         crate::ws::revoke_ws_session(&state.ws_revocations, &session_id);
     }
     let desktop_internal =
-        request.query_param("desktopInternal") == Some("1") && peer.ip().is_loopback();
+        request.query_param("desktopInternal") == Some("1") && is_direct_loopback(request, peer);
     let last_desktop_seq = if desktop_internal {
         parse_cursor("lastDesktopSeq").or_else(|| parse_cursor("desktopSeq"))
     } else {
@@ -2160,6 +2372,8 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         revocation,
         options: crate::ws::WsConnectionOptions {
             desktop_internal,
+            notices_capable: request.query_param("notices") == Some("v1"),
+            notice_db: state.db.clone(),
             catalog_changes_bounded,
             initial_thread_interests,
             scopes,
@@ -2233,13 +2447,18 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
     let Some(auth) = &state.auth else {
         return Response::error(404, "not_found");
     };
-    let client_key = if peer.ip().is_loopback() {
+    // The presence of a hop marker only restricts privileges. Only a
+    // matching per-listener secret authorizes a forwarded rate-limit key.
+    let client_key = if request
+        .header("x-poracode-relay-request")
+        .is_some_and(|marker| secret_matches(marker, &state.relay_hop))
+    {
         request
             .header("x-forwarded-for")
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or("direct:loopback")
+            .unwrap_or("relay:legacy")
             .to_owned()
+    } else if peer.ip().is_loopback() {
+        "direct:loopback".to_owned()
     } else {
         peer.ip().to_string()
     };
@@ -2376,7 +2595,7 @@ fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState)
     let Some(secret) = &state.hook_secret else {
         return Response::error(404, "not_found");
     };
-    if !peer.ip().is_loopback() {
+    if !is_direct_loopback(request, peer) {
         return Response::error(403, "forbidden");
     }
     if request.method != "POST" {
@@ -2449,6 +2668,128 @@ fn secret_matches(candidate: &str, expected: &str) -> bool {
 /// (`PUT /api/settings`, `PUT /api/projects/{id}/notes`) need
 /// `session:operate`. The v1 POST/DELETE mutation routes gate themselves
 /// explicitly with `session:operate`.
+fn environment_bearer(header: &str) -> Option<&str> {
+    let (scheme, token) = header.trim().split_once(char::is_whitespace)?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer")
+        && !token.is_empty()
+        && !token.chars().any(char::is_whitespace))
+    .then_some(token)
+}
+
+fn environment_media_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch> {
+    let target = crate::environment_proxy::parse_proxy_target(&request.raw_target).ok()??;
+    if !url::form_urlencoded::parse(target.raw_query.as_bytes())
+        .any(|(key, _)| key == "parentMediaTicket")
+    {
+        return None;
+    }
+    let Some(base_dir) = state.base_dir.as_deref() else {
+        return Some(Dispatch::Respond(Response::error(
+            503,
+            "environment_management_unavailable",
+        )));
+    };
+    let Some(auth) = state.auth.as_ref() else {
+        return Some(Dispatch::Respond(Response::error(
+            503,
+            "auth_not_configured",
+        )));
+    };
+    let Some(identity) = crate::environment_proxy::target_identity(
+        base_dir,
+        &state.environments,
+        &target.environment_id,
+    ) else {
+        return Some(Dispatch::Respond(Response::error(
+            503,
+            "environment_disconnected",
+        )));
+    };
+    let grant = match environment_media_grants::authorize_query(
+        &state.environments.media,
+        &target.raw_query,
+        &request.method,
+        &target.raw_child_path,
+        &target.environment_id,
+        &identity,
+        auth,
+        environment_media_grants::now_ms(),
+    ) {
+        Some(Ok(grant)) => grant,
+        Some(Err(error)) => {
+            return Some(Dispatch::Respond(environment_parent_error(
+                Response::from_auth(error),
+            )));
+        }
+        None => {
+            return Some(Dispatch::Respond(Response::error(
+                401,
+                "invalid_media_ticket",
+            )));
+        }
+    };
+    let hold = grant.hold();
+    let deadline_ms = if grant.attachment {
+        grant.hard_expires_ms
+    } else {
+        grant.expires_ms
+    };
+    Some(Dispatch::EnvMediaHttp {
+        base_dir: base_dir.to_path_buf(),
+        target,
+        identity,
+        lifetime: grant.lifetime,
+        deadline_ms,
+        hold,
+    })
+}
+
+fn environment_parent_error(mut response: Response) -> Response {
+    if matches!(response.status, 401 | 403) {
+        response.headers.push((
+            "x-poracode-environment-auth-authority".to_owned(),
+            "parent".to_owned(),
+        ));
+    }
+    response
+}
+
+fn require_environment_parent<'a>(
+    request: &'a Request,
+    state: &ServerState,
+) -> Result<Option<&'a str>, Response> {
+    let parent_headers: Vec<_> = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "x-poracode-environment-authorization")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    let child_headers: Vec<_> = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "authorization")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    if parent_headers.len() > 1 || child_headers.len() > 1 {
+        return Err(Response::error(401, "invalid_environment_authorization"));
+    }
+    let parent = parent_headers
+        .first()
+        .and_then(|header| environment_bearer(header))
+        .ok_or_else(|| Response::error(401, "missing_environment_authorization"))?;
+    let Some(auth) = state.auth.as_ref() else {
+        return Err(Response::error(503, "auth_not_configured"));
+    };
+    auth.authenticate(parent, crate::http_v3::ENV_USE)
+        .map_err(Response::from_auth)?;
+    let child = child_headers.first().copied();
+    if child.is_some_and(|header| header.contains(parent)) {
+        return Err(Response::error(401, "invalid_environment_authorization"));
+    }
+    Ok(child)
+}
+
 fn require_api_auth(request: &Request, state: &ServerState) -> Result<(), Response> {
     let required: &[&str] = if request.method == "PUT" {
         &["session:operate"]
@@ -2498,11 +2839,7 @@ fn is_legacy_non_v1_api_route(method: &str, route_path: &str) -> bool {
             | ("GET", ["api", "pr-watches"])
             | ("GET", ["api", "search", "conversations"])
             | ("GET", ["api", "threads", _, "items"])
-            | ("GET", ["api", "threads", _, "turns"])
-            | ("GET", ["api", "threads", _, "history", "items"])
             | ("GET", ["api", "threads", _, "history", "item", _])
-            | ("GET", ["api", "threads", _, "history", "items", _])
-            | ("GET", ["api", "threads", _, "history", "prompts"])
             | ("GET", ["api", "threads", _, "history", "turns"])
             | ("GET", ["api", "projects", _, "notes"])
             | ("POST", ["api", "profile", "core-stats"])
@@ -2517,14 +2854,6 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
     match crate::environment_proxy::parse_proxy_target(&request.raw_target) {
         Err((code, msg)) => return Response::error_with_message(400, code, msg),
         Ok(Some(target)) => {
-            let scopes: &[&str] = if matches!(method, "GET" | "HEAD" | "OPTIONS") {
-                &["session:read"]
-            } else {
-                &["session:read", "session:operate"]
-            };
-            if let Err(response) = require_api_scopes(request, state, scopes) {
-                return response;
-            }
             let Some(base_dir) = state.base_dir.as_deref() else {
                 return Response::error_with_message(
                     503,
@@ -2532,12 +2861,50 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                     "Server-owned environments are not available on this host.",
                 );
             };
+            let media_query = url::form_urlencoded::parse(target.raw_query.as_bytes())
+                .any(|(key, _)| key == "parentMediaTicket");
+            let (child_authorization, media_identity) = if media_query {
+                let Some(auth) = state.auth.as_ref() else {
+                    return Response::error(503, "auth_not_configured");
+                };
+                let Some(identity) = crate::environment_proxy::target_identity(
+                    base_dir,
+                    &state.environments,
+                    &target.environment_id,
+                ) else {
+                    return Response::error(503, "environment_disconnected");
+                };
+                match environment_media_grants::authorize_query(
+                    &state.environments.media,
+                    &target.raw_query,
+                    method,
+                    &target.raw_child_path,
+                    &target.environment_id,
+                    &identity,
+                    auth,
+                    environment_media_grants::now_ms(),
+                ) {
+                    Some(Ok(_)) => (None, Some(identity)),
+                    Some(Err(error)) => {
+                        return environment_parent_error(Response::from_auth(error));
+                    }
+                    None => return Response::error(401, "invalid_media_ticket"),
+                }
+            } else {
+                match require_environment_parent(request, state) {
+                    Ok(child) => (child, None),
+                    Err(response) => return environment_parent_error(response),
+                }
+            };
             return crate::environment_proxy::proxy_http_request(
                 base_dir,
+                Some(&state.environments),
                 &target,
                 method,
                 &request.headers,
-                &request.body,
+                request.body.clone(),
+                child_authorization,
+                media_identity.as_ref(),
             )
             .into();
         }
@@ -2561,7 +2928,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             &host_label,
             &http_base_url,
             &ws_base_url,
-            peer.ip().is_loopback(),
+            is_direct_loopback(request, peer),
         );
         let v3_req = crate::http_v3::V3Request {
             method,
@@ -2725,6 +3092,23 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
         }
         _ => {}
     }
+    // Native-only aliases have no notice field. Never return an apparently
+    // complete page when the canonical routes require gap recovery.
+    if let (
+        "GET",
+        ["api", "threads", id, "items"]
+        | ["api", "threads", id, "history", "turns"]
+        | ["api", "threads", id, "history", "item", _],
+    ) = (method, segments.as_slice())
+    {
+        if let Some(native) = &state.native_supervisor {
+            native.flush_runtime_events(id);
+        }
+        if let Err(resp) = crate::http_v3::threads::check_runtime_notice_gate(db, id, false) {
+            return resp.into();
+        }
+    }
+
     let result: Result<Value, String> = match (method, segments.as_slice()) {
         ("GET", ["api", "projects"]) => db.projects().map(|rows| json!({ "projects": rows })),
         ("GET", ["api", "threads"]) => {
@@ -2804,34 +3188,13 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             }
             db.search_conversations(query)
         }
-        ("GET", ["api", "threads", thread_id, "history"]) => match db.thread_history(thread_id) {
-            Ok(Some(value)) => Ok(value),
-            Ok(None) => return Response::error(404, "thread_not_found"),
-            Err(error) => Err(error),
-        },
+
         ("GET", ["api", "threads", thread_id, "items"]) => match db.thread_items(thread_id) {
             Ok(Some(value)) => Ok(value),
             Ok(None) => return Response::error(404, "thread_not_found"),
             Err(error) => Err(error),
         },
-        ("GET", ["api", "threads", thread_id, "turns"]) => match db.thread_turns(thread_id) {
-            Ok(Some(value)) => Ok(value),
-            Ok(None) => return Response::error(404, "thread_not_found"),
-            Err(error) => Err(error),
-        },
-        ("GET", ["api", "threads", thread_id, "history", "items"]) => {
-            let limit = request.query_usize("limit").unwrap_or(50);
-            let before = request
-                .query_i64("beforeSeq")
-                .or_else(|| request.query_i64("beforePosition"));
-            match db.thread_history_items_page(thread_id, limit, before) {
-                Ok(Some(value)) => Ok(value),
-                Ok(None) => return Response::error(404, "thread_not_found"),
-                Err(error) => Err(error),
-            }
-        }
-        ("GET", ["api", "threads", thread_id, "history", "item", item_id])
-        | ("GET", ["api", "threads", thread_id, "history", "items", item_id]) => {
+        ("GET", ["api", "threads", thread_id, "history", "item", item_id]) => {
             match db.thread_history_item(thread_id, item_id) {
                 Ok(SingleHistoryItem::Found(item)) => Ok(json!({
                     "threadId": thread_id,
@@ -2848,13 +3211,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 Err(error) => Err(error),
             }
         }
-        ("GET", ["api", "threads", thread_id, "history", "prompts"]) => {
-            match db.thread_prompt_index(thread_id) {
-                Ok(Some(value)) => Ok(value),
-                Ok(None) => return Response::error(404, "thread_not_found"),
-                Err(error) => Err(error),
-            }
-        }
+
         ("GET", ["api", "threads", thread_id, "history", "turns"]) => {
             let limit = request.query_usize("limit").unwrap_or(50);
             let before = request
@@ -2887,7 +3244,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 &host_label,
                 &http_base_url,
                 &ws_base_url,
-                peer.ip().is_loopback(),
+                is_direct_loopback(request, peer),
             );
             let v3_req = crate::http_v3::V3Request {
                 method,
@@ -3155,6 +3512,13 @@ fn supervisor_rpc(request: &Request, state: &ServerState) -> Response {
         return Response::error(503, "supervisor_bridge_not_configured");
     }
     let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    if crate::http_v3::has_untrusted_launch_overrides(method, &payload) {
+        return Response::error_with_message(
+            400,
+            "invalid_request",
+            "Process launch overrides are not allowed.",
+        );
+    }
     match crate::native_supervisor::dispatch_native_or_bridge(
         state.native_supervisor.as_deref(),
         state.supervisor_bridge.as_deref(),
@@ -3243,15 +3607,18 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
         true,
         true,
     ) {
-        Ok((merged, version)) => Response::json(
-            200,
-            json!({
-                "settings": merged.clone(),
-                "sharedSettings": merged,
-                "version": version,
-                "settingsVersion": version,
-            }),
-        ),
+        Ok((merged, version)) => {
+            let redacted = crate::app_controls::redact_shared_settings(&merged);
+            Response::json(
+                200,
+                json!({
+                    "settings": redacted,
+                    "sharedSettings": redacted,
+                    "version": version,
+                    "settingsVersion": version,
+                }),
+            )
+        }
         Err(crate::settings_authority::CompatSettingsWriteError::Conflict { current_version }) => {
             Response::error_with_message(
                 409,
@@ -3271,10 +3638,14 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
             message,
             ..
         }) => Response::error_with_message(403, code, &message),
-        Err(
-            crate::settings_authority::CompatSettingsWriteError::Invalid(message)
-            | crate::settings_authority::CompatSettingsWriteError::Database(message),
-        ) => Response::error_with_message(400, "invalid_settings", &message),
+        Err(crate::settings_authority::CompatSettingsWriteError::Invalid(message)) => {
+            Response::error_with_message(400, "invalid_settings", &message)
+        }
+        Err(crate::settings_authority::CompatSettingsWriteError::Failure {
+            status,
+            code,
+            message,
+        }) => Response::error_with_message(status, code, message),
     }
 }
 
@@ -3345,7 +3716,9 @@ fn put_project_notes(
         }
         Ok(ProjectNotesSave::ProjectMissing) => Response::error(404, "project_not_found"),
         Ok(ProjectNotesSave::Conflict) => Response::error(409, "project_notes_conflict"),
-        Err(message) => Response::error_with_message(400, "invalid_notes", &message),
+        Err(_) => {
+            Response::error_with_message(500, "database_error", "The host database write failed.")
+        }
     }
 }
 
@@ -3396,7 +3769,11 @@ fn put_v1_project_notes(
             }
             Ok(ProjectNotesSave::ProjectMissing) => Response::error(404, "project_not_found"),
             Ok(ProjectNotesSave::Conflict) => Response::error(409, "project_notes_conflict"),
-            Err(message) => Response::error_with_message(400, "invalid_notes", &message),
+            Err(_) => Response::error_with_message(
+                500,
+                "database_error",
+                "The host database write failed.",
+            ),
         };
     }
     let notes_map = if let Some(notes) = body_map.get("notes").filter(|v| v.is_object()) {
@@ -3425,7 +3802,9 @@ fn put_v1_project_notes(
         }
         Ok(ProjectNotesSave::ProjectMissing) => Response::error(404, "project_not_found"),
         Ok(ProjectNotesSave::Conflict) => Response::error(409, "project_notes_conflict"),
-        Err(message) => Response::error_with_message(400, "invalid_notes", &message),
+        Err(_) => {
+            Response::error_with_message(500, "database_error", "The host database write failed.")
+        }
     }
 }
 
@@ -3797,6 +4176,7 @@ fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
             status: 200,
             content_type,
             body,
+            file: None,
             content_length: Some(content_length),
             cache_control: None,
             headers: Vec::new(),
@@ -3811,8 +4191,81 @@ fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
 mod tests {
     use super::*;
 
+    #[test]
+    fn relay_requests_never_receive_direct_loopback_privileges() {
+        let peer: SocketAddr = "127.0.0.1:12345".parse().expect("peer");
+        let mut request = v1_request("GET", "/ws", "token");
+        assert!(is_direct_loopback(&request, peer));
+        request
+            .headers
+            .push(("x-poracode-relay-request".into(), "1".into()));
+        assert!(!is_direct_loopback(&request, peer));
+        assert!(
+            matches!(ws_dispatch(&request, peer, &state()), Dispatch::Respond(response) if response.status == 403)
+        );
+        request.headers.pop();
+        let remote: SocketAddr = "192.0.2.1:12345".parse().expect("peer");
+        assert!(!is_direct_loopback(&request, remote));
+    }
     fn state() -> ServerState {
         ServerState::new("owner-gen".to_owned(), json!({}))
+    }
+
+    #[test]
+    fn project_notes_storage_failures_are_sanitized() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.sqlite");
+        let db = EmbeddedDb::open(&path).expect("open db");
+        db.execute_op(
+            "upsert_project",
+            &json!({"project":{"id":"p1","name":"P","location":{"kind":"posix","path":"/tmp/p1"},"createdAt":"2026-01-01T00:00:00.000Z"},"sortOrder":0}),
+        ).expect("project");
+        let external = rusqlite::Connection::open(path).expect("external db");
+        external.execute_batch(
+            "CREATE TRIGGER deny_notes BEFORE INSERT ON project_notes BEGIN SELECT RAISE(ABORT, 'private storage detail'); END;"
+        ).expect("deny notes");
+        let state = state();
+        for (path, body, guarded) in [
+            (
+                "/api/projects/p1/notes",
+                json!({"replacement":{"doc":"text","todos":[]}}),
+                true,
+            ),
+            (
+                "/api/v1/projects/p1/notes",
+                json!({"replacement":{"doc":"text","todos":[]}}),
+                true,
+            ),
+            (
+                "/api/v1/projects/p1/notes",
+                json!({"doc":"text","todos":[]}),
+                false,
+            ),
+        ] {
+            let request = request_with_body("PUT", path, "", body);
+            let response = if path.starts_with("/api/v1/") {
+                put_v1_project_notes(&request, &state, &db, "p1")
+            } else {
+                put_project_notes(&request, &state, &db, "p1")
+            };
+            assert_eq!(response.status, 500);
+            let body: Value = serde_json::from_slice(&response.body).expect("response");
+            assert_eq!(body["error"]["code"], "database_error");
+            assert!(!body.to_string().contains("private storage detail"));
+            let missing = if guarded {
+                put_project_notes(&request, &state, &db, "missing")
+            } else {
+                put_v1_project_notes(&request, &state, &db, "missing")
+            };
+            assert_eq!(missing.status, 404);
+        }
+        let invalid = request_with_body("PUT", "/api/projects/p1/notes", "", json!({}));
+        assert_eq!(put_project_notes(&invalid, &state, &db, "p1").status, 400);
+        assert_eq!(
+            put_v1_project_notes(&invalid, &state, &db, "p1").status,
+            400
+        );
+        assert_eq!(state.events.current_seq(), 0);
     }
 
     fn state_with_auth() -> (ServerState, Arc<AuthStore>, String) {
@@ -3837,7 +4290,7 @@ mod tests {
             path: path.to_owned(),
             query: Vec::new(),
             headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
-            body: b"{}".to_vec(),
+            body: hyper::body::Bytes::from_static(b"{}"),
         }
     }
 
@@ -3848,7 +4301,7 @@ mod tests {
             path: path.to_owned(),
             query: Vec::new(),
             headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
-            body: body.to_string().into_bytes(),
+            body: body.to_string().into_bytes().into(),
         }
     }
 
@@ -3877,7 +4330,7 @@ mod tests {
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
             headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
-            body: b"{}".to_vec(),
+            body: hyper::body::Bytes::from_static(b"{}"),
         }
     }
 
@@ -3891,7 +4344,7 @@ mod tests {
                 .map(|secret| ("authorization".to_owned(), format!("Bearer {secret}")))
                 .into_iter()
                 .collect(),
-            body,
+            body: body.into(),
         }
     }
 
@@ -4148,7 +4601,7 @@ mod tests {
             path: "/api/v1/memory/entries".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         assert_eq!(api_dispatch(&unauthenticated, &state).status, 401);
 
@@ -4706,6 +5159,31 @@ mod tests {
     }
 
     #[test]
+    fn relayed_upgrade_requires_the_host_hop_and_a_single_use_remote_ticket() {
+        let (state, auth, access) = state_with_auth();
+        let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
+        let mut request = ws_request(&ticket, &[]);
+        request.query.push(("desktopInternal".into(), "1".into()));
+        request.query.push(("lastDesktopSeq".into(), "30".into()));
+        request
+            .headers
+            .push(("x-poracode-relay-request".into(), "forged".into()));
+        assert!(
+            matches!(dispatch_ws(&state, &request), Dispatch::Respond(response) if response.status == 403)
+        );
+        request.headers.pop();
+        request
+            .headers
+            .push(("x-poracode-relay-request".into(), state.relay_hop.clone()));
+        assert!(
+            matches!(dispatch_ws(&state, &request), Dispatch::Upgrade { options, last_desktop_seq: None, .. } if !options.desktop_internal)
+        );
+        assert!(
+            matches!(dispatch_ws(&state, &request), Dispatch::Respond(response) if response.status == 401)
+        );
+    }
+
+    #[test]
     fn ws_validation_precedes_ticket_consumption() {
         let (state, auth, access) = state_with_auth();
         let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
@@ -4899,8 +5377,7 @@ mod tests {
         let mut client = std::net::TcpStream::connect(addr).expect("connect");
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
-            let mut http_stream = HttpStream::from(stream);
-            read_request_head(&mut http_stream, deadline)
+            read_request_head(&mut Connection::from(stream), deadline, None)
         });
         client.write_all(data).expect("write request");
         if shutdown_write {
@@ -4920,6 +5397,78 @@ mod tests {
             HeadRead::Oversized => {}
             _ => assert!(false, "oversized head must not be dispatched"),
         }
+    }
+
+    #[test]
+    fn dropping_an_unstarted_http_worker_releases_its_permit() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let slots = Arc::new(HandlerSlots::new(&listener).expect("slots"));
+        let shutdown = AtomicBool::new(false);
+        let permit = slots.acquire(&shutdown).expect("available capacity");
+        let worker = move || drop(permit);
+        assert_eq!(*slots.active.lock().expect("active"), 1);
+        drop(worker);
+        assert_eq!(*slots.active.lock().expect("active"), 0);
+        shutdown.store(true, Ordering::Release);
+        assert!(slots.acquire(&shutdown).is_none());
+    }
+
+    #[test]
+    fn shutdown_closes_partial_requests_and_idle_keepalive() {
+        let state = ServerState::new("shutdown-test".to_owned(), json!({"ok": true}));
+        let server = HttpServer::bind("127.0.0.1", 0, state).expect("bind");
+        let addr = server.local_addr().expect("address");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let signal = Arc::new(crate::shutdown::ShutdownSignal::new());
+        let server_shutdown = Arc::clone(&shutdown);
+        let server_signal = Arc::clone(&signal);
+        let worker = std::thread::spawn(move || {
+            server.serve_with_signal(&server_shutdown, &server_signal);
+        });
+
+        let mut partial = TcpStream::connect(addr).expect("connect partial");
+        partial
+            .write_all(b"POST /api HTTP/1.1\r\nHost: localhost\r\nContent-Length: 32\r\n\r\nshort")
+            .expect("send partial body");
+        let mut idle = TcpStream::connect(addr).expect("connect idle");
+        idle.set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
+        idle.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("send health request");
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            idle.read_exact(&mut byte).expect("response head");
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).expect("response UTF-8");
+        assert!(head.starts_with("HTTP/1.1 200"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("connection: keep-alive\r\n")
+        );
+        let mut body = [0; 11];
+        idle.read_exact(&mut body).expect("health body");
+        assert_eq!(&body, b"{\"ok\":true}");
+
+        shutdown.store(true, Ordering::Release);
+        signal.trigger();
+        for stream in [&mut partial, &mut idle] {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("timeout");
+            let mut byte = [0];
+            match stream.read(&mut byte) {
+                Ok(0) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ) => {}
+                result => panic!("connection must close promptly on shutdown: {result:?}"),
+            }
+        }
+        worker.join().expect("server shutdown");
     }
 
     #[test]
@@ -4956,6 +5505,55 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_request_framing_is_rejected_before_dispatch() {
+        for head in [
+            "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n",
+            "POST / HTTP/1.1\r\nContent-Length: 1, 2\r\n\r\n",
+            "POST / HTTP/1.1\r\nContent-Length: +1\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: one\r\nHost: two\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost : localhost\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost\r\n folded\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost\nInjected: value\r\n\r\n",
+        ] {
+            assert!(
+                matches!(
+                    read_from_peer(head.as_bytes(), Duration::from_secs(2), false),
+                    HeadRead::Malformed
+                ),
+                "{head:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reuse_requires_http11_origin_form_and_safe_connection_headers() {
+        for head in [
+            "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "POST /api HTTP/1.1\r\nHost: [::1]:8080\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n",
+        ] {
+            assert!(
+                matches!(request_framing(head.as_bytes()), Some((_, true))),
+                "{head:?}"
+            );
+        }
+        for head in [
+            "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n",
+            "GET / HTTP/1.1\r\n\r\n",
+            "GET http://localhost/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, close\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost:bad\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            assert!(
+                !matches!(request_framing(head.as_bytes()), Some((_, true))),
+                "{head:?}"
+            );
+        }
+    }
+
+    #[test]
     fn oversized_body_is_rejected_before_reading_it() {
         let head = format!(
             "POST /oauth/token HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
@@ -4974,8 +5572,11 @@ mod tests {
         let mut client = std::net::TcpStream::connect(addr).expect("connect");
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
-            let mut http_stream = HttpStream::from(stream);
-            read_request_head(&mut http_stream, Duration::from_millis(150))
+            read_request_head(
+                &mut Connection::from(stream),
+                Duration::from_millis(150),
+                None,
+            )
         });
         let request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let writer = std::thread::spawn(move || {
@@ -5147,7 +5748,7 @@ mod tests {
             path: "/api/v1/supervisor/sessions".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         assert_eq!(api_dispatch(&unauthenticated, &state).status, 401);
 
@@ -5302,7 +5903,7 @@ mod tests {
                 ("authorization".to_owned(), format!("Bearer {access_token}")),
                 ("content-type".to_owned(), "application/json".to_owned()),
             ],
-            body: br#"{"command":{"action":"upsert","project":{"id":"p1","name":"P1","location":{"kind":"posix","path":"/tmp/p1"}}}}"#.to_vec(),
+            body: hyper::body::Bytes::from_static(br#"{"command":{"action":"upsert","project":{"id":"p1","name":"P1","location":{"kind":"posix","path":"/tmp/p1"}}}}"#),
         };
         let missing_resp = match dispatch(&missing_header_req, loopback_peer(), &state) {
             Dispatch::Respond(r) => r,
@@ -5319,6 +5920,8 @@ mod tests {
                 json!({ "grantType": "pairing-token", "credential": format!("bad-{attempt}") }),
             );
             req.headers
+                .push(("x-poracode-relay-request".into(), state.relay_hop.clone()));
+            req.headers
                 .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
             let resp = match dispatch(&req, loopback_peer(), &state) {
                 Dispatch::Respond(r) => r,
@@ -5334,6 +5937,9 @@ mod tests {
         );
         blocked_req
             .headers
+            .push(("x-poracode-relay-request".into(), state.relay_hop.clone()));
+        blocked_req
+            .headers
             .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
         let blocked_resp = match dispatch(&blocked_req, loopback_peer(), &state) {
             Dispatch::Respond(r) => r,
@@ -5341,6 +5947,26 @@ mod tests {
         };
         assert_eq!(blocked_resp.status, 429, "{}", body_text(&blocked_resp));
         assert_eq!(error_code(&blocked_resp), "rate_limited");
+        for (marker, identity) in [
+            (state.relay_hop.as_str(), "relay:visitor-2"),
+            ("forged", "relay:visitor-1"),
+        ] {
+            let mut other = request_with_body(
+                "POST",
+                "/oauth/token",
+                "",
+                json!({
+                    "grantType": "pairing-token", "credential": "invalid",
+                }),
+            );
+            other
+                .headers
+                .push(("x-poracode-relay-request".into(), marker.into()));
+            other
+                .headers
+                .push(("x-forwarded-for".into(), identity.into()));
+            assert_eq!(oauth_token(&other, loopback_peer(), &state).status, 401);
+        }
     }
 
     #[test]
@@ -5362,7 +5988,7 @@ mod tests {
                 ("origin".to_owned(), "http://127.0.0.1:64145".to_owned()),
                 ("host".to_owned(), "127.0.0.1:49200".to_owned()),
             ],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let Dispatch::Respond(preflight_resp) = dispatch(&preflight, loopback_peer(), &state)
         else {
@@ -5389,7 +6015,7 @@ mod tests {
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "http://127.0.0.1:64145".to_owned())],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let Dispatch::Respond(get_resp) = dispatch(&get_req, loopback_peer(), &state) else {
             panic!("unexpected upgrade");
@@ -5407,7 +6033,7 @@ mod tests {
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "https://evil.example".to_owned())],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let Dispatch::Respond(evil_resp) = dispatch(&evil_req, loopback_peer(), &state) else {
             panic!("unexpected upgrade");
@@ -5425,7 +6051,7 @@ mod tests {
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "file://".to_owned())],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let Dispatch::Respond(packaged_loopback) = dispatch(&packaged_req, loopback_peer(), &state)
         else {
@@ -5455,13 +6081,39 @@ mod tests {
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "null".to_owned())],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let Dispatch::Respond(null_resp) = dispatch(&null_req, loopback_peer(), &state) else {
             panic!("unexpected upgrade");
         };
         assert_eq!(null_resp.status, 403);
         assert_eq!(error_code(&null_resp), "origin_not_allowed");
+    }
+
+    #[test]
+    fn plaintext_bind_requires_lan_acknowledgement() {
+        for host in [
+            "localhost",
+            "127.0.0.2",
+            "::1",
+            "[::1]",
+            "100.64.0.1",
+            "100.127.255.254",
+        ] {
+            assert!(plaintext_bind_host(host, false).is_ok(), "{host}");
+        }
+        for host in [
+            "0.0.0.0",
+            "::",
+            "192.168.1.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "127.example.org",
+            "example.org",
+        ] {
+            assert!(plaintext_bind_host(host, false).is_err(), "{host}");
+            assert!(plaintext_bind_host(host, true).is_ok(), "{host}");
+        }
     }
 
     #[test]
@@ -5481,7 +6133,7 @@ mod tests {
             path: "/api/threads/t1/history/items".to_owned(),
             query: Vec::new(),
             headers: vec![("accept-encoding".to_owned(), "identity".to_owned())],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let mut plain_resp = Response::json(200, payload.clone());
         finalize_http_response(&plain_req, &mut plain_resp);
@@ -5496,7 +6148,7 @@ mod tests {
             path: "/api/threads/t1/history/items".to_owned(),
             query: Vec::new(),
             headers: vec![("accept-encoding".to_owned(), "deflate, gzip".to_owned())],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let mut gzip_resp = Response::json(200, payload.clone());
         finalize_http_response(&gzip_req, &mut gzip_resp);
@@ -5524,7 +6176,7 @@ mod tests {
                 ("accept-encoding".to_owned(), "gzip".to_owned()),
                 ("if-none-match".to_owned(), etag.clone()),
             ],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let mut cached_resp = Response::json(200, payload);
         finalize_http_response(&cached_req, &mut cached_resp);
@@ -5545,7 +6197,7 @@ mod tests {
             path: "/metrics".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let without_sup = state();
         let Dispatch::Respond(resp_without) = dispatch(&req, loopback_peer(), &without_sup) else {
@@ -5612,7 +6264,7 @@ mod tests {
             path: "/metrics".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let Dispatch::Respond(metrics_resp) = dispatch(&req, loopback_peer(), &state) else {
             panic!("expected direct /metrics response");
@@ -5626,8 +6278,11 @@ mod tests {
         assert!(metrics["remote"]["eventBufferEntries"].is_u64());
         assert!(metrics["remote"]["lastEventSeq"].is_u64());
 
-        // Seed an MCP server secret in shared settings and verify legacy GET /api/settings redacts it.
-        db.update_shared_settings(
+        // Seed an MCP server secret and verify both legacy settings responses redact it.
+        crate::settings_authority::write_compat_settings_patch(
+            Some(&settings),
+            Some(&db),
+            &events,
             &json!({
                 "mcpServers": [{
                     "id": "srv1",
@@ -5640,7 +6295,8 @@ mod tests {
                 }]
             }),
             None,
-            &events,
+            true,
+            false,
         )
         .expect("seed settings");
 
@@ -5650,107 +6306,94 @@ mod tests {
             path: "/api/settings".to_owned(),
             query: Vec::new(),
             headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
-            body: Vec::new(),
+            body: hyper::body::Bytes::new(),
         };
         let Dispatch::Respond(legacy_resp) = dispatch(&legacy_req, loopback_peer(), &state) else {
             panic!("expected legacy settings response");
         };
         assert_eq!(legacy_resp.status, 200);
         let raw = String::from_utf8_lossy(&legacy_resp.body);
-        assert!(!raw.contains("super-secret-token"), "leaked secret: {raw}");
+        assert!(!raw.contains("super-secret-token"));
+        let put = Request {
+            method: "PUT".to_owned(),
+            body: hyper::body::Bytes::from_static(br#"{"themeMode":"dark"}"#),
+            ..legacy_req
+        };
+        let response = put_settings(&put, &state, &db);
+        assert_eq!(response.status, 200);
+        assert!(!String::from_utf8_lossy(&response.body).contains("super-secret-token"));
+        assert!(settings.read_full().expect("settings").settings["mcpServers"][0]["transport"]["headers"]["Authorization"].is_string());
     }
 
     #[test]
-    fn environment_proxy_http_traversal_and_ws_e2e() {
-        use base64::Engine as _;
+    fn environment_parent_authorization_is_separate_and_never_forwarded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint");
+        let access = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("access token")
+            .to_owned();
+        let state = ServerState::new("gen-env-auth".to_owned(), json!({}))
+            .with_auth(auth)
+            .with_base_dir(dir.path().to_path_buf());
+        let request = |headers: &str| {
+            parse_request(
+                format!("GET /api/environments/env-1/proxy/api/snapshot HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").as_bytes(),
+                Vec::new(),
+            )
+        };
+        let explicit = request(&format!(
+            "X-Poracode-Environment-Authorization: bEaReR {access}\r\nAuthorization: Bearer child-token\r\n"
+        ));
+        assert_eq!(
+            require_environment_parent(&explicit, &state).ok().flatten(),
+            Some("Bearer child-token")
+        );
+        let parent_only = request(&format!(
+            "X-Poracode-Environment-Authorization: Bearer {access}\r\n"
+        ));
+        assert!(matches!(
+            require_environment_parent(&parent_only, &state),
+            Ok(None)
+        ));
+        let legacy = request(&format!("Authorization: Bearer {access}\r\n"));
+        let Dispatch::Respond(denied) = dispatch(&legacy, loopback_peer(), &state) else {
+            panic!("expected missing parent credential");
+        };
+        assert_eq!(denied.status, 401);
+        assert_eq!(error_code(&denied), "missing_environment_authorization");
+        for headers in [
+            format!("X-Poracode-Environment-Authorization: Bearer {access}\r\nAuthorization: Bearer {access}\r\n"),
+            format!("X-Poracode-Environment-Authorization: Bearer {access}\r\nX-Poracode-Environment-Authorization: Bearer {access}\r\n"),
+            format!("X-Poracode-Environment-Authorization: Bearer {access}\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n"),
+            "X-Poracode-Environment-Authorization: Bearer invalid\r\nAuthorization: Bearer child-token\r\n".to_owned(),
+            "Authorization: Bearer invalid\r\n".to_owned(),
+        ] {
+            assert!(require_environment_parent(&request(&headers), &state).is_err());
+        }
+        let outside = parse_request(
+            b"GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nX-Poracode-Environment-Authorization: Bearer invalid\r\n\r\n",
+            Vec::new(),
+        );
+        assert!(
+            matches!(dispatch(&outside, loopback_peer(), &state), Dispatch::Respond(response) if response.status == 403)
+        );
+    }
+
+    #[test]
+    fn legacy_environment_proxy_rejects_http_and_ws_without_dialing() {
         use std::io::{Read as _, Write as _};
         use std::net::{Shutdown, TcpListener, TcpStream};
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        struct UpstreamEcho {
-            addr: SocketAddr,
-            stop: Arc<AtomicBool>,
-            handle: Option<std::thread::JoinHandle<()>>,
-        }
-
-        impl Drop for UpstreamEcho {
-            fn drop(&mut self) {
-                self.stop.store(true, Ordering::Release);
-                let _ = TcpStream::connect(self.addr);
-                if let Some(h) = self.handle.take() {
-                    let _ = h.join();
-                }
-            }
-        }
-
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
         let up_addr = listener.local_addr().expect("addr");
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
-        let handle = std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                if stop_bg.load(Ordering::Acquire) {
-                    break;
-                }
-                std::thread::spawn(move || {
-                    let mut s = stream;
-                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut buf = [0u8; 4096];
-                    let Ok(n) = s.read(&mut buf) else { return };
-                    if n == 0 {
-                        return;
-                    }
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    if req.to_ascii_lowercase().contains("upgrade: websocket") {
-                        let key = req
-                            .lines()
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                k.trim()
-                                    .eq_ignore_ascii_case("sec-websocket-key")
-                                    .then(|| v.trim().to_owned())
-                            })
-                            .unwrap_or_default();
-                        let combined = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-                        let digest = aws_lc_rs::digest::digest(
-                            &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
-                            combined.as_bytes(),
-                        );
-                        let accept =
-                            base64::engine::general_purpose::STANDARD.encode(digest.as_ref());
-                        let _ = s.write_all(
-                            format!(
-                                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-                            )
-                            .as_bytes(),
-                        );
-                        let _ = s.flush();
-                        let mut echo = [0u8; 1024];
-                        if let Ok(m) = s.read(&mut echo)
-                            && m > 0
-                        {
-                            let _ = s.write_all(&echo[..m]);
-                            let _ = s.flush();
-                        }
-                    } else {
-                        let line = req.lines().next().unwrap_or("");
-                        let body = json!({ "proxiedLine": line }).to_string();
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                            body.len()
-                        );
-                        let _ = s.write_all(resp.as_bytes());
-                        let _ = s.flush();
-                    }
-                    let _ = s.shutdown(Shutdown::Both);
-                });
-            }
-        });
-        let _upstream = UpstreamEcho {
-            addr: up_addr,
-            stop,
-            handle: Some(handle),
-        };
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking upstream");
 
         let dir = tempfile::tempdir().expect("tempdir");
         let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
@@ -5779,7 +6422,16 @@ mod tests {
         let Dispatch::Respond(create_resp) = dispatch(&create_req, loopback_peer(), &state) else {
             panic!("expected create response");
         };
-        assert_eq!(create_resp.status, 200, "{}", body_text(&create_resp));
+        assert_eq!(create_resp.status, 400, "{}", body_text(&create_resp));
+        std::fs::write(
+            dir.path().join("remote-environments.json"),
+            serde_json::to_vec(&json!({
+                "formatVersion": 1,
+                "environments": {"env-e2e": {
+                    "id": "env-e2e", "baseUrl": format!("http://{up_addr}"), "childToken": "child-tok",
+                }}
+            })).expect("encode host endpoint"),
+        ).expect("stage host endpoint");
 
         // Traversal attempt using encoded dot segments returns 400 before auth/proxying.
         let trav_req = parse_request(
@@ -5795,10 +6447,10 @@ mod tests {
         assert_eq!(trav_resp.status, 400);
         assert_eq!(error_code(&trav_resp), "invalid_environment_proxy_path");
 
-        // HTTP PUT through proxy (tests raw_target + PUT bypass bug fix).
+        // A stored endpoint is not proof of a live verified SSH connection.
         let put_req = parse_request(
             format!(
-                "PUT /api/environments/env-e2e/proxy/v1/echo?x=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\n\r\n"
+                "PUT /api/environments/env-e2e/proxy/v1/echo?x=1 HTTP/1.1\r\nHost: localhost\r\nX-Poracode-Environment-Authorization: Bearer {access}\r\n\r\n"
             )
             .as_bytes(),
             Vec::new(),
@@ -5806,11 +6458,15 @@ mod tests {
         let Dispatch::Respond(put_resp) = dispatch(&put_req, loopback_peer(), &state) else {
             panic!("expected proxy response");
         };
-        assert_eq!(put_resp.status, 200, "{}", body_text(&put_resp));
-        let put_json: Value = serde_json::from_slice(&put_resp.body).expect("proxy json");
-        assert_eq!(put_json["proxiedLine"], json!("PUT /v1/echo?x=1 HTTP/1.1"));
+        assert_eq!(put_resp.status, 503, "{}", body_text(&put_resp));
+        assert_eq!(error_code(&put_resp), "environment_disconnected");
+        assert!(!body_text(&put_resp).contains("child-tok"));
+        assert_eq!(
+            listener.accept().expect_err("no HTTP dial").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
 
-        // Live server WebSocket proxy upgrade over HttpServer::bind + serve_with_signal.
+        // The live WebSocket endpoint must also refuse the stored endpoint.
         let server = Arc::new(HttpServer::bind("127.0.0.1", 0, state).expect("bind http server"));
         let addr = server.local_addr().expect("addr");
         let srv_shutdown = Arc::new(AtomicBool::new(false));
@@ -5823,9 +6479,36 @@ mod tests {
         let mut cli = TcpStream::connect(addr).expect("connect server");
         cli.set_read_timeout(Some(Duration::from_secs(3)))
             .expect("timeout");
+        let session = auth
+            .authenticate(&access, crate::http_v3::ENV_USE)
+            .expect("environment session");
+        let scopes = crate::http_v3::ENV_USE
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        let (ticket, _) = auth
+            .issue_environment_ws_ticket(&access, "env-e2e", &scopes, crate::auth::WS_TICKET_TTL_MS)
+            .expect("environment ticket");
         let upgrade_req = format!(
-            "GET /api/environments/env-e2e/proxy/ws?stream=1 HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {access}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            "GET /api/environments/env-e2e/proxy/ws?ticket=child&parentTicket={ticket}&stream=1 HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
+        for malformed in [
+            upgrade_req.replace("parentTicket=", "unexpected="),
+            upgrade_req.replace("parentTicket=", "parentTicket=bad&parentTicket="),
+            upgrade_req.replace(
+                "Upgrade: websocket",
+                "X-Poracode-Relay-Request: forged\r\nUpgrade: websocket",
+            ),
+        ] {
+            let Dispatch::Respond(response) = dispatch(
+                &parse_request(malformed.as_bytes(), Vec::new()),
+                loopback_peer(),
+                server.state(),
+            ) else {
+                panic!("invalid upgrade accepted")
+            };
+            assert!(matches!(response.status, 401 | 403));
+        }
         cli.write_all(upgrade_req.as_bytes())
             .expect("send ws upgrade");
         cli.flush().expect("flush");
@@ -5836,12 +6519,13 @@ mod tests {
             head_buf.push(b[0]);
         }
         let head_str = String::from_utf8_lossy(&head_buf);
-        assert!(head_str.contains("101 Switching Protocols"), "{head_str}");
-        cli.write_all(b"E2E-WS").expect("send payload");
-        cli.flush().expect("flush payload");
-        let mut echoed = [0u8; 6];
-        cli.read_exact(&mut echoed).expect("read echoed payload");
-        assert_eq!(&echoed, b"E2E-WS");
+        assert!(head_str.starts_with("HTTP/1.1 503"), "{head_str}");
+        assert!(!head_str.contains("child-tok"));
+        assert_eq!(
+            listener.accept().expect_err("no WebSocket dial").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(auth.revoke_session(&session.session_id).expect("revoke"));
         let _ = cli.shutdown(Shutdown::Both);
         srv_shutdown.store(true, Ordering::Release);
         srv_signal.trigger();

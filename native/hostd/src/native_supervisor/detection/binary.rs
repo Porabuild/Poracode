@@ -170,7 +170,7 @@ fn windows_search_dirs() -> Vec<PathBuf> {
             continue;
         }
         let pb = PathBuf::from(trimmed);
-        if key.contains("\\windowsapps") || key.ends_with("windowsapps") {
+        if is_windows_alias_dir(&pb) {
             windows_apps.push(pb);
         } else {
             normal.push(pb);
@@ -256,6 +256,16 @@ pub fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -
     if let Some(dirs) = custom_dirs {
         return find_in_dirs(trimmed, dirs);
     }
+    #[cfg(windows)]
+    {
+        let path_dirs: Vec<PathBuf> = env::var_os("PATH")
+            .into_iter()
+            .flat_map(|path| env::split_paths(&path).collect::<Vec<_>>())
+            .map(|dir| PathBuf::from(dir.to_string_lossy().trim().trim_matches('"')))
+            .collect();
+        find_windows_agent_binary(trimmed, &windows_search_dirs(), &path_dirs)
+    }
+    #[cfg(not(windows))]
     resolve_binary(trimmed)
 }
 
@@ -321,6 +331,66 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(windows)]
+fn is_windows_alias_dir(dir: &Path) -> bool {
+    dir.to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+        .trim_end_matches('\\')
+        .ends_with("\\appdata\\local\\microsoft\\windowsapps")
+}
+
+#[cfg(windows)]
+fn find_windows_agent_binary(
+    name: &str,
+    dirs: &[PathBuf],
+    path_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if name.contains(['\\', '/', ':']) {
+        return None;
+    }
+    let mut selected = None;
+    let mut fallback = None;
+    let mut windows_apps = None;
+    for dir in dirs {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let Some(candidate) = find_in_dirs(name, std::slice::from_ref(dir)) else {
+            continue;
+        };
+        let Ok(canonical) = fs::canonicalize(dir) else {
+            continue;
+        };
+        let key = canonical.to_string_lossy().to_lowercase();
+        if env::current_dir()
+            .ok()
+            .and_then(|path| fs::canonicalize(path).ok())
+            .is_some_and(|path| path.to_string_lossy().to_lowercase() == key)
+        {
+            continue;
+        }
+        if let Some(root) = env::var_os("SystemRoot").map(PathBuf::from)
+            && [root.clone(), root.join("System32"), root.join("SysWOW64")]
+                .iter()
+                .filter_map(|path| fs::canonicalize(path).ok())
+                .any(|path| path.to_string_lossy().to_lowercase() == key)
+        {
+            return Some(candidate);
+        }
+        if is_windows_alias_dir(dir) {
+            windows_apps.get_or_insert(candidate);
+        } else if path_dirs.iter().any(|path| {
+            path.to_string_lossy()
+                .eq_ignore_ascii_case(&dir.to_string_lossy())
+        }) {
+            selected = Some(candidate);
+        } else {
+            fallback.get_or_insert(candidate);
+        }
+    }
+    selected.or(fallback).or(windows_apps)
+}
 fn find_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -907,6 +977,55 @@ SET "CLI_JS=%~dp0\node_modules\demo\bin\cli.js"
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn selects_last_windows_agent_path_without_overriding_explicit_paths() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let npm = root.path().join("npm");
+        let native = root.path().join("WindowsApps/OpenAI.Codex/resources");
+        let aliases = root.path().join("AppData/Local/Microsoft/WindowsApps");
+        fs::create_dir_all(&aliases).expect("aliases");
+        fs::write(aliases.join("codex.exe"), "alias").expect("synthetic alias");
+        fs::create_dir_all(&npm).expect("npm directory");
+        fs::create_dir_all(&native).expect("native directory");
+        let cmd = npm.join("codex.cmd");
+        let exe = native.join("codex.exe");
+        fs::write(&cmd, "@echo off\r\n").expect("npm shim");
+        fs::write(&exe, "synthetic executable").expect("native executable");
+        assert_eq!(
+            find_windows_agent_binary(
+                "codex",
+                &[npm.clone(), native.clone(), aliases.clone()],
+                &[npm.clone(), native, aliases]
+            ),
+            Some(exe)
+        );
+        assert_eq!(
+            find_windows_agent_binary(
+                "codex",
+                &[
+                    root.path().join("npm"),
+                    root.path().join("WindowsApps/OpenAI.Codex/resources")
+                ],
+                &[
+                    root.path().join("npm"),
+                    root.path().join("WindowsApps/OpenAI.Codex/resources")
+                ],
+            ),
+            Some(
+                root.path()
+                    .join("WindowsApps/OpenAI.Codex/resources/codex.exe")
+            )
+        );
+        assert_eq!(
+            resolve_binary_with_search(cmd.to_str().expect("path"), None),
+            Some(cmd)
+        );
+        assert_eq!(
+            resolve_binary_with_search("codex", Some(&[npm])),
+            Some(root.path().join("npm/codex.cmd"))
+        );
+    }
     #[cfg(windows)]
     #[test]
     fn resolves_cmd_shim_in_custom_search_dir() {

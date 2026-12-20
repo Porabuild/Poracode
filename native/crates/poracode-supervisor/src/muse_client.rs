@@ -155,6 +155,8 @@ pub struct MuseStartSession {
     pub permission_profile: Option<String>,
     /// `/new` predecessor link.
     pub previous_session_id: Option<String>,
+    /// Optional per-session MCP configuration, sent after negotiation.
+    pub mcp_servers: Option<Value>,
     /// Idempotency handle; minted when absent.
     pub command_id: Option<String>,
 }
@@ -169,6 +171,7 @@ impl MuseStartSession {
             provider_id: None,
             permission_profile: None,
             previous_session_id: None,
+            mcp_servers: None,
             command_id: None,
         }
     }
@@ -197,6 +200,8 @@ pub struct MuseResumeSession {
     pub history: String,
     /// Native permission profile, when the caller pinned one.
     pub permission_profile: Option<String>,
+    /// Optional per-session MCP configuration, sent after negotiation.
+    pub mcp_servers: Option<Value>,
     /// Idempotency handle; minted when absent.
     pub command_id: Option<String>,
 }
@@ -209,6 +214,7 @@ impl MuseResumeSession {
             model: None,
             history: "snapshot".to_owned(),
             permission_profile: None,
+            mcp_servers: None,
             command_id: None,
         }
     }
@@ -264,6 +270,8 @@ pub struct MuseSession {
     pub active_turn_id: Option<String>,
     /// Raw session object.
     pub raw: Value,
+    /// Goal from the session or its resume snapshot.
+    pub goal: Option<Value>,
 }
 
 /// Phase of an MSP item lifecycle notification.
@@ -543,6 +551,7 @@ pub struct MuseClient<R, W> {
     mode: MuseMode,
     deferred: VecDeque<Value>,
     deferred_events: VecDeque<MuseEvent>,
+    pending_goal_turns: VecDeque<Value>,
     item_kinds: HashMap<String, String>,
     reasoning_fields: HashMap<String, String>,
     selected_model: Option<String>,
@@ -559,6 +568,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             mode,
             deferred: VecDeque::new(),
             deferred_events: VecDeque::new(),
+            pending_goal_turns: VecDeque::new(),
             item_kinds: HashMap::new(),
             reasoning_fields: HashMap::new(),
             selected_model: None,
@@ -652,6 +662,9 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         if let Some(profile) = &request.permission_profile {
             params["permissionProfile"] = json!(profile);
         }
+        if let Some(servers) = &request.mcp_servers {
+            params["config"] = json!({ "mcpServers": servers });
+        }
         if let Some(previous) = &request.previous_session_id {
             params["previousSessionId"] = json!(previous);
         }
@@ -686,6 +699,9 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         }
         if let Some(profile) = &request.permission_profile {
             params["permissionProfile"] = json!(profile);
+        }
+        if let Some(servers) = &request.mcp_servers {
+            params["config"] = json!({ "mcpServers": servers });
         }
         let result = self.request("session/resume", params)?;
         let session = parse_session_result(&result)?;
@@ -743,6 +759,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             match classify_frame(&raw)? {
                 MuseFrame::Response { id, result, error } => {
                     if !response_matches(id, request_id) {
+                        self.record_goal_turn(id, result)?;
                         let oob_outcome = match error {
                             Some(err) => Err(parse_rpc_error("turn/steer", err).to_string()),
                             None => Ok(result.cloned().unwrap_or(Value::Null)),
@@ -906,7 +923,15 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                         raw,
                     })));
                 }
-                MuseFrame::Response { id, .. } => {
+                MuseFrame::Response { id, result, error } => {
+                    self.record_goal_turn(id, result)?;
+                    let outcome = match error {
+                        Some(error) => Err(parse_rpc_error("goal", error).to_string()),
+                        None => Ok(result.cloned().unwrap_or(Value::Null)),
+                    };
+                    if crate::json_lines::try_deliver_oob_response(&self.oob_waiters, id, outcome) {
+                        continue;
+                    }
                     return Err(invalid(format!(
                         "unexpected Muse response id {id} with no pending request"
                     )));
@@ -914,6 +939,92 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 MuseFrame::Unknown => continue,
             }
         }
+    }
+
+    /// Whether a complete frame can be read without waiting on the pipe.
+    pub fn has_buffered_input(&self) -> bool {
+        !self.pending_goal_turns.is_empty()
+            || !self.deferred_events.is_empty()
+            || !self.deferred.is_empty()
+            || self.reader.buffer().contains(&b'\n')
+    }
+
+    fn record_goal_turn(
+        &mut self,
+        id: &Value,
+        result: Option<&Value>,
+    ) -> Result<(), MuseClientError> {
+        if id
+            .as_str()
+            .is_some_and(|id| id.starts_with("poracode-goal-"))
+            && let Some(turn_id) = result
+                .and_then(|v| v.get("turnId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        {
+            if self.pending_goal_turns.len() >= 32 {
+                return Err(invalid("Muse pending goal turn limit exceeded"));
+            }
+            self.pending_goal_turns
+                .push_back(json!({"turnId": turn_id}));
+        }
+        Ok(())
+    }
+
+    /// Process one available frame while the session is idle.
+    pub fn pump_event_batch(
+        &mut self,
+        session_id: &str,
+        on_event: &mut dyn FnMut(&MuseEvent),
+    ) -> Result<Option<Value>, MuseClientError> {
+        if let Some(turn) = self.pending_goal_turns.pop_front() {
+            return Ok(Some(turn));
+        }
+        if let Some(event) = self.deferred_events.pop_front() {
+            on_event(&event);
+            return Ok(None);
+        }
+        let raw = if let Some(raw) = self.deferred.pop_front() {
+            raw
+        } else {
+            let Some(raw) = crate::json_lines::read_single_message(
+                &mut self.reader,
+                MuseClientError::Closed,
+                |line, message| MuseClientError::MalformedJson { line, message },
+            )?
+            else {
+                return Ok(None);
+            };
+            raw
+        };
+        match classify_frame(&raw)? {
+            MuseFrame::Notification { method, params } => {
+                if belongs_to_session(&params, session_id) {
+                    for event in self.parse_event_batch(method, &params)? {
+                        on_event(&event);
+                    }
+                }
+            }
+            MuseFrame::ServerRequest { id, method, params } => {
+                self.answer_server_request(id, method, &params)?
+            }
+            MuseFrame::Response { id, result, error } => {
+                let goal = id
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("poracode-goal-"));
+                let outcome = match error {
+                    Some(error) => Err(parse_rpc_error("goal", error).to_string()),
+                    None => Ok(result.cloned().unwrap_or(Value::Null)),
+                };
+                let value = goal.then(|| outcome.as_ref().ok().cloned()).flatten();
+                if !crate::json_lines::try_deliver_oob_response(&self.oob_waiters, id, outcome) {
+                    return Err(invalid(format!("unexpected Muse response id {id}")));
+                }
+                return Ok(value);
+            }
+            MuseFrame::Unknown => {}
+        }
+        Ok(None)
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, MuseClientError> {
@@ -1294,6 +1405,16 @@ fn parse_session_result(result: &Value) -> Result<MuseSession, MuseClientError> 
             .filter(|turn| !turn.is_empty())
             .map(str::to_owned),
         raw: Value::Object(session.clone()),
+        goal: session
+            .get("goal")
+            .filter(|goal| !goal.is_null())
+            .cloned()
+            .or_else(|| {
+                result
+                    .pointer("/history/snapshot/state/goal")
+                    .filter(|goal| !goal.is_null())
+                    .cloned()
+            }),
     })
 }
 
@@ -1673,6 +1794,109 @@ mod tests {
     }
 
     #[test]
+    fn resume_session_goal_is_read_from_snapshot() {
+        let goal = json!({"objective":"Ship", "status":"paused"});
+        let resumed = parse_session_result(&json!({
+            "session":{"sessionId":"s"},
+            "history":{"snapshot":{"state":{"goal":goal}}}
+        }))
+        .expect("resume snapshot");
+        assert_eq!(resumed.goal, Some(goal));
+        let empty = parse_session_result(&json!({"session":{"sessionId":"s"},
+            "history":{"snapshot":{"state":{"goal":null}}}}))
+        .expect("empty snapshot");
+        assert!(empty.goal.is_none());
+        let direct = parse_session_result(
+            &json!({"session":{"sessionId":"s","goal":{"objective":"Direct"}}}),
+        )
+        .expect("session goal");
+        assert_eq!(direct.goal, Some(json!({"objective":"Direct"})));
+    }
+
+    #[test]
+    fn goal_ack_during_turn_is_retained_for_completion_fencing() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[
+                response(1, json!({"turnId":"old", "disposition":"started"})),
+                json!({"jsonrpc":"2.0", "id":"poracode-goal-1", "result":{"turnId":"new"}}),
+                notification(
+                    "turn/completed",
+                    json!({"sessionId":"s", "turnId":"old", "terminal":"completed"}),
+                ),
+            ],
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        client
+            .oob_waiters()
+            .lock()
+            .expect("waiters")
+            .insert("poracode-goal-1".into(), tx);
+        let completion = client
+            .send_prompt("s", "hello", &mut |_| {})
+            .expect("prompt");
+        assert_eq!(completion.turn_id, "old");
+        assert_eq!(
+            rx.recv().expect("reply").expect("goal result")["turnId"],
+            "new"
+        );
+        assert!(client.has_buffered_input());
+        assert_eq!(
+            client.pump_event_batch("s", &mut |_| {}).expect("pump"),
+            Some(json!({"turnId":"new"}))
+        );
+    }
+
+    #[test]
+    fn idle_pump_delivers_goal_ack_and_later_notifications() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[
+                json!({"jsonrpc":"2.0", "id":"poracode-goal-1", "result":{"turnId":"turn-1"}}),
+                notification(
+                    "session/goalChanged",
+                    json!({"sessionId":"other", "goal":null}),
+                ),
+                notification(
+                    "session/goalChanged",
+                    json!({"sessionId":"s", "goal":{"status":"paused"}}),
+                ),
+            ],
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        client
+            .oob_waiters()
+            .lock()
+            .expect("waiters")
+            .insert("poracode-goal-1".into(), tx);
+        let mut events = Vec::new();
+        let mut collect = |event: &MuseEvent| events.push(event.clone());
+        assert_eq!(
+            client.pump_event_batch("s", &mut collect).expect("pump"),
+            Some(json!({"turnId":"turn-1"}))
+        );
+        assert_eq!(
+            rx.recv().expect("reply").expect("goal result"),
+            json!({"turnId":"turn-1"})
+        );
+        assert!(
+            client
+                .pump_event_batch("s", &mut collect)
+                .expect("pump")
+                .is_none()
+        );
+        assert!(
+            client
+                .pump_event_batch("s", &mut collect)
+                .expect("pump")
+                .is_none()
+        );
+        assert!(
+            matches!(events.as_slice(), [MuseEvent::Notification { method, .. }] if method == "session/goalChanged")
+        );
+    }
+
+    #[test]
     fn transport_validation_accepts_msp_frames_and_rejects_malformed_envelopes() {
         assert!(
             validate_transport_message(&json!({
@@ -1911,6 +2135,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn session_start_and_resume_send_negotiated_mcp_config() {
+        let servers = json!({"example":{"transport":"streamableHttp","url":"https://example.test/mcp","mode":"optional"}});
+        let mut client = scripted(MuseMode::Standard, &[session_start_response()]);
+        let mut start = MuseStartSession::new("/tmp/project", "muse-spark-1.3");
+        start.mcp_servers = Some(servers.clone());
+        client.start_session(&start).expect("start with MCP");
+        assert_eq!(
+            written_messages(client.writer())[0]["params"]["config"]["mcpServers"],
+            servers
+        );
+
+        let mut client = scripted(MuseMode::Standard, &[session_start_response()]);
+        let mut resume = MuseResumeSession::new("session-1");
+        resume.mcp_servers = Some(servers.clone());
+        client.resume_session(&resume).expect("resume with MCP");
+        assert_eq!(
+            written_messages(client.writer())[0]["params"]["config"]["mcpServers"],
+            servers
+        );
+    }
     #[test]
     fn start_session_normalizes_the_model_and_sends_the_start_params() {
         let mut client = scripted(MuseMode::Standard, &[session_start_response()]);

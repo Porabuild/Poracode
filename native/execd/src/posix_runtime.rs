@@ -8,6 +8,8 @@ use crate::protocol::{
 };
 use crate::store::{Readoption, Store, StoreOpenError};
 use crate::terminal_events::{ScannedOutput, TerminalOsc, TerminalRules, live_frames};
+#[cfg(target_os = "linux")]
+use poracode_terminal::linux_session::{scan_session, signal_owned_group, wait_for_exit_unreaped};
 use poracode_terminal::{TextCursor, Utf8StreamDecoder};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -18,19 +20,21 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const POLL: Duration = Duration::from_millis(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LEASE: Duration = Duration::from_secs(30);
 const DRAIN: Duration = Duration::from_secs(7);
 pub(crate) const KILL_ESCALATION: Duration = Duration::from_millis(400);
 const OUTPUT_CHUNK: usize = 16 * 1024;
 const REPLAY_CHUNK: usize = 48 * 1024;
 const MAX_RETAINED: usize = 4 * 1024 * 1024;
+const ROOT_RETAINED: usize = 64 * 1024 * 1024;
 const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INPUT_CHUNKS: usize = 4096;
 const NOT_ADMITTED_DETAIL: &str = "terminal launch not admitted";
@@ -263,11 +267,33 @@ impl SpawnedStdio {
     }
 }
 
-pub(crate) fn spawn_stdio(start: &Start) -> Result<SpawnedStdio, ()> {
-    match start.mode {
-        StartMode::Pty => spawn_posix_pty(start).map(SpawnedStdio::Pty),
-        StartMode::Pipe => spawn_posix_pipe(start).map(SpawnedStdio::Pipe),
+fn spawn_held(start: &Start) -> Result<(SpawnedStdio, UnixStream), ()> {
+    let (reader, writer) = UnixStream::pair().map_err(|_| ())?;
+    let gate = Some((reader.as_raw_fd(), writer.as_raw_fd()));
+    let spawned = match start.mode {
+        StartMode::Pty => SpawnedStdio::Pty(spawn_pty(start, gate)?),
+        StartMode::Pipe => SpawnedStdio::Pipe(spawn_posix_pipe(start, gate)?),
+    };
+    Ok((spawned, writer))
+}
+
+fn fork_child(gate: Option<(RawFd, RawFd)>) -> libc::pid_t {
+    let pid = unsafe { libc::fork() };
+    if pid == 0
+        && let Some((reader, writer)) = gate
+    {
+        // Only a committed launch may exec. Closing the parent socket,
+        // including on daemon death, must leave no command running.
+        let mut token = 0u8;
+        unsafe {
+            libc::close(writer);
+            if libc::read(reader, (&raw mut token).cast(), 1) != 1 || token != 1 {
+                libc::_exit(127);
+            }
+            libc::close(reader);
+        }
     }
+    pid
 }
 
 /// Owned C strings and argv pointers shared by both spawn paths. The
@@ -331,16 +357,22 @@ fn exec_child(child: &ChildCommand) -> ! {
         ] {
             libc::signal(sig, libc::SIG_DFL);
         }
-        let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
-        let cap = if max_fd > 2 && max_fd < 65536 {
-            max_fd
-        } else {
-            65536
-        };
-        let mut fd: libc::c_int = 3;
-        while i64::from(fd) < cap {
-            libc::close(fd);
-            fd += 1;
+        #[cfg(target_os = "linux")]
+        let closed = libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) == 0;
+        #[cfg(not(target_os = "linux"))]
+        let closed = false;
+        if !closed {
+            let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
+            let cap = if max_fd > 2 && max_fd < 65536 {
+                max_fd
+            } else {
+                65536
+            };
+            let mut fd: libc::c_int = 3;
+            while i64::from(fd) < cap {
+                libc::close(fd);
+                fd += 1;
+            }
         }
         if libc::chdir(child.cwd.as_ptr()) != 0 {
             libc::_exit(127);
@@ -397,18 +429,22 @@ pub(crate) fn decode_status(status: i32) -> (u32, Option<i32>) {
 }
 
 pub(crate) fn wait_for_pid(pid: i32) -> (u32, Option<i32>) {
+    reap_child(pid).unwrap_or((127, None))
+}
+
+fn reap_child(pid: i32) -> Result<(u32, Option<i32>), ()> {
     loop {
         let mut status = 0i32;
         let result = unsafe { libc::waitpid(pid, &mut status, 0) };
         if result == pid {
-            return decode_status(status);
+            return Ok(decode_status(status));
         }
         if result == -1 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
-            return (127, None);
+            return Err(());
         }
     }
 }
@@ -434,6 +470,7 @@ pub(crate) fn kill_group(pid: u32, signal: i32) {
     }
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn group_empty(pid: u32) -> bool {
     if pid <= 1 {
         return true;
@@ -443,6 +480,115 @@ fn group_empty(pid: u32) -> bool {
         return false;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_exit_unreaped(pid: i32) -> Result<u32, ()> {
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            if info.si_pid != pid {
+                return Err(());
+            }
+            let status = unsafe { info.si_status() } as u32;
+            return Ok(match info.si_code {
+                libc::CLD_EXITED => status,
+                libc::CLD_KILLED | libc::CLD_DUMPED => 128 + status,
+                _ => return Err(()),
+            });
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return Err(());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pinned_group_empty(pid: u32) -> Result<bool, ()> {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return Err(());
+    }
+    let mut pids = [0i32; 2];
+    let count = unsafe {
+        libc::proc_listpgrppids(
+            pid as i32,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as i32,
+        )
+    };
+    if count <= 0 {
+        return Err(());
+    }
+    Ok(count == 1 && pids[0] == pid as i32)
+}
+
+#[cfg(target_os = "macos")]
+// A separate shell job can share the session while leaving its original
+// process group. A snapshot can veto retirement, never authorize signaling.
+fn visible_session_peer(pid: u32) -> Result<bool, ()> {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return Err(());
+    }
+    let estimate = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if estimate <= 0 {
+        return Err(());
+    }
+    let mut capacity = (estimate as usize).checked_add(64).ok_or(())?;
+    loop {
+        if capacity > 65_536 {
+            return Err(());
+        }
+        let mut pids = vec![0i32; capacity];
+        let count = unsafe {
+            libc::proc_listallpids(
+                pids.as_mut_ptr().cast(),
+                std::mem::size_of_val(pids.as_slice()) as i32,
+            )
+        };
+        if count <= 0 || count as usize > capacity {
+            return Err(());
+        }
+        if count as usize == capacity {
+            capacity = capacity.checked_mul(2).ok_or(())?;
+            continue;
+        }
+        let mut found_leader = false;
+        for &other in &pids[..count as usize] {
+            if other == pid as i32 {
+                found_leader = true;
+                continue;
+            }
+            if other <= 0 {
+                continue;
+            }
+            let sid = unsafe { libc::getsid(other) };
+            if sid == pid as i32 {
+                return Ok(true);
+            }
+            if sid < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+                return Err(());
+            }
+        }
+        return if found_leader { Ok(false) } else { Err(()) };
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct CustodySession {
+    valid: Arc<AtomicBool>,
+    reap: Option<mpsc::Sender<()>>,
+    failed: bool,
+    last_check: Option<Instant>,
+    empty_checks: u8,
+    last_kill: Option<Instant>,
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -458,6 +604,10 @@ fn process_alive(pid: u32) -> bool {
 /// stdio, chdirs, applies the environment, and execs. Returns the session
 /// leader pid (== pgid) and the parent-side master fd.
 pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
+    spawn_pty(start, None)
+}
+
+fn spawn_pty(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPty, ()> {
     let child = ChildCommand::new(start)?;
     let ws = make_winsize(start.cols, start.rows);
     let mut master: libc::c_int = -1;
@@ -491,7 +641,7 @@ pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
     unsafe {
         libc::ioctl(slave, libc::TIOCSWINSZ, &ws);
     }
-    let pid = unsafe { libc::fork() };
+    let pid = fork_child(gate);
     if pid < 0 {
         unsafe {
             libc::close(master);
@@ -505,7 +655,7 @@ pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
             if libc::setsid() == -1 {
                 libc::_exit(127);
             }
-            if libc::ioctl(slave, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
+            if libc::ioctl(slave, libc::TIOCSCTTY as _, 0) == -1 {
                 libc::_exit(127);
             }
             if slave != 0 {
@@ -532,7 +682,7 @@ pub(crate) fn spawn_posix_pty(start: &Start) -> Result<SpawnedPty, ()> {
 /// Spawn `start` with piped stdio in its own session. The child calls
 /// `setsid`, binds the pipe ends to stdin/stdout/stderr (stderr shares
 /// stdout so the framed output stream stays single-cursor), then execs.
-pub(crate) fn spawn_posix_pipe(start: &Start) -> Result<SpawnedPipe, ()> {
+fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPipe, ()> {
     let child = ChildCommand::new(start)?;
     let (stdin_read, stdin_write) = pipe_pair()?;
     let (stdout_read, stdout_write) = match pipe_pair() {
@@ -545,7 +695,7 @@ pub(crate) fn spawn_posix_pipe(start: &Start) -> Result<SpawnedPipe, ()> {
             return Err(());
         }
     };
-    let pid = unsafe { libc::fork() };
+    let pid = fork_child(gate);
     if pid < 0 {
         unsafe {
             for fd in [stdin_read, stdin_write, stdout_read, stdout_write] {
@@ -582,53 +732,40 @@ pub(crate) fn spawn_posix_pipe(start: &Start) -> Result<SpawnedPipe, ()> {
 fn posix_session_identity() -> Result<String, ()> {
     #[cfg(target_os = "macos")]
     let boot = {
-        #[repr(C)]
-        struct Timeval {
-            sec: i64,
-            usec: i64,
-        }
-        let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
-        let mut value = Timeval { sec: 0, usec: 0 };
-        let mut size = std::mem::size_of::<Timeval>();
+        let mut bytes = [0u8; 37];
+        let mut size = bytes.len();
         let result = unsafe {
-            libc::sysctl(
-                mib.as_mut_ptr(),
-                2,
-                (&mut value as *mut Timeval).cast(),
+            libc::sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                bytes.as_mut_ptr().cast(),
                 &mut size,
                 std::ptr::null_mut(),
                 0,
             )
         };
-        if result != 0 || value.sec <= 0 {
+        if result != 0 || size != bytes.len() || bytes[36] != 0 {
             return Err(());
         }
-        value.sec
+        Uuid::try_parse_ascii(&bytes[..36]).map_err(|_| ())?
     };
     #[cfg(target_os = "linux")]
     let boot = {
-        let stat = std::fs::read_to_string("/proc/stat").map_err(|_| ())?;
-        stat.lines()
-            .find_map(|line| line.strip_prefix("btime "))
-            .and_then(|text| text.trim().parse::<i64>().ok())
-            .filter(|value| *value > 0)
-            .ok_or(())?
+        let value = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|_| ())?;
+        Uuid::parse_str(value.trim()).map_err(|_| ())?
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let boot = 0i64;
-    if boot <= 0 {
+    let boot = Uuid::nil();
+    if boot.is_nil() {
         return Err(());
     }
     let uid = unsafe { libc::getuid() };
     Ok(format!("posix:{boot}:{uid}"))
 }
 
-fn session_boot(session: &str) -> Option<&str> {
-    let mut parts = session.split(':');
-    if parts.next()? != "posix" {
-        return None;
-    }
-    parts.next()
+fn session_boot(session: &str) -> Option<Uuid> {
+    let (boot, uid) = session.strip_prefix("posix:")?.split_once(':')?;
+    uid.parse::<u32>().ok()?;
+    Uuid::parse_str(boot).ok().filter(|id| !id.is_nil())
 }
 
 // ---------------------------------------------------------------------------
@@ -687,14 +824,18 @@ impl Retained {
     fn text_cursor(&self) -> TextCursor {
         self.text.cursor()
     }
-    fn acknowledge(&mut self, high_water: u64) {
+    fn acknowledge(&mut self, high_water: u64) -> usize {
         if high_water <= self.from {
-            return;
+            return 0;
         }
         let drain = (high_water.min(self.to) - self.from) as usize;
         let drained = drain.min(self.bytes.len());
         self.bytes.drain(..drained);
         self.from += drained as u64;
+        if self.bytes.capacity() > OUTPUT_CHUNK && self.bytes.len() < self.bytes.capacity() / 4 {
+            self.bytes.shrink_to_fit();
+        }
+        drained
     }
     fn copy_chunk(&self, from: u64, limit: usize) -> (u64, Vec<u8>) {
         if from < self.from || from >= self.to {
@@ -731,7 +872,99 @@ struct EventQueues {
     senders: usize,
 }
 
+#[derive(Default)]
+struct OutputBudget {
+    bytes: Mutex<usize>,
+    ready: Condvar,
+}
+
+struct ReaderFlow {
+    budget: Arc<OutputBudget>,
+    pending: AtomicUsize,
+    paused: AtomicBool,
+    closing: AtomicBool,
+    stopped: AtomicBool,
+}
+
+impl ReaderFlow {
+    fn new(budget: &Arc<OutputBudget>) -> Self {
+        Self {
+            budget: Arc::clone(budget),
+            pending: AtomicUsize::new(0),
+            paused: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    // Count queued chunks as well as output already in replay storage. A
+    // closing pipe may drain its tail, but still shares the daemon limit.
+    fn reserve(&self, bytes: usize) -> bool {
+        let mut total = self.budget.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        while !self.stopped.load(Ordering::Acquire) {
+            if *total + bytes <= ROOT_RETAINED
+                && (self.closing.load(Ordering::Acquire)
+                    || (!self.paused.load(Ordering::Acquire)
+                        && self.pending.load(Ordering::Relaxed) < MAX_RETAINED))
+            {
+                *total += bytes;
+                self.pending.fetch_add(bytes, Ordering::Relaxed);
+                return true;
+            }
+            total = self
+                .budget
+                .ready
+                .wait(total)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        false
+    }
+
+    fn release(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut total = self.budget.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        let prior = self.pending.fetch_sub(bytes, Ordering::Relaxed);
+        let full = *total > ROOT_RETAINED - OUTPUT_CHUNK;
+        *total -= bytes;
+        if full || (prior >= MAX_RETAINED && prior - bytes < MAX_RETAINED) {
+            self.budget.ready.notify_all();
+        }
+    }
+
+    fn wake(&self) {
+        let _guard = self.budget.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        self.budget.ready.notify_all();
+    }
+
+    fn resume(&self) {
+        if self.paused.swap(false, Ordering::Release) {
+            self.wake();
+        }
+    }
+
+    fn drain(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    fn stop(&self) {
+        if !self.stopped.swap(true, Ordering::Release) {
+            self.wake();
+        }
+    }
+}
+
+impl Drop for ReaderFlow {
+    fn drop(&mut self) {
+        let pending = *self.pending.get_mut();
+        self.release(pending);
+    }
+}
+
 struct EventQueueShared {
+    budget: Arc<OutputBudget>,
     lock: Mutex<EventQueues>,
     cv: Condvar,
 }
@@ -860,6 +1093,7 @@ impl EventReceiver {
 
 fn event_queue() -> (EventSender, EventReceiver) {
     let shared = Arc::new(EventQueueShared {
+        budget: Arc::new(OutputBudget::default()),
         lock: Mutex::new(EventQueues {
             control: VecDeque::new(),
             output: VecDeque::new(),
@@ -878,9 +1112,10 @@ fn event_queue() -> (EventSender, EventReceiver) {
 enum MainEvent {
     Connected {
         id: u64,
+        shutdown: UnixStream,
         authority: Authority,
         incarnation: u64,
-        writer: mpsc::Sender<Vec<u8>>,
+        writer: ConnectionWriter,
         written: Arc<AtomicU64>,
         sent: Arc<AtomicU64>,
         writer_done: Arc<AtomicBool>,
@@ -922,14 +1157,13 @@ struct Controller {
     input_tx: Option<mpsc::Sender<Vec<u8>>>,
     reader_thread: Option<JoinHandle<()>>,
     waiter_thread: Option<JoinHandle<()>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    session: CustodySession,
     input_thread: Option<JoinHandle<()>>,
     retained: Retained,
     osc: TerminalOsc,
     rules: TerminalRules,
-    retained_len: Arc<AtomicU64>,
-    paused: Arc<AtomicBool>,
-    closing_flag: Arc<AtomicBool>,
-    reader_stop: Arc<AtomicBool>,
+    flow: Arc<ReaderFlow>,
     orphaned: bool,
     owner_connection: u64,
     lease_deadline: Instant,
@@ -947,7 +1181,105 @@ struct Controller {
     skip_before: Option<u64>,
 }
 
+impl Drop for Controller {
+    fn drop(&mut self) {
+        self.flow.stop();
+    }
+}
+
+impl Controller {
+    fn signal_custody(&mut self, signal: i32) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let session = &mut self.session;
+            if !session.valid.load(Ordering::Acquire) {
+                session.failed = true;
+                return;
+            }
+            if signal == libc::SIGKILL {
+                if session
+                    .last_kill
+                    .is_some_and(|last| last.elapsed() < Duration::from_millis(50))
+                {
+                    return;
+                }
+                session.last_kill = Some(Instant::now());
+            }
+            #[cfg(target_os = "linux")]
+            if session.failed || scan_session(self.pid, Some(signal)).is_err() {
+                session.failed = true;
+                let _ = signal_owned_group(self.pid, signal);
+            }
+            #[cfg(target_os = "macos")]
+            kill_group(self.pid, signal);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        kill_group(self.pid, signal);
+    }
+
+    fn custody_empty(&mut self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let session = &mut self.session;
+            if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION
+                && session.reap.is_none()
+                && session.empty_checks >= 2
+                && !session.failed
+            {
+                return true;
+            }
+            if session.failed || !session.valid.load(Ordering::Acquire) {
+                return false;
+            }
+            #[cfg(target_os = "macos")]
+            if self.exited.is_none() {
+                return false;
+            }
+            if session.empty_checks >= 2 {
+                return true;
+            }
+            let interval = if cfg!(target_os = "macos") { 100 } else { 25 };
+            if session
+                .last_check
+                .is_some_and(|last| last.elapsed() < Duration::from_millis(interval))
+            {
+                return false;
+            }
+            session.last_check = Some(Instant::now());
+            #[cfg(target_os = "linux")]
+            let peers = scan_session(self.pid, None);
+            #[cfg(target_os = "macos")]
+            let peers = match pinned_group_empty(self.pid) {
+                Ok(true) => visible_session_peer(self.pid),
+                Ok(false) => Ok(true),
+                Err(()) => Err(()),
+            };
+            match peers {
+                Ok(false) => session.empty_checks += 1,
+                Ok(true) => session.empty_checks = 0,
+                Err(_) => session.failed = true,
+            }
+            session.empty_checks >= 2
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        group_empty(self.pid)
+    }
+
+    fn retry_kill(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION
+            && self.session.reap.is_none()
+            && self.session.empty_checks >= 2
+            && !self.session.failed
+        {
+            return false;
+        }
+        cfg!(any(target_os = "linux", target_os = "macos")) || !self.sigkill_sent
+    }
+}
+
 struct FinalRecord {
+    flow: Arc<ReaderFlow>,
     execution: Execution,
     output: Retained,
 }
@@ -958,12 +1290,33 @@ struct Replay {
     end: u64,
 }
 
+enum ConnectionWriter {
+    Legacy(mpsc::Sender<Vec<u8>>),
+    Bounded(mpsc::SyncSender<Vec<u8>>),
+}
+
+impl ConnectionWriter {
+    fn send(&self, bytes: Vec<u8>) -> Result<(), ()> {
+        match self {
+            Self::Legacy(sender) => sender.send(bytes).map_err(|_| ()),
+            Self::Bounded(sender) => sender.try_send(bytes).map_err(|_| ()),
+        }
+    }
+}
+
 struct Connection {
     id: u64,
-    writer: mpsc::Sender<Vec<u8>>,
+    shutdown: UnixStream,
+    writer: ConnectionWriter,
     written: Arc<AtomicU64>,
     sent: Arc<AtomicU64>,
     writer_done: Arc<AtomicBool>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 fn merge(mut base: Value, other: Value) -> Value {
@@ -987,11 +1340,14 @@ fn same_launch(a: &Execution, b: &Execution) -> bool {
 fn same_live(a: &Execution, b: &Execution) -> bool {
     same_execution(a, b) && a.stream_id.eq_ignore_ascii_case(&b.stream_id)
 }
-fn overlaps(a: &Execution, b: &Execution) -> bool {
-    a.operation_seq == b.operation_seq
-        || a.operation_id.eq_ignore_ascii_case(&b.operation_id)
-        || a.generation_id.eq_ignore_ascii_case(&b.generation_id)
-        || a.lease_id.eq_ignore_ascii_case(&b.lease_id)
+fn launch_refusal(recorded: bool) -> Value {
+    // Only a committed refusal can release the host's pending claim.
+    let detail = if recorded {
+        NOT_ADMITTED_DETAIL
+    } else {
+        "terminal launch failed"
+    };
+    json!({"code":"launch","detail":detail})
 }
 
 fn process_identity_live(pid: u32) -> bool {
@@ -999,38 +1355,13 @@ fn process_identity_live(pid: u32) -> bool {
 }
 
 fn reconcile(record: &crate::store::Record, session: &str) -> Result<(), ()> {
-    if session_boot(&record.session).is_some()
-        && session_boot(session) != session_boot(&record.session)
+    if let (Some(current), Some(previous)) = (session_boot(session), session_boot(&record.session))
+        && current != previous
     {
         return Ok(());
     }
-    if record.session != session {
-        return Err(());
-    }
-    let pgid: u32 = match record.pid {
-        Some(pid) => pid,
-        None => record
-            .job
-            .strip_prefix("pgid:")
-            .and_then(|rest| rest.split(':').next())
-            .and_then(|head| head.parse::<u32>().ok())
-            .filter(|pid| *pid > 1)
-            .ok_or(())?,
-    };
-    if pgid <= 1 {
-        return Err(());
-    }
-    if group_empty(pgid) {
-        return Ok(());
-    }
-    kill_group(pgid, libc::SIGKILL);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if group_empty(pgid) {
-            return Ok(());
-        }
-        thread::sleep(POLL);
-    }
+    // After losing the controller a numeric PID can be reused. Even an
+    // empty original group cannot rule out jobs in other process groups.
     Err(())
 }
 
@@ -1049,6 +1380,9 @@ struct Daemon {
     offered_incarnation: u64,
     active: Option<Authority>,
     barrier_sent: bool,
+    recovery: Option<crate::recovery::RecoverySnapshot>,
+    recovery_at: Instant,
+    classify_after: u64,
     ending: bool,
     fatal: bool,
     shutdown_reply: bool,
@@ -1082,8 +1416,19 @@ impl Daemon {
         let Some(connection) = &self.current else {
             return Err(());
         };
+        if connection.writer.send(bytes).is_err() {
+            if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION {
+                self.orphan_all();
+                self.current = None;
+                self.active = None;
+                self.offered = None;
+                self.recovery = None;
+                self.barrier_sent = false;
+            }
+            return Err(());
+        }
         connection.sent.fetch_add(1, Ordering::AcqRel);
-        connection.writer.send(bytes).map_err(|_| ())
+        Ok(())
     }
 
     fn deliverable(&self, controller: &Controller) -> bool {
@@ -1118,9 +1463,112 @@ impl Daemon {
         Ok(inventory)
     }
 
-    fn classify(&mut self, session: &str) -> Result<(), ()> {
+    fn recovery_stale(&mut self, snapshot_id: &str) {
+        let _ = self.send_frame("inventory-stale", json!({"snapshotId":snapshot_id}));
+        self.orphan_all();
+        self.active = None;
+        self.recovery = None;
+        self.offered = None;
+        // Keep this connection fenced until the host reconnects. Existing
+        // controllers remain owned and continue their normal lease cleanup.
+        self.barrier_sent = true;
+    }
+
+    fn recovery_request(&mut self, authority: Authority, fields: Value, step: &str) {
+        if self.offered.is_none() && self.active.is_none() {
+            return;
+        }
+        if self.offered.as_ref() != Some(&authority) || self.current.is_none() {
+            self.invalid_protocol();
+            return;
+        }
+        let Some(mut snapshot) = self.recovery.take() else {
+            self.invalid_protocol();
+            return;
+        };
+        if !snapshot.is_current(&self.store) {
+            let Some(id) = fields["snapshotId"].as_str() else {
+                self.invalid_protocol();
+                return;
+            };
+            self.recovery_stale(id);
+            return;
+        }
+        let result = match step {
+            "next" => {
+                let controllers = &self.controllers;
+                let finals = &self.finals;
+                let at = self.recovery_at;
+                snapshot.next(&self.store, &fields, |item| {
+                    let id = item["executionGenerationId"]
+                        .as_str()
+                        .ok_or(())?
+                        .to_ascii_lowercase();
+                    if let Some(controller) = controllers.get(&id) {
+                        let remaining = controller
+                            .lease_deadline
+                            .saturating_duration_since(at)
+                            .as_millis()
+                            .min(u128::from(crate::protocol::MAX_SAFE_INTEGER))
+                            as u64;
+                        item["remainingLeaseMs"] = json!(remaining);
+                        if controller.orphaned && item["state"] == "running" {
+                            item["state"] = json!("orphaned");
+                        }
+                    }
+                    let disposition = self.store.final_disposition(&id)?;
+                    let (name, range) = match disposition {
+                        crate::store::FinalDisposition::Unknown => ("unknown", None),
+                        crate::store::FinalDisposition::Acknowledged => ("acknowledged", None),
+                        crate::store::FinalDisposition::Gap => ("gap", None),
+                        crate::store::FinalDisposition::Pending(from, to) => {
+                            let record = finals.get(&id).ok_or(())?;
+                            if record.output.from != from || record.output.to != to {
+                                return Err(());
+                            }
+                            ("pending", Some((from, to)))
+                        }
+                    };
+                    item["outputDisposition"] = json!(name);
+                    item["finalFromByte"] = json!(range.map(|r| r.0));
+                    item["finalToByte"] = json!(range.map(|r| r.1));
+                    Ok(())
+                })
+            }
+            "commit" => snapshot.commit(&self.store, &fields),
+            "open" => snapshot.open(&self.store, &fields),
+            _ => Err(()),
+        };
+        match result {
+            Ok(mut frame) => {
+                let Some(kind) = frame["type"].as_str().map(str::to_owned) else {
+                    self.invalid_protocol();
+                    return;
+                };
+                if step == "open" {
+                    self.active = Some(authority);
+                    self.refresh_evidence();
+                }
+                self.recovery = Some(snapshot);
+                if self.send_frame(&kind, std::mem::take(&mut frame)).is_err() {
+                    self.invalid_protocol();
+                }
+            }
+            Err(()) => self.invalid_protocol(),
+        }
+    }
+
+    fn classify(&mut self, session: &str) -> Result<bool, ()> {
         let live: HashSet<String> = self.controllers.keys().cloned().collect();
-        for record in self.store.records()? {
+        let records =
+            if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION {
+                self.store.unsettled_page(self.classify_after, 128)?
+            } else {
+                self.store.records()?
+            };
+        let complete = records.len() < 128;
+        for record in records {
+            self.classify_after = record.execution.operation_seq;
             if matches!(record.state.as_str(), "retired" | "not-admitted")
                 || live.contains(&record.execution.generation_id.to_ascii_lowercase())
             {
@@ -1134,7 +1582,7 @@ impl Daemon {
                     true,
                     None,
                 )?;
-            } else {
+            } else if record.state != "unresolved" {
                 self.store.transition(
                     &record.execution.generation_id,
                     "unresolved",
@@ -1144,14 +1592,18 @@ impl Daemon {
                 )?;
             }
         }
-        Ok(())
+        Ok(complete
+            || crate::protocol::protocol_version() != crate::protocol::INVENTORY_PROTOCOL_VERSION)
     }
 
     fn orphan_all(&mut self) {
         self.replays.clear();
         for controller in self.controllers.values_mut() {
-            if controller.exited.is_none() {
-                controller.paused.store(false, Ordering::Release);
+            if controller.exited.is_none()
+                || crate::protocol::protocol_version()
+                    == crate::protocol::INVENTORY_PROTOCOL_VERSION
+            {
+                controller.flow.resume();
                 controller.orphaned = true;
                 controller.retained.disconnect_byte = controller.retained.to;
                 controller.skip_before = None;
@@ -1173,12 +1625,28 @@ impl Daemon {
         if self.ending {
             return;
         }
+        if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION {
+            self.orphan_all();
+            self.current = None;
+            self.active = None;
+            self.offered = None;
+            self.recovery = None;
+            self.barrier_sent = false;
+            return;
+        }
         let _ = self.send_frame(
             "error",
             json!({"code":"protocol","detail":"invalid request or executor state"}),
         );
-        self.ending = true;
         self.fatal = true;
+        self.begin_shutdown();
+    }
+
+    fn begin_shutdown(&mut self) {
+        if self.ending {
+            return;
+        }
+        self.ending = true;
         self.active = None;
         self.stopping.store(true, Ordering::Release);
         self.ending_deadline = Some(Instant::now() + DRAIN);
@@ -1197,9 +1665,8 @@ impl Daemon {
         }
         controller.closing = true;
         controller.closing_since = Some(Instant::now());
-        controller.paused.store(false, Ordering::Release);
-        controller.closing_flag.store(true, Ordering::Release);
-        kill_group(controller.pid, libc::SIGTERM);
+        controller.flow.drain();
+        controller.signal_custody(libc::SIGTERM);
         if self
             .store
             .transition(
@@ -1209,10 +1676,25 @@ impl Daemon {
                 false,
                 None,
             )
-            .is_ok()
+            .is_err()
         {
-            // Recorded; retirement proof follows once the group is empty.
+            self.retirement_write_failed(key);
         }
+    }
+
+    fn retirement_write_failed(&mut self, key: &str) {
+        if !self.ending
+            && let Some(controller) = self.controllers.get(key)
+            && !controller.orphaned
+        {
+            let fields = merge(
+                controller.execution.fields(),
+                json!({"code":"retirement","detail":"retirement state unavailable"}),
+            );
+            let _ = self.send_frame("error", fields);
+        }
+        self.fatal = true;
+        self.begin_shutdown();
     }
 
     fn finish_controller(&mut self, key: String) {
@@ -1220,13 +1702,49 @@ impl Daemon {
             return;
         };
         let generation = controller.execution.generation_id.clone();
-        let group_gone = group_empty(controller.pid);
-        let retired = group_gone && controller.exited.is_some();
-        if retired {
-            let _ = self
-                .store
-                .transition(&generation, "retired", None, true, None);
+        let group_gone = controller.custody_empty();
+        let v6 = crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION;
+        let resources_joined = if v6 && group_gone && controller.exited.is_some() {
+            controller.flow.stop();
+            drop(controller.input_tx.take());
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            drop(controller.session.reap.take());
+            let mut joined = true;
+            for thread in [
+                controller.reader_thread.take(),
+                controller.waiter_thread.take(),
+                controller.input_thread.take(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                joined &= thread.join().is_ok();
+            }
+            joined
         } else {
+            true
+        };
+        let disposition_recorded =
+            if v6 && group_gone && controller.exited.is_some() && resources_joined {
+                if self.ending && controller.retained.len() > 0 {
+                    self.store.mark_final_gap(&generation).is_ok()
+                } else {
+                    let range = (controller.retained.len() > 0)
+                        .then_some((controller.retained.from, controller.retained.to));
+                    self.store.set_final_range(&generation, range).is_ok()
+                }
+            } else {
+                true
+            };
+        let retired = group_gone
+            && controller.exited.is_some()
+            && resources_joined
+            && disposition_recorded
+            && self
+                .store
+                .transition(&generation, "retired", None, true, None)
+                .is_ok();
+        if !retired {
             let _ = self.store.transition(
                 &generation,
                 "unresolved",
@@ -1241,14 +1759,10 @@ impl Daemon {
                 );
                 let _ = self.send_frame("error", fields);
             }
-            if !self.ending {
-                self.fatal = true;
-                self.ending = true;
-                self.stopping.store(true, Ordering::Release);
-                self.ending_deadline = Some(Instant::now() + DRAIN);
-            }
+            self.fatal = true;
+            self.begin_shutdown();
         }
-        controller.reader_stop.store(true, Ordering::Release);
+        controller.flow.stop();
         drop(controller.input_tx.take());
         if controller
             .reader_thread
@@ -1259,17 +1773,38 @@ impl Daemon {
             let _ = thread.join();
         }
         let retained = std::mem::replace(&mut controller.retained, Retained::new());
-        if retained.len() > 0 && !self.ending {
+        if retained.len() > 0 && !self.ending && (!v6 || retired) {
             self.finals.insert(
                 key.clone(),
                 FinalRecord {
+                    flow: Arc::clone(&controller.flow),
                     execution: controller.execution.clone(),
                     output: retained,
                 },
             );
         }
-        if retired && !controller.orphaned && !self.ending && self.current.is_some() {
-            let _ = self.send_frame("retired", controller.execution.fields());
+        if retired
+            && !self.ending
+            && self.current.is_some()
+            && (!controller.orphaned || (v6 && self.active.is_some()))
+        {
+            let fields = if v6 {
+                merge(
+                    controller.execution.fields(),
+                    json!({"proof":{
+                        "executorConfirmed":true,"kernelEmpty":true,
+                        "resourcesJoined":true,"launchEffectsFenced":true
+                    }}),
+                )
+            } else {
+                controller.execution.fields()
+            };
+            let kind = if controller.orphaned {
+                "orphan-retired"
+            } else {
+                "retired"
+            };
+            let _ = self.send_frame(kind, fields);
         }
         self.refresh_evidence();
     }
@@ -1295,9 +1830,6 @@ impl Daemon {
                         (status_match, auto_response_match) =
                             controller.rules.evaluate(&scanned.text);
                     }
-                    controller
-                        .retained_len
-                        .store(controller.retained.len() as u64, Ordering::Release);
                     debug_assert!(
                         controller.retained.text_cursor().bytes.0 as u64 <= controller.retained.to,
                         "UTF-16 cursor exceeded the retained PTY byte stream"
@@ -1393,7 +1925,7 @@ impl Daemon {
             return;
         }
         controller.exited = Some(code);
-        let _ = self.store.transition(
+        let recorded = self.store.transition(
             &controller.execution.generation_id,
             "exited",
             Some(code),
@@ -1404,16 +1936,39 @@ impl Daemon {
         if !controller.closing {
             controller.closing = true;
             controller.closing_since = Some(Instant::now());
-            controller.closing_flag.store(true, Ordering::Release);
-            kill_group(controller.pid, libc::SIGTERM);
+            controller.flow.drain();
+            controller.signal_custody(libc::SIGTERM);
         }
-        if controller.reader_eof {
+        if recorded.is_err() {
+            self.retirement_write_failed(generation);
+        } else if controller.reader_eof {
             self.flush_exited(generation);
         }
     }
 
     fn handle_request(&mut self, request: Request, _session: &str) {
+        if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION
+            && self.active.is_none()
+            && !matches!(
+                &request,
+                Request::InventoryNext(..)
+                    | Request::InventoryCommit(..)
+                    | Request::RecoveryOpen(..)
+            )
+        {
+            self.invalid_protocol();
+            return;
+        }
         match request {
+            Request::InventoryNext(authority, fields) => {
+                self.recovery_request(authority, fields, "next")
+            }
+            Request::InventoryCommit(authority, fields) => {
+                self.recovery_request(authority, fields, "commit")
+            }
+            Request::RecoveryOpen(authority, fields) => {
+                self.recovery_request(authority, fields, "open")
+            }
             Request::Open(authority) => {
                 if !self.barrier_sent
                     || self.offered.as_ref() != Some(&authority)
@@ -1433,6 +1988,12 @@ impl Daemon {
                 }
             }
             Request::Inventory(authority) => {
+                if crate::protocol::protocol_version()
+                    == crate::protocol::INVENTORY_PROTOCOL_VERSION
+                {
+                    self.invalid_protocol();
+                    return;
+                }
                 if self.active.as_ref() != Some(&authority)
                     && !(self.barrier_sent && self.offered.as_ref() == Some(&authority))
                 {
@@ -1461,15 +2022,8 @@ impl Daemon {
                     self.invalid_protocol();
                     return;
                 }
-                self.ending = true;
                 self.shutdown_reply = true;
-                self.active = None;
-                self.stopping.store(true, Ordering::Release);
-                self.ending_deadline = Some(Instant::now() + DRAIN);
-                let keys: Vec<String> = self.controllers.keys().cloned().collect();
-                for key in keys {
-                    self.begin_close(&key);
-                }
+                self.begin_shutdown();
             }
             Request::Start {
                 authority,
@@ -1533,17 +2087,37 @@ impl Daemon {
                 committed_high_water_byte,
             } => {
                 let key = execution.generation_id.to_ascii_lowercase();
+                let v6 = crate::protocol::protocol_version()
+                    == crate::protocol::INVENTORY_PROTOCOL_VERSION;
                 if let Some(controller) = self.controllers.get_mut(&key) {
-                    if same_launch(&controller.execution, &execution) {
-                        controller.retained.acknowledge(committed_high_water_byte);
+                    if same_launch(&controller.execution, &execution)
+                        && (!v6 || same_live(&controller.execution, &execution))
+                        && (!v6
+                            || (!controller.orphaned
+                                && self
+                                    .current
+                                    .as_ref()
+                                    .is_some_and(|c| c.id == controller.owner_connection)))
+                    {
                         controller
-                            .retained_len
-                            .store(controller.retained.len() as u64, Ordering::Release);
+                            .flow
+                            .release(controller.retained.acknowledge(committed_high_water_byte));
                     }
                 } else if let Some(record) = self.finals.get_mut(&key)
                     && same_launch(&record.execution, &execution)
+                    && (!v6 || same_live(&record.execution, &execution))
                 {
-                    record.output.acknowledge(committed_high_water_byte);
+                    if v6 && committed_high_water_byte > record.output.from {
+                        let high = committed_high_water_byte.min(record.output.to);
+                        let range = (high < record.output.to).then_some((high, record.output.to));
+                        if self.store.set_final_range(&key, range).is_err() {
+                            self.invalid_protocol();
+                            return;
+                        }
+                    }
+                    record
+                        .flow
+                        .release(record.output.acknowledge(committed_high_water_byte));
                     if record.output.from >= record.output.to {
                         self.finals.remove(&key);
                     }
@@ -1556,6 +2130,9 @@ impl Daemon {
                 let key = execution.generation_id.to_ascii_lowercase();
                 if let Some(record) = self.finals.get(&key)
                     && same_launch(&record.execution, &execution)
+                    && (crate::protocol::protocol_version()
+                        != crate::protocol::INVENTORY_PROTOCOL_VERSION
+                        || same_live(&record.execution, &execution))
                 {
                     let position = committed_high_water_byte.max(record.output.from);
                     if position < record.output.to {
@@ -1584,32 +2161,27 @@ impl Daemon {
             return;
         }
         let owner = self.current.as_ref().map(|c| c.id).unwrap_or(0);
-        let records = match self.store.records() {
-            Ok(records) => records,
+        let overlap = match self.store.overlapping_record(&execution) {
+            Ok(record) => record,
             Err(()) => {
                 self.invalid_protocol();
                 return;
             }
         };
-        if let Some(record) = records.iter().find(|r| overlaps(&r.execution, &execution)) {
+        if let Some(record) = overlap {
             if record.state == "not-admitted"
                 && same_execution(&record.execution, &execution)
                 && record.scope == scope
             {
-                let _ = self.send_frame(
-                    "error",
-                    merge(
-                        execution.fields(),
-                        json!({"code":"launch","detail":NOT_ADMITTED_DETAIL}),
-                    ),
-                );
+                let _ = self.send_frame("error", merge(execution.fields(), launch_refusal(true)));
             } else {
                 self.invalid_protocol();
             }
             return;
         }
-        if self.store.saturated || execution.operation_seq <= self.store.highest_seq {
-            if self.store.saturated {
+        let saturated = self.store.migration_id().is_none() && self.store.saturated;
+        if saturated || execution.operation_seq <= self.store.highest_seq {
+            if saturated {
                 let _ = self.send_frame(
                     "error",
                     merge(
@@ -1622,18 +2194,42 @@ impl Daemon {
             self.invalid_protocol();
             return;
         }
-        if records
-            .iter()
-            .any(|r| r.scope == scope && !matches!(r.state.as_str(), "retired" | "not-admitted"))
-        {
-            self.invalid_protocol();
-            return;
+        match self.store.scope_busy(&scope) {
+            Ok(false) => (),
+            _ => {
+                self.invalid_protocol();
+                return;
+            }
         }
-        match spawn_stdio(&start) {
-            Ok(spawned) => {
+        // The PID is not known before fork. This is the shortest possible
+        // persisted job name, so it cannot saturate before the actual PID
+        // would. Admission checks the real job name again after the fork.
+        let spawned = match self.store.has_capacity(&execution, &scope, "pgid:1") {
+            Ok(true) => spawn_held(&start),
+            Ok(false) if self.store.migration_id().is_some() => Err(()),
+            Ok(false) => {
+                let _ = self.send_frame("error", merge(execution.fields(), launch_refusal(false)));
+                return;
+            }
+            Err(()) => {
+                self.invalid_protocol();
+                return;
+            }
+        };
+        match spawned {
+            Ok((spawned, mut gate)) => {
                 let pid = spawned.pid();
                 let creation = now_ms().max(1).to_string();
-                let job = format!("pgid:{pid}");
+                let job = if crate::protocol::protocol_version()
+                    == crate::protocol::INVENTORY_PROTOCOL_VERSION
+                {
+                    format!(
+                        "pgid:{pid}:{}",
+                        execution.generation_id.to_ascii_lowercase()
+                    )
+                } else {
+                    format!("pgid:{pid}")
+                };
                 match self
                     .store
                     .admit(&authority, &execution, &scope, &job, start.cols, start.rows)
@@ -1663,6 +2259,10 @@ impl Daemon {
                         ) {
                             Ok(controller) => {
                                 self.controllers.insert(key, controller);
+                                if gate.write_all(&[1]).is_err() {
+                                    self.invalid_protocol();
+                                    return;
+                                }
                                 let fields = merge(
                                     execution.fields(),
                                     json!({"pid":pid,"creationTicks":creation,"cols":start.cols,"rows":start.rows,"outputByteCursor":0}),
@@ -1670,8 +2270,25 @@ impl Daemon {
                                 let _ = self.send_frame("started", fields);
                             }
                             Err(()) => {
-                                kill_group(pid, libc::SIGKILL);
-                                let _ = wait_for_pid(pid as i32);
+                                // The child is still behind the launch gate and cannot have descendants.
+                                drop(gate);
+                                kill_pid(pid, libc::SIGKILL);
+                                if reap_child(pid as i32).is_err()
+                                    || self
+                                        .store
+                                        .transition(
+                                            &execution.generation_id,
+                                            "retired",
+                                            None,
+                                            true,
+                                            None,
+                                        )
+                                        .is_err()
+                                {
+                                    self.invalid_protocol();
+                                    return;
+                                }
+                                self.refresh_evidence();
                                 let _ = self.send_frame(
                                     "error",
                                     merge(
@@ -1706,14 +2323,13 @@ impl Daemon {
                     .store
                     .refuse(&authority, &execution, &scope, &job, start.cols, start.rows)
                 {
-                    Ok(_) => {
-                        self.refresh_evidence();
+                    Ok(recorded) => {
+                        if recorded {
+                            self.refresh_evidence();
+                        }
                         let _ = self.send_frame(
                             "error",
-                            merge(
-                                execution.fields(),
-                                json!({"code":"launch","detail":NOT_ADMITTED_DETAIL}),
-                            ),
+                            merge(execution.fields(), launch_refusal(recorded)),
                         );
                     }
                     Err(()) => self.invalid_protocol(),
@@ -1758,13 +2374,11 @@ impl Daemon {
             refused(self);
             return;
         }
-        let record = self.store.records().ok().and_then(|records| {
-            records.into_iter().find(|r| {
-                r.execution
-                    .generation_id
-                    .eq_ignore_ascii_case(&execution.generation_id)
-            })
-        });
+        let record = self
+            .store
+            .record_by_generation(&execution.generation_id)
+            .ok()
+            .flatten();
         let Some(record) = record else {
             refused(self);
             return;
@@ -1866,35 +2480,30 @@ impl Daemon {
             // No live controller: a close against a terminal record is a
             // no-op, a stale lease is a scoped rejection, anything else
             // overlapping live evidence is protocol-invalid.
-            let records = self.store.records();
-            match records {
-                Ok(records) => {
-                    if records.iter().any(|r| {
-                        same_launch(&r.execution, &execution)
-                            && !r
-                                .execution
-                                .lease_id
-                                .eq_ignore_ascii_case(&execution.lease_id)
-                    }) {
+            match self.store.overlapping_record(&execution) {
+                Ok(Some(record)) => {
+                    if same_launch(&record.execution, &execution)
+                        && !record
+                            .execution
+                            .lease_id
+                            .eq_ignore_ascii_case(&execution.lease_id)
+                    {
                         self.reject_control(&execution, "stale execution control");
                         return;
                     }
                     if matches!(action, Action::Close)
-                        && records.iter().any(|r| {
-                            r.state == "retired" && same_execution(&r.execution, &execution)
-                        })
+                        && record.state == "retired"
+                        && same_execution(&record.execution, &execution)
                     {
                         return;
                     }
-                    let live_overlap = records.iter().any(|r| {
-                        overlaps(&r.execution, &execution)
-                            && !(same_execution(&r.execution, &execution)
-                                && matches!(r.state.as_str(), "retired" | "not-admitted"))
-                    });
+                    let live_overlap = !(same_execution(&record.execution, &execution)
+                        && matches!(record.state.as_str(), "retired" | "not-admitted"));
                     if live_overlap {
                         self.invalid_protocol();
                     }
                 }
+                Ok(None) => (),
                 Err(()) => self.invalid_protocol(),
             }
             return;
@@ -1955,11 +2564,11 @@ impl Daemon {
             }
             Action::Pause => {
                 if controller.exited.is_none() && !controller.closing {
-                    controller.paused.store(true, Ordering::Release);
+                    controller.flow.paused.store(true, Ordering::Release);
                 }
             }
             Action::Resume => {
-                controller.paused.store(false, Ordering::Release);
+                controller.flow.resume();
             }
             Action::Clear => {}
             Action::Close => {
@@ -2033,8 +2642,8 @@ impl Daemon {
             if controller.closing
                 && let Some(since) = controller.closing_since
             {
-                if !controller.sigkill_sent && since.elapsed() >= KILL_ESCALATION {
-                    kill_group(controller.pid, libc::SIGKILL);
+                if controller.retry_kill() && since.elapsed() >= KILL_ESCALATION {
+                    controller.signal_custody(libc::SIGKILL);
                     controller.sigkill_sent = true;
                 }
                 if since.elapsed() >= DRAIN {
@@ -2052,29 +2661,31 @@ impl Daemon {
                     false,
                     Some("retirement deadline exceeded"),
                 );
+                let v6 = crate::protocol::protocol_version()
+                    == crate::protocol::INVENTORY_PROTOCOL_VERSION;
+                if v6 {
+                    let _ = self.store.mark_final_gap(&generation);
+                }
                 let fields = merge(
                     controller.execution.fields(),
                     json!({"code":"retirement","detail":"retirement deadline exceeded"}),
                 );
                 let _ = self.send_frame("error", fields);
-                controller.reader_stop.store(true, Ordering::Release);
+                controller.flow.stop();
                 let retained = std::mem::replace(&mut controller.retained, Retained::new());
-                if retained.len() > 0 {
+                if retained.len() > 0 && !v6 {
                     self.finals.insert(
                         key.clone(),
                         FinalRecord {
+                            flow: Arc::clone(&controller.flow),
                             execution: controller.execution.clone(),
                             output: retained,
                         },
                     );
                 }
             }
-            if !self.ending {
-                self.fatal = true;
-                self.ending = true;
-                self.stopping.store(true, Ordering::Release);
-                self.ending_deadline = Some(Instant::now() + DRAIN);
-            }
+            self.fatal = true;
+            self.begin_shutdown();
         }
         // Finish controllers whose process and output stream are done and
         // whose process group is empty.
@@ -2087,14 +2698,35 @@ impl Daemon {
         for key in done {
             let empty = self
                 .controllers
-                .get(&key)
-                .is_some_and(|c| group_empty(c.pid));
+                .get_mut(&key)
+                .is_some_and(Controller::custody_empty);
             if empty {
+                if crate::protocol::protocol_version()
+                    == crate::protocol::INVENTORY_PROTOCOL_VERSION
+                {
+                    let Some(controller) = self.controllers.get_mut(&key) else {
+                        continue;
+                    };
+                    controller.flow.stop();
+                    drop(controller.input_tx.take());
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    drop(controller.session.reap.take());
+                    if [
+                        &controller.reader_thread,
+                        &controller.waiter_thread,
+                        &controller.input_thread,
+                    ]
+                    .iter()
+                    .any(|thread| thread.as_ref().is_some_and(|thread| !thread.is_finished()))
+                    {
+                        continue;
+                    }
+                }
                 self.finish_controller(key);
             } else if let Some(controller) = self.controllers.get_mut(&key)
-                && !controller.sigkill_sent
+                && controller.retry_kill()
             {
-                kill_group(controller.pid, libc::SIGKILL);
+                controller.signal_custody(libc::SIGKILL);
                 controller.sigkill_sent = true;
             }
         }
@@ -2104,11 +2736,36 @@ impl Daemon {
             && self.current.is_some()
             && let Some(authority) = self.offered.clone()
         {
-            if self.classify(session).is_err() {
-                self.fatal = true;
-                self.ending = true;
-                self.stopping.store(true, Ordering::Release);
-                self.ending_deadline = Some(Instant::now() + DRAIN);
+            match self.classify(session) {
+                Ok(true) => (),
+                Ok(false) => return,
+                Err(()) => {
+                    self.fatal = true;
+                    self.begin_shutdown();
+                    return;
+                }
+            }
+            if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION {
+                let binding = crate::recovery::SnapshotBinding {
+                    root_id: self.identity.root_id.clone(),
+                    authority,
+                    executor_instance_id: self.instance.clone(),
+                    incarnation: self.offered_incarnation,
+                    snapshot_id: Uuid::new_v4().to_string(),
+                };
+                match crate::recovery::RecoverySnapshot::begin(&self.store, binding) {
+                    Ok(snapshot) => {
+                        self.recovery_at = Instant::now();
+                        let frame = snapshot.begin_frame();
+                        if self.send_frame("inventory-begin", frame).is_err() {
+                            self.invalid_protocol();
+                            return;
+                        }
+                        self.recovery = Some(snapshot);
+                        self.barrier_sent = true;
+                    }
+                    Err(()) => self.invalid_protocol(),
+                }
                 return;
             }
             match self.inventory() {
@@ -2143,16 +2800,30 @@ impl Daemon {
         }
     }
 
+    fn event_wait(&self) -> Option<Duration> {
+        if self.ending
+            || !self.replays.is_empty()
+            || (self.current.is_some() && !self.barrier_sent)
+            || self
+                .controllers
+                .values()
+                .any(|c| c.closing || c.exited.is_some())
+        {
+            return Some(POLL);
+        }
+        self.controllers
+            .values()
+            .map(|c| c.lease_deadline)
+            .min()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
     fn run(&mut self, session: &str) -> bool {
         let mut last_tick = Instant::now();
         self.refresh_evidence();
         loop {
-            let needs_poll = self.ending
-                || !self.replays.is_empty()
-                || !self.controllers.is_empty()
-                || (self.current.is_some() && !self.barrier_sent);
-            let received = if needs_poll {
-                match self.events.recv_timeout(POLL) {
+            let received = if let Some(wait) = self.event_wait() {
+                match self.events.recv_timeout(wait) {
                     Ok(event) => Some(event),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -2179,10 +2850,8 @@ impl Daemon {
                 }
                 None => true,
             };
-            if self.fatal && !self.ending {
-                self.ending = true;
-                self.stopping.store(true, Ordering::Release);
-                self.ending_deadline = Some(Instant::now() + DRAIN);
+            if self.fatal {
+                self.begin_shutdown();
             }
             if is_control_or_exit
                 || self.ending
@@ -2196,15 +2865,16 @@ impl Daemon {
             }
             if self.ending && self.controllers.is_empty() && !self.instance_closed {
                 self.instance_closed = true;
-                let _ = self.store.close_instance(&self.instance);
+                self.fatal |= self.store.close_instance(&self.instance).is_err();
                 self.refresh_evidence();
             }
             if self.ending
                 && self.controllers.is_empty()
                 && self.shutdown_reply
+                && !self.fatal
                 && !self.shutdown_sent
             {
-                let _ = self.send_frame("shutdown-complete", json!({}));
+                self.fatal |= self.send_frame("shutdown-complete", json!({})).is_err();
                 self.shutdown_sent = true;
             }
             if self.finished() {
@@ -2234,6 +2904,7 @@ impl Daemon {
         match event {
             MainEvent::Connected {
                 id,
+                shutdown,
                 authority,
                 incarnation,
                 writer,
@@ -2244,6 +2915,7 @@ impl Daemon {
                 self.orphan_all();
                 self.current = Some(Connection {
                     id,
+                    shutdown,
                     writer,
                     written,
                     sent,
@@ -2253,6 +2925,21 @@ impl Daemon {
                 self.offered_incarnation = incarnation;
                 self.active = None;
                 self.barrier_sent = false;
+                self.recovery = None;
+                self.classify_after = 0;
+                if crate::protocol::protocol_version()
+                    == crate::protocol::INVENTORY_PROTOCOL_VERSION
+                {
+                    let Some(authority) = self.offered.as_ref() else {
+                        return;
+                    };
+                    if self.store.open_incarnation(authority, incarnation).is_err() {
+                        self.current = None;
+                        self.offered = None;
+                        return;
+                    }
+                    self.refresh_evidence();
+                }
             }
             MainEvent::Request { id, request } => {
                 if self.current.as_ref().is_some_and(|c| c.id == id) {
@@ -2266,6 +2953,7 @@ impl Daemon {
                     self.active = None;
                     self.offered = None;
                     self.barrier_sent = false;
+                    self.recovery = None;
                 }
             }
             MainEvent::Protocol { id } => {
@@ -2310,17 +2998,11 @@ fn start_controller(
     let (pid, reader, writer, tty) = spawned.into_parts()?;
     let reader_master = reader.try_clone().map_err(|_| ())?;
     let write_master = writer;
-    let paused = Arc::new(AtomicBool::new(false));
-    let closing_flag = Arc::new(AtomicBool::new(false));
-    let reader_stop = Arc::new(AtomicBool::new(false));
-    let retained_len = Arc::new(AtomicU64::new(0));
+    let flow = Arc::new(ReaderFlow::new(&events.shared.budget));
 
     let reader_events = events.clone();
     let reader_generation = generation.clone();
-    let reader_paused = paused.clone();
-    let reader_closing = closing_flag.clone();
-    let reader_stop_thread = reader_stop.clone();
-    let reader_retained_len = retained_len.clone();
+    let reader_flow = Arc::clone(&flow);
     let reader_thread = thread::spawn(move || {
         let mut input = reader_master;
         let fd = input.as_raw_fd();
@@ -2328,14 +3010,7 @@ fn start_controller(
         let mut cursor: u64 = 0;
         let mut last_send: Option<Instant> = None;
         loop {
-            while !reader_closing.load(Ordering::Acquire)
-                && (reader_paused.load(Ordering::Acquire)
-                    || reader_retained_len.load(Ordering::Acquire) >= MAX_RETAINED as u64)
-                && !reader_stop_thread.load(Ordering::Acquire)
-            {
-                thread::sleep(POLL);
-            }
-            if reader_stop_thread.load(Ordering::Acquire) {
+            if !reader_flow.reserve(0) {
                 break;
             }
             match input.read(&mut buffer) {
@@ -2343,11 +3018,12 @@ fn start_controller(
                 Ok(n) => {
                     let mut filled = n;
                     let mut saw_eof = false;
-                    if filled < OUTPUT_CHUNK && !reader_stop_thread.load(Ordering::Acquire) {
+                    if filled < OUTPUT_CHUNK && !reader_flow.stopped.load(Ordering::Acquire) {
                         let burst_deadline = last_send
                             .filter(|t| t.elapsed() < Duration::from_millis(8))
                             .map(|_| Instant::now() + Duration::from_millis(2));
-                        while filled < OUTPUT_CHUNK && !reader_stop_thread.load(Ordering::Acquire) {
+                        while filled < OUTPUT_CHUNK && !reader_flow.stopped.load(Ordering::Acquire)
+                        {
                             let timeout_ms: libc::c_int = if let Some(deadline) = burst_deadline {
                                 let now = Instant::now();
                                 if now >= deadline {
@@ -2388,6 +3064,9 @@ fn start_controller(
                             }
                         }
                     }
+                    if !reader_flow.reserve(filled) {
+                        break;
+                    }
                     let from = cursor;
                     cursor += filled as u64;
                     if reader_events
@@ -2416,12 +3095,49 @@ fn start_controller(
 
     let waiter_events = events.clone();
     let waiter_generation = generation.clone();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let (session, reap, valid) = {
+        let (tx, rx) = mpsc::channel();
+        let valid = Arc::new(AtomicBool::new(true));
+        (
+            CustodySession {
+                valid: Arc::clone(&valid),
+                reap: Some(tx),
+                failed: false,
+                last_check: None,
+                empty_checks: 0,
+                last_kill: None,
+            },
+            rx,
+            valid,
+        )
+    };
     let waiter_thread = thread::spawn(move || {
-        let (code, _) = wait_for_pid(pid as i32);
-        let _ = waiter_events.send(MainEvent::Exited {
-            generation: waiter_generation,
-            code,
-        });
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let code = match wait_for_exit_unreaped(pid as i32) {
+                Ok(code) => code,
+                Err(_) => {
+                    valid.store(false, Ordering::Release);
+                    127
+                }
+            };
+            let _ = waiter_events.send(MainEvent::Exited {
+                generation: waiter_generation,
+                code,
+            });
+            let _ = reap.recv();
+            valid.store(false, Ordering::Release);
+            let _ = wait_for_pid(pid as i32);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let (code, _) = wait_for_pid(pid as i32);
+            let _ = waiter_events.send(MainEvent::Exited {
+                generation: waiter_generation,
+                code,
+            });
+        }
     });
 
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
@@ -2450,14 +3166,13 @@ fn start_controller(
         input_tx: Some(input_tx),
         reader_thread: Some(reader_thread),
         waiter_thread: Some(waiter_thread),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        session,
         input_thread: Some(input_thread),
         retained: Retained::new(),
         osc: TerminalOsc::new(),
         rules: TerminalRules::new(rules),
-        retained_len,
-        paused,
-        closing_flag,
-        reader_stop,
+        flow,
         orphaned: false,
         owner_connection,
         lease_deadline: Instant::now() + LEASE,
@@ -2482,6 +3197,24 @@ fn reject(output: &mut UnixStream, reason: &str) {
     let _ = output.flush();
 }
 
+struct HandshakeReader {
+    stream: UnixStream,
+    deadline: Option<Instant>,
+}
+
+impl Read for HandshakeReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(remaining))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
 fn connection_thread(
     stream: UnixStream,
     id: u64,
@@ -2491,10 +3224,23 @@ fn connection_thread(
     stopping: Arc<AtomicBool>,
     events: EventSender,
 ) {
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let Ok(mut write_half) = stream.try_clone() else {
         return;
     };
-    let mut input = BufReader::new(stream);
+    let Ok(shutdown) = stream.try_clone() else {
+        return;
+    };
+    if write_half
+        .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
+        .is_err()
+    {
+        return;
+    }
+    let mut input = BufReader::new(HandshakeReader {
+        stream,
+        deadline: Some(deadline),
+    });
     let snapshot = evidence
         .lock()
         .map(|guard| guard.clone())
@@ -2517,11 +3263,15 @@ fn connection_thread(
             }
         }
     };
-    let challenge = json!({"type":"server-challenge", "executorInstanceId":provisioning.executor_instance_id,
+    let mut challenge = json!({"type":"server-challenge", "executorInstanceId":provisioning.executor_instance_id,
         "executorStoreId":snapshot.store_id, "executorVersion":env!("CARGO_PKG_VERSION"),
-        "pipeEndpoint":provisioning.endpoint, "protocolVersion":v3::VERSION, "serverNonce":nonce,
+        "pipeEndpoint":provisioning.endpoint, "protocolVersion":provisioning.protocol_version, "serverNonce":nonce,
         "pid":std::process::id(), "creationTicks":snapshot.creation_ticks, "bootId":snapshot.boot_id, "highestAcceptedEpoch":snapshot.highest_epoch,
-        "highestAdmittedOperationSeq":snapshot.highest_seq, "capabilities":v3::CAPABILITIES}).to_string();
+        "highestAdmittedOperationSeq":snapshot.highest_seq, "capabilities":v3::capabilities(provisioning.protocol_version)});
+    if let Some(id) = &provisioning.migration_id {
+        challenge["migrationId"] = json!(id);
+    }
+    let challenge = challenge.to_string();
     if writeln!(write_half, "{challenge}")
         .and_then(|()| write_half.flush())
         .is_err()
@@ -2566,18 +3316,34 @@ fn connection_thread(
             }
         }
     };
-    if writeln!(
-        write_half,
-        "{}",
-        json!({"type":"connect-accept","serverProof":hex(&proof)})
-    )
-    .and_then(|()| write_half.flush())
-    .is_err()
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero()
+        || write_half.set_write_timeout(Some(remaining)).is_err()
+        || writeln!(
+            write_half,
+            "{}",
+            json!({"type":"connect-accept","serverProof":hex(&proof)})
+        )
+        .and_then(|()| write_half.flush())
+        .is_err()
     {
         let _ = events.send(MainEvent::Disconnected { id });
         return;
     }
-    let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
+    input.get_mut().deadline = None;
+    if input.get_ref().stream.set_read_timeout(None).is_err()
+        || write_half.set_write_timeout(None).is_err()
+    {
+        return;
+    }
+    let (writer_tx, writer_rx) =
+        if provisioning.protocol_version == crate::protocol::INVENTORY_PROTOCOL_VERSION {
+            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
+            (ConnectionWriter::Bounded(tx), rx)
+        } else {
+            let (tx, rx) = mpsc::channel::<Vec<u8>>();
+            (ConnectionWriter::Legacy(tx), rx)
+        };
     let written = Arc::new(AtomicU64::new(0));
     let sent = Arc::new(AtomicU64::new(0));
     let writer_done = Arc::new(AtomicBool::new(false));
@@ -2596,12 +3362,14 @@ fn connection_thread(
                 }
                 writer_written.fetch_add(1, Ordering::AcqRel);
             }
+            let _ = output.shutdown(std::net::Shutdown::Both);
             writer_flag.store(true, Ordering::Release);
         });
     }
     if events
         .send(MainEvent::Connected {
             id,
+            shutdown,
             authority: connect.authority,
             incarnation: connect.incarnation,
             writer: writer_tx,
@@ -2643,12 +3411,17 @@ fn listener_thread(
     events: EventSender,
 ) {
     let mut next_id: u64 = 1;
+    let connections = Arc::new(());
     while !stopping.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
                 if stopping.load(Ordering::Acquire) {
                     break;
                 }
+                if Arc::strong_count(&connections) > crate::protocol::MAX_CONNECTIONS {
+                    continue;
+                }
+                let connection_guard = Arc::clone(&connections);
                 let _ = stream.set_nonblocking(false);
                 let id = next_id;
                 next_id = next_id.wrapping_add(1).max(1);
@@ -2658,6 +3431,7 @@ fn listener_thread(
                 let thread_stopping = stopping.clone();
                 let thread_events = events.clone();
                 thread::spawn(move || {
+                    let _connection = connection_guard;
                     connection_thread(
                         stream,
                         id,
@@ -2673,12 +3447,9 @@ fn listener_thread(
             Err(error)
                 if matches!(
                     error.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::ConnectionAborted
-                        | std::io::ErrorKind::ConnectionReset
+                    std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
                 ) =>
             {
-                thread::sleep(Duration::from_millis(5));
                 continue;
             }
             Err(_) => break,
@@ -2698,15 +3469,28 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
         Err(()) => return false,
     };
     let initialize = || -> Result<Store, StoreOpenError> {
-        let store = Store::open(
-            &path,
-            &identity.root_id,
-            provisioning.create,
-            &instance,
-            &boot,
-            (std::process::id(), &creation),
-            &session,
-        )?;
+        let store = if let Some(migration) = &provisioning.migration_id {
+            Store::open_v6(
+                &path,
+                &identity.root_id,
+                provisioning.create,
+                &instance,
+                &boot,
+                (std::process::id(), &creation),
+                &session,
+                migration,
+            )?
+        } else {
+            Store::open(
+                &path,
+                &identity.root_id,
+                provisioning.create,
+                &instance,
+                &boot,
+                (std::process::id(), &creation),
+                &session,
+            )?
+        };
         for (prior, pid, _ticks, _prior_session) in store.unclosed_instances(&instance)? {
             if process_alive(pid) {
                 return Err(StoreOpenError::Invalid);
@@ -2727,7 +3511,9 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
             return false;
         }
     };
-    if store.enable_readoption().is_err() || store.bind_incarnation_instance(&instance).is_err() {
+    if (provisioning.migration_id.is_none() && store.enable_readoption().is_err())
+        || store.bind_incarnation_instance(&instance).is_err()
+    {
         return false;
     }
     let evidence = Arc::new(Mutex::new(Evidence {
@@ -2772,14 +3558,17 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
             );
         });
     }
-    let ready = identity.frame(
+    let mut ready = identity.frame(
         "service-ready",
         json!({"executorVersion":env!("CARGO_PKG_VERSION"),
-            "protocolVersion":crate::protocol::PROTOCOL_VERSION,"platform":crate::platform(),"arch":crate::arch(),"pid":std::process::id(),"creationTicks":creation,
+            "protocolVersion":provisioning_arc.protocol_version,"platform":crate::platform(),"arch":crate::arch(),"pid":std::process::id(),"creationTicks":creation,
             "bootId":boot,"executorInstanceId":instance,"executorStoreId":store.store_id,
             "highestAcceptedEpoch":store.highest_epoch,"highestAdmittedOperationSeq":store.highest_seq,
-            "capabilities":v3::CAPABILITIES}),
+            "capabilities":v3::capabilities(provisioning_arc.protocol_version)}),
     );
+    if let Some(id) = &provisioning_arc.migration_id {
+        ready["migrationId"] = json!(id);
+    }
     if writeln!(std::io::stdout().lock(), "{ready}").is_err() {
         stopping.store(true, Ordering::Release);
         let _ = std::fs::remove_file(&endpoint);
@@ -2800,6 +3589,9 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
         offered_incarnation: 0,
         active: None,
         barrier_sent: false,
+        recovery: None,
+        recovery_at: Instant::now(),
+        classify_after: 0,
         ending: false,
         fatal: false,
         shutdown_reply: false,
@@ -2831,6 +3623,18 @@ mod tests {
         assert_eq!(
             hex(&hmac_sha256(&[0; 32], b"")),
             "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+        );
+    }
+
+    #[test]
+    fn only_a_recorded_refusal_claims_non_admission() {
+        assert_eq!(
+            launch_refusal(false),
+            json!({"code":"launch","detail":"terminal launch failed"})
+        );
+        assert_eq!(
+            launch_refusal(true),
+            json!({"code":"launch","detail":"terminal launch not admitted"})
         );
     }
 
@@ -3166,6 +3970,160 @@ mod tests {
         assert_eq!((cursor.bytes.0, cursor.utf16.0), (10, 7));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reconciliation_does_not_signal_an_unverified_persisted_group() {
+        use std::os::unix::process::CommandExt;
+
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("10")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let session = posix_session_identity().unwrap();
+        let record = crate::store::Record {
+            execution: Execution {
+                operation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+                operation_seq: 1,
+                generation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+                lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
+                stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
+            },
+            scope: "test".into(),
+            state: "running".into(),
+            pid: Some(pid),
+            creation: None,
+            job: format!("pgid:{pid}"),
+            session: session.clone(),
+            proof: false,
+            exit_code: None,
+        };
+        let unresolved = reconcile(&record, &session).is_err();
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(reconcile(&record, &session).is_err());
+        assert!(reconcile(&record, "posix:123456:0").is_err());
+        assert!(reconcile(&record, "posix:malformed:0").is_err());
+        assert!(reconcile(&record, &format!("posix:{}:0", Uuid::new_v4())).is_ok());
+        assert!(
+            unresolved && alive,
+            "unverified process groups must not be signaled"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pty_close_retires_background_job_in_another_process_group() {
+        let start = Start {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-i".into(),
+                "-c".into(),
+                "sleep 10 </dev/null >/dev/null 2>&1 & printf 'CHILD:%s\\n' \"$!\"; wait".into(),
+            ],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            mode: StartMode::Pty,
+        };
+        let execution = Execution {
+            operation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            operation_seq: 1,
+            generation_id: "3b241101-e2bb-4255-8caf-4136c566a963".into(),
+            lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
+            stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
+        };
+        let (spawned, mut gate) = spawn_held(&start).unwrap();
+        gate.write_all(&[1]).unwrap();
+        let pid = spawned.pid();
+        let (events, rx) = event_queue();
+        let mut controller = start_controller(
+            execution,
+            spawned,
+            1,
+            80,
+            24,
+            StartRules::default(),
+            &events,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut output = Vec::new();
+        let mut child = None;
+        while Instant::now() < deadline {
+            if let Ok(MainEvent::Output { data, .. }) = rx.recv_timeout(Duration::from_millis(100))
+            {
+                output.extend_from_slice(&data);
+                let text = String::from_utf8_lossy(&output);
+                if let Some((_, rest)) = text.split_once("CHILD:") {
+                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                    if rest[digits.len()..].starts_with(['\r', '\n']) {
+                        child = digits.parse::<u32>().ok();
+                        break;
+                    }
+                }
+            }
+        }
+        let child_fd = child.and_then(|child| {
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child, 0) };
+            (fd >= 0).then(|| unsafe { File::from_raw_fd(fd as RawFd) })
+        });
+        let separate_group = child.is_some_and(|child| unsafe {
+            libc::getsid(child as i32) == pid as i32 && libc::getpgid(child as i32) != pid as i32
+        });
+        controller.signal_custody(libc::SIGTERM);
+        controller.signal_custody(libc::SIGKILL);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exited = false;
+        while Instant::now() < deadline && !exited {
+            if let Ok(MainEvent::Exited { .. }) = rx.recv_timeout(Duration::from_millis(50)) {
+                exited = true;
+            }
+        }
+        let empty = if exited {
+            let _ = controller.custody_empty();
+            thread::sleep(Duration::from_millis(30));
+            controller.custody_empty()
+        } else {
+            false
+        };
+        let child_exited = child_fd.as_ref().is_some_and(|fd| {
+            let mut poll = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            unsafe { libc::poll(&mut poll, 1, 1000) > 0 && poll.revents & libc::POLLIN != 0 }
+        });
+        if let Some(fd) = child_fd {
+            unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    fd.as_raw_fd(),
+                    libc::SIGKILL,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                );
+            }
+        }
+        if !exited {
+            controller.signal_custody(libc::SIGKILL);
+        }
+        drop(controller);
+        assert!(
+            separate_group,
+            "background job must have a separate process group"
+        );
+
+        assert!(
+            exited && empty && child_exited,
+            "close must retire the owned session"
+        );
+    }
+
     #[test]
     fn pipe_mode_round_trips_raw_stdin_and_retires_the_group_on_close() {
         let start = Start {
@@ -3184,11 +4142,12 @@ mod tests {
             lease_id: "3b241101-e2bb-4255-8caf-4136c566a964".into(),
             stream_id: "3b241101-e2bb-4255-8caf-4136c566a965".into(),
         };
-        let spawned = spawn_stdio(&start).unwrap();
+        let (spawned, mut gate) = spawn_held(&start).unwrap();
+        gate.write_all(&[1]).unwrap();
         assert!(matches!(&spawned, SpawnedStdio::Pipe(_)));
         let pid = spawned.pid();
         let (events, event_rx) = event_queue();
-        let controller = start_controller(
+        let mut controller = start_controller(
             execution,
             spawned,
             1,
@@ -3231,7 +4190,7 @@ mod tests {
         );
 
         // The close path signals the leader and its whole group.
-        kill_group(pid, libc::SIGTERM);
+        controller.signal_custody(libc::SIGTERM);
         let mut exited = None;
         let mut eof = false;
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -3245,12 +4204,117 @@ mod tests {
             }
         }
         assert_eq!(exited, Some(128 + libc::SIGTERM as u32));
+        controller.exited = exited;
         assert!(eof, "pipe stdout must reach EOF after close");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !group_empty(pid) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            assert_eq!(
+                unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        pid as libc::id_t,
+                        &mut info,
+                        libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+                    )
+                },
+                0,
+                "leader must remain waitable until custody is released"
+            );
+            #[cfg(target_os = "linux")]
+            assert_eq!(unsafe { info.si_pid() }, pid as i32);
+            #[cfg(target_os = "macos")]
+            assert_eq!(info.si_pid, pid as i32);
+            assert_eq!(info.si_code, libc::CLD_KILLED);
+            assert_eq!(unsafe { info.si_status() }, libc::SIGTERM);
         }
-        assert!(group_empty(pid), "close must leave no live process group");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !controller.custody_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            controller.custody_empty(),
+            "close must leave no live session members"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn separate_job_control_group_vetoes_retirement() {
+        let (mut owner, peer_socket) = UnixStream::pair().unwrap();
+        let leader = unsafe { libc::fork() };
+        if leader == 0 {
+            unsafe {
+                libc::close(owner.as_raw_fd());
+                if libc::setsid() < 0 {
+                    libc::_exit(127);
+                }
+                let child = libc::fork();
+                if child == 0 {
+                    let mut wait = libc::pollfd {
+                        fd: peer_socket.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    libc::poll(&mut wait, 1, 10_000);
+                    libc::_exit(0);
+                }
+                if child < 0 || libc::setpgid(child, child) < 0 {
+                    libc::_exit(127);
+                }
+                libc::_exit(0);
+            }
+        }
+        drop(peer_socket);
+        assert!(leader > 0);
+        let exited = wait_for_exit_unreaped(leader);
+        let empty_group = pinned_group_empty(leader as u32);
+        let peer = visible_session_peer(leader as u32);
+        owner.shutdown(std::net::Shutdown::Write).unwrap();
+        let drained = std::io::copy(&mut owner, &mut std::io::sink());
+        wait_for_pid(leader);
+        assert_eq!(exited, Ok(0));
+        assert_eq!(empty_group, Ok(true));
+        assert_eq!(peer, Ok(true));
+        assert!(drained.is_ok());
+    }
+
+    #[test]
+    fn shared_output_budget_wakes_on_ack_resume_and_stop() {
+        let budget = Arc::new(OutputBudget::default());
+        let readers: Vec<_> = (0..ROOT_RETAINED / MAX_RETAINED)
+            .map(|_| ReaderFlow::new(&budget))
+            .collect();
+        for reader in &readers {
+            assert!(reader.reserve(MAX_RETAINED));
+        }
+        let next = ReaderFlow::new(&budget);
+        let (tx, rx) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| tx.send(next.reserve(1)).unwrap());
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_millis(50)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            readers[0].release(1);
+            assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+            drop(readers);
+            assert_eq!(*budget.bytes.lock().unwrap(), 1);
+            next.paused.store(true, Ordering::Release);
+            scope.spawn(|| tx.send(next.reserve(1)).unwrap());
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_millis(50)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            next.resume();
+            assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+            next.paused.store(true, Ordering::Release);
+            scope.spawn(|| tx.send(next.reserve(1)).unwrap());
+            next.stop();
+            assert!(!rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        });
+        drop(next);
+        assert_eq!(*budget.bytes.lock().unwrap(), 0);
     }
 
     #[test]
@@ -3275,8 +4339,8 @@ mod tests {
             lease_id: "3b241101-e2bb-4255-8caf-4136c566a974".into(),
             stream_id: "3b241101-e2bb-4255-8caf-4136c566a975".into(),
         };
-        let spawned = spawn_stdio(&start).unwrap();
-        let pid = spawned.pid();
+        let (spawned, mut gate) = spawn_held(&start).unwrap();
+        gate.write_all(&[1]).unwrap();
         let (events, event_rx) = event_queue();
         let mut controller = start_controller(
             execution,
@@ -3296,9 +4360,6 @@ mod tests {
             match event_rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(MainEvent::Output { from, data, .. }) => {
                     let _ = append_and_scan(&mut retained, &mut osc, from, &data);
-                    controller
-                        .retained_len
-                        .store(retained.len() as u64, Ordering::Release);
                 }
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -3312,22 +4373,18 @@ mod tests {
             retained.len()
         );
 
-        // Acknowledging output drains `retained_len` below `MAX_RETAINED`.
-        let ack_through = retained.to;
-        retained.acknowledge(ack_through);
-        controller
-            .retained_len
-            .store(retained.len() as u64, Ordering::Release);
-        assert!(retained.len() < MAX_RETAINED);
+        // An ACK must wake a saturated reader and deliver the remaining bytes.
+        controller.flow.release(retained.acknowledge(retained.to));
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(MainEvent::Output { .. })
+        ));
 
-        // Re-saturate `retained_len >= MAX_RETAINED` without any acks, then close:
-        // setting `closing_flag` must unblock `reader_thread` so EOF + group cleanup finish.
-        controller
-            .retained_len
-            .store(MAX_RETAINED as u64, Ordering::Release);
+        // Even a paused reader must drain EOF when closing.
+        controller.flow.paused.store(true, Ordering::Release);
         controller.closing = true;
-        controller.closing_flag.store(true, Ordering::Release);
-        kill_group(pid, libc::SIGTERM);
+        controller.flow.drain();
+        controller.signal_custody(libc::SIGTERM);
 
         let mut exited = None;
         let mut eof = false;
@@ -3342,15 +4399,62 @@ mod tests {
             }
         }
         assert!(exited.is_some(), "child must exit on SIGTERM");
+        controller.exited = exited;
         assert!(
             eof,
-            "closing_flag must unblock reader past MAX_RETAINED so pipe reaches EOF"
+            "closing must unblock the reader so the pipe reaches EOF"
         );
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !group_empty(pid) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
+        while !controller.custody_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
         }
-        assert!(group_empty(pid), "close must leave no live process group");
+        assert!(
+            controller.custody_empty(),
+            "close must leave no live session members"
+        );
+    }
+
+    #[test]
+    fn handshake_reader_rejects_expired_deadline() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"hello").unwrap();
+        let mut reader = HandshakeReader {
+            stream,
+            deadline: Some(Instant::now()),
+        };
+        let mut buf = [0; 5];
+        assert_eq!(
+            reader.read(&mut buf).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn dropping_connection_unblocks_stale_reader() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (writer, _receiver) = mpsc::channel();
+        let connection = Connection {
+            id: 1,
+            shutdown: stream,
+            writer: ConnectionWriter::Legacy(writer),
+            written: Arc::new(AtomicU64::new(0)),
+            sent: Arc::new(AtomicU64::new(0)),
+            writer_done: Arc::new(AtomicBool::new(false)),
+        };
+        drop(connection);
+        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+    }
+
+    #[test]
+    fn event_queue_wakes_timed_wait_when_control_arrives() {
+        let (tx, rx) = event_queue();
+        let receiver = thread::spawn(move || rx.recv_timeout(Duration::from_secs(30)));
+        tx.send(MainEvent::Disconnected { id: 42 }).unwrap();
+        assert!(matches!(
+            receiver.join().unwrap(),
+            Ok(MainEvent::Disconnected { id: 42 })
+        ));
     }
 
     #[test]

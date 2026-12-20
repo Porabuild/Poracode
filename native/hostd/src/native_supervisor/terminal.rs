@@ -24,13 +24,13 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use poracode_supervisor::HookCoordinator;
-use poracode_supervisor::subagents::{SubagentRegistry, SubagentRunStatus};
+use poracode_supervisor::subagents::SubagentRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -39,6 +39,7 @@ use super::execd_client::{
     ExecdClient, ExecdExecutionHandle, ExecdOutputChunk, ExecdStartParams, ExecutionCallbacks,
     StartMode,
 };
+use super::terminal_buffer::{LiveScrollbackRing, Utf8StreamBuffer};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::scrollback::{
@@ -56,11 +57,10 @@ pub const DEFAULT_TERMINAL_COLS: u16 = 120;
 pub const DEFAULT_TERMINAL_ROWS: u16 = 30;
 const MAX_RETAINED_SHELL_SNAPSHOTS: usize = 64;
 const RETAINED_SHELL_TTL: Duration = Duration::from_secs(5 * 60);
-const MAX_COLUMN_CHANGES: usize = 1024;
 const OVERLOAD_RETRY_AFTER_MS: u64 = 1_000;
 
 /// All supervisor IPC procedure names handled by [`TerminalAndCoreService`].
-pub const TERMINAL_AND_CORE_METHODS: [&str; 20] = [
+pub const TERMINAL_AND_CORE_METHODS: [&str; 19] = [
     "startShell",
     "writeTerminal",
     "resizeTerminal",
@@ -80,7 +80,6 @@ pub const TERMINAL_AND_CORE_METHODS: [&str; 20] = [
     "getCrossagentRouting",
     "confirmCrossagentRoutingOverride",
     "confirmSupervisorSettingsEdits",
-    "cancelCrossagentRun",
 ];
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -92,243 +91,6 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // ---------------------------------------------------------------------------
 // Streaming UTF-8 decoder & bounded UTF-16 scrollback ring
 // ---------------------------------------------------------------------------
-
-#[derive(Default)]
-struct Utf8StreamBuffer {
-    pending: Vec<u8>,
-}
-
-impl Utf8StreamBuffer {
-    fn push(&mut self, bytes: &[u8]) -> String {
-        if bytes.is_empty() && self.pending.is_empty() {
-            return String::new();
-        }
-        self.pending.extend_from_slice(bytes);
-        let mut out = String::new();
-        loop {
-            match std::str::from_utf8(&self.pending) {
-                Ok(valid) => {
-                    out.push_str(valid);
-                    self.pending.clear();
-                    break;
-                }
-                Err(err) => {
-                    let valid_up_to = err.valid_up_to();
-                    if valid_up_to > 0 {
-                        if let Ok(prefix) = std::str::from_utf8(&self.pending[..valid_up_to]) {
-                            out.push_str(prefix);
-                        }
-                        self.pending.drain(..valid_up_to);
-                    }
-                    match err.error_len() {
-                        None => break, // Incomplete trailing sequence; wait for next chunk.
-                        Some(invalid_len) => {
-                            out.push('\u{FFFD}');
-                            let drop_len = invalid_len.min(self.pending.len());
-                            self.pending.drain(..drop_len);
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    fn finish(&mut self) -> String {
-        if self.pending.is_empty() {
-            return String::new();
-        }
-        let leftover = std::mem::take(&mut self.pending);
-        String::from_utf8_lossy(&leftover).into_owned()
-    }
-}
-
-#[derive(Clone, Debug)]
-struct LiveScrollbackRing {
-    chunks: VecDeque<String>,
-    chunk_utf16: VecDeque<usize>,
-    head_offset: usize,
-    retained_chars: usize,
-    output_length: usize,
-    from_cursor: usize,
-    column_changes: VecDeque<TerminalColumnChange>,
-    max_chars: usize,
-}
-
-impl LiveScrollbackRing {
-    fn new(max_chars: usize) -> Self {
-        Self {
-            chunks: VecDeque::new(),
-            chunk_utf16: VecDeque::new(),
-            head_offset: 0,
-            retained_chars: 0,
-            output_length: 0,
-            from_cursor: 0,
-            column_changes: VecDeque::new(),
-            max_chars,
-        }
-    }
-
-    fn append(&mut self, text: &str, columns: Option<u32>) -> (usize, usize) {
-        let len_utf16 = utf16_len(text);
-        let chunk_from = self.output_length;
-        self.output_length = self.output_length.saturating_add(len_utf16);
-        if len_utf16 == 0 || text.is_empty() {
-            return (chunk_from, self.output_length);
-        }
-        if let Some(cols) = columns.filter(|c| (MIN_TERMINAL_COLS..=MAX_TERMINAL_COLS).contains(c))
-        {
-            let should_push = self
-                .column_changes
-                .back()
-                .is_none_or(|last| last.columns != Some(cols));
-            if should_push {
-                self.column_changes.push_back(TerminalColumnChange {
-                    from_cursor: chunk_from,
-                    columns: Some(cols),
-                });
-                while self.column_changes.len() > MAX_COLUMN_CHANGES {
-                    self.column_changes.pop_front();
-                }
-            }
-        }
-        self.chunks.push_back(text.to_owned());
-        self.chunk_utf16.push_back(len_utf16);
-        self.retained_chars = self.retained_chars.saturating_add(len_utf16);
-        self.trim_to_max();
-        (chunk_from, self.output_length)
-    }
-
-    fn trim_to_max(&mut self) {
-        while self.retained_chars > self.max_chars {
-            let excess = self.retained_chars - self.max_chars;
-            let Some(front_utf16) = self.chunk_utf16.front().copied() else {
-                break;
-            };
-            if front_utf16 <= excess {
-                self.chunks.pop_front();
-                self.chunk_utf16.pop_front();
-                self.head_offset = 0;
-                self.retained_chars = self.retained_chars.saturating_sub(front_utf16);
-                self.from_cursor = self.from_cursor.saturating_add(front_utf16);
-                continue;
-            }
-            let Some(front) = self.chunks.front() else {
-                break;
-            };
-            let slice = &front[self.head_offset..];
-            let mut dropped_utf16 = 0usize;
-            let mut cut_byte = slice.len();
-            for (idx, ch) in slice.char_indices() {
-                if dropped_utf16 >= excess {
-                    cut_byte = idx;
-                    break;
-                }
-                dropped_utf16 += ch.len_utf16();
-            }
-            if cut_byte >= slice.len() {
-                self.chunks.pop_front();
-                self.chunk_utf16.pop_front();
-                self.head_offset = 0;
-                self.retained_chars = self.retained_chars.saturating_sub(front_utf16);
-                self.from_cursor = self.from_cursor.saturating_add(front_utf16);
-            } else {
-                self.head_offset += cut_byte;
-                if let Some(slot) = self.chunk_utf16.front_mut() {
-                    *slot = slot.saturating_sub(dropped_utf16);
-                }
-                self.retained_chars = self.retained_chars.saturating_sub(dropped_utf16);
-                self.from_cursor = self.from_cursor.saturating_add(dropped_utf16);
-            }
-            break;
-        }
-        if self.chunks.is_empty() {
-            self.head_offset = 0;
-        }
-        while self
-            .column_changes
-            .get(1)
-            .is_some_and(|next| next.from_cursor <= self.from_cursor)
-        {
-            self.column_changes.pop_front();
-        }
-        if let Some(first) = self.column_changes.front_mut()
-            && first.from_cursor < self.from_cursor
-        {
-            first.from_cursor = self.from_cursor;
-        }
-    }
-
-    fn materialize(&self) -> String {
-        let mut out = String::new();
-        for (idx, chunk) in self.chunks.iter().enumerate() {
-            if idx == 0 {
-                if self.head_offset < chunk.len() {
-                    out.push_str(&chunk[self.head_offset..]);
-                }
-            } else {
-                out.push_str(chunk);
-            }
-        }
-        out
-    }
-
-    fn read_tail(&self, max_chars: usize) -> (usize, usize, String, Vec<TerminalColumnChange>) {
-        let full = self.materialize();
-        if self.retained_chars <= max_chars {
-            let changes = self.column_changes.iter().cloned().collect();
-            return (self.from_cursor, self.output_length, full, changes);
-        }
-        let mut keep_units = 0usize;
-        let mut cut = full.len();
-        for (idx, ch) in full.char_indices().rev() {
-            let w = ch.len_utf16();
-            if keep_units + w > max_chars {
-                break;
-            }
-            keep_units += w;
-            cut = idx;
-        }
-        let tail = full[cut..].to_owned();
-        let from = self.output_length.saturating_sub(keep_units);
-        let changes = self.column_changes_in_range(from, self.output_length);
-        (from, self.output_length, tail, changes)
-    }
-
-    fn column_changes_in_range(
-        &self,
-        from_cursor: usize,
-        to_cursor: usize,
-    ) -> Vec<TerminalColumnChange> {
-        let mut out = Vec::new();
-        let mut latest_before: Option<Option<u32>> = None;
-        for change in &self.column_changes {
-            if change.from_cursor <= from_cursor {
-                latest_before = Some(change.columns);
-            } else if change.from_cursor < to_cursor {
-                if out.is_empty()
-                    && let Some(cols) = latest_before
-                {
-                    out.push(TerminalColumnChange {
-                        from_cursor,
-                        columns: cols,
-                    });
-                }
-                out.push(change.clone());
-            }
-        }
-        if out.is_empty()
-            && let Some(cols) = latest_before
-            && to_cursor > from_cursor
-        {
-            out.push(TerminalColumnChange {
-                from_cursor,
-                columns: cols,
-            });
-        }
-        out
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Session and snapshot types
@@ -410,6 +172,7 @@ struct ServiceState {
     routing_confirmations: HashMap<String, ConfirmationRecord>,
     settings_confirmations: HashMap<String, ConfirmationRecord>,
     admission_refusals: u64,
+    pending_shells: std::collections::HashSet<String>,
 }
 
 impl ServiceState {
@@ -423,6 +186,7 @@ impl ServiceState {
             routing_confirmations: HashMap::new(),
             settings_confirmations: HashMap::new(),
             admission_refusals: 0,
+            pending_shells: Default::default(),
         }
     }
 
@@ -463,6 +227,15 @@ impl ServiceState {
     }
 }
 
+struct ShellStartGuard<'a>(&'a Mutex<ServiceState>, String, &'a Condvar);
+
+impl Drop for ShellStartGuard<'_> {
+    fn drop(&mut self) {
+        lock_unpoisoned(self.0).pending_shells.remove(&self.1);
+        self.2.notify_all();
+    }
+}
+
 /// Native host terminal & core supervisor service implementing all 20
 /// terminal, shell, workflow, host utility, and cross-agent RPC procedures.
 pub struct TerminalAndCoreService {
@@ -470,10 +243,12 @@ pub struct TerminalAndCoreService {
     events: Arc<EventBus>,
     db: Option<Arc<EmbeddedDb>>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    routing_statuses: Option<super::detection_usage::AcceptedStatuses>,
     scrollback_persistence: Option<Arc<TerminalScrollbackPersistence<EmbeddedDb>>>,
     subagent_registry: Arc<SubagentRegistry>,
     hook_coordinator: Arc<HookCoordinator>,
     state: Arc<Mutex<ServiceState>>,
+    shell_started: Condvar,
     shutdown: AtomicBool,
 }
 
@@ -489,10 +264,12 @@ impl TerminalAndCoreService {
             events,
             db,
             settings: None,
+            routing_statuses: None,
             scrollback_persistence,
             subagent_registry: Arc::new(SubagentRegistry::default()),
             hook_coordinator: Arc::new(HookCoordinator::new()),
             state: Arc::new(Mutex::new(ServiceState::new())),
+            shell_started: Condvar::new(),
             shutdown: AtomicBool::new(false),
         }
     }
@@ -510,10 +287,12 @@ impl TerminalAndCoreService {
             events,
             db,
             settings: None,
+            routing_statuses: None,
             scrollback_persistence,
             subagent_registry,
             hook_coordinator,
             state: Arc::new(Mutex::new(ServiceState::new())),
+            shell_started: Condvar::new(),
             shutdown: AtomicBool::new(false),
         }
     }
@@ -535,6 +314,14 @@ impl TerminalAndCoreService {
         settings: Arc<crate::settings_authority::SettingsAuthority>,
     ) -> Self {
         self.settings = Some(settings);
+        self
+    }
+
+    pub(super) fn with_routing_statuses(
+        mut self,
+        statuses: super::detection_usage::AcceptedStatuses,
+    ) -> Self {
+        self.routing_statuses = Some(statuses);
         self
     }
 
@@ -621,7 +408,7 @@ impl TerminalAndCoreService {
                 let thread_id = req_str(payload, "threadId")?;
                 Ok(self.read_thread_background_tasks(thread_id))
             }
-            "getResourceAdmissionStatus" => Ok(self.get_resource_admission_status()),
+            "getResourceAdmissionStatus" => Ok(self.get_resource_admission_status((0, 0), (0, 0))),
             "listWslDistros" => Ok(crate::managed_supervisor::wsl::list_distros()),
             "getAvailableWindowsShells" => Ok(crate::managed_supervisor::shells::list_available()),
             "resolveLinkMetadata" => self.resolve_link_metadata(payload),
@@ -634,10 +421,6 @@ impl TerminalAndCoreService {
             }
             "confirmSupervisorSettingsEdits" => {
                 self.confirm_supervisor_settings_edits(payload)?;
-                Ok(Value::Null)
-            }
-            "cancelCrossagentRun" => {
-                self.cancel_crossagent_run(payload)?;
                 Ok(Value::Null)
             }
             _ => Err(format!(
@@ -674,6 +457,90 @@ impl TerminalAndCoreService {
     // Terminal / shell lifecycle
     // -----------------------------------------------------------------------
 
+    pub(super) fn close_shell(&self, id: &str) -> Result<Option<bool>, String> {
+        let session = {
+            let state = lock_unpoisoned(&self.state);
+            let (state, _) = self
+                .shell_started
+                .wait_timeout_while(state, Duration::from_secs(10), |s| {
+                    s.pending_shells.contains(id)
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.pending_shells.contains(id) {
+                None
+            } else {
+                let Some(session) = state
+                    .sessions
+                    .get(id)
+                    .or_else(|| state.retiring_shells.get(id))
+                else {
+                    return Ok(None);
+                };
+                if !lock_unpoisoned(session).is_shell {
+                    return Ok(None);
+                }
+                Some(Arc::clone(session))
+            }
+        };
+        self.events.publish(json!({
+            "type": "cross-host-thread-grants-retired",
+            "threadId": id,
+        }));
+        let Some(session) = session else {
+            return Ok(Some(false));
+        };
+        self.retire_shell(id, &session, false).map(Some)
+    }
+
+    fn retire_shell(
+        &self,
+        id: &str,
+        session: &Arc<Mutex<LiveTerminalSession>>,
+        workspace: bool,
+    ) -> Result<bool, String> {
+        let handle = {
+            let mut state = lock_unpoisoned(&self.state);
+            let mut shell = lock_unpoisoned(session);
+            if state
+                .sessions
+                .get(id)
+                .is_some_and(|s| Arc::ptr_eq(s, session))
+            {
+                state.sessions.remove(id);
+                state
+                    .retiring_shells
+                    .insert(id.to_owned(), Arc::clone(session));
+            } else if !state
+                .retiring_shells
+                .get(id)
+                .is_some_and(|s| Arc::ptr_eq(s, session))
+            {
+                return Ok(shell.exited);
+            }
+            shell.report_workspace_close |= workspace;
+            let Some(handle) = shell.handle.clone() else {
+                // Transport loss during startup can report exit before a handle
+                // is available. Only a retirement event releases this entry.
+                return Ok(false);
+            };
+            handle
+        };
+        // Exit callbacks also take the state lock. Keep the handle available
+        // for retries until the process has confirmed retirement.
+        let confirmed = handle.close()?;
+        if confirmed {
+            let mut state = lock_unpoisoned(&self.state);
+            if state
+                .retiring_shells
+                .get(id)
+                .is_some_and(|s| Arc::ptr_eq(s, session))
+            {
+                state.retiring_shells.remove(id);
+            }
+        }
+        Ok(confirmed)
+    }
+
     fn start_shell(&self, payload: &Value) -> Result<(), String> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err("Terminal service is shutting down.".to_owned());
@@ -703,30 +570,25 @@ impl TerminalAndCoreService {
         let (cols, rows) = parse_initial_size(payload.get("initialSize"))?;
 
         // Check admission policy before touching an existing shell.
-        self.check_shell_admission(&shell_id)?;
+        let _admission = self.check_shell_admission(&shell_id)?;
 
         // Retire any pre-existing shell with the same id before replacing it.
         let existing = {
             let mut guard = lock_unpoisoned(&self.state);
             guard.remove_retained(&shell_id);
-            guard.sessions.remove(&shell_id)
+            guard
+                .sessions
+                .get(&shell_id)
+                .or_else(|| guard.retiring_shells.get(&shell_id))
+                .cloned()
         };
-        if let Some(old_session) = existing {
-            let old_handle = {
-                let mut s = lock_unpoisoned(&old_session);
-                s.exited = true;
-                s.handle.take()
-            };
-            if let Some(h) = old_handle {
-                let confirmed = h.close()?;
-                if !confirmed {
-                    return Err(format!(
-                        "Shell {shell_id} did not confirm exit; refusing to start a replacement."
-                    ));
-                }
-            }
+        if let Some(old_session) = existing
+            && !self.retire_shell(&shell_id, &old_session, false)?
+        {
+            return Err(format!(
+                "Shell {shell_id} did not confirm exit; refusing to start a replacement."
+            ));
         }
-
         let settings_doc = crate::settings_authority::read_compat_shared_object(
             self.settings.as_deref(),
             self.db.as_deref(),
@@ -825,6 +687,9 @@ impl TerminalAndCoreService {
 
         {
             let mut guard = lock_unpoisoned(&self.state);
+            if self.shutdown.load(Ordering::Acquire) {
+                return Err("Terminal service is shutting down.".to_owned());
+            }
             guard.sessions.insert(id.to_owned(), Arc::clone(&session));
         }
 
@@ -982,6 +847,14 @@ impl TerminalAndCoreService {
         let events_exit = Arc::clone(&self.events);
         let sb_exit = self.scrollback_persistence.clone();
         let execd_exit = Arc::clone(&self.execd);
+        // A fast process can exit before open_execution returns its handle.
+        let managed = self.execd.is_execd_connected();
+        let uncertain_state = Arc::clone(&self.state);
+        let uncertain_id = thread_id.clone();
+        let uncertain_session = Arc::clone(&session);
+        let retiring_session = Arc::clone(&session);
+        let retiring_state = Arc::clone(&self.state);
+        let retiring_id = thread_id.clone();
         let session_exit = session;
         let id_exit = thread_id;
         let inst_exit = instance_id;
@@ -999,7 +872,9 @@ impl TerminalAndCoreService {
                 };
                 s.exited = true;
                 s.exit_code = exit_code;
-                s.handle = None;
+                if !managed {
+                    s.handle = None;
+                }
 
                 let final_ack = s.latest_unacked_commit.take().filter(|(gen_id, byte)| {
                     s.last_acked_gen_id.as_deref() != Some(gen_id.as_str())
@@ -1045,20 +920,34 @@ impl TerminalAndCoreService {
             }
             let should_emit = {
                 let mut guard = lock_unpoisoned(&state_exit);
-                guard
-                    .retiring_shells
-                    .retain(|_, entry| !Arc::ptr_eq(entry, &session_exit));
+                if !managed {
+                    guard
+                        .retiring_shells
+                        .retain(|_, entry| !Arc::ptr_eq(entry, &session_exit));
+                }
                 let was_active = guard
                     .sessions
                     .get(&id_exit)
                     .is_some_and(|entry| Arc::ptr_eq(entry, &session_exit));
                 if was_active {
                     guard.sessions.remove(&id_exit);
+                    if managed && is_shell {
+                        guard
+                            .retiring_shells
+                            .insert(id_exit.clone(), Arc::clone(&session_exit));
+                    }
                 }
-                if was_active || report_close {
+                let emit = was_active
+                    || (report_close
+                        && !guard.sessions.contains_key(&id_exit)
+                        && guard
+                            .retiring_shells
+                            .get(&id_exit)
+                            .is_none_or(|s| Arc::ptr_eq(s, &session_exit)));
+                if emit {
                     guard.put_retained(id_exit.clone(), snap);
                 }
-                was_active || report_close
+                emit
             };
             if !tail.is_empty() && should_emit {
                 publish_terminal_output_chunk(
@@ -1102,6 +991,30 @@ impl TerminalAndCoreService {
             on_status: Some(on_status),
             on_auto_response: None,
             on_exit,
+            on_start_unconfirmed: Some(Arc::new(move || {
+                let mut state = lock_unpoisoned(&uncertain_state);
+                if is_shell
+                    && state
+                        .sessions
+                        .get(&uncertain_id)
+                        .is_some_and(|s| Arc::ptr_eq(s, &uncertain_session))
+                {
+                    state.sessions.remove(&uncertain_id);
+                    state
+                        .retiring_shells
+                        .insert(uncertain_id.clone(), Arc::clone(&uncertain_session));
+                }
+            })),
+            on_retired: Some(Arc::new(move || {
+                let mut state = lock_unpoisoned(&retiring_state);
+                if state
+                    .retiring_shells
+                    .get(&retiring_id)
+                    .is_some_and(|s| Arc::ptr_eq(s, &retiring_session))
+                {
+                    state.retiring_shells.remove(&retiring_id);
+                }
+            })),
             on_error: None,
         }
     }
@@ -1436,26 +1349,7 @@ impl TerminalAndCoreService {
                 Ok(json!({ "action": "resize" }))
             }
             "close" => {
-                {
-                    let mut guard = lock_unpoisoned(&self.state);
-                    guard.sessions.remove(&terminal_id);
-                    guard
-                        .retiring_shells
-                        .insert(terminal_id.clone(), Arc::clone(&session));
-                }
-                let handle = {
-                    let mut s = lock_unpoisoned(&session);
-                    s.report_workspace_close = true;
-                    s.handle.take()
-                };
-                let confirmed = match handle {
-                    Some(h) => h.close()?,
-                    None => true,
-                };
-                if confirmed {
-                    let mut guard = lock_unpoisoned(&self.state);
-                    guard.retiring_shells.remove(&terminal_id);
-                }
+                let confirmed = self.retire_shell(&terminal_id, &session, true)?;
                 Ok(json!({ "action": "close", "confirmed": confirmed }))
             }
             other => Err(format!("Unsupported workspace terminal action: {other}")),
@@ -1625,32 +1519,51 @@ impl TerminalAndCoreService {
         )
     }
 
-    fn check_shell_admission(&self, shell_id: &str) -> Result<(), String> {
-        let (_resolution, policy, shell_cap) = self.read_admission_policy();
+    fn check_shell_admission(&self, shell_id: &str) -> Result<ShellStartGuard<'_>, String> {
+        let (_, policy, shell_cap) = self.read_admission_policy();
+        let mut guard = lock_unpoisoned(&self.state);
         if let Some(refuse) = policy.get("refuseNewStarts").and_then(Value::as_str) {
-            lock_unpoisoned(&self.state).admission_refusals += 1;
+            guard.admission_refusals += 1;
             return Err(format!(
                 "{refuse}: Host resource admission policy is unavailable."
             ));
         }
-        if let Some(limit) = shell_cap {
-            let mut guard = lock_unpoisoned(&self.state);
-            let active_shells = guard
-                .sessions
-                .iter()
-                .filter(|(k, s)| k.as_str() != shell_id && lock_unpoisoned(s).is_shell)
-                .count();
-            if active_shells >= limit {
-                guard.admission_refusals += 1;
-                return Err(format!(
-                    "host_resource_busy: Active terminal shell limit ({limit}) reached."
-                ));
-            }
+        if guard.pending_shells.contains(shell_id) {
+            return Err("Terminal shell is already starting.".to_owned());
         }
-        Ok(())
+        let pending = guard
+            .pending_shells
+            .iter()
+            .filter(|id| !guard.sessions.contains_key(*id))
+            .count();
+        let active_shells = guard
+            .sessions
+            .iter()
+            .filter(|(k, s)| k.as_str() != shell_id && lock_unpoisoned(s).is_shell)
+            .count()
+            + guard.retiring_shells.len()
+            + pending;
+        if let Some(limit) = shell_cap
+            && active_shells >= limit
+        {
+            guard.admission_refusals += 1;
+            return Err(format!(
+                "host_resource_busy: Active terminal shell limit ({limit}) reached."
+            ));
+        }
+        guard.pending_shells.insert(shell_id.to_owned());
+        Ok(ShellStartGuard(
+            &self.state,
+            shell_id.to_owned(),
+            &self.shell_started,
+        ))
     }
 
-    fn get_resource_admission_status(&self) -> Value {
+    pub(super) fn get_resource_admission_status(
+        &self,
+        (active_threads, pending_agents): (usize, usize),
+        (active_generations, pending_generations): (usize, usize),
+    ) -> Value {
         let (resolution, policy, _) = self.read_admission_policy();
         let guard = lock_unpoisoned(&self.state);
         let active_shells = guard
@@ -1659,22 +1572,28 @@ impl TerminalAndCoreService {
             .filter(|s| lock_unpoisoned(s).is_shell)
             .count();
         let retiring_shells = guard.retiring_shells.len();
-        let active_threads = guard
-            .sessions
-            .values()
-            .filter(|s| !lock_unpoisoned(s).is_shell)
+        let pending_shells = guard
+            .pending_shells
+            .iter()
+            .filter(|id| !guard.sessions.contains_key(*id))
             .count();
         let refusals = guard.admission_refusals;
         drop(guard);
 
-        let total = active_shells + retiring_shells + active_threads;
+        let total = active_shells
+            + retiring_shells
+            + pending_shells
+            + active_threads
+            + pending_agents
+            + active_generations
+            + pending_generations;
         json!({
             "resolution": resolution,
             "policy": policy,
             "usage": {
-                "agentSessions": { "active": active_threads, "pending": 0, "retiring": 0 },
-                "terminalShells": { "active": active_shells, "pending": 0, "retiring": retiring_shells },
-                "generationHelpers": { "active": 0, "pending": 0, "retiring": 0 },
+                "agentSessions": { "active": active_threads, "pending": pending_agents, "retiring": 0 },
+                "terminalShells": { "active": active_shells, "pending": pending_shells, "retiring": retiring_shells },
+                "generationHelpers": { "active": active_generations, "pending": pending_generations, "retiring": 0 },
                 "total": total,
                 "refusals": refusals,
             },
@@ -1822,7 +1741,7 @@ impl TerminalAndCoreService {
     // Cross-agent routing & confirmation
     // -----------------------------------------------------------------------
 
-    fn get_crossagent_routing(&self) -> Value {
+    pub(super) fn get_crossagent_routing(&self) -> Value {
         let settings = crate::settings_authority::read_compat_shared_object(
             self.settings.as_deref(),
             self.db.as_deref(),
@@ -1830,72 +1749,11 @@ impl TerminalAndCoreService {
         .map(|(obj, _)| obj)
         .unwrap_or_else(|_| json!({}));
 
-        let crossagent_usage = settings
-            .get("crossagentSelectionUsage")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let routing_overrides = settings
-            .get("crossagentRoutingOverrides")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        let providers = default_crossagent_providers();
-        let mut ranked = Vec::with_capacity(providers.len());
-        for (idx, provider) in providers.iter().enumerate() {
-            let kind = provider.get("kind").and_then(Value::as_str).unwrap_or("");
-            let label = provider
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or(kind);
-            let execution = provider
-                .get("execution")
-                .and_then(Value::as_str)
-                .unwrap_or("structured");
-            let usage_count: u64 = crossagent_usage
-                .iter()
-                .filter(|entry| entry.get("agentKind").and_then(Value::as_str) == Some(kind))
-                .filter_map(|entry| entry.get("count").and_then(Value::as_u64))
-                .sum();
-            let matched_override = routing_overrides
-                .iter()
-                .find(|ovr| ovr.get("agentKind").and_then(Value::as_str) == Some(kind))
-                .cloned();
-            let source = if matched_override.is_some() {
-                "manual-override"
-            } else if usage_count > 0 {
-                "crossagent-usage"
-            } else {
-                "built-in"
-            };
-            let model_id = matched_override
-                .as_ref()
-                .and_then(|ovr| ovr.get("modelId").and_then(Value::as_str))
-                .unwrap_or("auto");
-            let mut entry = json!({
-                "provider": kind,
-                "label": label,
-                "execution": execution,
-                "rank": idx + 1,
-                "source": source,
-                "usageCount": usage_count,
-                "model": { "id": model_id, "label": model_id },
-                "fast": false,
-                "learnedTags": [],
-            });
-            if let Some(ovr) = matched_override
-                && let Some(map) = entry.as_object_mut()
-            {
-                map.insert("matchedOverride".to_owned(), ovr);
-            }
-            ranked.push(entry);
-        }
-
-        json!({
-            "ranked": ranked,
-            "providers": providers,
-        })
+        let statuses = self
+            .routing_statuses
+            .as_ref()
+            .map(|statuses| lock_unpoisoned(statuses));
+        crossagent_routing_snapshot(statuses.as_ref().map_or(&[], |s| s.0.as_slice()), &settings)
     }
 
     fn confirm_crossagent_routing_override(&self, payload: &Value) -> Result<(), String> {
@@ -1933,33 +1791,6 @@ impl TerminalAndCoreService {
         lock_unpoisoned(&self.state)
             .settings_confirmations
             .insert(request_id.to_owned(), ConfirmationRecord { ok, error });
-        Ok(())
-    }
-
-    fn cancel_crossagent_run(&self, payload: &Value) -> Result<(), String> {
-        let thread_id = req_str(payload, "threadId")?;
-        let run_id = req_str(payload, "runId")?;
-        if let Some(run) = self.subagent_registry.run(run_id) {
-            if run.parent_thread_id() != thread_id {
-                return Err(format!(
-                    "Subagent run {run_id} does not belong to parent thread {thread_id}."
-                ));
-            }
-            let child_thread_id = run.child_thread_id().to_owned();
-            let _ = self
-                .subagent_registry
-                .settle(run_id, SubagentRunStatus::Cancelled);
-            let child_handle = {
-                let mut guard = lock_unpoisoned(&self.state);
-                guard
-                    .sessions
-                    .remove(&child_thread_id)
-                    .and_then(|s| lock_unpoisoned(&s).handle.take())
-            };
-            if let Some(handle) = child_handle {
-                let _ = handle.close();
-            }
-        }
         Ok(())
     }
 }
@@ -2210,10 +2041,10 @@ fn select_windows_shell_from_available(
         Some(pair) => pair,
         None => ("cmd.exe".to_owned(), "cmd".to_owned()),
     };
-    let mut args = if kind == "cmd" {
-        Vec::new()
-    } else {
+    let mut args = if kind == "pwsh" || kind == "powershell" {
         vec!["-NoLogo".to_owned()]
+    } else {
+        Vec::new()
     };
     if !stale_override {
         args.extend(parse_windows_shell_arguments(raw_args));
@@ -3311,14 +3142,341 @@ fn extract_plain_user_text(message: &Map<String, Value>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn default_crossagent_providers() -> Vec<Value> {
-    vec![
-        json!({ "kind": "claude", "label": "Claude Code", "execution": "structured" }),
-        json!({ "kind": "codex", "label": "Codex", "execution": "structured" }),
-        json!({ "kind": "gemini", "label": "Gemini CLI", "execution": "structured" }),
-        json!({ "kind": "opencode", "label": "OpenCode", "execution": "structured" }),
-        json!({ "kind": "pi", "label": "Pi", "execution": "structured" }),
-    ]
+fn crossagent_routing_snapshot(statuses: &[Value], settings: &Value) -> Value {
+    let list = |key: &str| {
+        settings
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let disabled = list("disabledAgents");
+    let paused = list("crossagentPausedProviders");
+    let favorites = list("favoriteModels");
+    let agent_usage = list("agentSelectionUsage");
+    let cross_usage = list("crossagentSelectionUsage");
+    let mut providers = Vec::new();
+    let mut scored = Vec::new();
+    let profiles = super::detection::providers::parse_configured_agent_instances(settings);
+    for (provider_index, status) in statuses.iter().enumerate() {
+        let Some(kind) = status["kind"].as_str() else {
+            continue;
+        };
+        let driver = profiles
+            .iter()
+            .find(|instance| instance.kind == kind)
+            .map_or(kind, |instance| instance.driver.as_str());
+        if (super::detection_usage::find_detection_spec(driver).is_none()
+            && !(driver == "acp-generic" && kind != driver))
+            || status["installed"] != true
+            || disabled.iter().any(|v| v.as_str() == Some(kind))
+        {
+            continue;
+        }
+        let label = status["label"].as_str().unwrap_or(kind);
+        let variants = status["runtimeVariants"].as_object();
+        let gui_variant = variants.and_then(|variants| {
+            variants.values().find(|v| {
+                v["presentationMode"] == "gui"
+                    && v["installed"] == true
+                    && v["authState"] == "authenticated"
+            })
+        });
+        let (caps, execution) = if let Some(variant) = gui_variant {
+            (&variant["capabilities"], "structured")
+        } else {
+            if status["authState"] != "authenticated"
+                || (variants.is_some() && driver != "antigravity")
+            {
+                continue;
+            }
+            if variants.is_some() {
+                (&status["capabilities"], "one-shot")
+            } else {
+                (
+                    status["capabilities"]
+                        .get("presentationCapabilities")
+                        .and_then(|v| v.get("gui"))
+                        .unwrap_or(&status["capabilities"]),
+                    "structured",
+                )
+            }
+        };
+        providers.push(json!({"kind":kind,"label":label,"execution":execution}));
+        if paused.iter().any(|v| v.as_str() == Some(kind)) {
+            continue;
+        }
+        let hidden = |key: &str, model: &str| {
+            settings
+                .get(key)
+                .and_then(|v| v.get(kind))
+                .and_then(Value::as_array)
+                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(model)))
+        };
+        let models: Vec<&Value> = caps["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| {
+                m["id"].as_str().is_some_and(|id| {
+                    !hidden("hiddenModels", id) && !hidden("crossagentHiddenModels", id)
+                })
+            })
+            .collect();
+        if models.is_empty() {
+            continue;
+        }
+        let model_for = |id: &str| {
+            models
+                .iter()
+                .copied()
+                .find(|m| m["id"].as_str() == Some(id))
+        };
+        let valid_usage = |entry: &&Value| {
+            let Some(id) = entry["modelId"].as_str() else {
+                return false;
+            };
+            let Some(_) = model_for(id) else { return false };
+            let efforts = caps["modelEfforts"]
+                .get(id)
+                .and_then(Value::as_array)
+                .or_else(|| caps["efforts"].as_array());
+            let effort_ok = entry["effort"].as_str().is_none_or(|effort| {
+                efforts.is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
+            });
+            let fast_ok = entry["fast"] != true
+                || caps["fastModels"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)));
+            effort_ok && fast_ok
+        };
+        let explicit = |entry: &Value, field: &str| {
+            entry["explicitFields"]
+                .get(field)
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        };
+        let mut agent: Vec<&Value> = agent_usage
+            .iter()
+            .filter(|v| v["agentKind"] == kind)
+            .filter(valid_usage)
+            .collect();
+        let mut cross: Vec<&Value> = cross_usage
+            .iter()
+            .filter(|v| v["agentKind"] == kind)
+            .collect();
+        let usage_order = |a: &&Value, b: &&Value| {
+            (
+                b["count"].as_u64().unwrap_or(0),
+                b["lastUsedAt"].as_u64().unwrap_or(0),
+            )
+                .cmp(&(
+                    a["count"].as_u64().unwrap_or(0),
+                    a["lastUsedAt"].as_u64().unwrap_or(0),
+                ))
+        };
+        agent.sort_by(usage_order);
+        cross.sort_by(usage_order);
+        let favorite = |id: &str| {
+            favorites
+                .iter()
+                .any(|v| v["agentKind"] == kind && v["modelId"] == id)
+        };
+        let favorite_ids: Vec<&str> = favorites
+            .iter()
+            .filter(|v| v["agentKind"] == kind)
+            .filter_map(|v| v["modelId"].as_str())
+            .filter(|id| model_for(id).is_some())
+            .collect();
+        let favorite_usage: Vec<&Value> = agent
+            .iter()
+            .copied()
+            .filter(|v| v["modelId"].as_str().is_some_and(favorite))
+            .collect();
+        let fallback = if !favorite_ids.is_empty() {
+            favorite_usage
+                .first()
+                .and_then(|v| v["modelId"].as_str())
+                .unwrap_or(favorite_ids[0])
+        } else {
+            agent
+                .first()
+                .and_then(|v| v["modelId"].as_str())
+                .unwrap_or_else(|| models[0]["id"].as_str().unwrap_or(""))
+        };
+        let preferred = cross
+            .iter()
+            .find(|v| {
+                explicit(v, "model")
+                    && v["modelId"]
+                        .as_str()
+                        .is_some_and(|id| model_for(id).is_some())
+            })
+            .and_then(|v| v["modelId"].as_str())
+            .unwrap_or(fallback);
+        let provider_votes: Vec<&Value> = cross
+            .iter()
+            .copied()
+            .filter(|v| explicit(v, "provider"))
+            .collect();
+        let score = |votes: Vec<&Value>, source: &'static str| {
+            let count = votes
+                .iter()
+                .map(|v| v["count"].as_u64().unwrap_or(0))
+                .sum::<u64>();
+            let recent = votes
+                .iter()
+                .map(|v| v["lastUsedAt"].as_u64().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            (source, count, recent)
+        };
+        let primary_score = if !provider_votes.is_empty() {
+            score(provider_votes, "crossagent-usage")
+        } else if !favorite_ids.is_empty() {
+            score(favorite_usage, "favorite")
+        } else if !agent.is_empty() {
+            score(agent.clone(), "agent-usage")
+        } else {
+            ("built-in", 0, 0)
+        };
+        let mut position = 0usize;
+        for model in models
+            .iter()
+            .copied()
+            .filter(|m| m["id"] != preferred)
+            .chain(std::iter::once(model_for(preferred).unwrap_or(models[0])))
+        {
+            let id = model["id"].as_str().unwrap_or("");
+            let primary = id == preferred;
+            let (source, count, recent) = if primary {
+                primary_score
+            } else {
+                let votes: Vec<&Value> = cross
+                    .iter()
+                    .copied()
+                    .filter(|v| v["modelId"] == id && explicit(v, "model"))
+                    .collect();
+                let usage: Vec<&Value> = agent
+                    .iter()
+                    .copied()
+                    .filter(|v| v["modelId"] == id)
+                    .collect();
+                if !votes.is_empty() {
+                    score(votes, "crossagent-usage")
+                } else if favorite(id) {
+                    score(usage, "favorite")
+                } else if !usage.is_empty() {
+                    score(usage, "agent-usage")
+                } else {
+                    ("built-in", 0, 0)
+                }
+            };
+            let bucket = match source {
+                "crossagent-usage" => 0,
+                "favorite" | "agent-usage" => 2,
+                _ => 3,
+            };
+            let learned = cross
+                .iter()
+                .filter(|v| v["modelId"] == id)
+                .flat_map(|v| {
+                    v["tags"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(move |tag| (tag, v["count"].as_u64().unwrap_or(0)))
+                })
+                .fold(BTreeMap::<&str, u64>::new(), |mut tags, (tag, count)| {
+                    *tags.entry(tag).or_default() += count;
+                    tags
+                });
+            let mut tags: Vec<_> = learned.into_iter().collect();
+            tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            let efforts = caps["modelEfforts"]
+                .get(id)
+                .and_then(Value::as_array)
+                .or_else(|| caps["efforts"].as_array());
+            let supports_effort = |effort: &str| {
+                efforts.is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
+            };
+            let default_effort = caps["modelDefaultEfforts"]
+                .get(id)
+                .and_then(Value::as_str)
+                .or_else(|| caps["defaultEffort"].as_str())
+                .filter(|e| supports_effort(e));
+            let model_votes: Vec<&Value> = cross
+                .iter()
+                .copied()
+                .filter(|v| v["modelId"] == id)
+                .collect();
+            let agent_vote = agent.iter().copied().find(|v| v["modelId"] == id);
+            let effort = model_votes
+                .iter()
+                .find_map(|v| {
+                    (explicit(v, "effort"))
+                        .then(|| v["effort"].as_str())
+                        .flatten()
+                        .filter(|e| supports_effort(e))
+                })
+                .or_else(|| agent_vote.and_then(|v| v["effort"].as_str()))
+                .or(default_effort);
+            let fast_available = caps["fastModels"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)));
+            let fast = model_votes
+                .iter()
+                .find_map(|v| {
+                    (explicit(v, "fast"))
+                        .then(|| v["fast"].as_bool())
+                        .flatten()
+                        .filter(|fast| !*fast || fast_available)
+                })
+                .or_else(|| agent_vote.and_then(|v| v["fast"].as_bool()))
+                .unwrap_or(false);
+            let mut entry = json!({"provider":kind,"label":label,"execution":execution,
+                "source":source,"usageCount":count,"model":{"id":id,"label":model["label"].as_str().unwrap_or(id)},
+                "fast":fast,"learnedTags":tags.into_iter().take(8).map(|(tag,count)| json!({"tag":tag,"count":count})).collect::<Vec<_>>()});
+            if let Some(effort) = effort {
+                entry["reasoning"] = json!(effort);
+            }
+            scored.push((
+                bucket,
+                std::cmp::Reverse(count),
+                std::cmp::Reverse(recent),
+                if primary { 0 } else { position + 1 },
+                provider_index,
+                primary,
+                kind.to_owned(),
+                entry,
+            ));
+            if !primary {
+                position += 1;
+            }
+        }
+    }
+    scored.sort_by_key(|s| (s.0, s.1, s.2, s.3, s.4));
+    let mut emitted = HashSet::new();
+    let mut deferred: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut ranked = Vec::new();
+    for (_, _, _, _, _, primary, kind, entry) in scored {
+        if primary {
+            emitted.insert(kind.clone());
+            ranked.push(entry);
+            if let Some(waiting) = deferred.remove(&kind) {
+                ranked.extend(waiting);
+            }
+        } else if emitted.contains(&kind) {
+            ranked.push(entry);
+        } else {
+            deferred.entry(kind).or_default().push(entry);
+        }
+    }
+    for (index, entry) in ranked.iter_mut().enumerate() {
+        entry["rank"] = json!(index + 1);
+    }
+    json!({"ranked":ranked,"providers":providers})
 }
 
 // ---------------------------------------------------------------------------
@@ -3331,6 +3489,62 @@ mod tests {
     use super::super::execd_client::ExecdClientConfig;
     use super::*;
 
+    #[test]
+    fn crossagent_routing_uses_visible_authenticated_models() {
+        let statuses = vec![
+            json!({"kind":"codex","label":"Codex","installed":true,"authState":"authenticated",
+                "capabilities":{"models":[{"id":"large","label":"Large"},{"id":"small","label":"Small"},{"id":"hidden","label":"Hidden"}]}}),
+            json!({"kind":"claude","label":"Claude","installed":true,"authState":"unknown",
+                "capabilities":{"models":[{"id":"other","label":"Other"}]}}),
+            json!({"kind":"gemini","label":"Gemini","installed":true,"authState":"authenticated",
+                "capabilities":{"models":[{"id":"gemini","label":"Gemini"}]}}),
+        ];
+        let result = crossagent_routing_snapshot(
+            &statuses,
+            &json!({
+                "hiddenModels":{"codex":["hidden"]},
+                "favoriteModels":[{"agentKind":"codex","modelId":"small"}],
+                "crossagentPausedProviders":["gemini"],
+                "crossagentRoutingOverrides":[{"agentKind":"codex","modelId":"hidden","tags":["review"],"updatedAt":1}]
+            }),
+        );
+        assert_eq!(result["providers"].as_array().unwrap().len(), 2);
+        assert_eq!(result["ranked"].as_array().unwrap().len(), 2);
+        assert_eq!(result["ranked"][0]["model"]["id"], "small");
+        assert_eq!(result["ranked"][0]["source"], "favorite");
+        assert_eq!(result["ranked"][1]["model"]["id"], "large");
+    }
+
+    #[test]
+    fn crossagent_routing_only_includes_current_enabled_profiles() {
+        let statuses = [
+            "codex:work",
+            "codex:paused",
+            "codex:deleted",
+            "acp-generic:fixture-x",
+        ]
+        .map(|kind| {
+            json!({
+                "kind":kind,"installed":true,"authState":"authenticated",
+                "capabilities":{"models":[{"id":"small","label":"Small"}]}
+            })
+        });
+        let snapshot = crossagent_routing_snapshot(
+            &statuses,
+            &json!({
+                "agentInstances":{
+                    "work":{"driver":"codex"},
+                    "paused":{"driver":"codex","enabled":false},
+                    "fixture-x":{"driver":"acp-generic","config":{"binary":"fixture"}}
+                }
+            }),
+        );
+        assert_eq!(snapshot["providers"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot["providers"][0]["kind"], "codex:work");
+        assert_eq!(snapshot["providers"][1]["kind"], "acp-generic:fixture-x");
+        assert_eq!(snapshot["ranked"].as_array().unwrap().len(), 2);
+    }
+
     fn make_service(dir: &Path) -> (TerminalAndCoreService, Arc<EventBus>) {
         let execd = Arc::new(
             ExecdClient::new(ExecdClientConfig::direct_only(dir)).expect("execd direct client"),
@@ -3338,6 +3552,33 @@ mod tests {
         let bus = Arc::new(EventBus::new());
         let service = TerminalAndCoreService::new(execd, Arc::clone(&bus), None, None);
         (service, bus)
+    }
+
+    #[test]
+    fn concurrent_shell_admission_respects_limit_and_releases() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&temp.path().join("state.sqlite")).expect("db"));
+        let bus = Arc::new(EventBus::new());
+        db.update_shared_settings(
+            &json!({"hostResourceAdmission": {"maxActiveTerminalShells": 1}}),
+            None,
+            &bus,
+        )
+        .expect("settings");
+        let execd =
+            Arc::new(ExecdClient::new(ExecdClientConfig::direct_only(temp.path())).expect("execd"));
+        let service = TerminalAndCoreService::new(execd, bus, Some(db), None);
+        let first = service.check_shell_admission("first").expect("first");
+        std::thread::scope(|scope| {
+            let service = &service;
+            scope.spawn(move || {
+                assert!(service.check_shell_admission("second").is_err());
+                assert!(service.check_shell_admission("first").is_err());
+                assert_eq!(service.get_resource_admission_status((0, 0), (0, 0))["usage"]["terminalShells"]["pending"], 1);
+            }).join().expect("join");
+        });
+        drop(first);
+        assert!(service.check_shell_admission("second").is_ok());
     }
 
     #[test]
@@ -3608,20 +3849,15 @@ mod tests {
     }
 
     #[test]
-    fn crossagent_routing_confirmations_and_cancel_work() {
+    fn crossagent_routing_confirmations_work() {
         let temp = tempfile::tempdir().expect("tempdir");
         let (service, _) = make_service(temp.path());
-
-        service
-            .subagent_registry()
-            .register("parent-1", "run-1", "child-1", "worker")
-            .expect("register subagent");
 
         let routing = service
             .dispatch("getCrossagentRouting", &json!({}))
             .expect("getCrossagentRouting");
-        assert!(!routing["ranked"].as_array().unwrap().is_empty());
-        assert!(!routing["providers"].as_array().unwrap().is_empty());
+        assert!(routing["ranked"].as_array().unwrap().is_empty());
+        assert!(routing["providers"].as_array().unwrap().is_empty());
 
         let r_id = Uuid::new_v4().to_string();
         let s_id = Uuid::new_v4().to_string();
@@ -3641,17 +3877,6 @@ mod tests {
         assert_eq!(
             service.take_settings_confirmation(&s_id),
             Some((false, Some("denied".to_owned())))
-        );
-
-        service
-            .dispatch(
-                "cancelCrossagentRun",
-                &json!({ "threadId": "parent-1", "runId": "run-1" }),
-            )
-            .expect("cancelCrossagentRun");
-        assert_eq!(
-            service.subagent_registry().run("run-1").unwrap().status(),
-            SubagentRunStatus::Cancelled
         );
 
         let admission = service

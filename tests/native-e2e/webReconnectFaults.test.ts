@@ -92,7 +92,11 @@ describe("fault-injected web reconnect (real host)", () => {
     const seeded = projects.find((entry) => entry.name === SEED_PROJECT_NAME);
     assert(seeded, `seeded project ${SEED_PROJECT_NAME} must exist`);
     const location = seeded.location as { kind?: string; path?: string } | undefined;
-    assert.strictEqual(location?.kind, "posix", "seeded project must be a posix location");
+    assert.strictEqual(
+      location?.kind,
+      process.platform === "win32" ? "windows" : "posix",
+      "seeded project must use the native location kind",
+    );
     return { projectId: String(seeded.id), locationPath: String(location?.path) };
   }
 

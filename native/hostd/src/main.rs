@@ -8,14 +8,15 @@
 //! `--shutdown-drain-ms`, the data fence is released, and the owner lease
 //! is released last.
 
+mod execd_recovery;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -55,7 +56,7 @@ use poracode_hostd::ownership::{
     CustodyGuard, DataFence, DelegatedCustody, OwnerLease, ensure_host_root_manifest,
 };
 use poracode_hostd::relay_client::{
-    RelayClientConfig, RelayHostClient, RelayRequest, RelayResponse,
+    EventTarget, RelayClientConfig, RelayHostClient, RelayLinkSignal, RelayRequest, RelayResponse,
 };
 use poracode_hostd::scrollback::{
     ScrollbackEvent, StreamCommitRef, TerminalScrollbackOptions, TerminalScrollbackPersistence,
@@ -82,12 +83,16 @@ const RELAY_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_SECRET";
 const RELAY_ORIGIN_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_ORIGIN_SECRET";
 
 static SHUTDOWN_SIGNAL: ShutdownSignal = ShutdownSignal::new();
+static STAGING_BARRIER: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 #[cfg(unix)]
 static SIGNAL_WAKE_WRITE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 fn request_shutdown() {
     SHUTDOWN_SIGNAL.trigger();
+    let (lock, wake) = &STAGING_BARRIER;
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    wake.notify_all();
 }
 
 #[cfg(unix)]
@@ -225,16 +230,121 @@ impl HostLog {
     }
 
     fn open_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        use std::io::{Error, ErrorKind, Seek, SeekFrom};
+
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
+        match std::fs::create_dir(parent) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
-        if std::fs::metadata(path).is_ok_and(|meta| meta.len() > HOST_LOG_MAX_BYTES) {
-            std::fs::write(path, b"")?;
+        #[cfg(unix)]
+        let file = {
+            use std::ffi::CString;
+            use std::os::unix::{
+                ffi::OsStrExt,
+                fs::OpenOptionsExt,
+                io::{AsRawFd, FromRawFd},
+            };
+
+            let directory = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(parent)?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
+            let name =
+                CString::new(name.as_bytes()).map_err(|_| Error::from(ErrorKind::InvalidInput))?;
+            // SAFETY: the directory and NUL-terminated name remain live during openat.
+            let fd = unsafe {
+                libc::openat(
+                    directory.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_APPEND
+                        | libc::O_CREAT
+                        | libc::O_NOFOLLOW
+                        | libc::O_NONBLOCK
+                        | libc::O_CLOEXEC,
+                    0o600,
+                )
+            };
+            if fd < 0 {
+                return Err(Error::last_os_error());
+            }
+            // SAFETY: openat returned a new owned descriptor.
+            unsafe { std::fs::File::from_raw_fd(fd) }
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+                FILE_SHARE_WRITE,
+            };
+
+            let directory = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+                .open(parent)?;
+            let metadata = directory.metadata()?;
+            use std::os::windows::fs::MetadataExt;
+            use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if !metadata.is_dir()
+                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            {
+                return Err(Error::from(ErrorKind::PermissionDenied));
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(path)?
+        };
+        #[cfg(not(any(unix, windows)))]
+        let file: std::fs::File = return Err(Error::from(ErrorKind::Unsupported));
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(Error::from(ErrorKind::PermissionDenied));
         }
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1 {
+                return Err(Error::from(ErrorKind::PermissionDenied));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::{
+                Foundation::HANDLE,
+                Storage::FileSystem::{
+                    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+                    GetFileInformationByHandle,
+                },
+            };
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: file owns the live handle and info is writable.
+            unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+                .map_err(Error::other)?;
+            if info.nNumberOfLinks != 1
+                || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            {
+                return Err(Error::from(ErrorKind::PermissionDenied));
+            }
+        }
+        let mut file = file;
+        if metadata.len() > HOST_LOG_MAX_BYTES {
+            file.set_len(0)?;
+        }
+        file.seek(SeekFrom::End(0))?;
+        Ok(file)
     }
 
     /// Append one timestamped line and flush it. A failed write disables
@@ -305,6 +415,9 @@ struct ServeOptions {
     supervisor_framed_token: Option<String>,
     hook_ingress: bool,
     hook_secret: Option<String>,
+    tls_cert: Option<String>,
+    tls_key: Option<String>,
+    relay_url: Option<String>,
     relay_addr: Option<String>,
     relay_server_id: Option<String>,
     relay_secret: Option<String>,
@@ -315,6 +428,8 @@ struct ServeOptions {
     data_fence: Option<PathBuf>,
     owner_generation: Option<String>,
     supervisor_executable: Option<PathBuf>,
+    device_hub_root: Option<PathBuf>,
+    device_hub_abi: Option<String>,
     supervisor_entry: Option<PathBuf>,
     electron_run_as_node: bool,
     host_control: bool,
@@ -372,6 +487,9 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         supervisor_framed_token: None,
         hook_ingress: false,
         hook_secret: None,
+        tls_cert: None,
+        tls_key: None,
+        relay_url: None,
         relay_addr: None,
         relay_server_id: None,
         relay_secret: None,
@@ -382,6 +500,8 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         data_fence: None,
         owner_generation: None,
         supervisor_executable: None,
+        device_hub_root: None,
+        device_hub_abi: None,
         supervisor_entry: None,
         electron_run_as_node: false,
         host_control: false,
@@ -447,6 +567,18 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     inline,
                     "--supervisor-executable",
                 )?));
+            }
+            "--device-hub-root" => {
+                options.device_hub_root = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--device-hub-root",
+                )?));
+            }
+            "--device-hub-abi" => {
+                options.device_hub_abi =
+                    Some(flag_value(args, &mut index, inline, "--device-hub-abi")?);
             }
             "--supervisor-entry" => {
                 options.supervisor_entry = Some(PathBuf::from(flag_value(
@@ -601,6 +733,15 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
             "--hook-secret" => {
                 options.hook_secret = Some(flag_value(args, &mut index, inline, "--hook-secret")?);
             }
+            "--tls-cert" => {
+                options.tls_cert = Some(flag_value(args, &mut index, inline, "--tls-cert")?);
+            }
+            "--tls-key" => {
+                options.tls_key = Some(flag_value(args, &mut index, inline, "--tls-key")?);
+            }
+            "--relay-url" => {
+                options.relay_url = Some(flag_value(args, &mut index, inline, "--relay-url")?);
+            }
             "--relay-addr" => {
                 options.relay_addr = Some(flag_value(args, &mut index, inline, "--relay-addr")?);
             }
@@ -696,9 +837,7 @@ fn resolve_framed_ipc_token(explicit: Option<&str>) -> (String, bool) {
     if let Some(token) = explicit {
         return (token.to_owned(), false);
     }
-    if let Ok(token) = std::env::var(FRAMED_IPC_TOKEN_ENV)
-        && !token.is_empty()
-    {
+    if let Some(token) = non_empty_env(FRAMED_IPC_TOKEN_ENV) {
         return (token, false);
     }
     let random = format!(
@@ -718,9 +857,7 @@ fn resolve_hook_secret(explicit: Option<&str>) -> (String, bool) {
     if let Some(secret) = explicit {
         return (secret.to_owned(), false);
     }
-    if let Ok(secret) = std::env::var(HOOK_SECRET_ENV)
-        && !secret.is_empty()
-    {
+    if let Some(secret) = non_empty_env(HOOK_SECRET_ENV) {
         return (secret, false);
     }
     let random = format!(
@@ -732,6 +869,7 @@ fn resolve_hook_secret(explicit: Option<&str>) -> (String, bool) {
 }
 
 /// One configured v3 relay host link.
+#[derive(Clone)]
 struct RelayOptions {
     addr: String,
     server_id: String,
@@ -744,7 +882,10 @@ struct RelayOptions {
 /// `--relay-addr`, `--relay-server-id`, and `--relay-secret` are required
 /// together; `--relay-origin-secret` is optional and never implies a link on
 /// its own.
-fn resolve_relay(options: &ServeOptions) -> Result<Option<RelayOptions>, String> {
+fn resolve_relay(
+    options: &ServeOptions,
+    root: &std::path::Path,
+) -> Result<Option<RelayOptions>, String> {
     let addr = options
         .relay_addr
         .clone()
@@ -761,6 +902,53 @@ fn resolve_relay(options: &ServeOptions) -> Result<Option<RelayOptions>, String>
         .relay_origin_secret
         .clone()
         .or_else(|| non_empty_env(RELAY_ORIGIN_SECRET_ENV));
+    let relay_url = options.relay_url.clone().or_else(|| {
+        if options.framed_ipc || addr.is_some() {
+            return None;
+        }
+        non_empty_env("PORACODE_REMOTE_RELAY_URL")
+    });
+    if let Some(url) = relay_url {
+        if addr.is_some() || server_id.is_some() || secret.is_some() || origin_secret.is_some() {
+            return Err(
+                "--relay-url cannot be combined with explicit relay credentials".to_owned(),
+            );
+        }
+        let parsed = url::Url::parse(&url).map_err(|_| "Invalid relay URL".to_owned())?;
+        if !matches!(parsed.scheme(), "wss" | "https")
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(
+                "Relay URL must use wss:// or https:// without credentials, query, or fragment"
+                    .to_owned(),
+            );
+        }
+        let identity = poracode_hostd::remote_profile::identity(root, "Poracode hostd")?;
+        let server_id = identity["desktopId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("Missing persisted host identity")?
+            .to_owned();
+        let injected = std::env::var_os("PORACODE_REMOTE_RELAY_SECRET")
+            .map(|s| {
+                s.into_string()
+                    .map_err(|_| "Invalid explicit relay credential")
+            })
+            .transpose()?;
+        let secret =
+            poracode_hostd::managed_secret::read_or_create_relay(root, injected.as_deref())?;
+        let origin_secret = poracode_hostd::managed_secret::read_or_create(root)?;
+        return Ok(Some(RelayOptions {
+            addr: url,
+            server_id,
+            secret,
+            origin_secret: Some(origin_secret),
+        }));
+    }
     if addr.is_none() && server_id.is_none() && secret.is_none() {
         if origin_secret.is_some() {
             return Err(format!(
@@ -783,47 +971,148 @@ fn resolve_relay(options: &ServeOptions) -> Result<Option<RelayOptions>, String>
 /// A registered v3 relay host link and the loopback HTTP bridge for its
 /// tunneled requests.
 struct RelayAttachment {
-    client: RelayHostClient,
+    ready: Value,
+    signal: Arc<RelayLinkSignal>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl RelayAttachment {
-    /// Register with the relay and start forwarding its `req` frames to this
-    /// process's bound HTTP listener.
-    fn connect(options: &RelayOptions, local_addr: SocketAddr) -> Result<Self, String> {
+    fn connect_client(
+        options: &RelayOptions,
+        local_addr: SocketAddr,
+        local_tls: Option<String>,
+        hop: String,
+        forwards: Option<Arc<poracode_hostd::forward_registry::ForwardRegistry>>,
+        signal: Arc<RelayLinkSignal>,
+        reconnecting: bool,
+    ) -> Result<RelayHostClient, String> {
         let config = RelayClientConfig {
             relay_addr: options.addr.clone(),
             server_id: options.server_id.clone(),
             secret: options.secret.clone(),
             origin_secret: options.origin_secret.clone(),
         };
-        let client = RelayHostClient::connect(config, move |request: RelayRequest| {
-            forward_relay_request(local_addr, request)
-        })
-        .map_err(|error| format!("relay host link refused: {error}"))?;
-        Ok(Self { client })
+        let request_forwards = forwards.clone();
+        let stream_forwards = forwards.clone();
+        let stream_tls = local_tls.clone();
+        let stream_hop = hop.clone();
+        RelayHostClient::connect_with_events(
+            config,
+            EventTarget {
+                target: relay_forward_target(local_addr),
+                tls: local_tls.clone(),
+                hop: hop.clone(),
+                forward_registry: forwards,
+            },
+            move |request: RelayRequest, control| {
+                forward_relay_request(
+                    local_addr,
+                    request,
+                    local_tls.as_deref(),
+                    &hop,
+                    request_forwards.as_deref(),
+                    control,
+                )
+            },
+            move |request, output| {
+                forward_http_stream_request(
+                    local_addr,
+                    request,
+                    stream_tls.as_deref(),
+                    &stream_hop,
+                    stream_forwards.as_deref(),
+                    output,
+                )
+            },
+            signal,
+            reconnecting,
+        )
+        .map_err(|error| format!("relay host link refused: {error}"))
     }
 
-    /// The `relay` object echoed in the ready line.
+    fn connect(
+        options: &RelayOptions,
+        local_addr: SocketAddr,
+        local_tls: Option<String>,
+        hop: String,
+        forwards: Option<Arc<poracode_hostd::forward_registry::ForwardRegistry>>,
+    ) -> Result<Self, String> {
+        let signal = Arc::new(RelayLinkSignal::default());
+        let client = Self::connect_client(
+            options,
+            local_addr,
+            local_tls.clone(),
+            hop.clone(),
+            forwards.clone(),
+            Arc::clone(&signal),
+            false,
+        )?;
+        let registration = client.registration();
+        let forward_origin = registration.forward_origin.as_ref().map_or(
+            Value::Null,
+            |origin| json!({ "baseUrl": origin.base_url, "ownerId": origin.owner_id }),
+        );
+        let ready =
+            json!({ "publicUrl": registration.public_url, "forwardOrigin": forward_origin });
+        let options = options.clone();
+        let worker_signal = Arc::clone(&signal);
+        let worker = std::thread::Builder::new()
+            .name("relay-reconnect".into())
+            .spawn(move || {
+                let mut client = client;
+                while worker_signal.wait_disconnected() {
+                    client.close();
+                    worker_signal.clear_socket();
+                    let mut delay = Duration::from_secs(1);
+                    loop {
+                        if !worker_signal.wait_retry(delay) || !worker_signal.begin_attempt() {
+                            return;
+                        }
+                        match Self::connect_client(
+                            &options,
+                            local_addr,
+                            local_tls.clone(),
+                            hop.clone(),
+                            forwards.clone(),
+                            Arc::clone(&worker_signal),
+                            true,
+                        ) {
+                            Ok(next) => {
+                                client = next;
+                                break;
+                            }
+                            Err(_) => {
+                                worker_signal.clear_socket();
+                                delay = (delay * 2).min(Duration::from_secs(30));
+                            }
+                        }
+                    }
+                }
+                client.close();
+            })
+            .map_err(|error| format!("relay reconnect worker unavailable: {error}"))?;
+        Ok(Self {
+            ready,
+            signal,
+            worker: Some(worker),
+        })
+    }
+
     fn ready_json(&self) -> Value {
-        let registration = self.client.registration();
-        let forward_origin = registration
-            .forward_origin
-            .as_ref()
-            .map_or(Value::Null, |origin| {
-                json!({
-                    "baseUrl": origin.base_url,
-                    "ownerId": origin.owner_id,
-                })
-            });
-        json!({
-            "publicUrl": registration.public_url,
-            "forwardOrigin": forward_origin,
-        })
+        self.ready.clone()
     }
 
-    /// Close the relay control link and join its pump. Idempotent.
     fn shutdown(&mut self) {
-        self.client.close();
+        self.signal.stop();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for RelayAttachment {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -837,8 +1126,15 @@ const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const RELAY_FORWARD_MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Bridge one relay-dispatched request to the local HTTP listener.
-fn forward_relay_request(local_addr: SocketAddr, request: RelayRequest) -> RelayResponse {
-    match forward_http_request(local_addr, &request) {
+fn forward_relay_request(
+    local_addr: SocketAddr,
+    request: RelayRequest,
+    local_tls: Option<&str>,
+    hop: &str,
+    forwards: Option<&poracode_hostd::forward_registry::ForwardRegistry>,
+    control: &mut dyn poracode_hostd::relay_client::RelayStream,
+) -> RelayResponse {
+    match forward_http_request(local_addr, request, local_tls, hop, forwards, Some(control)) {
         Ok(response) => response,
         Err(error) => {
             eprintln!("poracode-hostd: relay forward failed: {error}");
@@ -932,25 +1228,79 @@ fn loopback_hex_digit(byte: u8) -> Option<u8> {
     }
 }
 
+fn reject_relay_request(
+    request: &RelayRequest,
+    forwards: Option<&poracode_hostd::forward_registry::ForwardRegistry>,
+) -> Option<RelayResponse> {
+    if !valid_http_token(&request.method) || !valid_request_path(&request.path) {
+        return Some(relay_error_response(400, "invalid_relay_request"));
+    }
+    // Forward identities come from the relay frame and the locally verified
+    // registration. Visitor-supplied forwarding headers are always stripped.
+    if let Some(forward) = &request.forward
+        && (forwards
+            .and_then(|registry| registry.origin(&forward.forward_id))
+            .as_deref()
+            != Some(forward.origin.as_str())
+            || request.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("origin") && value != &forward.origin
+            }))
+    {
+        return Some(relay_error_response(403, "invalid_forward_origin"));
+    }
+    if request.forward.is_none() && is_loopback_only_relay_path(&request.path) {
+        return Some(relay_loopback_only_response());
+    }
+    None
+}
+
 /// Send the relayed request as raw HTTP/1.1 to the local listener and parse
 /// the full response. The local server closes after every response, so the
 /// body is read to EOF and bounded by `Content-Length`.
 fn forward_http_request(
     local_addr: SocketAddr,
-    request: &RelayRequest,
+    mut request: RelayRequest,
+    local_tls: Option<&str>,
+    hop: &str,
+    forwards: Option<&poracode_hostd::forward_registry::ForwardRegistry>,
+    control: Option<&mut dyn poracode_hostd::relay_client::RelayStream>,
 ) -> std::io::Result<RelayResponse> {
-    if !valid_http_token(&request.method) || !valid_request_path(&request.path) {
-        return Ok(relay_error_response(400, "invalid_relay_request"));
-    }
-    if is_loopback_only_relay_path(&request.path) {
-        return Ok(relay_loopback_only_response());
+    if let Some(response) = reject_relay_request(&request, forwards) {
+        return Ok(response);
     }
     let target = relay_forward_target(local_addr);
     let mut stream = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    if let Some(control) = control {
+        control.register_socket(stream.try_clone()?)?;
+    }
+    if let Some(pin) = local_tls {
+        let mut secure = poracode_hostd::managed_tls::pinned_local_stream(stream, pin)?;
+        return exchange_relay_request(&mut secure, target, &mut request, hop);
+    }
+    exchange_relay_request(&mut stream, target, &mut request, hop)
+}
 
+fn relay_visitor(client: Option<&str>) -> &str {
+    client
+        .filter(|id| {
+            (1..=128).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+        .unwrap_or("legacy")
+}
+
+fn write_relay_request(
+    stream: &mut (impl Read + Write),
+    target: SocketAddr,
+    request: &RelayRequest,
+    hop: &str,
+    streaming: bool,
+) -> std::io::Result<()> {
     let mut head = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\n",
         request.method, request.path, target
@@ -963,6 +1313,7 @@ fn forward_http_request(
             || lower == "expect"
             || lower == "x-forwarded-for"
             || lower.starts_with("x-poracode-forward-")
+            || lower == "x-poracode-relay-request"
             || is_hop_by_hop(&lower)
         {
             continue;
@@ -975,9 +1326,24 @@ fn forward_http_request(
         head.push_str(value);
         head.push_str("\r\n");
     }
+    if let Some(forward) = &request.forward {
+        if !valid_header_value(&forward.forward_id) || !valid_header_value(&forward.origin) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid forward identity",
+            ));
+        }
+        head.push_str(&format!(
+            "X-Poracode-Forward-Id: {}\r\nX-Poracode-Forward-Origin: {}\r\n",
+            forward.forward_id, forward.origin
+        ));
+    }
+    if streaming && request.forward.is_some() {
+        head.push_str("X-Poracode-Forward-Stream: 1\r\n");
+    }
     head.push_str(&format!(
-        "Accept-Encoding: identity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        request.body.len()
+        "X-Poracode-Relay-Request: {hop}\r\nX-Forwarded-For: relay:{}\r\nAccept-Encoding: identity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        relay_visitor(request.client_id.as_deref()), request.body.len()
     ));
     stream.write_all(head.as_bytes())?;
     if !request.body.is_empty() {
@@ -985,8 +1351,19 @@ fn forward_http_request(
     }
     stream.flush()?;
 
+    Ok(())
+}
+
+fn exchange_relay_request(
+    stream: &mut (impl Read + Write),
+    target: SocketAddr,
+    request: &mut RelayRequest,
+    hop: &str,
+) -> std::io::Result<RelayResponse> {
+    write_relay_request(stream, target, request, hop, false)?;
+    drop(std::mem::take(&mut request.body));
     let mut raw = Vec::new();
-    (&mut stream)
+    stream
         .take(RELAY_FORWARD_MAX_RESPONSE_BYTES + 1)
         .read_to_end(&mut raw)?;
     if u64::try_from(raw.len()).unwrap_or(u64::MAX) > RELAY_FORWARD_MAX_RESPONSE_BYTES {
@@ -998,6 +1375,163 @@ fn forward_http_request(
     parse_http_response(&raw, request.method.eq_ignore_ascii_case("HEAD"))
 }
 
+fn forward_http_stream_request(
+    local_addr: SocketAddr,
+    mut request: RelayRequest,
+    local_tls: Option<&str>,
+    hop: &str,
+    forwards: Option<&poracode_hostd::forward_registry::ForwardRegistry>,
+    output: &mut dyn poracode_hostd::relay_client::RelayStream,
+) -> std::io::Result<()> {
+    if let Some(response) = reject_relay_request(&request, forwards) {
+        output.open(response.status, &response.headers, &response.set_cookies)?;
+        return output.chunk(&response.body);
+    }
+    let target = relay_forward_target(local_addr);
+    let socket = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
+    socket.set_nodelay(true)?;
+    socket.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    socket.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    output.register_socket(socket.try_clone()?)?;
+    if let Some(pin) = local_tls {
+        let mut secure = poracode_hostd::managed_tls::pinned_local_stream(socket, pin)?;
+        write_relay_request(&mut secure, target, &request, hop, true)?;
+        drop(std::mem::take(&mut request.body));
+        stream_relay_response(&mut secure, &request, output)
+    } else {
+        let mut socket = socket;
+        write_relay_request(&mut socket, target, &request, hop, true)?;
+        drop(std::mem::take(&mut request.body));
+        stream_relay_response(&mut socket, &request, output)
+    }
+}
+
+fn read_relay_line(reader: &mut impl Read, limit: usize) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    while !bytes.ends_with(b"\r\n") {
+        if bytes.len() >= limit {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let mut byte = [0];
+        reader.read_exact(&mut byte)?;
+        bytes.push(byte[0]);
+    }
+    bytes.truncate(bytes.len() - 2);
+    String::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+fn stream_relay_response(
+    socket: &mut impl Read,
+    request: &RelayRequest,
+    output: &mut dyn poracode_hostd::relay_client::RelayStream,
+) -> std::io::Result<()> {
+    const MAX_HEAD: usize = 64 * 1024;
+    const CHUNK: usize = 16 * 1024;
+    let mut reader = std::io::BufReader::new(socket);
+    let status_line = read_relay_line(&mut reader, MAX_HEAD)?;
+    let mut head = format!("{status_line}\r\n");
+    let mut used = head.len();
+    let mut chunked = false;
+    let mut length = None;
+    loop {
+        let line = read_relay_line(&mut reader, MAX_HEAD - used)?;
+        used += line.len() + 2;
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            chunked = true;
+        } else {
+            if name.eq_ignore_ascii_case("content-length") {
+                if length.is_some() {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                length = Some(
+                    value
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| std::io::ErrorKind::InvalidData)?,
+                );
+            }
+            head.push_str(&line);
+            head.push_str("\r\n");
+        }
+    }
+    if chunked && length.is_some() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    head.push_str("\r\n");
+    let response = parse_http_response(head.as_bytes(), true)?;
+    if response.status < 200 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    // The socket's read timeout remains an idle deadline. Each successful
+    // read, including an SSE heartbeat, permits the next read to wait again.
+    output.open(response.status, &response.headers, &response.set_cookies)?;
+    if request.method.eq_ignore_ascii_case("HEAD") || matches!(response.status, 204 | 304) {
+        return Ok(());
+    }
+
+    let mut buffer = [0u8; CHUNK];
+    if chunked {
+        loop {
+            let line = read_relay_line(&mut reader, 8192)?;
+            let size = line.split(';').next().unwrap_or_default().trim();
+            let size =
+                u64::from_str_radix(size, 16).map_err(|_| std::io::ErrorKind::InvalidData)?;
+            if size == 0 {
+                let mut trailer_bytes = 0;
+                loop {
+                    let line = read_relay_line(&mut reader, MAX_HEAD - trailer_bytes)?;
+                    trailer_bytes += line.len() + 2;
+                    if line.is_empty() {
+                        return Ok(());
+                    }
+                }
+            }
+            let mut remaining = size;
+            while remaining > 0 {
+                let count = usize::try_from(remaining.min(CHUNK as u64))
+                    .map_err(|_| std::io::ErrorKind::InvalidData)?;
+                let count = reader.read(&mut buffer[..count])?;
+                if count == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                output.chunk(&buffer[..count])?;
+                remaining -= count as u64;
+            }
+            if !read_relay_line(&mut reader, 2)?.is_empty() {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+        }
+    }
+    let mut remaining = length;
+    loop {
+        let limit = remaining.map_or(CHUNK, |n| n.min(CHUNK as u64) as usize);
+        if limit == 0 {
+            return Ok(());
+        }
+        let count = reader.read(&mut buffer[..limit])?;
+        if count == 0 {
+            return if remaining.is_none() {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::UnexpectedEof.into())
+            };
+        }
+        output.chunk(&buffer[..count])?;
+        if let Some(n) = remaining.as_mut() {
+            *n -= count as u64;
+        }
+    }
+}
 /// Loopback address for the bound listener: an unspecified bind (`0.0.0.0`,
 /// `::`) is reached through its family's loopback address.
 fn relay_forward_target(addr: SocketAddr) -> SocketAddr {
@@ -1239,8 +1773,25 @@ struct SupervisorBridgeOptions {
     token: String,
 }
 
+static HOST_SECRETS: LazyLock<BTreeMap<&'static str, String>> = LazyLock::new(|| {
+    [
+        FRAMED_IPC_TOKEN_ENV,
+        SUPERVISOR_FRAMED_TOKEN_ENV,
+        HOOK_SECRET_ENV,
+        RELAY_SECRET_ENV,
+        RELAY_ORIGIN_SECRET_ENV,
+    ]
+    .into_iter()
+    .filter_map(|key| std::env::var(key).ok().map(|value| (key, value)))
+    .collect()
+});
+
 fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+    HOST_SECRETS
+        .get(name)
+        .cloned()
+        .or_else(|| std::env::var(name).ok())
+        .filter(|value| !value.is_empty())
 }
 
 /// Parse `--supervisor-framed-addr` as `<host:port>` or `unix:<path>`.
@@ -1302,34 +1853,12 @@ fn resolve_supervisor_bridge(
     }))
 }
 
-/// The background bridge event pump. Stopping sets the flag and joins the
-/// thread, which wakes within one 100 ms receive poll.
-struct SupervisorEventPump {
-    stop_flag: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl SupervisorEventPump {
-    fn stop(&mut self) {
-        self.stop_flag.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-impl Drop for SupervisorEventPump {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
 /// A connected supervisor bridge plus its push-event pump. Every supervisor
 /// frame without `replyTo` is published verbatim onto the hostd event bus, so
 /// connected WebSocket clients receive it as a normal `event` frame.
 struct SupervisorAttachment {
     client: Arc<SupervisorBridgeClient>,
-    pump: SupervisorEventPump,
+    pump: Option<JoinHandle<()>>,
 }
 
 fn map_scrollback_event(event: &Value) -> Option<ScrollbackEvent> {
@@ -1388,45 +1917,43 @@ impl SupervisorAttachment {
         let receiver = client
             .take_event_receiver()
             .ok_or_else(|| "supervisor bridge event receiver unavailable".to_owned())?;
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let thread_stop = Arc::clone(&stop_flag);
         let handle = std::thread::Builder::new()
             .name("hostd-supervisor-events".to_owned())
             .spawn(move || {
-                while !thread_stop.load(Ordering::SeqCst) {
-                    match receiver.recv_timeout(Duration::from_millis(100)) {
-                        Ok(event) => {
-                            if let Some(sb) = &scrollback
-                                && let Some(mapped) = map_scrollback_event(&event)
-                            {
-                                let _ = sb.handle_event(mapped);
-                            }
-                            if event.get("type").and_then(Value::as_str) == Some("thread-state")
-                                && let Some(ref embedded_db) = db
-                            {
-                                let _ = embedded_db.persist_thread_state_event(&event);
-                            }
-                            events.publish(event);
-                        }
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => break,
+                for event in receiver {
+                    if let Some(sb) = &scrollback
+                        && let Some(mapped) = map_scrollback_event(&event)
+                    {
+                        let _ = sb.handle_event(mapped);
                     }
+                    if event.get("type").and_then(Value::as_str) == Some("thread-state")
+                        && let Some(ref embedded_db) = db
+                        && embedded_db.persist_thread_state_event(&event).is_err()
+                    {
+                        eprintln!("thread state persistence failed; durable state may be stale");
+                    }
+                    events.publish(event);
                 }
             })
             .map_err(|error| format!("supervisor event pump failed to start: {error}"))?;
         Ok(Self {
             client,
-            pump: SupervisorEventPump {
-                stop_flag,
-                handle: Some(handle),
-            },
+            pump: Some(handle),
         })
     }
 
     /// Close the bridge, then stop and join the event pump.
     fn shutdown(&mut self) {
         let _ = self.client.close();
-        self.pump.stop();
+        if let Some(handle) = self.pump.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SupervisorAttachment {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -1479,22 +2006,38 @@ fn read_bounded_manifests(path: &std::path::Path) -> Result<String, String> {
         .map_err(|_| format!("--acp-manifests {} is not valid UTF-8", path.display()))
 }
 
-fn build_execd_client(root: &std::path::Path, execd_path: Option<PathBuf>) -> Arc<ExecdClient> {
-    let mut execd_cfg = ExecdClientConfig::new(root.join("execd-state"));
-    execd_cfg.execd_binary = execd_path.or_else(|| ExecdClient::resolve_execd_binary(None));
-    match ExecdClient::new(execd_cfg.clone()) {
-        Ok(client) => Arc::new(client),
-        Err(_) => {
-            let mut fb = execd_cfg;
-            fb.force_direct_fallback = true;
-            Arc::new(ExecdClient::new(fb).unwrap_or_else(|_| {
-                let mut last = ExecdClientConfig::new(root.join("execd-state"));
-                last.force_direct_fallback = true;
-                #[allow(clippy::expect_used)]
-                ExecdClient::new(last).expect("direct fallback cannot fail")
-            }))
+fn build_execd_client(
+    root: &std::path::Path,
+    execd_path: Option<PathBuf>,
+    database: &std::path::Path,
+    db: &Arc<EmbeddedDb>,
+    guard: CustodyGuard,
+    permit: Option<poracode_hostd::ownership::EnvironmentWritePermit>,
+) -> Arc<ExecdClient> {
+    let connect = || -> Result<ExecdClient, String> {
+        let permit = permit.ok_or("Managed execution requires the data fence.")?;
+        let mut config = ExecdClientConfig::new(root.join("execd-state"));
+        config.execd_binary = ExecdClient::resolve_execd_binary(execd_path.as_deref());
+        if execd_path.is_some() && config.execd_binary != execd_path {
+            return Err("The configured executor is unavailable.".into());
         }
-    }
+        if config.execd_binary.is_none() {
+            for path in [
+                root.join(".executor-binding.sqlite"),
+                config.state_dir.join("custody.sqlite3"),
+                database.with_file_name("execution-custody.sqlite"),
+            ] {
+                if !matches!(path.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+                {
+                    return Err("Existing custody requires a matching executor.".into());
+                }
+            }
+            return ExecdClient::new(ExecdClientConfig::direct_only(config.state_dir));
+        }
+        execd_recovery::configure(&mut config, db, database, root, guard, permit)?;
+        ExecdClient::new(config)
+    };
+    Arc::new(connect().unwrap_or_else(ExecdClient::unavailable))
 }
 
 fn build_scrollback_with_execd_acks(
@@ -1519,6 +2062,31 @@ fn build_scrollback_with_execd_acks(
         }
         None => Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(db))),
     }
+}
+
+fn build_app_controls(
+    native: &Arc<NativeSupervisor>,
+    db: &Arc<EmbeddedDb>,
+    events: &Arc<EventBus>,
+    settings: &Arc<SettingsAuthority>,
+    app_version: &str,
+) -> Arc<poracode_hostd::app_controls::AppControlsMcpServer> {
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    Arc::new(
+        poracode_hostd::app_controls::AppControlsMcpServer::new(
+            token,
+            app_version.to_owned(),
+            Arc::clone(db),
+            Arc::clone(events),
+            Arc::clone(settings),
+            None,
+        )
+        .with_native_supervisor(Arc::clone(native)),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1561,51 +2129,69 @@ fn build_native_supervisor(
 fn resolve_serve_tls_config(
     root: &std::path::Path,
     settings: &SettingsAuthority,
-) -> Option<Arc<rustls::ServerConfig>> {
-    let env_cert = non_empty_env("PORACODE_TLS_CERT_PATH");
-    let env_key = non_empty_env("PORACODE_TLS_KEY_PATH");
-    let (cfg_cert, cfg_key, tls_requested) = settings
+    options: &ServeOptions,
+) -> Result<Option<(Arc<rustls::ServerConfig>, String)>, String> {
+    if options.framed_ipc || options.desktop_ipc {
+        return if options.tls_cert.is_some() || options.tls_key.is_some() {
+            Err("TLS flags require a standalone listener".into())
+        } else {
+            Ok(None)
+        };
+    }
+    let (cfg_cert, cfg_key, requested) = settings
         .read_full()
-        .ok()
-        .and_then(|snap| snap.settings.get("remoteAccess").cloned())
+        .map_err(|error| error.to_string())?
+        .settings
+        .get("remoteAccess")
         .map_or((None, None, false), |ra| {
-            let cert = ra
-                .get("tlsCertPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let key = ra
-                .get("tlsKeyPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let enabled = ra
-                .get("tlsEnabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || ra
-                    .pointer("/tls/enabled")
+            let path = |key| {
+                ra.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            (
+                path("tlsCertPath"),
+                path("tlsKeyPath"),
+                ra.get("tlsEnabled")
                     .and_then(Value::as_bool)
-                    .unwrap_or(false);
-            (cert, key, enabled)
+                    .unwrap_or(false)
+                    || ra
+                        .pointer("/tls/enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+            )
         });
-    let cert_path = env_cert.or(cfg_cert);
-    let key_path = env_key.or(cfg_key);
-    if !tls_requested && cert_path.is_none() && key_path.is_none() {
-        return None;
+    let (cert, key) = if options.tls_cert.is_some() || options.tls_key.is_some() {
+        (options.tls_cert.clone(), options.tls_key.clone())
+    } else {
+        (
+            non_empty_env("PORACODE_REMOTE_TLS_CERT")
+                .or_else(|| non_empty_env("PORACODE_TLS_CERT_PATH"))
+                .or(cfg_cert),
+            non_empty_env("PORACODE_REMOTE_TLS_KEY")
+                .or_else(|| non_empty_env("PORACODE_TLS_KEY_PATH"))
+                .or(cfg_key),
+        )
+    };
+    if !requested && cert.is_none() && key.is_none() {
+        return Ok(None);
     }
     let loaded = poracode_hostd::managed_tls::dispatch(
         root,
         "host.tls.load",
-        &json!({ "certPath": cert_path, "keyPath": key_path }),
-    )
-    .ok()?;
-    if loaded.is_null() {
-        return None;
-    }
-    poracode_hostd::managed_tls::server_config(&loaded).ok()
+        &json!({"certPath":cert,"keyPath":key}),
+    )?;
+    let fingerprint = loaded
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .ok_or("TLS fingerprint missing")?
+        .to_owned();
+    Ok(Some((
+        poracode_hostd::managed_tls::server_config(&loaded)?,
+        fingerprint,
+    )))
 }
 
 fn port_available(host: &str, port: u16) -> bool {
@@ -1672,13 +2258,82 @@ fn parse_ssh_pair_args(rest: &[String]) -> Option<(String, Option<String>)> {
     root.map(|r| (r, scope))
 }
 
+fn upgrade_configuration(options: &ServeOptions) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    // Never persist or replay secrets, IPC sessions or one-off supervisor overrides.
+    if options.framed_ipc
+        || options.desktop_ipc
+        || options.delegated_owner
+        || options.supervisor_framed_addr.is_some()
+        || options.supervisor_executable.is_some()
+        || options.supervisor_entry.is_some()
+        || options.acp_manifests.is_some()
+        || options.relay_addr.is_some()
+        || options.relay_secret.is_some()
+        || options.relay_origin_secret.is_some()
+        || options.relay_server_id.is_some()
+        || options.hook_ingress
+        || options.hook_secret.is_some()
+        || [
+            SUPERVISOR_FRAMED_ADDR_ENV,
+            RELAY_ADDR_ENV,
+            RELAY_SECRET_ENV,
+            RELAY_ORIGIN_SECRET_ENV,
+            RELAY_SERVER_ID_ENV,
+            HOOK_SECRET_ENV,
+            "PORACODE_REMOTE_RELAY_SECRET",
+        ]
+        .iter()
+        .any(|name| non_empty_env(name).is_some())
+    {
+        return None;
+    }
+    let cert = options
+        .tls_cert
+        .clone()
+        .or_else(|| non_empty_env("PORACODE_REMOTE_TLS_CERT"))
+        .or_else(|| non_empty_env("PORACODE_TLS_CERT_PATH"));
+    let key = options
+        .tls_key
+        .clone()
+        .or_else(|| non_empty_env("PORACODE_REMOTE_TLS_KEY"))
+        .or_else(|| non_empty_env("PORACODE_TLS_KEY_PATH"));
+    if cert
+        .iter()
+        .chain(key.iter())
+        .any(|path| !std::path::Path::new(path).is_absolute())
+    {
+        return None;
+    }
+    let relay = options
+        .relay_url
+        .clone()
+        .or_else(|| non_empty_env("PORACODE_REMOTE_RELAY_URL"));
+    let config = json!([
+        options.host,
+        options.port,
+        cert,
+        key,
+        relay,
+        options.session_ttl_ms
+    ]);
+    Some(
+        Sha256::digest(config.to_string())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     let root = options
         .root
         .clone()
         .ok_or_else(|| "--serve requires --root <host_root_dir>".to_owned())?;
+
+    let upgrade_config = upgrade_configuration(&options);
     let supervisor_options = resolve_supervisor_bridge(&options)?;
-    let relay_options = resolve_relay(&options)?;
     let configured_hook_secret = options
         .hook_secret
         .clone()
@@ -1699,15 +2354,6 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     install_signal_handlers()?;
 
     let mut lease = OwnerLease::acquire(&root).map_err(|e| format!("owner lease refused: {e}"))?;
-    // Diagnostics go to `<root>/logs/host.log` for `poracode-cli logs`. The
-    // owner lease is already held, so only the active owner writes here.
-    let mut host_log = HostLog::open(&root);
-    host_log.write(&format!(
-        "starting root={} host={} port={}",
-        root.display(),
-        options.host,
-        options.port
-    ));
     let mut fence = match lease.acquire_data_fence() {
         Ok(fence) => fence,
         Err(error) => {
@@ -1718,10 +2364,47 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let manifest_namespace = (options.profile_namespace != "default"
         && !options.profile_namespace.trim().is_empty())
     .then_some(options.profile_namespace.as_str());
+
     if let Err(error) = ensure_host_root_manifest(&root, manifest_namespace) {
         fence.release();
         lease.release();
-        return Err(format!("host root manifest failed: {error}"));
+        return Err(format!("host root manifest refused: {error}"));
+    }
+
+    // Only the admitted owner may write diagnostics in this root.
+    let mut host_log = HostLog::open(&root);
+    host_log.write(&format!(
+        "starting root={} host={} port={}",
+        root.display(),
+        options.host,
+        options.port
+    ));
+
+    let relay_options = match resolve_relay(&options, &root) {
+        Ok(options) => options,
+        Err(error) => {
+            fence.release();
+            lease.release();
+            return Err(error);
+        }
+    };
+
+    // Verify the configured helpers before migration or execution daemon startup.
+    let mut supervisor = HelperSupervisor::new();
+    let configured: [(&str, &Option<PathBuf>); 4] = [
+        ("hostdb-writer", &options.hostdb_writer),
+        ("execd", &options.execd),
+        ("mcp-relay", &options.mcp_relay),
+        ("credstore", &options.credstore),
+    ];
+    for (slot, path) in configured {
+        if let Some(path) = path
+            && let Err(error) = supervisor.probe(slot, path)
+        {
+            fence.release();
+            lease.release();
+            return Err(format!("helper {slot} verification failed: {error}"));
+        }
     }
 
     // Embedded host database: opened and migrated in-process; the owner
@@ -1754,11 +2437,15 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("settings authority refused: {error}"));
         }
     };
-    let serve_execd = supervisor_options
-        .is_none()
-        .then(|| build_execd_client(&root, options.execd.clone()));
-    let scrollback = build_scrollback_with_execd_acks(&db, serve_execd.as_ref());
-    let _scrollback_worker = scrollback.spawn_flush_worker();
+    let tls = match resolve_serve_tls_config(&root, &settings, &options) {
+        Ok(tls) => tls,
+        Err(error) => {
+            db.clean_shutdown();
+            fence.release();
+            lease.release();
+            return Err(error);
+        }
+    };
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
@@ -1776,24 +2463,18 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         None => None,
     };
 
-    let mut supervisor = HelperSupervisor::new();
-    let configured: [(&str, &Option<PathBuf>); 4] = [
-        ("hostdb-writer", &options.hostdb_writer),
-        ("execd", &options.execd),
-        ("mcp-relay", &options.mcp_relay),
-        ("credstore", &options.credstore),
-    ];
-    for (slot, path) in configured {
-        if let Some(path) = path
-            && let Err(error) = supervisor.probe(slot, path)
-        {
-            db.clean_shutdown();
-            fence.release();
-            lease.release();
-            return Err(format!("helper {slot} verification failed: {error}"));
-        }
-    }
-
+    let serve_execd = supervisor_options.is_none().then(|| {
+        build_execd_client(
+            &root,
+            options.execd.clone(),
+            &database_path,
+            &db,
+            lease.custody(),
+            Some(fence.environment_write_permit()),
+        )
+    });
+    let scrollback = build_scrollback_with_execd_acks(&db, serve_execd.as_ref());
+    let scrollback_worker = scrollback.spawn_flush_worker();
     if options.exit_on_stdin_eof {
         std::thread::spawn(|| {
             let stdin = std::io::stdin();
@@ -1809,11 +2490,17 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         });
     }
 
+    let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
+    if let Err(error) = poracode_hostd::standalone_ssh::configure(&managed_ssh, &root) {
+        host_log.write(&format!("SSH environment configuration failed: {error}"));
+    }
     let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
         .with_host_mode(options.host_mode.clone())
         .with_db(Arc::clone(&db))
         .with_auth(Arc::clone(&auth))
         .with_base_dir(root.clone())
+        .with_environment_write_permit(fence.environment_write_permit())
+        .with_managed_ssh(managed_ssh)
         .with_supervisor_sessions(Arc::clone(&supervisor_sessions))
         .with_provider_dispatcher(Arc::clone(&provider_dispatcher));
     if let Some(web) = web {
@@ -1832,6 +2519,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             ) {
                 Ok(attachment) => Some(attachment),
                 Err(error) => {
+                    scrollback_worker.stop();
                     let _ = scrollback.drain(None);
                     db.clean_shutdown();
                     fence.release();
@@ -1849,7 +2537,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             .acp_manifests
             .is_some()
             .then_some(&provider_dispatcher);
-        let execd = serve_execd.unwrap_or_else(|| build_execd_client(&root, options.execd.clone()));
+        let execd = serve_execd.ok_or("Standalone supervisor requires an execution client.")?;
         let native = build_native_supervisor(
             &root,
             execd,
@@ -1927,6 +2615,12 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         build_identity.layout_kind = kind.clone();
     }
 
+    if let Some(native) = &native_supervisor {
+        let app_controls =
+            build_app_controls(native, &db, &events, &settings, &build_identity.version);
+        native.set_app_controls(app_controls);
+    }
+
     let mut durable_builder = DurableServices::new(
         DurableConfig {
             base_dir: root.clone(),
@@ -1947,6 +2641,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     )
     .with_settings(Arc::clone(&settings))
     .with_auth(Arc::clone(&auth));
+    durable_builder.set_upgrade_configuration(upgrade_config);
     if let Some(native) = &native_supervisor {
         durable_builder = durable_builder.with_native_supervisor(Arc::clone(native));
     }
@@ -1954,7 +2649,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         state = state.with_supervisor_bridge(Arc::clone(&attachment.client));
         durable_builder = durable_builder.with_supervisor_bridge(Arc::clone(&attachment.client));
     }
-    let tls_config = resolve_serve_tls_config(&root, &settings);
+    let tls_config = tls.as_ref().map(|t| Arc::clone(&t.0));
     let tls_enabled = tls_config.is_some();
     state = state.with_tls_enabled(tls_enabled);
     if let Some(ver) = &options.build_version {
@@ -1962,28 +2657,49 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let durable = Arc::new(durable_builder);
     state = state.with_durable(Arc::clone(&durable));
-    let staging_barrier = if options.staging {
-        Some(Arc::new((Mutex::new(false), Condvar::new())))
-    } else {
-        None
-    };
-    if options.host_control {
-        let shutdown_cb = Arc::new(|| {
+    let has_supervisor_bridge = supervisor_attachment.is_some();
+    let shutdown_services =
+        |supervisor: &mut HelperSupervisor,
+         push: Option<&mut poracode_hostd::web_push::PushCoordinatorHandle>| {
             request_shutdown();
-        });
-        let admit_cb = staging_barrier.as_ref().map(|barrier| {
-            let b = Arc::clone(barrier);
-            Arc::new(move || -> Result<(), String> {
-                let (lock, cv) = &*b;
+            if let Some(attachment) = supervisor_attachment.as_mut() {
+                attachment.shutdown();
+            }
+            durable.shutdown();
+            if let Some(push) = push {
+                push.shutdown();
+            }
+            if let Some(native) = &native_supervisor {
+                native.clean_shutdown();
+            }
+            computer_use.dispose();
+            scrollback_worker.stop();
+            let drained = scrollback.drain(None);
+            supervisor.shutdown(options.shutdown_drain_ms);
+            // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
+            db.clean_shutdown();
+            drained
+        };
+    if options.host_control {
+        let shutdown_cb = Arc::new(request_shutdown);
+        let admit_cb = options.staging.then(|| {
+            Arc::new(|| -> Result<(), String> {
+                let (lock, cv) = &STAGING_BARRIER;
+
                 let mut admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
                 *admitted = true;
                 cv.notify_all();
                 Ok(())
             }) as poracode_hostd::durable::AdmitCallback
         });
-        durable.start_host_control_with_admit(Some(shutdown_cb), admit_cb)?;
+        if let Err(error) = durable.start_host_control_with_admit(Some(shutdown_cb), admit_cb) {
+            let _ = shutdown_services(&mut supervisor, None);
+            fence.release();
+            lease.release();
+            return Err(error);
+        }
     }
-    if let Some(barrier) = &staging_barrier {
+    if options.staging {
         println!(
             "{}",
             json!({
@@ -1993,43 +2709,32 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             })
         );
         let _ = std::io::stdout().flush();
-        let (lock, cv) = &**barrier;
-        loop {
-            if SHUTDOWN_SIGNAL.is_triggered() {
-                durable.shutdown();
-                db.clean_shutdown();
-                fence.release();
-                lease.release();
-                return Ok(());
-            }
-            let admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
-            if *admitted {
-                break;
-            }
-            let (_guard, _) = cv
-                .wait_timeout(admitted, Duration::from_millis(200))
-                .unwrap_or_else(|p| p.into_inner());
+        let (lock, cv) = &STAGING_BARRIER;
+        let admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = cv
+            .wait_while(admitted, |admitted| {
+                !*admitted && !SHUTDOWN_SIGNAL.is_triggered()
+            })
+            .unwrap_or_else(|p| p.into_inner());
+        drop(guard);
+        if SHUTDOWN_SIGNAL.is_triggered() {
+            let _ = shutdown_services(&mut supervisor, None);
+            fence.release();
+            lease.release();
+            return Ok(());
         }
     }
-    let _ = durable.start_background_loops();
-    let standalone_push_id = poracode_hostd::remote_profile::identity(&root, "Poracode")
-        .ok()
-        .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
-        .filter(|id| !id.trim().is_empty())
-        .unwrap_or_else(|| lease.generation().to_owned());
-    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
-        root.clone(),
-        Arc::clone(&db),
-        Some(Arc::clone(&settings)),
-        Arc::clone(&events),
-        standalone_push_id,
-    )
-    .spawn();
+
+    if let Err(error) = durable.start_background_loops() {
+        let _ = shutdown_services(&mut supervisor, None);
+        fence.release();
+        lease.release();
+        return Err(format!("failed to start background services: {error}"));
+    }
     let server = match bind_serve_listener(&root, &options, state, tls_config) {
         Ok(server) => server,
         Err(error) => {
-            durable.shutdown();
-            db.clean_shutdown();
+            let _ = shutdown_services(&mut supervisor, None);
             fence.release();
             lease.release();
             return Err(format!(
@@ -2041,8 +2746,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let addr = match server.local_addr() {
         Ok(addr) => addr,
         Err(error) => {
-            durable.shutdown();
-            db.clean_shutdown();
+            let _ = shutdown_services(&mut supervisor, None);
             fence.release();
             lease.release();
             return Err(format!("failed to read bound address: {error}"));
@@ -2053,11 +2757,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let http_scheme = if tls_enabled { "https" } else { "http" };
     let ws_scheme = if tls_enabled { "wss" } else { "ws" };
-    durable.set_control_ready(Some(format!(
-        "{http_scheme}://{}:{}",
-        addr.ip(),
-        addr.port()
-    )));
+    durable.set_control_ready(Some(format!("{http_scheme}://{addr}")));
 
     let custody = lease.custody();
     let mut framed_ipc = None;
@@ -2078,7 +2778,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
                 framed_ipc_token = Some((token, generated));
             }
             Err(error) => {
-                db.clean_shutdown();
+                let _ = shutdown_services(&mut supervisor, None);
                 fence.release();
                 lease.release();
                 return Err(format!("failed to bind framed IPC listener: {error}"));
@@ -2109,7 +2809,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
                 if let Some(listener) = framed_ipc.as_mut() {
                     listener.shutdown();
                 }
-                db.clean_shutdown();
+                let _ = shutdown_services(&mut supervisor, None);
                 fence.release();
                 lease.release();
                 return Err(format!("pairing token mint refused: {error}"));
@@ -2122,16 +2822,19 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // IPC and pairing setup succeeded, so a startup failure cannot strand a
     // relay registration.
     let mut relay_attachment = match &relay_options {
-        Some(relay_options) => match RelayAttachment::connect(relay_options, addr) {
+        Some(relay_options) => match RelayAttachment::connect(
+            relay_options,
+            addr,
+            tls.as_ref().map(|t| t.1.clone()),
+            server.relay_hop().to_owned(),
+            server.forwards(),
+        ) {
             Ok(attachment) => Some(attachment),
             Err(error) => {
                 if let Some(listener) = framed_ipc.as_mut() {
                     listener.shutdown();
                 }
-                if let Some(attachment) = supervisor_attachment.as_mut() {
-                    attachment.shutdown();
-                }
-                db.clean_shutdown();
+                let _ = shutdown_services(&mut supervisor, None);
                 fence.release();
                 lease.release();
                 return Err(error);
@@ -2151,6 +2854,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         "helpers": supervisor.infos_json(),
         "schemaVersion": db.schema_version(),
     });
+    if let Some(tls) = &tls {
+        ready["tls"] = json!(true);
+        ready["tlsFingerprint"] = json!(tls.1);
+    }
     if let Some(listener) = &framed_ipc
         && let Some(object) = ready.as_object_mut()
     {
@@ -2169,9 +2876,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
         object.insert("framedIpc".to_owned(), framed);
     }
-    if supervisor_attachment.is_some()
-        && let Some(object) = ready.as_object_mut()
-    {
+    if has_supervisor_bridge && let Some(object) = ready.as_object_mut() {
         object.insert("supervisorBridge".to_owned(), json!(true));
     }
     if let Some(attachment) = &relay_attachment
@@ -2183,7 +2888,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         && let Some(object) = ready.as_object_mut()
     {
         let mut ingress = json!({
-            "url": format!("http://127.0.0.1:{}/v1/agent-event", addr.port()),
+            "url": format!("{http_scheme}://127.0.0.1:{}/v1/agent-event", addr.port()),
             "protocolVersion": poracode_hostd::AGENT_EVENT_PROTOCOL_VERSION,
         });
         // Only an auto-generated secret is echoed; an explicitly configured
@@ -2200,35 +2905,41 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         object.insert("pairingToken".to_owned(), json!(pairing_token));
         object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
     }
+    let standalone_push_id = poracode_hostd::remote_profile::identity(&root, "Poracode")
+        .ok()
+        .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| lease.generation().to_owned());
+    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+        root.clone(),
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+        standalone_push_id,
+    )
+    .spawn();
     // Consumers may tail the log as soon as stdout announces readiness.
     host_log.write(&format!(
-        "ready {http_scheme}://{}:{} ownerGeneration={} schemaVersion={}",
-        addr.ip(),
-        addr.port(),
+        "ready {http_scheme}://{addr} ownerGeneration={} schemaVersion={}",
         lease.generation(),
         db.schema_version()
     ));
     println!("{ready}");
     if options.server_banner {
-        println!(
-            "[poracode-server] listening at:      {http_scheme}://{}:{}",
-            addr.ip(),
-            addr.port()
-        );
-        println!(
-            "[poracode-server] websocket at:      {ws_scheme}://{}:{}",
-            addr.ip(),
-            addr.port()
-        );
+        println!("[poracode-server] listening at:      {http_scheme}://{addr}");
+        println!("[poracode-server] websocket at:      {ws_scheme}://{addr}");
     }
     let _ = std::io::stdout().flush();
     if options.open {
-        let open_host = if addr.ip().is_unspecified() {
-            "127.0.0.1".to_owned()
-        } else {
-            addr.ip().to_string()
-        };
-        open_url_in_browser(&format!("{http_scheme}://{open_host}:{}", addr.port()));
+        let mut open_addr = addr;
+        if addr.ip().is_unspecified() {
+            open_addr.set_ip(if addr.is_ipv6() {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            });
+        }
+        open_url_in_browser(&format!("{http_scheme}://{open_addr}"));
     }
 
     server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);
@@ -2236,35 +2947,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // Upgraded WS handlers poll the shared shutdown flag (1001 Close); wait
     // briefly for them to drain so the WAL checkpoint below cannot race a
     // live connection.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while server.ws_active() > 0 && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    server.wait_for_ws_drain(std::time::Duration::from_secs(2));
     if let Some(listener) = framed_ipc.as_mut() {
         listener.shutdown();
     }
     if let Some(attachment) = relay_attachment.as_mut() {
         attachment.shutdown();
     }
-    if let Some(attachment) = supervisor_attachment.as_mut() {
-        attachment.shutdown();
-    }
-    durable.shutdown();
-    push_coordinator.shutdown();
-    if let Some(native) = &native_supervisor {
-        native.clean_shutdown();
-    }
-    computer_use.dispose();
-    let _ = scrollback.drain(None);
-    supervisor.shutdown(options.shutdown_drain_ms);
-    // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
-    db.clean_shutdown();
+    let drained = shutdown_services(&mut supervisor, Some(&mut push_coordinator));
     fence.release();
     // The owner lease is released last: after the fence, no new owner can
     // take the root while data access was still being torn down.
     lease.release();
     host_log.write("shutdown");
-    Ok(())
+    drained
 }
 
 fn serve_managed(
@@ -2272,6 +2968,8 @@ fn serve_managed(
     generation: &str,
     lease: &OwnerLease,
 ) -> Result<(), String> {
+    poracode_hostd::ownership::require_host_root_manifest(root, None)
+        .map_err(|error| format!("host root manifest refused: {error}"))?;
     // Public listeners require an explicit bind on this generation’s private pipe.
     let mut listeners = poracode_hostd::managed_listener::Listeners::default();
     let mut auth = poracode_hostd::managed_auth::ManagedAuth::default();
@@ -2664,6 +3362,50 @@ fn run() -> Result<(), String> {
     {
         return poracode_hostd::managed_ssh::run_ssh_owner_status(std::path::Path::new(root));
     }
+    if let [mode, root_flag, root, generation_flag, generation] = args.as_slice()
+        && mode == "--upgrade-status"
+        && root_flag == "--root"
+        && generation_flag == "--owner-generation"
+    {
+        return poracode_hostd::managed_ssh::run_upgrade_control(
+            std::path::Path::new(root),
+            generation,
+            None,
+        );
+    }
+    if let [
+        mode,
+        root_flag,
+        root,
+        generation_flag,
+        generation,
+        version_flag,
+        version,
+        sha_flag,
+        sha,
+    ] = args.as_slice()
+        && mode == "--upgrade-admit"
+        && root_flag == "--root"
+        && generation_flag == "--owner-generation"
+        && version_flag == "--expected-version"
+        && sha_flag == "--expected-sha256"
+    {
+        return poracode_hostd::managed_ssh::run_upgrade_control(
+            std::path::Path::new(root),
+            generation,
+            Some((version, sha)),
+        );
+    }
+    if let [mode, flag, root, generation_flag, generation] = args.as_slice()
+        && mode == "--host-stop"
+        && flag == "--root"
+        && generation_flag == "--owner-generation"
+    {
+        return poracode_hostd::managed_ssh::run_host_stop_generation(
+            std::path::Path::new(root),
+            generation,
+        );
+    }
     if let [mode, flag, root] = args.as_slice()
         && mode == "--host-stop"
         && flag == "--root"
@@ -2733,6 +3475,37 @@ fn run() -> Result<(), String> {
         }
         return serve_managed(root, generation, &lease);
     }
+    if args.first().is_some_and(|mode| mode == "--upgrade-config") {
+        let options = parse_serve_args(&args[1..])?;
+        let config = upgrade_configuration(&options)
+            .ok_or("Unsupported automatic restart configuration.")?;
+        println!("{config}");
+        return Ok(());
+    }
+    if let [mode, database] = args.as_slice()
+        && mode == "--upgrade-plan"
+    {
+        println!(
+            "{}",
+            poracode_hostd::sqlite_ops::upgrade_plan(std::path::Path::new(database))?
+        );
+        return Ok(());
+    }
+    if let [mode, destination] = args.as_slice()
+        && mode == "--upgrade-verify-backup"
+    {
+        return poracode_hostd::upgrade_backup::verify(std::path::Path::new(destination));
+    }
+    if let [mode, root, destination] = args.as_slice()
+        && mode == "--upgrade-backup"
+    {
+        let version = poracode_hostd::upgrade_backup::capture(
+            std::path::Path::new(root),
+            std::path::Path::new(destination),
+        )?;
+        println!("{}", json!({"schemaVersion":version}));
+        return Ok(());
+    }
     if args.first().is_some_and(|mode| {
         matches!(
             mode.as_str(),
@@ -2751,6 +3524,7 @@ fn run() -> Result<(), String> {
     }
     if args.iter().any(|arg| arg == "--desktop-ipc") {
         let options = parse_serve_args(&args)?;
+        configure_device_hub(&options)?;
         return run_desktop_ipc(options);
     }
     if !args.iter().any(|arg| arg == "--serve") {
@@ -2760,7 +3534,34 @@ fn run() -> Result<(), String> {
         );
     }
     let options = parse_serve_args(&args)?;
+    configure_device_hub(&options)?;
     run_serve(options)
+}
+
+fn configure_device_hub(options: &ServeOptions) -> Result<(), String> {
+    match (&options.device_hub_root, &options.device_hub_abi) {
+        (None, None) => Ok(()),
+        (Some(root), Some(abi)) if options.electron_run_as_node => {
+            let executable = options
+                .supervisor_executable
+                .as_ref()
+                .filter(|path| path.is_absolute())
+                .ok_or("Device Hub requires an absolute --supervisor-executable")?;
+            if !root.is_absolute() {
+                return Err("Device Hub requires an absolute --device-hub-root".to_owned());
+            }
+            poracode_hostd::device_workspace::configure_hub(
+                executable.clone(),
+                root.clone(),
+                abi.clone(),
+            );
+            Ok(())
+        }
+        _ => Err(
+            "Device Hub requires --electron-run-as-node, --device-hub-root and --device-hub-abi"
+                .to_owned(),
+        ),
+    }
 }
 
 enum DesktopCustody {
@@ -2783,6 +3584,15 @@ impl DesktopCustody {
         match self {
             DesktopCustody::Owned { lease, .. } => lease.custody(),
             DesktopCustody::Delegated(delegated) => delegated.custody(),
+        }
+    }
+
+    fn environment_write_permit(
+        &self,
+    ) -> Option<poracode_hostd::ownership::EnvironmentWritePermit> {
+        match self {
+            DesktopCustody::Owned { fence, .. } => Some(fence.environment_write_permit()),
+            DesktopCustody::Delegated(delegated) => delegated.environment_write_permit(),
         }
     }
 
@@ -2827,20 +3637,24 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
                 return Err(format!("data fence refused: {error}"));
             }
         };
-        let manifest_namespace = (options.profile_namespace != "default"
-            && !options.profile_namespace.trim().is_empty())
-        .then_some(options.profile_namespace.as_str());
-        if let Err(error) = ensure_host_root_manifest(&root, manifest_namespace) {
-            let mut fence = fence;
-            fence.release();
-            lease.release();
-            return Err(format!("host root manifest failed: {error}"));
-        }
+
         DesktopCustody::Owned {
             lease: Box::new(lease),
             fence,
         }
     };
+    let manifest_namespace = (options.profile_namespace != "default"
+        && !options.profile_namespace.trim().is_empty())
+    .then_some(options.profile_namespace.as_str());
+    let manifest = if options.delegated_owner {
+        poracode_hostd::ownership::require_host_root_manifest(&root, manifest_namespace)
+    } else {
+        ensure_host_root_manifest(&root, manifest_namespace)
+    };
+    if let Err(error) = manifest {
+        custody_holder.release();
+        return Err(format!("host root manifest refused: {error}"));
+    }
     let mut host_log = HostLog::open(&root);
     host_log.write(&format!(
         "starting desktop-ipc root={} delegated={}",
@@ -2874,9 +3688,16 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     };
     let events = Arc::new(EventBus::new());
     let _ = db.ensure_home_project(&events);
-    let execd = build_execd_client(&root, options.execd.clone());
+    let execd = build_execd_client(
+        &root,
+        options.execd.clone(),
+        &database_path,
+        &db,
+        custody_holder.custody(),
+        custody_holder.environment_write_permit(),
+    );
     let scrollback = build_scrollback_with_execd_acks(&db, Some(&execd));
-    let _scrollback_worker = scrollback.spawn_flush_worker();
+    let scrollback_worker = scrollback.spawn_flush_worker();
     let explicit_dispatcher = options
         .acp_manifests
         .is_some()
@@ -2942,15 +3763,16 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         .with_auth(Arc::clone(&auth))
         .with_native_supervisor(Arc::clone(&native_supervisor)),
     );
-    let _ = durable.start_background_loops();
-    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
-        root.clone(),
-        Arc::clone(&db),
-        Some(Arc::clone(&settings)),
-        Arc::clone(&events),
-        push_desktop_id,
-    )
-    .spawn();
+    if let Err(error) = durable.start_background_loops() {
+        native_supervisor.clean_shutdown();
+        durable.shutdown();
+        computer_use.dispose();
+        scrollback_worker.stop();
+        let _ = scrollback.drain(None);
+        db.clean_shutdown();
+        custody_holder.release();
+        return Err(format!("failed to start background services: {error}"));
+    }
     if options.host_control {
         let _ = durable.start_host_control(None);
     }
@@ -2966,21 +3788,15 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
         None => None,
     };
-    let app_controls_token = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let app_controls = Arc::new(
-        poracode_hostd::app_controls::AppControlsMcpServer::new(
-            app_controls_token,
-            app_version.clone(),
-            Arc::clone(&db),
-            Arc::clone(&events),
-            None,
-        )
-        .with_native_supervisor(Arc::clone(&native_supervisor)),
-    );
+    let app_controls =
+        build_app_controls(&native_supervisor, &db, &events, &settings, &app_version);
+    native_supervisor.set_app_controls(build_app_controls(
+        &native_supervisor,
+        &db,
+        &events,
+        &settings,
+        &app_version,
+    ));
     let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
     let (hook_secret, _) = resolve_hook_secret(
         options
@@ -2994,9 +3810,12 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let child_media = Arc::new(Mutex::new(ChildMedia::default()));
     let native_requests = Arc::new(NativeRequestManager::default());
     let host_capabilities = Arc::new(Mutex::new(None));
+    let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
 
     let remote_access = Arc::new(DesktopRemoteAccessController::new(DesktopHttpRuntimeDeps {
+        managed_ssh: Some(Arc::clone(&managed_ssh)),
         base_dir: root.clone(),
+        environment_write_permit: custody_holder.environment_write_permit(),
         owner_generation: owner_generation.clone(),
         db: Arc::clone(&db),
         auth: Arc::clone(&auth),
@@ -3023,8 +3842,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let http_addr = match remote_access.start_initial() {
         Ok(addr) => addr,
         Err(err) => {
+            remote_access.shutdown();
             native_supervisor.clean_shutdown();
             durable.shutdown();
+            computer_use.dispose();
+            scrollback_worker.stop();
             let _ = scrollback.drain(None);
             db.clean_shutdown();
             custody_holder.release();
@@ -3040,7 +3862,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let service_ctx_for_init = Arc::clone(&service_ctx);
     let remote_access_for_init = Arc::clone(&remote_access);
     let host_capabilities_for_init = Arc::clone(&host_capabilities);
-    let native_supervisor_for_init = Arc::clone(&native_supervisor);
 
     let supervisor_launcher = Arc::new(
         SupervisorLauncher::new(Arc::clone(&events), None)
@@ -3087,6 +3908,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
                 db_options: Default::default(),
             },
         )
+        .with_managed_ssh(Arc::clone(&managed_ssh))
         .with_computer_use(Arc::clone(&computer_use))
         .with_event_bridge()
         .with_browser_sink(Arc::new(EventBusBrowserSink(Arc::clone(&events))))
@@ -3094,12 +3916,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             let secret_key = init.supervisor.secret_storage_key.trim();
             if !secret_key.is_empty() {
                 let _ = service_ctx_for_init.set_secret_storage_key(secret_key);
-                let mut env_patch = std::collections::BTreeMap::new();
-                env_patch.insert(
-                    "PORACODE_SECRET_STORAGE_KEY".to_owned(),
-                    secret_key.to_owned(),
-                );
-                native_supervisor_for_init.merge_extra_env(&env_patch);
             }
             if let Some(desktop) = &init.desktop {
                 remote_access_for_init.configure_desktop_init(
@@ -3119,6 +3935,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
                     Some(&init.supervisor.app_version),
                 );
             }
+            remote_access_for_init.start_environment_reconnects();
             Ok(())
         }))
         .with_on_dispose(Arc::new(request_shutdown)),
@@ -3141,6 +3958,14 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         SHUTDOWN_SIGNAL.wait();
         shutdown_bridge.store(true, Ordering::SeqCst);
     });
+    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+        root.clone(),
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+        push_desktop_id,
+    )
+    .spawn();
     let result = if options.desktop_fd3 {
         #[cfg(unix)]
         {
@@ -3203,14 +4028,29 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     native_supervisor.clean_shutdown();
     durable.shutdown();
     push_coordinator.shutdown();
-    let _ = scrollback.drain(None);
+    scrollback_worker.stop();
+    let drained = scrollback.drain(None);
     db.clean_shutdown();
     custody_holder.release();
     host_log.write("desktop-ipc shutdown");
-    result
+    result.and(drained)
 }
 
 fn main() -> ExitCode {
+    poracode_hostd::managed_secret::capture_storage_key();
+    LazyLock::force(&HOST_SECRETS);
+    // SAFETY: this is the single-threaded entry point, before any service,
+    // signal handler or worker starts reading the process environment.
+    unsafe {
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_str()
+                .is_some_and(poracode_hostd::native_supervisor::host_only_env)
+            {
+                std::env::remove_var(key);
+            }
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [mode, flag, raw_port] = args.as_slice()
         && mode == "--ssh-probe"
@@ -3223,7 +4063,9 @@ fn main() -> ExitCode {
         let code = poracode_hostd::managed_ssh::run_ssh_probe(port);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
-    match run() {
+    let result = run();
+    poracode_hostd::device_workspace::shutdown();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("poracode-hostd: {error}");
@@ -3235,6 +4077,485 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn host_log_appends_and_rotates_regular_files() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join(HOST_LOG_RELATIVE_PATH);
+        HostLog::open_file(&path)
+            .expect("open")
+            .write_all(b"first")
+            .expect("write");
+        HostLog::open_file(&path)
+            .expect("reopen")
+            .write_all(b" second")
+            .expect("append");
+        assert_eq!(std::fs::read(&path).expect("read"), b"first second");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_len(HOST_LOG_MAX_BYTES + 1)
+            .expect("grow");
+        HostLog::open_file(&path)
+            .expect("rotate")
+            .write_all(b"new")
+            .expect("write");
+        assert_eq!(std::fs::read(&path).expect("read"), b"new");
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn host_log_refuses_hard_links_without_truncating_target() {
+        let root = tempfile::tempdir().expect("root");
+        let target = root.path().join("target");
+        let file = std::fs::File::create(&target).expect("target");
+        file.set_len(HOST_LOG_MAX_BYTES + 1).expect("grow");
+        let path = root.path().join(HOST_LOG_RELATIVE_PATH);
+        std::fs::create_dir(path.parent().expect("parent")).expect("logs");
+        std::fs::hard_link(&target, &path).expect("link");
+        assert!(HostLog::open_file(&path).is_err());
+        assert_eq!(
+            file.metadata().expect("metadata").len(),
+            HOST_LOG_MAX_BYTES + 1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn host_log_refuses_symlinked_directory_and_file() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().expect("root");
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).expect("outside");
+        let target = outside.join("target");
+        let file = std::fs::File::create(&target).expect("target");
+        file.set_len(HOST_LOG_MAX_BYTES + 1).expect("grow");
+        let logs = root.path().join("logs");
+        symlink(&outside, &logs).expect("directory link");
+        assert!(HostLog::open_file(&logs.join("target")).is_err());
+        std::fs::remove_file(&logs).expect("remove directory link");
+        std::fs::create_dir(&logs).expect("logs");
+        let path = logs.join("host.log");
+        symlink(&target, &path).expect("file link");
+        assert!(HostLog::open_file(&path).is_err());
+        assert_eq!(
+            file.metadata().expect("metadata").len(),
+            HOST_LOG_MAX_BYTES + 1
+        );
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn relay_stream_heartbeats_extend_idle_deadline_and_stalls_fail() {
+        use poracode_hostd::relay_client::RelayStream;
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        struct Output(Vec<u8>);
+        impl RelayStream for Output {
+            fn register_socket(&mut self, _: TcpStream) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn open(
+                &mut self,
+                _: u16,
+                _: &BTreeMap<String, String>,
+                _: &[String],
+            ) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+                self.0.extend_from_slice(bytes);
+                Ok(())
+            }
+        }
+        let request = RelayRequest {
+            id: "heartbeat".into(),
+            method: "GET".into(),
+            path: "/events".into(),
+            headers: BTreeMap::new(),
+            client_id: None,
+            forward: None,
+            body: Vec::new(),
+        };
+        for heartbeat in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+            let mut socket =
+                TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+            socket
+                .set_read_timeout(Some(Duration::from_millis(700)))
+                .expect("timeout");
+            let (release, wait) = mpsc::channel::<()>();
+            let worker = std::thread::spawn(move || {
+                let (mut peer, _) = listener.accept().expect("accept");
+                peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").expect("head");
+                if heartbeat {
+                    for _ in 0..3 {
+                        std::thread::sleep(Duration::from_millis(300));
+                        peer.write_all(b"3\r\n: h\r\n").expect("heartbeat");
+                    }
+                    peer.write_all(b"0\r\n\r\n").expect("end");
+                } else {
+                    let _ = wait.recv();
+                }
+            });
+            let mut output = Output(Vec::new());
+            let result = stream_relay_response(&mut socket, &request, &mut output);
+            drop(release);
+            worker.join().expect("worker");
+            if heartbeat {
+                result.expect("heartbeat stream");
+                assert_eq!(output.0, b": h: h: h");
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn relay_stream_marker_is_a_single_authenticated_header() {
+        use poracode_hostd::relay_client::RelayForwardContext;
+
+        let request = RelayRequest {
+            id: "request".into(),
+            method: "GET".into(),
+            path: "/events".into(),
+            headers: BTreeMap::from([("X-Poracode-Forward-Stream".into(), "spoofed".into())]),
+            client_id: None,
+            forward: Some(RelayForwardContext {
+                forward_id: "id".into(),
+                origin: "https://example.test".into(),
+            }),
+            body: Vec::new(),
+        };
+        for streaming in [false, true] {
+            let mut wire = std::io::Cursor::new(Vec::new());
+            write_relay_request(
+                &mut wire,
+                "127.0.0.1:1234".parse().expect("address"),
+                &request,
+                "hop-secret",
+                streaming,
+            )
+            .expect("request");
+            let wire = String::from_utf8(wire.into_inner()).expect("UTF-8");
+            let (head, body) = wire.split_once("\r\n\r\n").expect("head terminator");
+            assert!(body.is_empty());
+            assert!(!head.contains("spoofed"));
+            assert!(!head.contains("\\r") && !head.contains("\\n"));
+            assert_eq!(
+                head.lines()
+                    .filter(|line| line.starts_with("X-Poracode-Forward-Stream:"))
+                    .count(),
+                usize::from(streaming)
+            );
+            assert!(
+                head.lines()
+                    .any(|line| line == "X-Poracode-Relay-Request: hop-secret")
+            );
+        }
+        let mut ordinary = request;
+        ordinary.forward = None;
+        let mut wire = std::io::Cursor::new(Vec::new());
+        write_relay_request(
+            &mut wire,
+            "127.0.0.1:1234".parse().expect("address"),
+            &ordinary,
+            "hop-secret",
+            true,
+        )
+        .expect("ordinary request");
+        let wire = String::from_utf8(wire.into_inner()).expect("UTF-8");
+        assert!(!wire.contains("X-Poracode-Forward-Stream:"));
+        assert!(!wire.contains("spoofed"));
+        assert!(wire.contains("X-Poracode-Relay-Request: hop-secret"));
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn relay_forward_exchange_is_bound_to_registered_owner_and_revoked() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use poracode_hostd::relay_client::{RelayForwardContext, RelayForwardOrigin};
+        use std::net::TcpListener;
+
+        struct ServerGuard {
+            signal: Arc<ShutdownSignal>,
+            worker: Option<JoinHandle<()>>,
+        }
+        impl Drop for ServerGuard {
+            fn drop(&mut self) {
+                self.signal.trigger();
+                if let Some(worker) = self.worker.take() {
+                    let _ = worker.join();
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("pairing");
+        let grant = auth.exchange_pairing(&pairing, None, None).expect("grant");
+        let session = auth
+            .authenticate(
+                grant["accessToken"].as_str().expect("token"),
+                &["ports:forward"],
+            )
+            .expect("session");
+        let state = ServerState::new("relay-forward-test".into(), json!({}))
+            .with_auth(Arc::clone(&auth))
+            .with_base_dir(dir.path().to_path_buf());
+        let server = Arc::new(HttpServer::bind("127.0.0.1", 0, state).expect("server"));
+        let addr = server.local_addr().expect("address");
+        let registry = server.forwards().expect("registry");
+        let secret = URL_SAFE_NO_PAD.encode([7u8; 32]);
+        let owner =
+            poracode_hostd::forward_auth::derive_forward_owner(&secret, "host-a").expect("owner");
+        assert_eq!(owner, "dcb2e61b004a889d8d1bbe5b");
+        registry
+            .set_origin(Some(RelayForwardOrigin {
+                base_url: "https://apps.example.test".into(),
+                owner_id: owner.clone(),
+            }))
+            .expect("registered origin");
+
+        let target = [
+            5173, 5174, 3000, 3001, 8081, 4200, 8000, 8080, 4321, 1420, 6006, 5000, 5001, 9000,
+            8888,
+        ]
+        .into_iter()
+        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
+        .expect("forwardable target");
+        target.set_nonblocking(true).expect("nonblocking target");
+        let port = target.local_addr().expect("target address").port();
+        let opened = registry.handle("forwardPort", &json!({"targetPort": port}), &session);
+        assert_eq!(opened.status, 200);
+        let opened: Value = serde_json::from_slice(&opened.body).expect("forward response");
+        let id = opened["forward"]["id"]
+            .as_str()
+            .expect("forward id")
+            .to_owned();
+        let origin = registry.origin(&id).expect("origin");
+        assert!(origin.starts_with(&format!("https://f-{owner}-")));
+
+        let signal = Arc::new(ShutdownSignal::new());
+        let worker = {
+            let server = Arc::clone(&server);
+            let signal = Arc::clone(&signal);
+            std::thread::spawn(move || server.serve_with_signal(signal.flag(), &signal))
+        };
+        let _server = ServerGuard {
+            signal,
+            worker: Some(worker),
+        };
+        let enter = registry.auth.issue_enter(&id, &origin).expect("enter");
+        let token = enter.split_once("fwt=").expect("enter token").1;
+        let exchange = registry
+            .auth
+            .begin_exchange_for_origin(&id, token, &origin)
+            .expect("exchange");
+        let context = RelayForwardContext {
+            forward_id: id.clone(),
+            origin: origin.clone(),
+        };
+        let mut request = RelayRequest {
+            id: "request-1".into(),
+            method: "GET".into(),
+            path: exchange
+                .strip_prefix(&origin)
+                .expect("exchange path")
+                .into(),
+            headers: BTreeMap::new(),
+            client_id: Some("visitor-1".into()),
+            forward: Some(context),
+            body: Vec::new(),
+        };
+        let send = |request: &RelayRequest| {
+            forward_http_request(
+                addr,
+                request.clone(),
+                None,
+                server.relay_hop(),
+                Some(&registry),
+                None,
+            )
+            .expect("relay response")
+        };
+        let response = send(&request);
+        assert_eq!(response.status, 302);
+        let cookie = response
+            .set_cookies
+            .first()
+            .expect("session cookie")
+            .split(';')
+            .next()
+            .expect("cookie pair")
+            .to_owned();
+        assert_eq!(send(&request).status, 403);
+
+        request.path = "/hello?value=1".into();
+        request
+            .headers
+            .insert("Cookie".into(), format!("app=ok; {cookie}"));
+        request.headers.insert("Origin".into(), origin.clone());
+        request
+            .headers
+            .insert("X-Poracode-Forward-Id".into(), "spoofed".into());
+        request.headers.insert(
+            "X-Poracode-Forward-Origin".into(),
+            "https://evil.example".into(),
+        );
+        request
+            .headers
+            .insert("X-Poracode-Relay-Request".into(), "spoofed".into());
+        request
+            .headers
+            .insert("X-Poracode-Forward-Key".into(), "spoofed".into());
+
+        let mut spoof = request.clone();
+        spoof.forward.as_mut().expect("context").origin = "https://evil.example".into();
+        assert_eq!(send(&spoof).status, 403);
+        spoof = request.clone();
+        spoof
+            .headers
+            .insert("Origin".into(), "https://evil.example".into());
+        assert_eq!(send(&spoof).status, 403);
+        spoof = request.clone();
+        spoof.headers.remove("Cookie");
+        assert_eq!(send(&spoof).status, 403);
+        assert_eq!(
+            target
+                .accept()
+                .expect_err("rejected requests reached target")
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        struct StreamCapture {
+            socket: Option<TcpStream>,
+            status: Option<u16>,
+            headers: BTreeMap<String, String>,
+            bytes: Vec<u8>,
+            release: Option<std::sync::mpsc::Sender<()>>,
+        }
+        impl poracode_hostd::relay_client::RelayStream for StreamCapture {
+            fn register_socket(&mut self, socket: TcpStream) -> std::io::Result<()> {
+                self.socket = Some(socket);
+                Ok(())
+            }
+            fn open(
+                &mut self,
+                status: u16,
+                headers: &BTreeMap<String, String>,
+                _set_cookies: &[String],
+            ) -> std::io::Result<()> {
+                assert!(self.status.replace(status).is_none());
+                self.headers = headers.clone();
+                Ok(())
+            }
+            fn chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+                assert!(self.status.is_some());
+                assert!(bytes.len() <= 16 * 1024);
+                self.bytes.extend_from_slice(bytes);
+                if let Some(release) = self.release.take() {
+                    release.send(()).map_err(std::io::Error::other)?;
+                }
+                Ok(())
+            }
+        }
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let upstream = std::thread::spawn(move || {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("target runtime");
+            runtime.block_on(async move {
+                let target = tokio::net::TcpListener::from_std(target).expect("async target");
+                let mut heads = Vec::new();
+                for streaming in [false, true] {
+                    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(10), target.accept())
+                        .await.expect("target accept deadline").expect("target connection");
+                    let mut head = Vec::new();
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        while !head.ends_with(b"\r\n\r\n") {
+                            assert!(head.len() < 16 * 1024);
+                            head.push(stream.read_u8().await.expect("request header"));
+                        }
+                        if streaming {
+                            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nfirst\r\n")
+                                .await.expect("first event");
+                            release_rx.recv_timeout(Duration::from_secs(5)).expect("first event delivered before close");
+                            stream.write_all(b"6\r\nsecond\r\n0\r\n\r\n").await.expect("last event");
+                        } else {
+                            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nforward")
+                                .await.expect("target response");
+                        }
+                    }).await.expect("target request deadline");
+                    heads.push(String::from_utf8(head).expect("request UTF-8"));
+                }
+                heads
+            })
+        });
+        let response = send(&request);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"forward");
+
+        request.path = "/events".into();
+        let mut capture = StreamCapture {
+            socket: None,
+            status: None,
+            headers: BTreeMap::new(),
+            bytes: Vec::new(),
+            release: Some(release_tx),
+        };
+        forward_http_stream_request(
+            addr,
+            request.clone(),
+            None,
+            server.relay_hop(),
+            Some(&registry),
+            &mut capture,
+        )
+        .expect("stream completes");
+        assert_eq!(capture.status, Some(200));
+        assert_eq!(
+            capture.headers.get("content-type").map(String::as_str),
+            Some("text/event-stream")
+        );
+        assert_eq!(capture.bytes, b"firstsecond");
+        let heads = upstream.join().expect("target worker");
+        assert_eq!(heads.len(), 2);
+        for (head, path) in heads.iter().zip(["/hello?value=1", "/events"]) {
+            assert!(head.starts_with(&format!("GET {path} HTTP/1.1")));
+            let lower = head.to_ascii_lowercase();
+            assert!(lower.contains("cookie: app=ok\r\n"));
+            assert!(!head.contains(&cookie));
+            assert!(!head.contains(server.relay_hop()));
+            assert!(!lower.contains("x-poracode-"));
+            assert!(!lower.contains("x-forwarded-for:"));
+        }
+
+        assert_eq!(
+            registry
+                .handle("unforwardPort", &json!({"id": id}), &session)
+                .status,
+            200
+        );
+        assert_eq!(send(&request).status, 403);
+        registry.set_origin(None).expect("disconnect origin");
+    }
+    #[test]
+    fn relay_visitor_identity_is_stable_and_header_safe() {
+        assert_eq!(relay_visitor(Some("a_Z-9")), "a_Z-9");
+        for invalid in [None, Some(""), Some("a\r\nx: b"), Some(&"a".repeat(129))] {
+            assert_eq!(relay_visitor(invalid), "legacy");
+        }
+    }
 
     #[test]
     fn loopback_only_paths_survive_encoding_and_normalization() {
@@ -3269,6 +4590,48 @@ mod tests {
         for value in ["bad\0value", "bad\rvalue", "bad\nvalue", "bad\tvalue"] {
             assert!(!valid_header_value(value), "{value:?}");
         }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn upgrade_configuration_binds_listener_and_refuses_session_overrides() {
+        let mut options = parse_serve_args(&[]).expect("options");
+        let initial = upgrade_configuration(&options).expect("default");
+        options.port = 4242;
+        assert_ne!(upgrade_configuration(&options).as_ref(), Some(&initial));
+        options.port = 0;
+        options.host = "0.0.0.0".into();
+        assert_ne!(upgrade_configuration(&options).as_ref(), Some(&initial));
+        options.supervisor_framed_addr = Some("127.0.0.1:1234".into());
+        assert!(upgrade_configuration(&options).is_none());
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn device_hub_flags_require_explicit_electron_runtime_and_absolute_paths() {
+        let options = parse_serve_args(&[
+            "--serve".into(),
+            "--device-hub-root".into(),
+            "relative".into(),
+            "--device-hub-abi".into(),
+            "123".into(),
+        ])
+        .expect("parse hub options");
+        assert!(configure_device_hub(&options).is_err());
+        let options = parse_serve_args(&[
+            "--desktop-ipc".into(),
+            "--electron-run-as-node".into(),
+            "--device-hub-root".into(),
+            "relative".into(),
+            "--device-hub-abi".into(),
+            "123".into(),
+            "--supervisor-executable".into(),
+            "relative".into(),
+        ])
+        .expect("parse hub options");
+        assert!(configure_device_hub(&options).is_err());
+        let options = parse_serve_args(&[]).expect("parse default options");
+        assert!(configure_device_hub(&options).is_ok());
     }
 
     #[test]

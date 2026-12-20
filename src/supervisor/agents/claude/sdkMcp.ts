@@ -7,6 +7,7 @@ import { buildClaudeMcpServers } from "../userMcp";
 type McpServers = ReturnType<typeof buildClaudeMcpServers>;
 
 const STALE_WAIT_POLL_MS = 250;
+const CONTROL_TIMEOUT_MS = 30_000;
 
 /**
  * Waits for `promise` to settle, but gives up once `isCurrent` turns false, so
@@ -15,8 +16,16 @@ const STALE_WAIT_POLL_MS = 250;
 async function settledWhileCurrent(
   promise: Promise<unknown> | undefined,
   isCurrent: () => boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!promise) return;
+  if (signal) {
+    await untilAborted(
+      promise.catch(() => {}),
+      signal,
+    );
+    return;
+  }
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
     await Promise.race([
@@ -32,6 +41,25 @@ async function settledWhileCurrent(
     ]);
   } finally {
     clearInterval(timer);
+  }
+}
+
+async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return undefined;
+  }
+  let abort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        abort = () => resolve(undefined);
+        signal.addEventListener("abort", abort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort);
   }
 }
 
@@ -96,6 +124,7 @@ interface McpQueryState {
   failedDynamic: string[];
   pending: Promise<void>;
   recovering: Promise<void> | undefined;
+  unsafe: boolean;
 }
 
 function createMcpQueryState(spawned: McpServers, applied: McpServers | undefined): McpQueryState {
@@ -106,6 +135,7 @@ function createMcpQueryState(spawned: McpServers, applied: McpServers | undefine
     failedDynamic: [],
     pending: Promise.resolve(),
     recovering: undefined,
+    unsafe: false,
   };
 }
 
@@ -123,10 +153,59 @@ export class ClaudeSdkMcpServers {
   private readonly states = new WeakMap<Query, McpQueryState>();
   private latest: McpServers | undefined;
 
-  constructor(private readonly resolve: CreateStructuredSessionInput["resolveMcpServersForTurn"]) {}
+  constructor(
+    private readonly resolve: CreateStructuredSessionInput["resolveMcpServersForTurn"],
+    private readonly sanitizeErrors = false,
+  ) {}
 
   initialize(query: Query, servers: McpServers): void {
     this.states.set(query, createMcpQueryState(servers, servers));
+  }
+
+  isUnsafe(query: Query): boolean {
+    return this.states.get(query)?.unsafe ?? false;
+  }
+
+  private async control<T>(
+    query: Query,
+    state: McpQueryState,
+    operation: () => Promise<T>,
+    signal?: AbortSignal,
+    mutating = true,
+  ): Promise<T> {
+    if (state.unsafe || signal?.aborted) throw new Error("Claude MCP synchronization stopped.");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let abort: (() => void) | undefined;
+    const stop = (): void => {
+      if (mutating) {
+        state.unsafe = true;
+        // A restart must resolve authorization again before spawning servers.
+        this.latest = {};
+        try {
+          query.close();
+        } catch {
+          // The query will be retired before another turn.
+        }
+      }
+    };
+    try {
+      return await Promise.race([
+        operation(),
+        new Promise<never>((_, reject) => {
+          const fail = (): void => {
+            stop();
+            reject(new Error("Claude MCP synchronization stopped."));
+          };
+          abort = fail;
+          signal?.addEventListener("abort", abort, { once: true });
+          timer = setTimeout(fail, CONTROL_TIMEOUT_MS);
+          if (signal?.aborted) fail();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (abort) signal?.removeEventListener("abort", abort);
+    }
   }
 
   /**
@@ -138,16 +217,22 @@ export class ClaudeSdkMcpServers {
     return this.latest ?? initial;
   }
 
-  sync(query: Query, config: ThreadConfig, isCurrent: () => boolean): Promise<void> {
+  sync(
+    query: Query,
+    config: ThreadConfig,
+    isCurrent: () => boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const resolve = this.resolve;
     if (!resolve) {
       // Without a resolver the set never changes, but a spawned server that
       // failed to connect still deserves a background redial.
       const known = this.states.get(query);
-      if (known) this.recover(query, known, isCurrent);
+      if (known) this.recover(query, known, isCurrent, signal);
       return Promise.resolve();
     }
     const state = this.stateOf(query);
+    if (state.unsafe) return Promise.reject(new Error("Claude MCP query must be restarted."));
     const update = state.pending
       .catch(() => {})
       .then(async () => {
@@ -157,20 +242,25 @@ export class ClaudeSdkMcpServers {
         this.latest = desired;
         if (isDeepStrictEqual(state.applied, desired)) {
           // Never held up an unchanged turn: a failed server redials in the background.
-          this.recover(query, state, isCurrent);
+          this.recover(query, state, isCurrent, signal);
           return;
         }
         // A background redial must not restore servers this turn removes.
-        await settledWhileCurrent(state.recovering, isCurrent);
+        await settledWhileCurrent(state.recovering, isCurrent, signal);
         if (!isCurrent()) return;
         // A failed control request can still partially change the native set.
         // Never treat the previous snapshot as authoritative after sending it.
         state.applied = undefined;
-        await this.apply(query, state, desired, isCurrent);
+        await this.apply(query, state, desired, isCurrent, signal);
         if (isCurrent()) state.applied = desired;
       });
-    state.pending = update;
-    return update;
+    const pending = signal ? untilAborted(update, signal).then(() => {}) : update;
+    state.pending = pending;
+    return this.sanitizeErrors
+      ? pending.catch(() => {
+          throw new Error("Claude MCP synchronization failed.");
+        })
+      : pending;
   }
 
   private stateOf(query: Query): McpQueryState {
@@ -188,6 +278,7 @@ export class ClaudeSdkMcpServers {
     state: McpQueryState,
     desired: McpServers,
     isCurrent: () => boolean,
+    signal?: AbortSignal,
   ): Promise<void> {
     // Failures carried over until a call confirms the server reconnected or left.
     const failed = new Set(state.failedDynamic);
@@ -195,7 +286,8 @@ export class ClaudeSdkMcpServers {
     const send = async (servers: McpServers): Promise<void> => {
       const native = state.dynamic && { ...state.spawned, ...state.dynamic };
       state.dynamic = undefined;
-      const result = await query.setMcpServers(servers);
+      const result = await this.control(query, state, () => query.setMcpServers(servers), signal);
+      if (!isCurrent()) return;
       state.dynamic = servers;
       for (const name of failed) if (!Object.hasOwn(servers, name)) failed.delete(name);
       for (const [name, config] of Object.entries(servers)) {
@@ -225,7 +317,8 @@ export class ClaudeSdkMcpServers {
         if (!Object.hasOwn(desired, name) || failedNow.has(name)) continue;
         if (!isCurrent()) return;
         try {
-          await query.reconnectMcpServer(name);
+          await this.control(query, state, () => query.reconnectMcpServer(name), signal);
+          if (!isCurrent()) return;
           failed.delete(name);
         } catch {
           // Still failing; reported below.
@@ -241,11 +334,18 @@ export class ClaudeSdkMcpServers {
   }
 
   /** Redial failed servers this query still runs; single-flight, never rejects. */
-  private recover(query: Query, state: McpQueryState, isCurrent: () => boolean): void {
-    if (state.recovering || !isCurrent()) return;
-    const recovering: Promise<void> = this.redialFailed(query, state, isCurrent).finally(() => {
-      if (state.recovering === recovering) state.recovering = undefined;
-    });
+  private recover(
+    query: Query,
+    state: McpQueryState,
+    isCurrent: () => boolean,
+    signal?: AbortSignal,
+  ): void {
+    if (state.recovering || state.unsafe || !isCurrent()) return;
+    const recovering: Promise<void> = this.redialFailed(query, state, isCurrent, signal).finally(
+      () => {
+        if (state.recovering === recovering) state.recovering = undefined;
+      },
+    );
     state.recovering = recovering;
   }
 
@@ -253,15 +353,24 @@ export class ClaudeSdkMcpServers {
     query: Query,
     state: McpQueryState,
     isCurrent: () => boolean,
+    signal?: AbortSignal,
   ): Promise<void> {
     try {
-      for (const { name, status } of await query.mcpServerStatus()) {
+      const statuses = await this.control(
+        query,
+        state,
+        () => query.mcpServerStatus(),
+        signal,
+        false,
+      );
+      for (const { name, status } of statuses) {
         // Only servers this query was last told to run; user-configured and
         // claude.ai servers belong to the user and are never redialed here.
         if (status !== "failed" || !state.applied || !Object.hasOwn(state.applied, name)) continue;
         if (!isCurrent()) return;
         try {
-          await query.reconnectMcpServer(name);
+          await this.control(query, state, () => query.reconnectMcpServer(name), signal);
+          if (!isCurrent()) return;
           state.failedDynamic = state.failedDynamic.filter((failed) => failed !== name);
         } catch {
           // Still failing; the next unchanged turn tries again.

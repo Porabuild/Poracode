@@ -48,6 +48,14 @@ export async function startTestHostd(options: {
   readonly extraArgs?: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
   readonly startupTimeoutMs?: number;
+  readonly launch?: (
+    binary: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+  ) => Promise<{
+    child: ChildProcessWithoutNullStreams;
+    retire(): Promise<void>;
+  }>;
 }): Promise<StartedTestHostd> {
   const binary = requireTestHostdBinary();
   mkdirSync(options.dataRoot, { recursive: true, mode: 0o700 });
@@ -68,11 +76,15 @@ export async function startTestHostd(options: {
   if (options.hostControl) args.push("--host-control");
   if (options.extraArgs) args.push(...options.extraArgs);
 
-  const child = spawn(binary, args, {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, ...options.env },
-    windowsHide: true,
-  });
+  const env = { ...process.env, ...options.env };
+  const owned = await options.launch?.(binary, args, env);
+  const child =
+    owned?.child ??
+    spawn(binary, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      env,
+      windowsHide: true,
+    });
 
   const stderrChunks: string[] = [];
   child.stderr.on("data", (chunk: Buffer | string) => {
@@ -144,6 +156,9 @@ export async function startTestHostd(options: {
     child.stdout.on("data", onData);
     child.once("error", onError);
     child.once("exit", onExit);
+  }).catch(async (error: unknown) => {
+    await owned?.retire();
+    throw error;
   });
 
   const hostForUrl = ready.host.includes(":") ? `[${ready.host}]` : ready.host;
@@ -171,9 +186,27 @@ export async function startTestHostd(options: {
       } catch {
         // Ignore broken stdin pipe during shutdown.
       }
-      await awaitProcessTermination(child, {
-        graceMs: 5_000,
-      });
+      try {
+        if (child.exitCode === null && child.signalCode === null) {
+          const exited = await new Promise<boolean>((resolve) => {
+            const onExit = () => {
+              clearTimeout(timeout);
+              resolve(true);
+            };
+            const timeout = setTimeout(() => {
+              child.off("exit", onExit);
+              resolve(false);
+            }, 5_000);
+            child.once("exit", onExit);
+          });
+          if (!exited) {
+            if (owned) throw new Error("Hostd shutdown timed out");
+            await awaitProcessTermination(child, { graceMs: 5_000 });
+          }
+        }
+      } finally {
+        await owned?.retire();
+      }
     },
   };
 }

@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -252,6 +251,45 @@ pub fn endpoint_audience(endpoint: &str) -> Result<String, String> {
         .host_str()
         .ok_or_else(|| "WebPush endpoint missing host".to_owned())?;
     let scheme = url.scheme();
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err("Invalid WebPush endpoint authority".to_owned());
+    }
+    let private = match url.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || ip.octets()[0] == 0
+                || ip.octets()[0] >= 240
+                || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.to_ipv4_mapped().is_some()
+        }
+        Some(url::Host::Domain(domain)) => {
+            domain == "localhost"
+                || domain.ends_with(".localhost")
+                || domain.ends_with(".local")
+                || domain.ends_with(".internal")
+        }
+        None => true,
+    };
+    #[cfg(not(test))]
+    if private {
+        return Err("Private WebPush endpoint is not allowed".to_owned());
+    }
+    #[cfg(test)]
+    if private && !(scheme == "http" && (host == "127.0.0.1" || host == "localhost")) {
+        return Err("Private WebPush endpoint is not allowed".to_owned());
+    }
     if scheme == "https" {
         if let Some(port) = url.port() {
             return Ok(format!("https://{host}:{port}"));
@@ -377,11 +415,10 @@ fn hash_len_prefixed(hasher: &mut Sha256, value: &str) {
 }
 
 fn thread_attention_status<'a>(status: &'a str, attention: Option<&'a str>) -> &'a str {
-    match attention {
-        Some("needs_approval") => "needs_approval",
-        Some("needs_reply") => "needs_reply",
-        Some("error") => "error",
-        Some("working") => "working",
+    match (status, attention) {
+        ("error" | "inactive" | "launching", _) => status,
+        ("needs_approval", _) | (_, Some("needs_approval")) => "needs_approval",
+        ("needs_reply", _) | (_, Some("needs_reply")) => "needs_reply",
         _ => status,
     }
 }
@@ -412,6 +449,65 @@ fn build_http_agent() -> ureq::Agent {
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into()
+}
+
+// Resolve once inside the connector and pass only validated addresses to it.
+// This keeps TLS hostname verification and SNI tied to the original URL.
+#[derive(Debug)]
+struct PublicPushResolver;
+
+fn public_push_address(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let octets = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || octets[0] == 0
+                || octets[0] >= 240
+                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+                || (octets[0] == 198 && (18..=19).contains(&octets[1])))
+        }
+        std::net::IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            // Only global unicast addresses, excluding IPv4-mapped addresses.
+            (first & 0xe000) == 0x2000 && ip.to_ipv4_mapped().is_none()
+        }
+    }
+}
+
+impl ureq::unversioned::resolver::Resolver for PublicPushResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        use ureq::unversioned::resolver::DefaultResolver;
+        let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
+        if addresses.iter().any(|addr| !public_push_address(addr.ip())) {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(addresses)
+    }
+}
+
+fn build_push_http_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        ureq::unversioned::transport::DefaultConnector::default(),
+        PublicPushResolver,
+    )
 }
 
 fn encode_uri_component(input: &str) -> String {
@@ -445,6 +541,7 @@ pub struct PushCoordinator {
     events: Arc<EventBus>,
     desktop_id: String,
     http_agent: ureq::Agent,
+    push_http_agent: ureq::Agent,
     last_state_by_thread: Mutex<HashMap<String, (String, String)>>,
     gateway_url: Option<String>,
 }
@@ -473,6 +570,7 @@ impl PushCoordinator {
             events,
             desktop_id,
             http_agent: build_http_agent(),
+            push_http_agent: build_push_http_agent(),
             last_state_by_thread: Mutex::new(HashMap::new()),
             gateway_url,
         })
@@ -488,37 +586,36 @@ impl PushCoordinator {
         let shutdown = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&shutdown);
         let svc = Arc::clone(self);
+        let (sub_id, mut rx) = self.events.subscribe_thread_states();
         let join = thread::Builder::new()
             .name("hostd-push-coordinator".to_owned())
             .spawn(move || {
-                let (sub_id, rx) = svc.events.subscribe();
-                loop {
-                    if stop_flag.load(Ordering::Acquire) {
-                        svc.events.unsubscribe(&sub_id);
-                        return;
-                    }
-                    match rx.recv_timeout(Duration::from_millis(200)) {
-                        Ok((_, raw)) => {
-                            if let Ok(event) = serde_json::from_str::<Value>(&raw) {
-                                svc.handle_event(&event);
-                            }
-                        }
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => {
-                            svc.events.unsubscribe(&sub_id);
-                            return;
+                use tokio::sync::broadcast::error::RecvError;
+                while !stop_flag.load(Ordering::Acquire) {
+                    match rx.blocking_recv() {
+                        Ok(event) => svc.handle_thread_state(&event, &stop_flag),
+                        Err(RecvError::Closed) => break,
+                        Err(RecvError::Lagged(_)) => {
+                            // A transition may have been skipped. Do not suppress a
+                            // new alert based on a stale pre-overflow status.
+                            svc.last_state_by_thread
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .clear();
                         }
                     }
                 }
             })
             .ok();
-        PushCoordinatorHandle { shutdown, join }
+        PushCoordinatorHandle {
+            shutdown,
+            events: Arc::clone(&self.events),
+            sub_id,
+            join,
+        }
     }
 
-    pub fn handle_event(&self, event: &Value) {
-        if event.get("type").and_then(Value::as_str) != Some("thread-state") {
-            return;
-        }
+    fn handle_thread_state(&self, event: &Value, shutdown: &AtomicBool) {
         let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
             return;
         };
@@ -535,6 +632,12 @@ impl PushCoordinator {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let prev = prev_map.get(thread_id).cloned();
+            if prev.is_none()
+                && prev_map.len() >= 4096
+                && let Some(key) = prev_map.keys().next().cloned()
+            {
+                prev_map.remove(&key);
+            }
             prev_map.insert(
                 thread_id.to_owned(),
                 (raw_status.to_owned(), effective.to_owned()),
@@ -586,6 +689,9 @@ impl PushCoordinator {
         let category = alert_category(effective);
 
         for reg in rows {
+            if shutdown.load(Ordering::Acquire) {
+                break;
+            }
             let platform = reg.get("platform").and_then(Value::as_str).unwrap_or("");
             if platform == "web" {
                 let Some(ref vapid_keys) = vapid else {
@@ -615,7 +721,7 @@ impl PushCoordinator {
                 let collapse = push_collapse_id(reg, &self.desktop_id, thread_id);
                 let outcome = send_web_push_request(
                     vapid_keys,
-                    &self.http_agent,
+                    &self.push_http_agent,
                     sub,
                     &bytes,
                     "high",
@@ -717,12 +823,15 @@ impl PushCoordinator {
 
 pub struct PushCoordinatorHandle {
     shutdown: Arc<AtomicBool>,
+    events: Arc<EventBus>,
+    sub_id: String,
     join: Option<JoinHandle<()>>,
 }
 
 impl PushCoordinatorHandle {
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        self.events.unsubscribe(&self.sub_id);
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
@@ -760,6 +869,7 @@ mod tests {
         addr: SocketAddr,
         stop: Arc<AtomicBool>,
         requests: Arc<Mutex<Vec<RecordedRequest>>>,
+        received: std::sync::mpsc::Receiver<()>,
         handle: Option<JoinHandle<()>>,
     }
 
@@ -771,6 +881,7 @@ mod tests {
             let stop_flag = Arc::clone(&stop);
             let requests = Arc::new(Mutex::new(Vec::new()));
             let reqs_clone = Arc::clone(&requests);
+            let (signal, received) = std::sync::mpsc::channel();
             let queue = Arc::new(Mutex::new(VecDeque::from(statuses)));
             let handle = thread::spawn(move || {
                 while !stop_flag.load(Ordering::Acquire) {
@@ -817,6 +928,7 @@ mod tests {
                     let resp = format!(
                         "HTTP/1.1 {status} Push\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     );
+                    let _ = signal.send(());
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.flush();
                 }
@@ -825,6 +937,7 @@ mod tests {
                 addr,
                 stop,
                 requests,
+                received,
                 handle: Some(handle),
             }
         }
@@ -1053,29 +1166,101 @@ mod tests {
                 .with_gateway_url(Some(server.url("/api/push"))),
         );
 
+        let mut worker = coord.spawn();
         // First transition -> finished delivers gateway push (200).
-        coord.handle_event(&json!({
+        coord.events.publish(json!({
             "type": "thread-state",
             "threadId": "t-1",
             "status": "finished",
         }));
         // Same state again is deduplicated.
-        coord.handle_event(&json!({
+        coord.events.publish(json!({
             "type": "thread-state",
             "threadId": "t-1",
             "status": "finished",
         }));
         // Next transition -> needs_approval gets 410 -> prunes token.
-        coord.handle_event(&json!({
+        coord.events.publish(json!({
             "type": "thread-state",
             "threadId": "t-1",
             "status": "working",
             "attention": "needs_approval",
         }));
 
+        for _ in 0..2 {
+            server
+                .received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("gateway request");
+        }
+        worker.shutdown();
         let reqs = server.requests.lock().expect("reqs");
         assert_eq!(reqs.len(), 2);
+        let last: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+        assert_eq!(last["payload"]["body"], "Needs your approval");
         let after = managed_push::dispatch(dir.path(), "host.push.list", &json!({})).expect("list");
         assert_eq!(after.as_array().expect("arr").len(), 0);
+    }
+
+    #[test]
+    fn rejects_private_and_credentialed_push_endpoints() {
+        for endpoint in [
+            "https://127.0.0.1/path",
+            "https://10.0.0.1/path",
+            "https://169.254.169.254/path",
+            "https://[::1]/path",
+            "https://[fc00::1]/path",
+            "https://[::ffff:127.0.0.1]/path",
+            "https://localhost/path",
+            "https://user:secret@push.example/path",
+            "https://push.example/path#fragment",
+        ] {
+            assert!(super::endpoint_audience(endpoint).is_err());
+        }
+        assert_eq!(
+            super::endpoint_audience("https://push.example/path").unwrap(),
+            "https://push.example"
+        );
+    }
+
+    #[test]
+    fn idle_worker_unsubscribes_and_joins() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(
+            crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap(),
+        );
+        let events = std::sync::Arc::new(crate::events::EventBus::new());
+        let coordinator = super::PushCoordinator::new(
+            dir.path().to_owned(),
+            db,
+            None,
+            events.clone(),
+            "test".into(),
+        );
+        let mut handle = coordinator.spawn();
+        assert_eq!(events.subscriber_count(), 1);
+        handle.shutdown();
+        assert_eq!(events.subscriber_count(), 0);
+        handle.shutdown();
+    }
+
+    #[test]
+    fn rejects_nonpublic_resolved_addresses() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!super::public_push_address(ip.parse().unwrap()));
+        }
+        assert!(super::public_push_address("8.8.8.8".parse().unwrap()));
+        assert!(super::public_push_address(
+            "2606:4700:4700::1111".parse().unwrap()
+        ));
     }
 }

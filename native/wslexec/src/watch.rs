@@ -13,7 +13,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -21,6 +21,44 @@ const MAX_PATHS_PER_SUBSCRIPTION: usize = 16;
 const MAX_IGNORE_ENTRIES: usize = 512;
 const EVENT_QUEUE_CAPACITY: usize = 4096;
 const PROTOCOL_VERSION: u32 = 1;
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
+const MAX_SAMPLE_PATHS: usize = 5;
+
+#[derive(Default)]
+struct PendingPaths {
+    paths: Vec<String>,
+    full: bool,
+}
+
+impl PendingPaths {
+    fn merge(&mut self, paths: Vec<String>, full: bool) {
+        self.full |= full;
+        for path in paths {
+            if !self.paths.contains(&path) {
+                if self.paths.len() == MAX_SAMPLE_PATHS {
+                    self.full = true;
+                    break;
+                }
+                self.paths.push(path);
+            }
+        }
+        if self.full {
+            self.paths.clear();
+        }
+    }
+
+    fn sample(&self, scope: &str) -> Vec<String> {
+        if self.full {
+            if scope == "git" {
+                vec!["HEAD".into()]
+            } else {
+                Vec::new()
+            }
+        } else {
+            self.paths.clone()
+        }
+    }
+}
 
 #[derive(Debug)]
 struct WatchPath {
@@ -41,13 +79,31 @@ struct WatchService {
     watcher: RecommendedWatcher,
     subscriptions: HashMap<String, Subscription>,
     path_refs: HashMap<PathBuf, usize>,
+    pending: HashMap<(String, String), PendingPaths>,
+    deadline: Option<Instant>,
 }
 
 enum Input {
     Command(Value),
     InvalidFrame(String),
     Event(notify::Result<Event>),
+    Wake,
     Eof,
+}
+
+fn publish_event(sender: &SyncSender<Input>, overflow: &AtomicBool, event: notify::Result<Event>) {
+    if event
+        .as_ref()
+        .is_ok_and(|event| matches!(event.kind, EventKind::Access(_)) && !event.need_rescan())
+    {
+        return;
+    }
+    if let Err(TrySendError::Full(_)) = sender.try_send(Input::Event(event)) {
+        overflow.store(true, Ordering::Release);
+        // The receiver may have drained the queue before the flag was set.
+        // If still full, a queued item already guarantees a wake.
+        let _ = sender.try_send(Input::Wake);
+    }
 }
 
 pub fn run() -> ExitCode {
@@ -57,11 +113,7 @@ pub fn run() -> ExitCode {
     let event_overflow = Arc::clone(&overflow);
     // Child symlinks must not widen the canonical project roots or bypass ignores.
     let watcher = match RecommendedWatcher::new(
-        move |event| {
-            if let Err(TrySendError::Full(_)) = event_sender.try_send(Input::Event(event)) {
-                event_overflow.store(true, Ordering::Relaxed);
-            }
-        },
+        move |event| publish_event(&event_sender, &event_overflow, event),
         notify::Config::default().with_follow_symlinks(false),
     ) {
         Ok(watcher) => watcher,
@@ -89,7 +141,8 @@ pub fn run() -> ExitCode {
     if let Err(error) = write_line(&json!({
         "helper": "poracode-wslexec",
         "protocolVersion": PROTOCOL_VERSION,
-        "mode": "watch"
+        "mode": "watch",
+        "gitIndexEvents": true
     })) {
         let _ = writeln!(
             io::stderr(),
@@ -102,6 +155,8 @@ pub fn run() -> ExitCode {
         watcher,
         subscriptions: HashMap::new(),
         path_refs: HashMap::new(),
+        pending: HashMap::new(),
+        deadline: None,
     };
     match service.serve(&receiver, &overflow) {
         Ok(()) => ExitCode::SUCCESS,
@@ -196,27 +251,32 @@ fn read_bounded_line<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>> 
 impl WatchService {
     fn serve(&mut self, receiver: &Receiver<Input>, overflow: &AtomicBool) -> io::Result<()> {
         loop {
-            if overflow.swap(false, Ordering::Relaxed) {
+            if overflow.swap(false, Ordering::Acquire) {
                 self.emit_overflow_refreshes()?;
             }
-            match receiver.recv_timeout(Duration::from_millis(100)) {
+            self.flush_due()?;
+            let input = match self.deadline {
+                Some(deadline) => {
+                    receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                }
+                None => receiver
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            match input {
+                Ok(Input::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Ok(Input::Command(command)) => self.handle_command(command)?,
                 Ok(Input::InvalidFrame(message)) => {
                     self.respond_error("", "EINVAL", message)?;
                 }
                 Ok(Input::Event(Ok(event))) => self.handle_event(event)?,
                 Ok(Input::Event(Err(error))) => {
-                    self.emit_overflow_refreshes()?;
-                    let _ = writeln!(
-                        io::stderr(),
-                        "[poracode-wslexec] notify event failed: {error}"
-                    );
+                    return Err(io::Error::other(format!("notify backend failed: {error}")));
                 }
                 Ok(Input::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     self.close_all();
                     return Ok(());
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
     }
@@ -380,6 +440,11 @@ impl WatchService {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && id.len() <= 256)
             .ok_or(("EINVAL", "subscriptionId required".into()))?;
+        self.pending
+            .retain(|(subscription_id, _), _| subscription_id != id);
+        if self.pending.is_empty() {
+            self.deadline = None;
+        }
         let Some(subscription) = self.subscriptions.remove(id) else {
             return Ok(true);
         };
@@ -418,8 +483,15 @@ impl WatchService {
     }
 
     fn handle_event(&mut self, event: Event) -> io::Result<()> {
-        if matches!(event.kind, EventKind::Access(_)) && !event.need_rescan() {
-            return Ok(());
+        if matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+        ) && event
+            .paths
+            .iter()
+            .any(|path| self.path_refs.contains_key(path))
+        {
+            return Err(io::Error::other("watched root removed or renamed"));
         }
         let mut outputs = Vec::new();
         let mut refresh_subscriptions = Vec::new();
@@ -458,7 +530,7 @@ impl WatchService {
                         }
                         if seen.insert(value.clone()) {
                             relative_paths.push(value);
-                            if relative_paths.len() == 5 {
+                            if relative_paths.len() > MAX_SAMPLE_PATHS {
                                 break;
                             }
                         }
@@ -467,19 +539,19 @@ impl WatchService {
                         continue;
                     }
                 }
-                if event.need_rescan() && watch.scope == "git" {
-                    relative_paths.push("HEAD".into());
-                }
-                outputs.push(json!({
-                    "type": "watch",
-                    "subscriptionId": subscription_id,
-                    "scope": watch.scope,
-                    "paths": relative_paths,
-                }));
+                let full = event.need_rescan()
+                    || relative_paths.len() > MAX_SAMPLE_PATHS
+                    || relative_paths.is_empty();
+                outputs.push((
+                    subscription_id.clone(),
+                    watch.scope.clone(),
+                    relative_paths,
+                    full,
+                ));
             }
         }
-        for output in outputs {
-            write_line(&output)?;
+        for (subscription_id, scope, paths, full) in outputs {
+            self.queue_refresh(subscription_id, scope, paths, full);
         }
         for subscription_id in refresh_subscriptions {
             self.refresh_discovered_git_paths(&subscription_id)?;
@@ -535,20 +607,49 @@ impl WatchService {
         Ok(())
     }
 
-    fn emit_overflow_refreshes(&self) -> io::Result<()> {
-        for (subscription_id, subscription) in &self.subscriptions {
-            for watch in &subscription.paths {
-                let paths = if watch.scope == "git" {
-                    vec!["HEAD"]
-                } else {
-                    Vec::new()
-                };
-                write_line(&json!({
-                    "type": "watch",
-                    "subscriptionId": subscription_id,
-                    "scope": watch.scope,
-                    "paths": paths,
-                }))?;
+    fn queue_refresh(
+        &mut self,
+        subscription_id: String,
+        scope: String,
+        paths: Vec<String>,
+        full: bool,
+    ) {
+        self.deadline
+            .get_or_insert_with(|| Instant::now() + WATCH_DEBOUNCE);
+        self.pending
+            .entry((subscription_id, scope))
+            .or_default()
+            .merge(paths, full);
+    }
+
+    fn flush_due(&mut self) -> io::Result<()> {
+        if self
+            .deadline
+            .is_none_or(|deadline| Instant::now() < deadline)
+        {
+            return Ok(());
+        }
+        self.deadline = None;
+        for ((subscription_id, scope), pending) in self.pending.drain() {
+            write_line(&json!({
+                "type": "watch", "subscriptionId": subscription_id,
+                "scope": scope, "paths": pending.sample(&scope),
+            }))?;
+        }
+        Ok(())
+    }
+
+    fn emit_overflow_refreshes(&mut self) -> io::Result<()> {
+        let ids = self.subscriptions.keys().cloned().collect::<Vec<_>>();
+        for id in ids {
+            self.refresh_discovered_git_paths(&id)?;
+            let scopes = self.subscriptions[&id]
+                .paths
+                .iter()
+                .map(|watch| watch.scope.clone())
+                .collect::<HashSet<_>>();
+            for scope in scopes {
+                self.queue_refresh(id.clone(), scope, Vec::new(), true);
             }
         }
         Ok(())
@@ -556,6 +657,8 @@ impl WatchService {
 
     fn close_all(&mut self) {
         self.subscriptions.clear();
+        self.pending.clear();
+        self.deadline = None;
         let paths = self
             .path_refs
             .drain()
@@ -778,6 +881,86 @@ mod tests {
         Ok(root)
     }
 
+    fn test_service() -> io::Result<WatchService> {
+        let watcher = RecommendedWatcher::new(
+            |_: notify::Result<Event>| {},
+            notify::Config::default().with_follow_symlinks(false),
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        Ok(WatchService {
+            watcher,
+            subscriptions: HashMap::new(),
+            path_refs: HashMap::new(),
+            pending: HashMap::new(),
+            deadline: None,
+        })
+    }
+
+    #[test]
+    fn pending_samples_are_bounded_and_deadline_does_not_extend() -> io::Result<()> {
+        let mut service = test_service()?;
+        service.queue_refresh("sub".into(), "worktree".into(), vec!["a".into()], false);
+        let deadline = service.deadline;
+        service.queue_refresh(
+            "sub".into(),
+            "worktree".into(),
+            vec!["a".into(), "b".into()],
+            false,
+        );
+        assert_eq!(service.deadline, deadline);
+        let key = ("sub".to_owned(), "worktree".to_owned());
+        assert_eq!(service.pending[&key].sample("worktree"), vec!["a", "b"]);
+        service.queue_refresh(
+            "sub".into(),
+            "worktree".into(),
+            (0..5).map(|i| format!("path-{i}")).collect(),
+            false,
+        );
+        assert!(service.pending[&key].full);
+        assert!(service.pending[&key].sample("worktree").is_empty());
+        assert_eq!(service.pending[&key].sample("git"), vec!["HEAD"]);
+        assert_eq!(service.deadline, deadline);
+        Ok(())
+    }
+
+    #[test]
+    fn unsubscribe_discards_pending_refreshes() -> io::Result<()> {
+        let mut service = test_service()?;
+        service.queue_refresh("sub".into(), "git".into(), vec!["index".into()], false);
+        assert!(
+            service
+                .unsubscribe(&json!({"subscriptionId":"sub"}))
+                .map_err(|(_, e)| io::Error::other(e))?
+        );
+        assert!(service.pending.is_empty());
+        assert!(service.deadline.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn root_removal_or_rename_loses_watch() -> io::Result<()> {
+        let mut service = test_service()?;
+        let root = PathBuf::from("/test-root");
+        service.path_refs.insert(root.clone(), 1);
+        let event = Event::new(EventKind::Remove(notify::event::RemoveKind::Folder)).add_path(root);
+        assert!(service.handle_event(event).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn access_noise_does_not_consume_capacity_and_overflow_requests_a_rescan() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let overflow = AtomicBool::new(false);
+        let access = Event::new(EventKind::Access(notify::event::AccessKind::Any));
+        publish_event(&sender, &overflow, Ok(access));
+        assert!(receiver.try_recv().is_err());
+        publish_event(&sender, &overflow, Ok(Event::new(EventKind::Other)));
+        assert!(!overflow.load(Ordering::Acquire));
+        publish_event(&sender, &overflow, Ok(Event::new(EventKind::Other)));
+        assert!(overflow.swap(false, Ordering::Acquire));
+        assert!(matches!(receiver.try_recv(), Ok(Input::Event(_))));
+    }
+
     #[test]
     fn normalizes_absolute_posix_paths_and_rejects_relative_paths() {
         assert_eq!(
@@ -809,6 +992,7 @@ mod tests {
         ));
         assert!(!is_ignored_worktree("target/x86_64/debug/app", &ignored));
         assert!(is_ignored_worktree(".git/index.lock", &ignored));
+        assert!(!is_ignored_worktree(".git/index", &ignored));
         assert!(!is_ignored_worktree(".git/HEAD", &ignored));
         assert!(is_ignored_worktree("generated/output.rs", &ignored));
         assert!(!is_ignored_worktree("src/target/config.toml", &ignored));

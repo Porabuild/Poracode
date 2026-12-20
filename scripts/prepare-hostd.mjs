@@ -49,6 +49,7 @@ const expectedCapabilities = [
   "remote-http-bridge-v1",
   "local-image-thumb-v1",
   "ssh-environment-v1",
+  "upgrade-admission-v1",
 ];
 
 export const spec = {

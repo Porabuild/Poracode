@@ -12,6 +12,7 @@ import {
   cargoBuildEnv,
   cargoTargetDirectory,
   copyBuiltBinary,
+  hostdScriptInputs,
   isMain,
   nativeSourceFingerprint,
   recordFreshness,
@@ -273,7 +274,11 @@ export function stagePrebuiltBinaries({
     copyBuiltBinary(source, destination);
     const fingerprint = nativeSourceFingerprint(
       nativeRoot,
-      [prepareDriverPath, join(repoRoot, "scripts", `${spec.scriptName}.mjs`)],
+      [
+        prepareDriverPath,
+        join(repoRoot, "scripts", `${spec.scriptName}.mjs`),
+        ...(spec.packageName === "poracode-hostd" ? hostdScriptInputs(repoRoot) : []),
+      ],
       targetDirectory,
     );
     recordFreshness(destination, fingerprint, targetDirectory, profile);

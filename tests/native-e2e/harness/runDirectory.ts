@@ -1,16 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { LOOPBACK_HOST } from "./constants.ts";
+import { protectNewDirectory } from "./privatePermissions.ts";
 import { findRepoRoot } from "./paths.ts";
 import {
   NATIVE_E2E_KEEP_ENV,
@@ -70,11 +63,16 @@ export function createRunDirectory(input?: {
   const pid = input?.pid ?? process.pid;
   const nonce = input?.nonce ?? randomBytes(4).toString("hex");
   const path = join(parent, `run-${timestamp}-${pid}-${nonce}`);
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  chmodSync(path, 0o700);
+  mkdirSync(path, { mode: 0o700 });
   const secretsDir = join(path, "secrets");
-  mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
-  chmodSync(secretsDir, 0o700);
+  try {
+    protectNewDirectory(path);
+    mkdirSync(secretsDir, { mode: 0o700 });
+    if (process.platform !== "win32") protectNewDirectory(secretsDir);
+  } catch (error) {
+    rmSync(path, { recursive: true, force: true });
+    throw error;
+  }
   const marker: RunMarker = {
     version: NATIVE_E2E_RUN_DIR_VERSION,
     kind: "native-e2e-run",
@@ -197,8 +195,4 @@ export function isPortOccupied(host: string, port: number): Promise<boolean> {
 
 export function hashCanonical(value: unknown): string {
   return `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
-}
-
-export function statMode(path: string): number {
-  return statSync(path).mode & 0o777;
 }

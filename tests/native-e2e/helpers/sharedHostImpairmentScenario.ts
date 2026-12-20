@@ -3,6 +3,7 @@ import type { RealHostHandle } from "../harness/realHost.ts";
 import type { HostLoadSampler } from "./hostLoadSampler.ts";
 import {
   awaitDeliveredThrough,
+  waitForProfileState,
   ProfileClient,
   type ReceivedEvent,
 } from "./concurrencyProfileClient.ts";
@@ -10,7 +11,7 @@ import { BOUND_CURSOR_SYNC_RESENDS } from "./terminalWatchRecorder.ts";
 import { acquireDeviceCredential, closeProfileClients } from "./profileClientFactory.ts";
 import {
   expectOk,
-  posixLocation,
+  workloadLocation,
   quiesceAndAssertConvergence,
   renameProjectAndAwaitFanout,
   writeAndReadBackNotes,
@@ -48,14 +49,13 @@ async function waitForTerminalText(
   watchId: string,
   text: string,
 ): Promise<void> {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    if (client.terminalState(watchId)?.assembledText.includes(text)) return;
-    if (Date.now() >= deadline) throw new Error("Expected terminal output never arrived");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
+  await waitForProfileState(
+    [client],
+    () => client.terminalState(watchId)?.assembledText.includes(text) === true,
+    30_000,
+    "Expected terminal output never arrived",
+  );
 }
-
 export interface ImpairmentScenarioDeps {
   readonly host: RealHostHandle;
   readonly repoRoot: string;
@@ -88,7 +88,7 @@ export async function runImpairmentScenario(
   try {
     const shell = await healthy.fetchJson("terminal-start", "/api/terminal/start", {
       method: "POST",
-      body: { shellId, projectLocation: posixLocation(deps.project()) },
+      body: { shellId, projectLocation: workloadLocation(deps.project()) },
     });
     expectOk(shell.status, "terminal start", shell.body);
 
@@ -98,13 +98,18 @@ export async function runImpairmentScenario(
     assert.strictEqual(slowReady.status, "ready", "slow watch must become ready");
 
     // Wait for actual shell execution before starting the stalled-receiver
-    // interval. The marker is assembled by printf, so input echo cannot pass.
+    // interval. The shell assembles the marker so input echo cannot pass.
     const warmup = await healthy.fetchJson(
       "terminal-warmup",
       `/api/threads/${shellId}/terminal/write`,
       {
         method: "POST",
-        body: { data: "printf 'SHAREDHOST-%s\\n' 'READY'\r" },
+        body: {
+          data:
+            process.platform === "win32"
+              ? "Write-Output ('SHAREDHOST-' + 'READY')\r"
+              : "printf 'SHAREDHOST-%s\\n' 'READY'\r",
+        },
       },
     );
     expectOk(warmup.status, "terminal warmup", warmup.body);
@@ -127,7 +132,10 @@ export async function runImpairmentScenario(
       {
         method: "POST",
         body: {
-          data: `yes '${payloadLine}' | head -n ${TERMINAL_PAYLOAD_LINES}; printf 'SHAREDHOST-%s\\n' '${pausedAtMs}-END'\r`,
+          data:
+            process.platform === "win32"
+              ? `[Console]::Write(("${payloadLine}\`r\`n" * ${TERMINAL_PAYLOAD_LINES})); Write-Output ('SHAREDHOST-' + '${pausedAtMs}-END')\r`
+              : `yes '${payloadLine}' | head -n ${TERMINAL_PAYLOAD_LINES}; printf 'SHAREDHOST-%s\\n' '${pausedAtMs}-END'\r`,
         },
       },
     );
@@ -170,22 +178,17 @@ export async function runImpairmentScenario(
 
     // Terminal convergence: both clients end at the same absolute cursor with
     // contiguous cursor-sync ranges and identical text.
-    const deadline = Date.now() + 25_000;
-    let healthyState = healthy.terminalState(watchId);
-    let slowState = slow.terminalState(watchId);
-    for (;;) {
-      healthyState = healthy.terminalState(watchId);
-      slowState = slow.terminalState(watchId);
-      const stable =
-        healthyState?.finalCursor !== null && healthyState?.finalCursor === slowState?.finalCursor;
-      if (stable) break;
-      if (Date.now() > deadline) {
-        throw new Error(
-          `terminal cursors never converged: healthy=${String(healthyState?.finalCursor)} slow=${String(slowState?.finalCursor)}`,
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
+    await waitForProfileState(
+      [healthy, slow],
+      () => {
+        const cursor = healthy.terminalState(watchId)?.finalCursor;
+        return cursor != null && cursor === slow.terminalState(watchId)?.finalCursor;
+      },
+      25_000,
+      "Terminal cursors never converged",
+    );
+    const healthyState = healthy.terminalState(watchId);
+    const slowState = slow.terminalState(watchId);
     // Contiguity, with the v2 semantics the recorder documents: a duplicate/
     // overlap re-delivery around the pause boundary is legal (the real client
     // dedupes; bounded like sharedHostLoadProfile's re-delivery bound), but

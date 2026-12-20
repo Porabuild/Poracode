@@ -98,10 +98,6 @@ interface PongWaiter {
 const OPEN_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 3_000;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /** Resolves once the client's stream has delivered every frame through
  * `throughSeq` (replay windows trickle in frame by frame), returning the full
  * received-event log at that moment. */
@@ -110,20 +106,45 @@ export async function awaitDeliveredThrough(
   throughSeq: number,
   timeoutMs: number,
 ): Promise<readonly ReceivedEvent[]> {
-  const deadline = performance.now() + timeoutMs;
-  for (;;) {
-    const last = client.metrics.lastEventSeq;
-    if (last !== null && last >= throughSeq) return client.receivedEvents();
-    if (performance.now() > deadline) {
-      throw new Error(
-        `${client.label}: never received frames through seq ${String(throughSeq)} ` +
-          `(at ${String(last)}, ${String(client.metrics.eventsReceived)} frames)`,
-      );
-    }
-    await sleep(50);
+  const last = client.metrics.lastEventSeq;
+  if (last === null || last < throughSeq) {
+    await client.awaitNextEvent((event) => event.seq >= throughSeq, timeoutMs);
   }
+  return client.receivedEvents();
 }
 
+export function waitForProfileState(
+  clients: readonly ProfileClient[],
+  ready: () => boolean,
+  timeoutMs: number,
+  failure: string,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(failed, timeoutMs);
+    function finish() {
+      clearTimeout(timer);
+      for (const client of clients) {
+        client.ws.off("message", check);
+        client.ws.off("close", failed);
+      }
+    }
+    function failed() {
+      finish();
+      reject(new Error(failure));
+    }
+    function check() {
+      if (!ready()) return;
+      finish();
+      resolve();
+    }
+    for (const client of clients) {
+      client.ws.on("message", check);
+      client.ws.on("close", failed);
+    }
+    check();
+    if (clients.some((client) => client.ws.readyState !== WebSocket.OPEN)) failed();
+  });
+}
 export class ProfileClient {
   readonly metrics: ProfileClientMetrics;
   readonly accessToken: string;

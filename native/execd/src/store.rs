@@ -9,10 +9,14 @@ use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod recovery;
+pub use recovery::FinalDisposition;
+
 // Unreleased v3 stores do not contain durable refusal or saturation evidence.
 const SCHEMA_VERSION: i64 = 4;
 // V5 adds the accepted controller incarnation and re-adoption operation witness.
 const READOPTION_SCHEMA_VERSION: i64 = 5;
+const RECOVERY_SCHEMA_VERSION: i64 = 6;
 const APPLICATION_ID: i64 = 0x5045_5844;
 // Never prune rows while they are absence evidence. Admission also checks the
 // serialized inventory size because the protocol has no paging in this slice.
@@ -71,30 +75,33 @@ fn immutable_uri(path: &Path) -> Result<String, ()> {
 /// child (`pgid:<pid>`). A record admitted before its pid is known carries
 /// `pgid:0:<generation>`; once `started` binds a pid, the name must match it
 /// exactly. Windows records keep the named-job form validated by the caller.
-fn posix_job_valid(job: &str, pid: Option<u32>) -> bool {
+fn posix_job_valid(job: &str, pid: Option<u32>, generation: &str) -> bool {
     let Some(rest) = job.strip_prefix("pgid:") else {
         return false;
     };
+    let (group, suffix) = match rest.split_once(':') {
+        Some((group, suffix)) => (group, Some(suffix)),
+        None => (rest, None),
+    };
+    if suffix.is_some_and(|suffix| !suffix.eq_ignore_ascii_case(generation)) {
+        return false;
+    }
     match pid {
-        Some(pid) => rest == pid.to_string(),
-        None => {
-            let mut parts = rest.splitn(2, ':');
-            let head = parts.next().unwrap_or_default();
-            !head.is_empty()
-                && head.bytes().all(|b| b.is_ascii_digit())
-                && parts.next().is_none_or(|tail| !tail.is_empty())
-        }
+        Some(pid) => group == pid.to_string(),
+        None => !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit()),
     }
 }
 
 pub struct Store {
     db: Connection,
+    directory: std::path::PathBuf,
     root_id: String,
     pub store_id: String,
     pub highest_epoch: u64,
     pub highest_incarnation: u64,
     incarnation_instance: Option<String>,
     readoption_enabled: bool,
+    migration_id: Option<String>,
     pub authority: Option<String>,
     pub highest_seq: u64,
     pub saturated: bool,
@@ -125,7 +132,7 @@ pub struct Readoption<'a> {
 }
 
 impl Record {
-    fn inventory(&self) -> Value {
+    pub fn inventory(&self) -> Value {
         json!({"operationId":self.execution.operation_id, "operationSeq":self.execution.operation_seq,
             "executionGenerationId":self.execution.generation_id, "leaseId":self.execution.lease_id,
             "scopeKey":self.scope, "state":self.state, "pid":self.pid,
@@ -140,6 +147,36 @@ impl Record {
 impl Store {
     /// `create` is explicit so a missing previously provisioned store cannot be
     /// mistaken for first use. A failed initialization leaves an invalid file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_v6(
+        dir: &Path,
+        root: &str,
+        create: bool,
+        instance: &str,
+        boot: &str,
+        process: (u32, &str),
+        session: &str,
+        migration_id: &str,
+    ) -> Result<Self, StoreOpenError> {
+        if !is_uuid(migration_id) {
+            return Err(StoreOpenError::Invalid);
+        }
+        let mut store = Self::open_inner(
+            dir,
+            root,
+            create,
+            instance,
+            boot,
+            process,
+            session,
+            Some(migration_id),
+        )?;
+        store.enable_v6(migration_id)?;
+        store.clear_fence()?;
+        store.mark_restarted_outputs()?;
+        Ok(store)
+    }
+
     pub fn open(
         dir: &Path,
         root: &str,
@@ -148,6 +185,20 @@ impl Store {
         boot: &str,
         process: (u32, &str),
         session: &str,
+    ) -> Result<Self, StoreOpenError> {
+        Self::open_inner(dir, root, create, instance, boot, process, session, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_inner(
+        dir: &Path,
+        root: &str,
+        create: bool,
+        instance: &str,
+        boot: &str,
+        process: (u32, &str),
+        session: &str,
+        migration: Option<&str>,
     ) -> Result<Self, StoreOpenError> {
         let (pid, creation) = process;
         if !is_uuid(root)
@@ -184,6 +235,10 @@ impl Store {
                     && i64::from(u32::from_be_bytes(
                         header[60..64].try_into().map_err(|_| ())?,
                     )) != READOPTION_SCHEMA_VERSION
+                    && !(migration.is_some()
+                        && i64::from(u32::from_be_bytes(
+                            header[60..64].try_into().map_err(|_| ())?,
+                        )) == RECOVERY_SCHEMA_VERSION)
                 || i64::from(u32::from_be_bytes(
                     header[68..72].try_into().map_err(|_| ())?,
                 )) != APPLICATION_ID
@@ -257,7 +312,8 @@ impl Store {
             .pragma_query_value(None, "integrity_check", |r| r.get(0))
             .map_err(|_| ())?;
         if app != APPLICATION_ID
-            || !matches!(version, SCHEMA_VERSION | READOPTION_SCHEMA_VERSION)
+            || !(matches!(version, SCHEMA_VERSION | READOPTION_SCHEMA_VERSION)
+                || (migration.is_some() && version == RECOVERY_SCHEMA_VERSION))
             || integrity != "ok"
         {
             return Err(StoreOpenError::Invalid);
@@ -285,7 +341,7 @@ impl Store {
             Option<String>,
             i64,
             i64,
-        ) = if version == READOPTION_SCHEMA_VERSION {
+        ) = if version >= READOPTION_SCHEMA_VERSION {
             let (incarnation, incarnation_instance, count): (i64, Option<String>, i64) = db.query_row(
                     "SELECT highest_incarnation,incarnation_instance,readoption_count FROM state WHERE id=1", [],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -312,7 +368,7 @@ impl Store {
             || highest_seq as u64 > MAX_SAFE_INTEGER
             || (highest_epoch == 0) != authority.is_none()
             || authority.as_ref().is_some_and(|s| !is_uuid(s))
-            || count > MAX_RECORDS
+            || (version < RECOVERY_SCHEMA_VERSION && count > MAX_RECORDS)
             || count != admitted_count
             || max_seq.max(readoption_max) != highest_seq
             || max_epoch > highest_epoch
@@ -338,22 +394,67 @@ impl Store {
                 return Err(StoreOpenError::Invalid);
             }
         }
+        let migration_id = if version == RECOVERY_SCHEMA_VERSION {
+            let id: String = db
+                .query_row(
+                    "SELECT migration_id FROM recovery_meta WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| ())?;
+            if !is_uuid(&id) || migration != Some(id.as_str()) {
+                return Err(StoreOpenError::Invalid);
+            }
+            Some(id)
+        } else {
+            None
+        };
         let store = Self {
             db,
+            directory: dir.to_owned(),
             root_id: root.to_owned(),
             store_id,
             highest_epoch: highest_epoch as u64,
             highest_incarnation: highest_incarnation as u64,
             incarnation_instance,
-            readoption_enabled: version == READOPTION_SCHEMA_VERSION,
+            readoption_enabled: version >= READOPTION_SCHEMA_VERSION,
+            migration_id,
             authority,
             highest_seq: highest_seq as u64,
             saturated: saturated == 1,
             session: session.to_owned(),
         };
         // Reading every record also validates identities and proof/state invariants.
-        store.records()?;
-        if version == READOPTION_SCHEMA_VERSION {
+        store.db.execute_batch("CREATE INDEX IF NOT EXISTS executions_scope_state ON executions(scope_key,state);
+            CREATE TEMP TABLE inventory_sizes(seq INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
+            CREATE TEMP TABLE inventory_totals(id INTEGER PRIMARY KEY, count INTEGER NOT NULL, bytes INTEGER NOT NULL);
+            INSERT INTO inventory_totals VALUES(1,0,0);
+            CREATE TEMP TRIGGER inventory_insert AFTER INSERT ON inventory_sizes BEGIN
+              UPDATE inventory_totals SET count=count+1,bytes=bytes+NEW.bytes WHERE id=1; END;
+            CREATE TEMP TRIGGER inventory_update AFTER UPDATE ON inventory_sizes BEGIN
+              UPDATE inventory_totals SET bytes=bytes+NEW.bytes-OLD.bytes WHERE id=1; END;").map_err(|_| ())?;
+        let mut stmt = store.db.prepare("SELECT operation_id,operation_seq,generation_id,lease_id,scope_key,state,pid,creation_ticks,job_name,proof,session_id,exit_code FROM executions ORDER BY operation_seq").map_err(|_| ())?;
+        let rows = stmt.query_map([], Self::decode_record).map_err(|_| ())?;
+        for row in rows {
+            let record = row.map_err(|_| ())?;
+            Self::validate_record(&record, &store.root_id, store.highest_seq)?;
+            if version != RECOVERY_SCHEMA_VERSION {
+                store
+                    .db
+                    .execute(
+                        "INSERT INTO inventory_sizes VALUES(?1,?2)",
+                        params![
+                            sql_i64(record.execution.operation_seq)?,
+                            record.inventory().to_string().len() as i64
+                        ],
+                    )
+                    .map_err(|_| ())?;
+            }
+        }
+        drop(stmt);
+        if version == RECOVERY_SCHEMA_VERSION {
+            store.validate_recovery()?;
+        } else if version >= READOPTION_SCHEMA_VERSION {
             store.validate_readoptions()?;
         }
         store
@@ -425,7 +526,7 @@ impl Store {
             .db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(|_| ())?;
-        if version == READOPTION_SCHEMA_VERSION {
+        if self.readoption_enabled {
             return Ok(());
         }
         if version != SCHEMA_VERSION {
@@ -604,6 +705,9 @@ impl Store {
         let sequence_sql = sql_i64(sequence)?;
         tx.execute("INSERT INTO readoptions(operation_id,operation_seq,generation_id,old_lease_id,new_lease_id,stream_id,claim_epoch) VALUES(?1,?2,?3,?4,?5,?6,?7)",
             params![operation, sequence_sql, generation, old_lease, new_lease, stream, sql_i64(authority.epoch)?]).map_err(|_| ())?;
+        if self.migration_id.is_none() {
+            Self::refresh_inventory_size(&tx, generation)?;
+        }
         tx.execute(
             "UPDATE state SET highest_seq=?1,readoption_count=readoption_count+1 WHERE id=1",
             params![sequence_sql],
@@ -670,12 +774,17 @@ impl Store {
         scope: &str,
         job: &str,
     ) -> Result<bool, ()> {
+        if self.migration_id.is_some() {
+            return self.live_capacity();
+        }
         if self.saturated {
             return Ok(false);
         }
         let count: i64 = self
             .db
-            .query_row("SELECT COUNT(*) FROM executions", [], |r| r.get(0))
+            .query_row("SELECT count FROM inventory_totals WHERE id=1", [], |r| {
+                r.get(0)
+            })
             .map_err(|_| ())?;
         let candidate = Record {
             execution: execution.clone(),
@@ -690,7 +799,7 @@ impl Store {
         };
         // Reserve growth of every retained row so later retirement cannot overflow a frame.
         if count >= MAX_RECORDS
-            || self.inventory()?.to_string().len()
+            || self.inventory_bytes()?
                 + candidate.inventory().to_string().len()
                 + (count as usize + 1) * 200
                 + 1024
@@ -729,7 +838,13 @@ impl Store {
                 return Err(());
             }
         }
-        if !self.has_capacity(execution, scope, job)? {
+        // A v6 refusal consumes disk but reserves no process or output slot.
+        let capacity = if self.migration_id.is_some() && state == "not-admitted" {
+            self.has_disk_headroom()
+        } else {
+            self.has_capacity(execution, scope, job)?
+        };
+        if !capacity {
             return Ok(false);
         }
         let operation_seq_sql = sql_i64(execution.operation_seq)?;
@@ -742,6 +857,9 @@ impl Store {
             params![operation_seq_sql],
         )
         .map_err(|_| ())?;
+        if self.migration_id.is_none() {
+            Self::refresh_inventory_size(&tx, &execution.generation_id)?;
+        }
         tx.commit().map_err(|_| ())?;
         self.highest_seq = execution.operation_seq;
         Ok(true)
@@ -751,9 +869,16 @@ impl Store {
         if pid == 0 || creation.parse::<u64>().ok().filter(|v| *v > 0).is_none() {
             return Err(());
         }
-        let n = self.db.execute("UPDATE executions SET state='running',pid=?2,creation_ticks=?3,updated_at=unixepoch() WHERE generation_id=?1 AND state='starting'",
+        let tx = self.db.unchecked_transaction().map_err(|_| ())?;
+        let n = tx.execute("UPDATE executions SET state='running',pid=?2,creation_ticks=?3,updated_at=unixepoch() WHERE generation_id=?1 AND state='starting'",
             params![id,pid,creation]).map_err(|_| ())?;
-        if n == 1 { Ok(()) } else { Err(()) }
+        if n != 1 {
+            return Err(());
+        }
+        if self.migration_id.is_none() {
+            Self::refresh_inventory_size(&tx, id)?;
+        }
+        tx.commit().map_err(|_| ())
     }
     pub fn transition(
         &self,
@@ -768,41 +893,61 @@ impl Store {
         {
             return Err(());
         }
-        let n = self.db.execute("UPDATE executions SET state=?2,exit_code=COALESCE(?3,exit_code),proof=?4,error=?5,updated_at=unixepoch() WHERE generation_id=?1 AND state NOT IN ('retired','not-admitted')",
+        let tx = self.db.unchecked_transaction().map_err(|_| ())?;
+        let n = tx.execute("UPDATE executions SET state=?2,exit_code=COALESCE(?3,exit_code),proof=?4,error=?5,updated_at=unixepoch() WHERE generation_id=?1 AND state NOT IN ('retired','not-admitted')",
             params![id,state,exit,proof,error]).map_err(|_| ())?;
-        if n == 1 { Ok(()) } else { Err(()) }
+        if n != 1 {
+            return Err(());
+        }
+        if self.migration_id.is_none() {
+            Self::refresh_inventory_size(&tx, id)?;
+        }
+        tx.commit().map_err(|_| ())
     }
 
     pub fn records(&self) -> Result<Vec<Record>, ()> {
+        if self.migration_id.is_some() {
+            return Err(());
+        }
         let mut stmt = self.db.prepare("SELECT operation_id,operation_seq,generation_id,lease_id,scope_key,state,pid,creation_ticks,job_name,proof,session_id,exit_code FROM executions ORDER BY operation_seq").map_err(|_| ())?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(Record {
-                    execution: Execution {
-                        operation_id: r.get(0)?,
-                        operation_seq: sql_u64(r, 1)?,
-                        generation_id: r.get(2)?,
-                        lease_id: r.get(3)?,
-                        stream_id: String::new(),
-                    },
-                    scope: r.get(4)?,
-                    state: r.get(5)?,
-                    pid: r.get(6)?,
-                    creation: r.get(7)?,
-                    job: r.get(8)?,
-                    proof: r.get(9)?,
-                    session: r.get(10)?,
-                    exit_code: r.get(11)?,
-                })
-            })
+        let records = stmt
+            .query_map([], Self::decode_record)
+            .map_err(|_| ())?
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|_| ())?;
-        let records = rows.collect::<Result<Vec<_>, _>>().map_err(|_| ())?;
-        for r in &records {
+        for record in &records {
+            Self::validate_record(record, &self.root_id, self.highest_seq)?;
+        }
+        Ok(records)
+    }
+
+    fn decode_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<Record> {
+        Ok(Record {
+            execution: Execution {
+                operation_id: r.get(0)?,
+                operation_seq: sql_u64(r, 1)?,
+                generation_id: r.get(2)?,
+                lease_id: r.get(3)?,
+                stream_id: String::new(),
+            },
+            scope: r.get(4)?,
+            state: r.get(5)?,
+            pid: r.get(6)?,
+            creation: r.get(7)?,
+            job: r.get(8)?,
+            proof: r.get(9)?,
+            session: r.get(10)?,
+            exit_code: r.get(11)?,
+        })
+    }
+
+    fn validate_record(r: &Record, root_id: &str, highest_seq: u64) -> Result<(), ()> {
+        {
             if !is_uuid(&r.execution.operation_id)
                 || r.execution.operation_id != r.execution.generation_id
                 || !is_uuid(&r.execution.lease_id)
                 || r.execution.operation_seq == 0
-                || r.execution.operation_seq > self.highest_seq
+                || r.execution.operation_seq > highest_seq
                 || r.scope.is_empty()
                 || r.scope.encode_utf16().count() > 200
                 || r.scope.contains('\0')
@@ -811,9 +956,9 @@ impl Store {
                 || !(r.job
                     == format!(
                         "Local\\poracode-execd-{}-{}",
-                        self.root_id, r.execution.generation_id
+                        root_id, r.execution.generation_id
                     )
-                    || posix_job_valid(&r.job, r.pid))
+                    || posix_job_valid(&r.job, r.pid, &r.execution.generation_id))
                 || (r.state == "retired") != r.proof
                 || !matches!(
                     r.state.as_str(),
@@ -836,14 +981,108 @@ impl Store {
                 return Err(());
             }
         }
-        Ok(records)
+        Ok(())
     }
-    pub fn inventory(&self) -> Result<Value, ()> {
-        Ok(
-            json!({"executorStoreId":self.store_id,"highestAcceptedEpoch":self.highest_epoch,
-            "highestAdmittedOperationSeq":self.highest_seq,
-            "items":self.records()?.iter().map(Record::inventory).collect::<Vec<_>>()}),
+
+    fn query_record(
+        db: &Connection,
+        predicate: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Option<Record>, ()> {
+        let sql = format!(
+            "SELECT operation_id,operation_seq,generation_id,lease_id,scope_key,state,pid,creation_ticks,job_name,proof,session_id,exit_code FROM executions {predicate}"
+        );
+        db.query_row(&sql, args, Self::decode_record)
+            .optional()
+            .map_err(|_| ())
+    }
+
+    pub fn record_by_generation(&self, generation: &str) -> Result<Option<Record>, ()> {
+        let record = Self::query_record(&self.db, "WHERE generation_id=?1", params![generation])?;
+        if let Some(record) = &record {
+            Self::validate_record(record, &self.root_id, self.highest_seq)?;
+        }
+        Ok(record)
+    }
+
+    pub fn overlapping_record(&self, execution: &Execution) -> Result<Option<Record>, ()> {
+        if self.migration_id.is_some() {
+            let historical: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM readoptions WHERE operation_id=?1 OR operation_seq=?2 OR old_lease_id=?3)",
+                params![execution.operation_id, sql_i64(execution.operation_seq)?, execution.lease_id], |r| r.get(0)).map_err(|_| ())?;
+            if historical {
+                return Err(());
+            }
+        }
+        let mut stmt = self.db.prepare("SELECT operation_id,operation_seq,generation_id,lease_id,scope_key,state,pid,creation_ticks,job_name,proof,session_id,exit_code FROM executions
+            WHERE generation_id IN (SELECT generation_id FROM executions WHERE operation_seq=?1
+              UNION SELECT generation_id FROM executions WHERE operation_id=?2
+              UNION SELECT generation_id FROM executions WHERE generation_id=?3
+              UNION SELECT generation_id FROM executions WHERE lease_id=?4)
+            ORDER BY operation_seq LIMIT 2").map_err(|_| ())?;
+        let records = stmt
+            .query_map(
+                params![
+                    sql_i64(execution.operation_seq)?,
+                    execution.operation_id,
+                    execution.generation_id,
+                    execution.lease_id
+                ],
+                Self::decode_record,
+            )
+            .map_err(|_| ())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ())?;
+        if records.len() > 1 {
+            return Err(());
+        }
+        for record in &records {
+            Self::validate_record(record, &self.root_id, self.highest_seq)?;
+        }
+        Ok(records.into_iter().next())
+    }
+
+    pub fn scope_busy(&self, scope: &str) -> Result<bool, ()> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM executions WHERE scope_key=?1 AND state NOT IN ('retired','not-admitted'))",
+            params![scope], |r| r.get(0)).map_err(|_| ())
+    }
+
+    fn inventory_with_items(&self, items: Vec<Value>) -> Value {
+        json!({"executorStoreId":self.store_id,"highestAcceptedEpoch":self.highest_epoch,
+            "highestAdmittedOperationSeq":self.highest_seq, "items":items})
+    }
+
+    fn inventory_bytes(&self) -> Result<usize, ()> {
+        let (count, bytes): (i64, i64) = self
+            .db
+            .query_row(
+                "SELECT count,bytes FROM inventory_totals WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| ())?;
+        let count = usize::try_from(count).map_err(|_| ())?;
+        let bytes = usize::try_from(bytes).map_err(|_| ())?;
+        Ok(self.inventory_with_items(Vec::new()).to_string().len()
+            + count.saturating_sub(1)
+            + bytes)
+    }
+
+    fn refresh_inventory_size(db: &Connection, id: &str) -> Result<(), ()> {
+        let record = Self::query_record(db, "WHERE generation_id=?1", params![id])?.ok_or(())?;
+        db.execute(
+            "INSERT INTO inventory_sizes(seq,bytes) VALUES(?1,?2)
+            ON CONFLICT(seq) DO UPDATE SET bytes=excluded.bytes",
+            params![
+                sql_i64(record.execution.operation_seq)?,
+                record.inventory().to_string().len() as i64
+            ],
         )
+        .map_err(|_| ())?;
+        Ok(())
+    }
+
+    pub fn inventory(&self) -> Result<Value, ()> {
+        Ok(self.inventory_with_items(self.records()?.iter().map(Record::inventory).collect()))
     }
     #[allow(dead_code)]
     pub fn has_record(&self, id: &str) -> Result<bool, ()> {
@@ -1203,6 +1442,312 @@ mod tests {
     }
 
     #[test]
+    fn admission_bytes_match_wire_inventory_through_retirement_and_reopen() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        let check = |store: &mut Store| {
+            assert_eq!(
+                store.inventory_bytes().unwrap(),
+                store.inventory().unwrap().to_string().len()
+            );
+        };
+        check(&mut store);
+        let e = execution(1);
+        assert!(
+            store
+                .admit(&owner, &e, "quote\"\\\n雪", &job(&e), 80, 24)
+                .unwrap()
+        );
+        check(&mut store);
+        store.started(&e.generation_id, 42, "123456").unwrap();
+        let refused = execution(2);
+        assert!(
+            store
+                .refuse(&owner, &refused, "scope", &job(&refused), 80, 24)
+                .unwrap()
+        );
+        check(&mut store);
+        assert_eq!(
+            store
+                .db
+                .query_row("SELECT count FROM inventory_totals", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        store
+            .transition(&e.generation_id, "exited", Some(123), false, None)
+            .unwrap();
+        check(&mut store);
+        store
+            .transition(&e.generation_id, "retired", None, true, None)
+            .unwrap();
+        check(&mut store);
+        assert_eq!(
+            store
+                .db
+                .query_row("SELECT count FROM inventory_totals", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        drop(store);
+        let mut reopened = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
+        check(&mut reopened);
+        assert_eq!(
+            reopened
+                .db
+                .query_row("SELECT count FROM inventory_totals", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn indexed_lookups_and_failed_size_update_preserve_evidence() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        let first = execution(1);
+        let second = execution(2);
+        assert!(
+            store
+                .admit(&owner, &first, "Scope", &job(&first), 80, 24)
+                .unwrap()
+        );
+        assert!(
+            store
+                .admit(&owner, &second, "other", &job(&second), 80, 24)
+                .unwrap()
+        );
+        assert!(store.scope_busy("Scope").unwrap());
+        assert!(!store.scope_busy("scope").unwrap());
+        assert_eq!(
+            store
+                .record_by_generation(&first.generation_id.to_uppercase())
+                .unwrap()
+                .unwrap()
+                .execution
+                .operation_seq,
+            1
+        );
+        assert!(store.overlapping_record(&execution(3)).unwrap().is_none());
+        let mut collision = first.clone();
+        collision.lease_id = second.lease_id.clone();
+        assert!(store.overlapping_record(&collision).is_err());
+        let before = store.inventory_bytes().unwrap();
+        store.db.execute_batch("CREATE TEMP TRIGGER fail_size BEFORE UPDATE ON inventory_sizes BEGIN SELECT RAISE(FAIL,'fixture'); END;").unwrap();
+        assert!(store.started(&first.generation_id, 42, "123456").is_err());
+        assert_eq!(
+            store
+                .record_by_generation(&first.generation_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            "starting"
+        );
+        assert_eq!(store.inventory_bytes().unwrap(), before);
+        store.db.execute_batch("DROP TRIGGER fail_size").unwrap();
+        store.started(&first.generation_id, 42, "123456").unwrap();
+        store
+            .transition(&first.generation_id, "retired", None, true, None)
+            .unwrap();
+        assert!(!store.scope_busy("Scope").unwrap());
+        assert_eq!(
+            store.inventory_bytes().unwrap(),
+            store.inventory().unwrap().to_string().len()
+        );
+        drop(store);
+        let reopened = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
+        assert!(!reopened.scope_busy("Scope").unwrap());
+        assert_eq!(
+            reopened.inventory_bytes().unwrap(),
+            reopened.inventory().unwrap().to_string().len()
+        );
+    }
+
+    #[test]
+    fn v6_migration_fences_receipts_and_recovers_volatile_output() {
+        let dir = Dir::new();
+        let migration = Uuid::new_v4().to_string();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        let mut old = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        old.open_epoch(&owner).unwrap();
+        let first = execution(1);
+        assert!(
+            old.admit(&owner, &first, "scope", &job(&first), 80, 24)
+                .unwrap()
+        );
+        old.started(&first.generation_id, 42, "123456").unwrap();
+        old.db
+            .execute("UPDATE state SET saturated=1 WHERE id=1", [])
+            .unwrap();
+        let store_id = old.store_id.clone();
+        drop(old);
+        let mut store = Store::open_v6(
+            &dir.0,
+            ROOT,
+            false,
+            &Uuid::new_v4().to_string(),
+            BOOT,
+            (std::process::id(), "1"),
+            "test-session",
+            &migration,
+        )
+        .unwrap();
+        assert_eq!(store.store_id, store_id);
+        assert_eq!(store.migration_id(), Some(migration.as_str()));
+        assert!(store.live_capacity().unwrap());
+        let revision = store.inventory_revision().unwrap();
+        store.fence_receipt("receipt", revision).unwrap();
+        store.accept_receipt("receipt", revision).unwrap();
+        store.bump_inventory_revision().unwrap();
+        assert!(store.accept_receipt("receipt", revision).is_err());
+        let next = execution(2);
+        assert!(
+            store
+                .admit(&owner, &next, "other", &job(&next), 80, 24)
+                .unwrap()
+        );
+        store
+            .set_final_range(&next.generation_id, Some((4, 9)))
+            .unwrap();
+        store
+            .set_final_range(&next.generation_id, Some((7, 9)))
+            .unwrap();
+        assert!(
+            store
+                .set_final_range(&next.generation_id, Some((6, 9)))
+                .is_err()
+        );
+        drop(store);
+        assert!(open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_err());
+        assert!(
+            Store::open_v6(
+                &dir.0,
+                ROOT,
+                false,
+                &Uuid::new_v4().to_string(),
+                BOOT,
+                (std::process::id(), "1"),
+                "test-session",
+                &Uuid::new_v4().to_string()
+            )
+            .is_err()
+        );
+        let reopened = Store::open_v6(
+            &dir.0,
+            ROOT,
+            false,
+            &Uuid::new_v4().to_string(),
+            BOOT,
+            (std::process::id(), "1"),
+            "test-session",
+            &migration,
+        )
+        .unwrap();
+        assert_eq!(
+            reopened.final_disposition(&next.generation_id).unwrap(),
+            FinalDisposition::Gap
+        );
+        assert_eq!(
+            reopened.inventory_page(0, 1).unwrap()[0]
+                .execution
+                .operation_seq,
+            1
+        );
+        assert_eq!(reopened.inventory_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn v6_live_and_pending_generations_share_recoverable_capacity() {
+        let dir = Dir::new();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        let mut store = Store::open_v6(
+            &dir.0,
+            ROOT,
+            true,
+            INSTANCE,
+            BOOT,
+            (std::process::id(), "1"),
+            "test-session",
+            &Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+        store.open_epoch(&owner).unwrap();
+        let tx = store.db.transaction().unwrap();
+        for seq in 1..MAX_RECORDS {
+            let e = execution(seq as u64);
+            tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,'scope',1,'retired',?4,'test-session',80,24,1,unixepoch(),unixepoch())", params![e.generation_id,seq,e.lease_id,job(&e)]).unwrap();
+        }
+        tx.execute(
+            "UPDATE final_dispositions SET disposition='pending',from_byte=0,to_byte=2",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE state SET highest_seq=?1,admitted_count=?1 WHERE id=1",
+            params![MAX_RECORDS - 1],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        store.highest_seq = (MAX_RECORDS - 1) as u64;
+        let pending = store.inventory_page(0, 1).unwrap().remove(0).execution;
+        let live = execution(MAX_RECORDS as u64);
+        assert!(
+            store
+                .admit(&owner, &live, "live", &job(&live), 80, 24)
+                .unwrap()
+        );
+        let next = execution(live.operation_seq + 1);
+        assert!(
+            !store
+                .admit(&owner, &next, "next", &job(&next), 80, 24)
+                .unwrap()
+        );
+        assert!(!store.has_record(&next.generation_id).unwrap());
+        assert!(
+            store
+                .refuse(&owner, &next, "next", &job(&next), 80, 24)
+                .unwrap()
+        );
+        let refusal = store.overlapping_record(&next).unwrap().unwrap();
+        assert_eq!(refusal.state, "not-admitted");
+        let next = execution(next.operation_seq + 1);
+        store
+            .set_final_range(&pending.generation_id, Some((1, 2)))
+            .unwrap();
+        assert!(!store.live_capacity().unwrap());
+        store.set_final_range(&pending.generation_id, None).unwrap();
+        // A final disposition may be recorded before retirement completes.
+        store
+            .set_final_range(&live.generation_id, Some((0, 1)))
+            .unwrap();
+        assert!(
+            store
+                .admit(&owner, &next, "next", &job(&next), 80, 24)
+                .unwrap()
+        );
+        assert!(!store.live_capacity().unwrap());
+    }
+
+    #[test]
     fn record_capacity_refuses_without_admitting() {
         let dir = Dir::new();
         let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
@@ -1222,7 +1767,8 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
-        store.highest_seq = MAX_RECORDS as u64;
+        drop(store);
+        let mut store = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
         let candidate = execution(MAX_RECORDS as u64 + 1);
         assert_eq!(
             store.admit(&owner, &candidate, "scope", &job(&candidate), 80, 24),
@@ -1231,8 +1777,13 @@ mod tests {
         assert_eq!(store.highest_seq, MAX_RECORDS as u64);
         assert!(!store.has_record(&candidate.generation_id).unwrap());
         drop(store);
-        let reopened = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
+        let mut reopened = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
         assert!(reopened.saturated);
+        assert_eq!(
+            reopened.refuse(&owner, &candidate, "scope", &job(&candidate), 80, 24),
+            Ok(false)
+        );
+        assert!(!reopened.has_record(&candidate.generation_id).unwrap());
         assert_eq!(reopened.records().unwrap().len(), MAX_RECORDS as usize);
     }
 

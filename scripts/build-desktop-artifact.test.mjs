@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -23,6 +24,7 @@ import {
   ARCH_LINUX_DESKTOP_DEPENDS,
   buildElectronBuilderConfig,
   buildStagePackageJson,
+  copyDesktopResources,
   verifyDesktopExecdTargets,
   verifyDesktopNativeHelpers,
   verifyDesktopWslTargets,
@@ -35,6 +37,28 @@ const requireFromBuilder = createRequire(
 const { WinPackager } = requireFromBuilder("app-builder-lib");
 const requireFromAppBuilder = createRequire(requireFromBuilder.resolve("app-builder-lib"));
 const { copyDir, DO_NOT_USE_HARD_LINKS } = requireFromAppBuilder("builder-util/out/fs.js");
+
+void test("desktop stages the hub bootstrap without stale generated platform trees", (t) => {
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-hub-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const resources = join(root, "resources");
+  const destination = join(root, "stage");
+  mkdirSync(join(resources, "device-hub", "win32-x64"), { recursive: true });
+  mkdirSync(join(resources, "device-hub", "darwin-arm64"), { recursive: true });
+  writeFileSync(join(resources, "device-hub", "bootstrap.mjs"), "bootstrap");
+  writeFileSync(join(resources, "device-hub", "win32-x64", "manifest.json"), "stale");
+  writeFileSync(join(resources, "device-hub", "darwin-arm64", "manifest.json"), "stale");
+  writeFileSync(join(resources, "other"), "resource");
+  copyDesktopResources(resources, destination);
+  assert.equal(readFileSync(join(destination, "device-hub", "bootstrap.mjs"), "utf8"), "bootstrap");
+  assert.equal(readFileSync(join(destination, "other"), "utf8"), "resource");
+  assert.equal(existsSync(join(destination, "device-hub", "win32-x64")), false);
+  assert.equal(existsSync(join(destination, "device-hub", "darwin-arm64")), false);
+  for (const platform of ["win", "mac", "linux"]) {
+    const config = parse(buildElectronBuilderConfig("branded", platform));
+    assert.ok(config.extraResources.some((entry) => entry.from === "resources/device-hub"));
+  }
+});
 
 void test("Windows signing preserves both hash-verified helpers", async (t) => {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-signing-"));

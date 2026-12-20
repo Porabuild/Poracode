@@ -100,7 +100,12 @@ it("restores a disconnected browser feed without replaying history as live outpu
     const writeMarker = async (label: string) => {
       const result = await healthy.fetchJson("write", `/api/threads/${shellId}/terminal/write`, {
         method: "POST",
-        body: { data: `printf 'FEED-%s-日本語-✓\\n' '${label}'\r` },
+        body: {
+          data:
+            process.platform === "win32"
+              ? `Write-Output ("FEED-{0}-日本語-✓" -f "${label}")\r`
+              : `printf 'FEED-%s-日本語-✓\\n' '${label}'\r`,
+        },
       });
       expectOk(result.status, "terminal write", result.body);
       await expect

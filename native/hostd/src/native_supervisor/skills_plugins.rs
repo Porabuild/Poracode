@@ -212,8 +212,16 @@ impl Default for PluginAccountStore {
     }
 }
 
+pub(super) struct TrustedPluginMcp {
+    pub(super) plugin_name: String,
+    pub(super) root: PathBuf,
+    pub(super) name: String,
+    pub(super) entry: Value,
+}
+
 pub struct SkillsPluginsService {
     base_dir: PathBuf,
+    configured_plugins_dir: Option<PathBuf>,
     events: Arc<EventBus>,
     http_agent: ureq::Agent,
     marketplace_cache: Mutex<HashMap<String, (Instant, Value)>>,
@@ -239,15 +247,18 @@ impl SkillsPluginsService {
                 .build()
                 .into(),
         };
-        Self {
+        let service = Self {
             base_dir,
+            configured_plugins_dir: env::var_os("PORACODE_BUNDLED_PLUGINS_DIR").map(PathBuf::from),
             events,
             http_agent,
             marketplace_cache: Mutex::new(HashMap::new()),
             marketplace_skills: Mutex::new(HashMap::new()),
             catalog_lock: Mutex::new(()),
             accounts_lock: Mutex::new(()),
-        }
+        };
+        let _ = service.recover_plugin_replacement();
+        service
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
@@ -278,7 +289,7 @@ impl SkillsPluginsService {
         }
     }
 
-    // ── Skills ─────────────────────────────────────────────────────────
+    // РІвЂќР‚РІвЂќР‚ Skills РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
 
     fn home_dir(&self) -> PathBuf {
         // When base_dir is `<home>/.poracode`, infer `<home>`; otherwise use $HOME.
@@ -1014,7 +1025,7 @@ impl SkillsPluginsService {
         fs::write(&path, encoded).map_err(|e| format!("Failed writing skills-state.json: {e}"))
     }
 
-    // ── Plugins ────────────────────────────────────────────────────────
+    // РІвЂќР‚РІвЂќР‚ Plugins РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
 
     fn user_plugins_dir(&self) -> PathBuf {
         let dir = self.base_dir.join("plugins");
@@ -1023,15 +1034,39 @@ impl SkillsPluginsService {
     }
 
     fn resolve_bundled_plugins_dir(&self) -> Option<PathBuf> {
-        if let Ok(bundled) = env::var("PORACODE_BUNDLED_PLUGINS_DIR") {
-            let trimmed = bundled.trim();
-            if !trimmed.is_empty() {
-                return Some(PathBuf::from(trimmed));
-            }
-        }
         let exe = env::current_exe().ok();
-        let cwd = env::current_dir().ok();
-        resolve_bundled_plugins_dir_from(exe.as_deref(), cwd.as_deref())
+        trusted_bundled_plugins_dir(exe.as_deref(), self.configured_plugins_dir.as_deref())
+    }
+
+    pub(super) fn mcp_contributions(
+        &self,
+        project: Option<&Path>,
+        settings: &Value,
+        overrides: &Value,
+        host_platform: &str,
+        project_kind: &str,
+    ) -> Vec<TrustedPluginMcp> {
+        let user_root = self.base_dir.join("plugins");
+        let bundled_root = self.resolve_bundled_plugins_dir();
+        let mut roots = Vec::new();
+        if let Some(root) = bundled_root {
+            roots.push((root, "bundled"));
+        }
+        roots.push((user_root, "user"));
+        if !matches!(
+            fs::symlink_metadata(self.base_dir.join("plugin-install-transaction.json")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ) {
+            roots.retain(|(_, source)| *source != "user");
+        }
+        collect_trusted_plugin_mcp(
+            &roots,
+            project,
+            settings,
+            overrides,
+            host_platform,
+            project_kind,
+        )
     }
 
     fn collect_loaded_plugins(&self, project_path: Option<&Path>) -> Vec<Value> {
@@ -1060,7 +1095,10 @@ impl SkillsPluginsService {
             scan_root_once(&bundled, "bundled");
         }
         let user_dir = self.user_plugins_dir();
-        scan_root_once(&user_dir, "user");
+        if matches!(fs::symlink_metadata(self.plugin_replacement_path()), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            scan_root_once(&user_dir, "user");
+        }
         if let Some(proj) = project_path {
             let proj_plugins = proj.join(".poracode").join("plugins");
             scan_root_once(&proj_plugins, "project");
@@ -1087,13 +1125,14 @@ impl SkillsPluginsService {
         }))
     }
 
-    // ── Plugin Catalog ─────────────────────────────────────────────────
+    // РІвЂќР‚РІвЂќР‚ Plugin Catalog РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
 
     fn plugin_catalog(&self, params: &Value) -> Result<Value, String> {
         let action = params["action"]
             .as_str()
             .ok_or_else(|| "action is required".to_owned())?;
         let _lock = self.catalog_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.recover_plugin_replacement()?;
         let mut store = self.read_catalog_store()?;
 
         match action {
@@ -1120,7 +1159,7 @@ impl SkillsPluginsService {
                     .ok_or_else(|| "source is required".to_owned())?
                     .clone();
                 let id = Uuid::new_v4().to_string();
-                let snapshot_dir = self.base_dir.join("plugin-catalogs").join(&id);
+                let snapshot_dir = self.managed_catalog_root(&id, "")?;
                 let (name, revision, entries) = load_catalog_source(&source, &snapshot_dir)?;
                 store.catalogs.push(StoredCatalogSnapshot {
                     id,
@@ -1143,7 +1182,7 @@ impl SkillsPluginsService {
                     .iter_mut()
                     .find(|c| c.id == catalog_id)
                     .ok_or_else(|| "Catalog not found".to_owned())?;
-                let snapshot_dir = PathBuf::from(&cat.root);
+                let snapshot_dir = self.managed_catalog_root(&cat.id, &cat.root)?;
                 let (name, revision, entries) = load_catalog_source(&cat.source, &snapshot_dir)?;
                 cat.name = name;
                 cat.revision = revision;
@@ -1158,10 +1197,13 @@ impl SkillsPluginsService {
                     .ok_or_else(|| "catalogId is required".to_owned())?;
                 if let Some(pos) = store.catalogs.iter().position(|c| c.id == catalog_id) {
                     let removed = store.catalogs.remove(pos);
-                    if !removed.root.is_empty() {
-                        let _ = fs::remove_dir_all(&removed.root);
-                    }
+                    let root = self.managed_catalog_root(&removed.id, &removed.root)?;
                     self.write_catalog_store(&store)?;
+                    if root.exists() {
+                        fs::remove_dir_all(&root).map_err(|e| {
+                            format!("Catalog removed; failed removing its snapshot: {e}")
+                        })?;
+                    }
                 }
                 Ok(self.catalog_result(&store.catalogs))
             }
@@ -1229,13 +1271,17 @@ impl SkillsPluginsService {
                 }
                 let loaded = load_plugin_from_directory(&pkg_dir, "user", true)
                     .ok_or_else(|| "Catalog package failed validation".to_owned())?;
-                let plugin_name = loaded["name"].as_str().unwrap_or(entry_name);
-                let user_dir = self.user_plugins_dir();
-                let dest = user_dir.join(plugin_name);
-                if dest.exists() {
-                    let _ = fs::remove_dir_all(&dest);
+                let plugin_name = loaded["name"]
+                    .as_str()
+                    .filter(|name| *name == entry_name && is_valid_plugin_name(name))
+                    .ok_or_else(|| {
+                        "Package manifest does not match its catalog entry.".to_owned()
+                    })?;
+                if loaded["skills"].as_array().is_none_or(Vec::is_empty)
+                    && loaded["mcpServers"].as_array().is_none_or(Vec::is_empty)
+                {
+                    return Err("This package has no compatible skills or MCP servers.".to_owned());
                 }
-                copy_dir_safely(&pkg_dir, &dest)?;
                 let receipt = json!({
                     "formatVersion": 1,
                     "pluginName": plugin_name,
@@ -1246,33 +1292,272 @@ impl SkillsPluginsService {
                     "entryName": entry_name,
                     "revision": cat.revision,
                     "digest": digest,
-                    "installedAt": now_secs(),
+                    "installedAt": now_secs().saturating_mul(1000),
                 });
-                fs::write(
-                    dest.join(RECEIPT_FILE),
-                    serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| format!("Failed writing install receipt: {e}"))?;
+                self.replace_catalog_plugin(
+                    plugin_name,
+                    &pkg_dir,
+                    &digest,
+                    &receipt,
+                    action == "update",
+                )?;
                 Ok(self.catalog_result(&store.catalogs))
             }
             "remove-package" => {
                 let plugin_name = params["pluginName"]
                     .as_str()
                     .ok_or_else(|| "pluginName is required".to_owned())?;
-                if !is_valid_plugin_name(plugin_name) {
-                    return Err("Invalid pluginName".to_owned());
-                }
-                let user_dir = self.user_plugins_dir();
-                let target = user_dir.join(plugin_name);
-                if target.exists() {
-                    fs::remove_dir_all(&target)
-                        .map_err(|e| format!("Failed removing plugin package: {e}"))?;
-                }
+                let target = self.owned_catalog_plugin(plugin_name)?;
+                fs::remove_dir_all(&target)
+                    .map_err(|e| format!("Failed removing plugin package: {e}"))?;
                 self.remove_plugin_accounts(plugin_name);
                 Ok(self.catalog_result(&store.catalogs))
             }
             other => Err(format!("Unsupported pluginCatalog action: {other}")),
         }
+    }
+
+    fn plugin_replacement_path(&self) -> PathBuf {
+        self.base_dir.join("plugin-install-transaction.json")
+    }
+
+    fn owned_catalog_plugin(&self, name: &str) -> Result<PathBuf, String> {
+        if !is_valid_plugin_name(name) {
+            return Err("Invalid plugin name.".to_owned());
+        }
+        let root = self.user_plugins_dir();
+        validate_plugin_directory(&root)?;
+        let target = root.join(name);
+        validate_plugin_directory(&target)?;
+        let receipt = read_plugin_receipt(&target)?;
+        if receipt["pluginName"] != name
+            || load_plugin_from_directory(&target, "user", true)
+                .is_none_or(|plugin| plugin["name"].as_str() != Some(name))
+        {
+            return Err("Plugin is not owned by this catalog installer.".to_owned());
+        }
+        if receipt["digest"].as_str() != Some(installed_package_digest(&target)?.as_str()) {
+            return Err("Plugin files differ from their catalog receipt. Preserve local changes and re-install from a reviewed package.".to_owned());
+        }
+        Ok(target)
+    }
+
+    fn replace_catalog_plugin(
+        &self,
+        name: &str,
+        source: &Path,
+        digest: &str,
+        receipt: &Value,
+        update: bool,
+    ) -> Result<(), String> {
+        if !is_valid_plugin_name(name) || !valid_plugin_digest(digest) {
+            return Err("Invalid catalog package identity.".to_owned());
+        }
+        let root = self.user_plugins_dir();
+        validate_plugin_directory(&root)?;
+        let target = root.join(name);
+        let previous = if update {
+            let owned = self.owned_catalog_plugin(name)?;
+            Some(installed_package_digest(&owned)?)
+        } else {
+            if fs::symlink_metadata(&target).is_ok()
+                || self
+                    .collect_loaded_plugins(None)
+                    .iter()
+                    .any(|plugin| plugin["name"] == name)
+            {
+                return Err("A plugin with this name is already present.".to_owned());
+            }
+            None
+        };
+        let id = Uuid::new_v4();
+        let staging_name = format!(".install-{id}");
+        let backup_name = format!(".previous-{id}");
+        let staging = root.join(&staging_name);
+        let backup = root.join(&backup_name);
+        fs::create_dir(&staging)
+            .map_err(|e| format!("Failed creating plugin staging directory: {e}"))?;
+        let result = (|| {
+            copy_plugin_package(source, &staging)?;
+            if installed_package_digest(&staging)? != digest {
+                return Err("Package contents changed during installation.".to_owned());
+            }
+            fs::write(
+                staging.join(RECEIPT_FILE),
+                serde_json::to_vec_pretty(receipt).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| format!("Failed writing plugin receipt: {e}"))?;
+            if update {
+                let owned = self.owned_catalog_plugin(name)?;
+                if Some(installed_package_digest(&owned)?) != previous {
+                    return Err("Installed plugin changed during update.".to_owned());
+                }
+            } else if fs::symlink_metadata(&target).is_ok() {
+                return Err("A plugin with this name is already present.".to_owned());
+            }
+            let journal = json!({
+                "version": 1, "pluginName": name, "staging": staging_name, "backup": backup_name,
+                "digest": digest, "previousDigest": previous,
+            });
+            write_plugin_journal(&self.plugin_replacement_path(), &journal)?;
+            if update {
+                fs::rename(&target, &backup)
+                    .map_err(|e| format!("Failed retaining previous plugin: {e}"))?;
+            }
+            fs::rename(&staging, &target)
+                .map_err(|e| format!("Failed installing staged plugin: {e}"))?;
+            self.recover_plugin_replacement()
+        })();
+        if result.is_err() {
+            if self.plugin_replacement_path().exists() {
+                let _ = self.recover_plugin_replacement();
+            } else {
+                let _ = fs::remove_dir_all(&staging);
+            }
+        }
+        result
+    }
+
+    fn recover_plugin_replacement(&self) -> Result<(), String> {
+        let path = self.plugin_replacement_path();
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("Cannot inspect plugin recovery journal: {error}")),
+        };
+        if plugin_link_or_reparse(&metadata) || !metadata.is_file() || metadata.len() > 16_384 {
+            return Err("Invalid plugin recovery journal.".to_owned());
+        }
+        let journal: Value = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+            .map_err(|_| "Invalid plugin recovery journal.".to_owned())?;
+        let name = journal["pluginName"]
+            .as_str()
+            .filter(|name| is_valid_plugin_name(name))
+            .ok_or_else(|| "Invalid plugin recovery identity.".to_owned())?;
+        let staging_name = journal["staging"]
+            .as_str()
+            .ok_or_else(|| "Invalid plugin staging identity.".to_owned())?;
+        let backup_name = journal["backup"]
+            .as_str()
+            .ok_or_else(|| "Invalid plugin backup identity.".to_owned())?;
+        let stage_id = staging_name
+            .strip_prefix(".install-")
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .filter(|id| {
+                staging_name == format!(".install-{id}") && backup_name == format!(".previous-{id}")
+            })
+            .ok_or_else(|| "Invalid plugin recovery paths.".to_owned())?;
+        let _ = stage_id;
+        let digest = journal["digest"]
+            .as_str()
+            .filter(|digest| valid_plugin_digest(digest))
+            .ok_or_else(|| "Invalid plugin recovery digest.".to_owned())?;
+        let previous = journal["previousDigest"].as_str();
+        if journal["version"] != 1 || previous.is_some_and(|digest| !valid_plugin_digest(digest)) {
+            return Err("Invalid plugin recovery journal.".to_owned());
+        }
+        let root = self.user_plugins_dir();
+        validate_plugin_directory(&root)?;
+        let target = root.join(name);
+        let staging = root.join(staging_name);
+        let backup = root.join(backup_name);
+        let present = |path: &Path| -> Result<bool, String> {
+            match fs::symlink_metadata(path) {
+                Ok(_) => {
+                    validate_plugin_directory(path)?;
+                    Ok(true)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(format!("Cannot inspect plugin recovery directory: {error}")),
+            }
+        };
+        let has_target = present(&target)?;
+        let has_staging = present(&staging)?;
+        let has_backup = present(&backup)?;
+        let verify = |dir: &Path, expected: Option<&str>| -> Result<(), String> {
+            let receipt = read_plugin_receipt(dir)?;
+            if expected.is_none()
+                || receipt["pluginName"] != name
+                || receipt["digest"].as_str() != expected
+                || Some(installed_package_digest(dir)?.as_str()) != expected
+            {
+                return Err("Preserving modified plugin recovery files.".to_owned());
+            }
+            Ok(())
+        };
+        if has_staging {
+            verify(&staging, Some(digest))?;
+        }
+        if has_backup {
+            verify(&backup, previous)?;
+        }
+        if has_target {
+            let target_digest = installed_package_digest(&target)?;
+            let expected = if !has_backup && Some(target_digest.as_str()) == previous {
+                previous
+            } else {
+                Some(digest)
+            };
+            verify(&target, expected)?;
+        }
+        if !has_target && has_backup {
+            fs::rename(&backup, &target)
+                .map_err(|e| format!("Failed restoring plugin backup: {e}"))?;
+        } else if has_backup {
+            fs::remove_dir_all(&backup)
+                .map_err(|e| format!("Failed removing plugin backup: {e}"))?;
+        }
+        if has_staging {
+            fs::remove_dir_all(&staging)
+                .map_err(|e| format!("Failed removing plugin staging: {e}"))?;
+        }
+        fs::remove_file(path).map_err(|e| format!("Failed removing plugin journal: {e}"))
+    }
+
+    fn managed_catalog_root(&self, id: &str, stored_root: &str) -> Result<PathBuf, String> {
+        let valid_id = Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
+        if !valid_id {
+            return Err("Invalid managed catalog identity.".to_owned());
+        }
+        let base = self.base_dir.join("plugin-catalogs");
+        let root = base.join(id);
+        if !stored_root.is_empty() && Path::new(stored_root) != root {
+            return Err("Catalog snapshot is outside its managed location.".to_owned());
+        }
+        let canonical_base = match fs::symlink_metadata(&base) {
+            Ok(metadata) if metadata.file_type().is_dir() => {
+                let parent = self
+                    .base_dir
+                    .canonicalize()
+                    .map_err(|_| "Cannot resolve managed catalog parent.".to_owned())?;
+                let resolved = base
+                    .canonicalize()
+                    .map_err(|_| "Cannot resolve managed catalog directory.".to_owned())?;
+                if resolved != parent.join("plugin-catalogs") {
+                    return Err("Catalog directory escapes its managed location.".to_owned());
+                }
+                Some(resolved)
+            }
+            Ok(_) => return Err("Catalog directory is not a managed directory.".to_owned()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err("Cannot inspect managed catalog directory.".to_owned()),
+        };
+        match fs::symlink_metadata(&root) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_dir() {
+                    return Err("Catalog snapshot is not a managed directory.".to_owned());
+                }
+                let canonical_root = root
+                    .canonicalize()
+                    .map_err(|_| "Cannot resolve catalog snapshot.".to_owned())?;
+                if canonical_base.as_ref().map(|base| base.join(id)) != Some(canonical_root) {
+                    return Err("Catalog snapshot escapes its managed directory.".to_owned());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("Cannot inspect catalog snapshot.".to_owned()),
+        }
+        Ok(root)
     }
 
     fn read_catalog_store(&self) -> Result<PluginCatalogStore, String> {
@@ -1308,7 +1593,8 @@ impl SkillsPluginsService {
             let _ = fs::create_dir_all(parent);
         }
         let encoded = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-        fs::write(&path, encoded).map_err(|e| format!("Failed writing plugin-catalogs.json: {e}"))
+        crate::private_file::replace(&path, &encoded)
+            .map_err(|e| format!("Failed writing plugin-catalogs.json: {e}"))
     }
 
     fn catalog_result(&self, catalogs: &[StoredCatalogSnapshot]) -> Value {
@@ -1388,7 +1674,7 @@ impl SkillsPluginsService {
         ))
     }
 
-    // ── Plugin Accounts ────────────────────────────────────────────────
+    // РІвЂќР‚РІвЂќР‚ Plugin Accounts РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
 
     fn plugin_accounts(&self, params: &Value) -> Result<Value, String> {
         let action = params["action"]
@@ -1529,7 +1815,7 @@ impl SkillsPluginsService {
     }
 }
 
-// ── Skill & Plugin Helpers ─────────────────────────────────────────────────
+// РІвЂќР‚РІвЂќР‚ Skill & Plugin Helpers РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
 
 #[allow(clippy::too_many_arguments)]
 fn build_skill_entry(
@@ -1652,6 +1938,224 @@ pub fn is_valid_skill_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+fn read_plugin_json(root: &Path, relative: &str) -> Option<Value> {
+    let path = root.join(relative).canonicalize().ok()?;
+    if !path.starts_with(root) || !path.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_SKILL_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > MAX_SKILL_FILE_BYTES {
+        return None;
+    }
+    serde_json::from_str(&text).ok()
+}
+
+fn collect_trusted_plugin_mcp(
+    roots: &[(PathBuf, &str)],
+    project: Option<&Path>,
+    settings: &Value,
+    overrides: &Value,
+    host_platform: &str,
+    project_kind: &str,
+) -> Vec<TrustedPluginMcp> {
+    let installed = settings["installedPlugins"].as_object();
+    let mut discovered = HashMap::new();
+    for (root, source) in roots {
+        let Ok(metadata) = fs::symlink_metadata(root) else {
+            continue;
+        };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                continue;
+            }
+        }
+        let Ok(root) = root.canonicalize() else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        let mut candidates: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect();
+        candidates.sort();
+        for candidate in candidates {
+            if candidate
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with('.'))
+            {
+                continue;
+            }
+            let Ok(metadata) = fs::symlink_metadata(&candidate) else {
+                continue;
+            };
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                continue;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    continue;
+                }
+            }
+            let Ok(candidate) = candidate.canonicalize() else {
+                continue;
+            };
+            if candidate.parent() != Some(root.as_path()) {
+                continue;
+            }
+            let Some(manifest) = [
+                "plugin.json",
+                ".agents/plugin.json",
+                ".claude-plugin/plugin.json",
+                ".cursor-plugin/plugin.json",
+            ]
+            .iter()
+            .find_map(|path| read_plugin_json(&candidate, path)) else {
+                continue;
+            };
+            let Some(name) = manifest["name"]
+                .as_str()
+                .filter(|name| is_valid_plugin_name(name))
+            else {
+                continue;
+            };
+            discovered
+                .entry(name.to_owned())
+                .or_insert((candidate, *source, manifest));
+        }
+    }
+    let mut names: BTreeSet<String> = installed
+        .into_iter()
+        .flat_map(|map| map.keys().cloned())
+        .collect();
+    for (name, (_, source, manifest)) in &discovered {
+        if *source == "bundled"
+            && manifest["extensions"]["com.poracode.client"]["alwaysEnabled"] == true
+        {
+            names.insert(name.clone());
+        }
+    }
+    let mut contributions = Vec::new();
+    for name in names {
+        let Some((plugin_root, source, manifest)) = discovered.get(&name) else {
+            continue;
+        };
+        let state = installed.and_then(|map| map.get(&name));
+        if state.is_some_and(|state| {
+            !state.is_object()
+                || state
+                    .get("enabled")
+                    .is_some_and(|value| !value.is_boolean())
+        }) {
+            continue;
+        }
+        let read_json = |relative: &str| read_plugin_json(plugin_root, relative);
+        let receipt_path = plugin_root.join(RECEIPT_FILE);
+        match fs::symlink_metadata(&receipt_path) {
+            Ok(_) => {
+                let Some(receipt) = read_json(RECEIPT_FILE) else {
+                    continue;
+                };
+                if receipt["formatVersion"] != 1 || receipt["pluginName"] != name {
+                    continue;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => continue,
+        }
+        let extension = &manifest["extensions"]["com.poracode.client"];
+        let always =
+            *source == "bundled" && !receipt_path.exists() && extension["alwaysEnabled"] == true;
+        let enabled = if always {
+            true
+        } else if let Some(value) = overrides.get(&name) {
+            value.as_bool() == Some(true)
+        } else {
+            state.is_some_and(|state| {
+                state
+                    .get("enabled")
+                    .is_none_or(|value| value.as_bool() == Some(true))
+            })
+        };
+        if !enabled
+            || !plugin_allows(&extension["platforms"], host_platform)
+            || (project.is_some() && !plugin_allows(&extension["projectKinds"], project_kind))
+        {
+            continue;
+        }
+        let disabled = if always {
+            None
+        } else {
+            match state.and_then(|state| state.get("disabledMcpServerNames")) {
+                Some(value) => match value.as_array() {
+                    Some(names)
+                        if names
+                            .iter()
+                            .all(|name| name.as_str().is_some_and(|s| !s.is_empty())) =>
+                    {
+                        Some(names)
+                    }
+                    _ => continue,
+                },
+                None => None,
+            }
+        };
+        let Some(mcp) = read_json("mcp.json") else {
+            continue;
+        };
+        let Some(servers) = mcp["mcpServers"].as_object().or_else(|| mcp.as_object()) else {
+            continue;
+        };
+        for (server_name, entry) in servers {
+            if server_name == "$schema"
+                || !entry.is_object()
+                || !valid_plugin_mcp_name(server_name)
+                || disabled.is_some_and(|names| {
+                    names.iter().any(|name| name.as_str() == Some(server_name))
+                })
+            {
+                continue;
+            }
+            contributions.push(TrustedPluginMcp {
+                plugin_name: name.clone(),
+                root: plugin_root.clone(),
+                name: format!("{name}.{server_name}"),
+                entry: entry.clone(),
+            });
+        }
+    }
+    contributions
+}
+
+fn plugin_allows(allowed: &Value, value: &str) -> bool {
+    allowed.is_null()
+        || allowed
+            .as_array()
+            .is_some_and(|values| values.iter().any(|item| item.as_str() == Some(value)))
+}
+
+fn valid_plugin_mcp_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+}
+
 pub fn is_valid_plugin_name(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 || value.contains("--") || value.contains("..") {
@@ -1672,6 +2176,7 @@ pub fn scan_plugins_root(root: &Path, source: &str, out: &mut Vec<Value>) {
     };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
@@ -1840,15 +2345,49 @@ fn load_catalog_source(
             let url = source["url"]
                 .as_str()
                 .ok_or_else(|| "git url is required".to_owned())?;
+            if url.chars().any(|c| c.is_control() || c.is_whitespace())
+                || !url::Url::parse(url).is_ok_and(|parsed| {
+                    parsed.scheme() == "https"
+                        && parsed.host_str().is_some()
+                        && parsed.username().is_empty()
+                        && parsed.password().is_none()
+                        && parsed.query().is_none()
+                        && parsed.fragment().is_none()
+                })
+            {
+                return Err(
+                    "Catalog repositories require credential-free HTTPS without query or fragment."
+                        .to_owned(),
+                );
+            }
+            let reference = source["ref"].as_str().unwrap_or("HEAD");
+            if reference.is_empty()
+                || reference.starts_with('-')
+                || reference
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace() || ":*?[]\\\\".contains(c))
+                || reference.contains("..")
+                || reference.contains("@{")
+            {
+                return Err("Invalid catalog Git reference.".to_owned());
+            }
             if snapshot_dir.join(".git").is_dir() {
-                let _ = Command::new("git")
+                let fetch = Command::new("git")
                     .current_dir(snapshot_dir)
-                    .args(["fetch", "--depth", "1", "origin"])
-                    .output();
-                let _ = Command::new("git")
+                    .args(["fetch", "--depth", "1", "--", url, reference])
+                    .output()
+                    .map_err(|_| "Failed to fetch catalog repository.".to_owned())?;
+                if !fetch.status.success() {
+                    return Err("Failed to fetch catalog repository.".to_owned());
+                }
+                let reset = Command::new("git")
                     .current_dir(snapshot_dir)
                     .args(["reset", "--hard", "FETCH_HEAD"])
-                    .output();
+                    .output()
+                    .map_err(|_| "Failed to update catalog snapshot.".to_owned())?;
+                if !reset.status.success() {
+                    return Err("Failed to update catalog snapshot.".to_owned());
+                }
             } else {
                 if let Some(parent) = snapshot_dir.parent() {
                     let _ = fs::create_dir_all(parent);
@@ -1858,24 +2397,27 @@ fn load_catalog_source(
                     args.push("--branch");
                     args.push(r);
                 }
-                args.push(url);
+                args.extend(["--", url]);
                 let out = Command::new("git")
                     .args(&args)
                     .arg(snapshot_dir)
                     .output()
                     .map_err(|e| format!("Failed running git clone: {e}"))?;
                 if !out.status.success() {
-                    return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+                    return Err("Failed to clone catalog repository.".to_owned());
                 }
             }
             let rev = Command::new("git")
                 .current_dir(snapshot_dir)
-                .args(["rev-parse", "HEAD"])
+                .args(["rev-parse", "--verify", "HEAD"])
                 .output()
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-                .unwrap_or_else(|| "HEAD".to_owned());
+                .filter(|rev| {
+                    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .ok_or_else(|| "Cannot verify catalog revision.".to_owned())?;
             (snapshot_dir.to_path_buf(), rev, url.to_owned())
         }
         other => return Err(format!("Unsupported catalog source type: {other}")),
@@ -1892,8 +2434,24 @@ fn load_catalog_source(
         .map(|rel| root.join(rel))
         .find(|p| p.is_file())
         .ok_or_else(|| "No marketplace.json found in catalog".to_owned())?;
-    let text = fs::read_to_string(&manifest_file)
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|_| "Cannot resolve catalog root.".to_owned())?;
+    let manifest_file = manifest_file
+        .canonicalize()
+        .map_err(|_| "Cannot resolve marketplace.json.".to_owned())?;
+    if !manifest_file.starts_with(&canonical_root) {
+        return Err("Catalog manifest escapes its source.".to_owned());
+    }
+    let mut text = String::new();
+    fs::File::open(&manifest_file)
+        .map_err(|e| format!("Failed reading marketplace.json: {e}"))?
+        .take(MAX_SKILL_FILE_BYTES + 1)
+        .read_to_string(&mut text)
         .map_err(|e| format!("Failed reading marketplace.json: {e}"))?;
+    if text.len() as u64 > MAX_SKILL_FILE_BYTES {
+        return Err("Catalog manifest exceeds the size limit.".to_owned());
+    }
     let parsed: Value =
         serde_json::from_str(&text).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
     let name = parsed["name"].as_str().unwrap_or(&default_name).to_owned();
@@ -1978,36 +2536,270 @@ fn skill_invocation_for_agent(agent_kind: Option<&str>) -> &'static str {
     }
 }
 
-fn resolve_bundled_plugins_dir_from(exe: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(exe_path) = exe
-        && let Some(exe_dir) = exe_path.parent()
+fn trusted_bundled_plugins_dir(exe: Option<&Path>, configured: Option<&Path>) -> Option<PathBuf> {
+    let path = if let Some(configured) = configured {
+        configured.to_owned()
+    } else {
+        let hostd = exe?.parent()?.parent()?;
+        if hostd.file_name()? != "hostd" {
+            return None;
+        }
+        let resources = hostd.parent()?;
+        if resources.file_name()? != "resources" {
+            return None;
+        }
+        resources.join("plugins")
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    #[cfg(windows)]
     {
-        candidates.push(exe_dir.join("plugins"));
-        if let Some(parent) = exe_dir.parent() {
-            candidates.push(parent.join("plugins"));
-            if let Some(grandparent) = parent.parent() {
-                candidates.push(grandparent.join("plugins"));
-            }
-        }
-        for ancestor in exe_dir.ancestors() {
-            candidates.push(ancestor.join("resources").join("plugins"));
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return None;
         }
     }
-    if let Some(cwd_path) = cwd {
-        for ancestor in cwd_path.ancestors() {
-            candidates.push(ancestor.join("resources").join("plugins"));
-        }
-    }
-    candidates.into_iter().find(|p| p.is_dir())
+    path.canonicalize().ok()
 }
 
 fn compute_skill_digest(root: &Path) -> Result<String, String> {
     compute_package_digest_excluding(root, &[RECEIPT_FILE, ".poracode-skill.json"])
 }
 
+fn plugin_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    metadata.file_type().is_symlink()
+}
+
+fn validate_plugin_directory(path: &Path) -> Result<(), String> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|e| format!("Cannot inspect plugin directory: {e}"))?;
+    if plugin_link_or_reparse(&metadata) || !metadata.is_dir() {
+        return Err("Linked plugin directories are not supported.".to_owned());
+    }
+    Ok(())
+}
+
+fn valid_plugin_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn read_plugin_receipt(root: &Path) -> Result<Value, String> {
+    let path = root.join(RECEIPT_FILE);
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|_| "Plugin is not owned by this catalog installer.".to_owned())?;
+    if plugin_link_or_reparse(&metadata) || !metadata.is_file() || metadata.len() > 65_536 {
+        return Err("Invalid plugin installation receipt.".to_owned());
+    }
+    let receipt: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+        .map_err(|_| "Invalid plugin installation receipt.".to_owned())?;
+    if receipt["formatVersion"] != 1
+        || !receipt["digest"].as_str().is_some_and(valid_plugin_digest)
+        || !receipt["pluginName"]
+            .as_str()
+            .is_some_and(is_valid_plugin_name)
+    {
+        return Err("Invalid plugin installation receipt.".to_owned());
+    }
+    Ok(receipt)
+}
+
+struct PluginPackageFile {
+    relative: PathBuf,
+    size: u64,
+    executable: u32,
+}
+
+fn plugin_package_files(root: &Path, installed: bool) -> Result<Vec<PluginPackageFile>, String> {
+    fn visit(
+        directory: &Path,
+        relative: &Path,
+        files: &mut Vec<PluginPackageFile>,
+        bytes: &mut u64,
+        entries: &mut usize,
+        depth: usize,
+        installed: bool,
+    ) -> Result<(), String> {
+        if depth > 128 {
+            return Err("Plugin package exceeds installation limits.".to_owned());
+        }
+        let mut children = fs::read_dir(directory)
+            .map_err(|e| format!("Cannot read plugin directory: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        children.sort_by_key(|entry| entry.file_name());
+        for child in children {
+            let name = child.file_name();
+            if name == ".git" || name == RECEIPT_FILE {
+                if installed && (name == ".git" || !relative.as_os_str().is_empty()) {
+                    return Err("Plugin contains local files that must be preserved.".to_owned());
+                }
+                continue;
+            }
+            *entries = entries.saturating_add(1);
+            if *entries > 20_000 {
+                return Err("Plugin package exceeds installation limits.".to_owned());
+            }
+            let metadata = fs::symlink_metadata(child.path()).map_err(|e| e.to_string())?;
+            if plugin_link_or_reparse(&metadata) {
+                return Err("Linked plugin package files are not supported.".to_owned());
+            }
+            let rel = relative.join(&name);
+            if metadata.is_dir() {
+                visit(
+                    &child.path(),
+                    &rel,
+                    files,
+                    bytes,
+                    entries,
+                    depth + 1,
+                    installed,
+                )?;
+            } else if metadata.is_file() {
+                *bytes = bytes.saturating_add(metadata.len());
+                if *bytes > 100 * 1024 * 1024 || files.len() >= 10_000 || rel.to_str().is_none() {
+                    return Err("Plugin package exceeds installation limits.".to_owned());
+                }
+                #[cfg(unix)]
+                let executable = {
+                    use std::os::unix::fs::PermissionsExt;
+                    metadata.permissions().mode() & 0o111
+                };
+                #[cfg(not(unix))]
+                let executable = 0;
+                files.push(PluginPackageFile {
+                    relative: rel,
+                    size: metadata.len(),
+                    executable,
+                });
+            } else {
+                return Err("Unsupported plugin package file type.".to_owned());
+            }
+        }
+        Ok(())
+    }
+    validate_plugin_directory(root)?;
+    let mut files = Vec::new();
+    visit(
+        root,
+        Path::new(""),
+        &mut files,
+        &mut 0,
+        &mut 0,
+        0,
+        installed,
+    )?;
+    Ok(files)
+}
+
 fn compute_package_digest(root: &Path) -> Result<String, String> {
-    compute_package_digest_excluding(root, &[RECEIPT_FILE])
+    plugin_package_digest(root, false)
+}
+
+fn installed_package_digest(root: &Path) -> Result<String, String> {
+    plugin_package_digest(root, true)
+}
+
+fn plugin_package_digest(root: &Path, installed: bool) -> Result<String, String> {
+    let files = plugin_package_files(root, installed)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    for file in files {
+        let path = file
+            .relative
+            .to_str()
+            .ok_or_else(|| "Invalid plugin path.".to_owned())?
+            .replace('\\', "/");
+        hasher.update(
+            json!([path, file.size, file.executable])
+                .to_string()
+                .as_bytes(),
+        );
+        let source = fs::File::open(root.join(&file.relative)).map_err(|e| e.to_string())?;
+        let mut source = source.take(file.size.saturating_add(1));
+        let mut size = 0u64;
+        loop {
+            let count = source.read(&mut buffer).map_err(|e| e.to_string())?;
+            if count == 0 {
+                break;
+            }
+            size = size.saturating_add(count as u64);
+            hasher.update(&buffer[..count]);
+        }
+        if size != file.size {
+            return Err("Plugin package changed while hashing.".to_owned());
+        }
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    Ok(hex)
+}
+
+fn copy_plugin_package(source: &Path, target: &Path) -> Result<(), String> {
+    for file in plugin_package_files(source, false)? {
+        let src = source.join(&file.relative);
+        let dst = target.join(&file.relative);
+        let metadata = fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+        if plugin_link_or_reparse(&metadata) || !metadata.is_file() || metadata.len() != file.size {
+            return Err("Plugin package changed while copying.".to_owned());
+        }
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let input = fs::File::open(src).map_err(|e| e.to_string())?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dst)
+            .map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut input.take(file.size.saturating_add(1)), &mut output)
+            .map_err(|e| e.to_string())?;
+        if copied != file.size {
+            return Err("Plugin package changed while copying.".to_owned());
+        }
+        fs::set_permissions(dst, metadata.permissions()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_plugin_journal(path: &Path, value: &Value) -> Result<(), String> {
+    use std::io::Write;
+    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&serde_json::to_vec(value).map_err(|e| e.to_string())?)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        if fs::symlink_metadata(path).is_ok() {
+            return Err("Plugin recovery is already pending.".to_owned());
+        }
+        fs::rename(&temp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 fn compute_package_digest_excluding(root: &Path, excluded: &[&str]) -> Result<String, String> {
@@ -2106,6 +2898,356 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_always_on_plugins_use_manifest_identity_without_install_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("plugins");
+        let plugin = root.join("different-folder");
+        fs::create_dir_all(&plugin).expect("plugin");
+        fs::write(
+            plugin.join("plugin.json"),
+            json!({
+                "name": "demo",
+                "extensions": {"com.poracode.client": {"alwaysEnabled": true}}
+            })
+            .to_string(),
+        )
+        .expect("manifest");
+        fs::write(plugin.join("mcp.json"), json!({
+            "mcpServers": {"docs": {"type": "streamable-http", "url": "https://example.test/mcp"}}
+        }).to_string()).expect("mcp");
+        let roots = [(root.clone(), "bundled")];
+        let selected = collect_trusted_plugin_mcp(
+            &roots,
+            None,
+            &json!({}),
+            &json!({"demo": false}),
+            "linux",
+            "posix",
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].name, "demo.docs");
+        let user_roots = [(root, "user")];
+        assert!(
+            collect_trusted_plugin_mcp(
+                &user_roots,
+                None,
+                &json!({}),
+                &json!({"demo": true}),
+                "linux",
+                "posix"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            collect_trusted_plugin_mcp(
+                &user_roots,
+                None,
+                &json!({"installedPlugins": {"demo": {"enabled": true}}}),
+                &json!({}),
+                "linux",
+                "posix"
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn catalog_install_preserves_unowned_and_modified_plugins() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let service = SkillsPluginsService::new(temp.path().to_owned(), Arc::new(EventBus::new()));
+        let source = temp.path().join("source");
+        fs::create_dir(&source).expect("source");
+        fs::write(source.join("plugin.json"), r#"{"name":"demo"}"#).expect("manifest");
+        let digest = compute_package_digest(&source).expect("digest");
+        let receipt = json!({"formatVersion":1,"pluginName":"demo","digest":digest});
+        let target = service.user_plugins_dir().join("demo");
+        fs::create_dir(&target).expect("local plugin");
+        fs::write(target.join("local"), "keep").expect("local file");
+        assert!(
+            service
+                .replace_catalog_plugin("demo", &source, &digest, &receipt, false)
+                .is_err()
+        );
+        assert!(
+            service
+                .replace_catalog_plugin("demo", &source, &digest, &receipt, true)
+                .is_err()
+        );
+        assert!(service.owned_catalog_plugin("demo").is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("local")).expect("local file"),
+            "keep"
+        );
+        fs::remove_dir_all(&target).expect("remove fixture");
+        service
+            .replace_catalog_plugin("demo", &source, &digest, &receipt, false)
+            .expect("install");
+        assert!(service.owned_catalog_plugin("demo").is_ok());
+        fs::create_dir(target.join(".git")).expect("local git");
+        assert!(service.owned_catalog_plugin("demo").is_err());
+        assert!(
+            service
+                .replace_catalog_plugin("demo", &source, &digest, &receipt, true)
+                .is_err()
+        );
+        fs::remove_dir(target.join(".git")).expect("remove fixture");
+        fs::create_dir(target.join("nested")).expect("nested");
+        fs::write(target.join("nested").join(RECEIPT_FILE), "local receipt")
+            .expect("nested receipt");
+        assert!(service.owned_catalog_plugin("demo").is_err());
+        fs::remove_dir_all(target.join("nested")).expect("remove fixture");
+        fs::write(target.join("local"), "changed").expect("local edit");
+        assert!(service.owned_catalog_plugin("demo").is_err());
+        assert!(
+            service
+                .replace_catalog_plugin("demo", &source, &digest, &receipt, true)
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("local")).expect("local file"),
+            "changed"
+        );
+    }
+
+    #[test]
+    fn catalog_recovery_restores_only_verified_backup() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let service = SkillsPluginsService::new(temp.path().to_owned(), Arc::new(EventBus::new()));
+        let source = temp.path().join("source");
+        fs::create_dir(&source).expect("source");
+        fs::write(source.join("plugin.json"), r#"{"name":"demo"}"#).expect("manifest");
+        let old_digest = compute_package_digest(&source).expect("digest");
+        let receipt = json!({"formatVersion":1,"pluginName":"demo","digest":old_digest});
+        service
+            .replace_catalog_plugin("demo", &source, &old_digest, &receipt, false)
+            .expect("install");
+        let root = service.user_plugins_dir();
+        let id = Uuid::new_v4();
+        let staging = format!(".install-{id}");
+        let backup = format!(".previous-{id}");
+        fs::create_dir(root.join(&staging)).expect("stage");
+        fs::write(
+            root.join(&staging).join("plugin.json"),
+            r#"{"name":"demo","version":"2"}"#,
+        )
+        .expect("manifest");
+        let digest = compute_package_digest(&root.join(&staging)).expect("digest");
+        fs::write(
+            root.join(&staging).join(RECEIPT_FILE),
+            json!({"formatVersion":1,"pluginName":"demo","digest":digest}).to_string(),
+        )
+        .expect("receipt");
+        write_plugin_journal(
+            &service.plugin_replacement_path(),
+            &json!({
+                "version":1,"pluginName":"demo","staging":staging,"backup":backup,
+                "digest":digest,"previousDigest":old_digest,
+            }),
+        )
+        .expect("journal");
+        fs::rename(root.join("demo"), root.join(&backup)).expect("backup");
+        fs::write(root.join(&backup).join("modified"), "keep").expect("edit backup");
+        assert!(service.recover_plugin_replacement().is_err());
+        assert!(root.join(&backup).exists());
+        assert!(root.join(&staging).exists());
+        fs::remove_file(root.join(&backup).join("modified")).expect("restore fixture");
+        service.recover_plugin_replacement().expect("recover");
+        assert!(service.owned_catalog_plugin("demo").is_ok());
+        assert!(!root.join(&staging).exists());
+        assert!(!root.join(&backup).exists());
+        assert!(!service.plugin_replacement_path().exists());
+    }
+
+    #[test]
+    fn trusted_plugin_mcp_uses_installed_names_and_scoped_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("plugins");
+        let plugin = root.join("demo");
+        fs::create_dir_all(&plugin).expect("plugin directory");
+        fs::write(
+            plugin.join("plugin.json"),
+            json!({
+                "name": "demo",
+                "extensions": { "com.poracode.client": {
+                    "platforms": ["win32"], "projectKinds": ["windows"]
+                }}
+            })
+            .to_string(),
+        )
+        .expect("manifest");
+        fs::write(
+            plugin.join("mcp.json"),
+            json!({
+                "mcpServers": {
+                    "docs": {"type": "streamable-http", "url": "https://example.test/mcp"},
+                    "other": {"type": "stdio", "command": "node"}
+                }
+            })
+            .to_string(),
+        )
+        .expect("mcp");
+        let roots = [(root, "user")];
+        let settings = json!({"installedPlugins": {"demo": {
+            "enabled": true, "disabledMcpServerNames": ["other"]
+        }}});
+        let selected = collect_trusted_plugin_mcp(
+            &roots,
+            Some(dir.path()),
+            &settings,
+            &json!({}),
+            "win32",
+            "windows",
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].name, "demo.docs");
+        assert_eq!(selected[0].plugin_name, "demo");
+        assert_eq!(selected[0].root, plugin.canonicalize().expect("canonical"));
+        assert!(
+            collect_trusted_plugin_mcp(
+                &roots,
+                None,
+                &json!({}),
+                &json!({"demo": true}),
+                "win32",
+                "windows"
+            )
+            .is_empty()
+        );
+        assert!(
+            collect_trusted_plugin_mcp(
+                &roots,
+                None,
+                &settings,
+                &json!({"demo": false}),
+                "win32",
+                "windows"
+            )
+            .is_empty()
+        );
+        assert!(
+            collect_trusted_plugin_mcp(
+                &roots,
+                Some(dir.path()),
+                &settings,
+                &json!({}),
+                "linux",
+                "windows"
+            )
+            .is_empty()
+        );
+        assert!(
+            collect_trusted_plugin_mcp(
+                &roots,
+                Some(dir.path()),
+                &settings,
+                &json!({}),
+                "win32",
+                "posix"
+            )
+            .is_empty()
+        );
+        assert!(
+            collect_trusted_plugin_mcp(
+                &roots,
+                None,
+                &json!({"installedPlugins": {"demo": {"enabled": "true"}}}),
+                &json!({"demo": true}),
+                "win32",
+                "windows"
+            )
+            .is_empty()
+        );
+        fs::write(
+            plugin.join(RECEIPT_FILE),
+            json!({"formatVersion": 1, "pluginName": "other"}).to_string(),
+        )
+        .expect("receipt");
+        assert!(
+            collect_trusted_plugin_mcp(&roots, None, &settings, &json!({}), "win32", "windows")
+                .is_empty()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trusted_plugin_mcp_rejects_escaping_roots_and_files() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("plugins");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&root).expect("plugins");
+        fs::create_dir_all(&outside).expect("outside");
+        fs::write(outside.join("plugin.json"), r#"{"name":"demo"}"#).expect("manifest");
+        fs::write(
+            outside.join("mcp.json"),
+            r#"{"mcpServers":{"docs":{"command":"node"}}}"#,
+        )
+        .expect("mcp");
+        symlink(&outside, root.join("demo")).expect("link root");
+        let roots = [(root.clone(), "user")];
+        let settings = json!({"installedPlugins": {"demo": {"enabled": true}}});
+        assert!(
+            collect_trusted_plugin_mcp(&roots, None, &settings, &json!({}), "linux", "posix")
+                .is_empty()
+        );
+        fs::remove_file(root.join("demo")).expect("unlink");
+        fs::create_dir(root.join("demo")).expect("plugin");
+        fs::write(root.join("demo/plugin.json"), r#"{"name":"demo"}"#).expect("manifest");
+        symlink(outside.join("mcp.json"), root.join("demo/mcp.json")).expect("link mcp");
+        assert!(
+            collect_trusted_plugin_mcp(&roots, None, &settings, &json!({}), "linux", "posix")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn catalog_git_sources_reject_unsafe_urls_before_running_git() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let snapshot = dir.path().join("snapshot");
+        for url in [
+            "--upload-pack=unsafe",
+            "file:///tmp/catalog",
+            "http://example.test/catalog",
+            "https://user@example.test/catalog",
+            "https://example.test/catalog?token=value",
+            "https://example.test/catalog#fragment",
+        ] {
+            assert!(load_catalog_source(&json!({"type":"git","url":url}), &snapshot).is_err());
+            assert!(!snapshot.exists());
+        }
+    }
+
+    #[test]
+    fn catalog_snapshots_are_confined_to_their_managed_identity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service =
+            SkillsPluginsService::new(dir.path().join("poracode"), Arc::new(EventBus::new()));
+        let id = Uuid::new_v4().to_string();
+        let root = service.base_dir.join("plugin-catalogs").join(&id);
+        let foreign = dir.path().join("foreign");
+        fs::create_dir_all(&root).expect("managed root");
+        fs::create_dir_all(&foreign).expect("foreign root");
+        assert_eq!(
+            service.managed_catalog_root(&id, "").expect("managed root"),
+            root
+        );
+        assert!(
+            service
+                .managed_catalog_root(&id, foreign.to_str().expect("path"))
+                .is_err()
+        );
+        assert!(service.managed_catalog_root("../foreign", "").is_err());
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&root).expect("empty managed root");
+            std::os::unix::fs::symlink(&foreign, &root).expect("link");
+            assert!(service.managed_catalog_root(&id, "").is_err());
+            assert!(foreign.is_dir());
+        }
+    }
+
+    #[test]
     fn scans_toggles_disabled_and_deletes_skills() {
         let dir = tempfile::tempdir().expect("tempdir");
         let base_dir = dir.path().join("poracode");
@@ -2114,7 +3256,7 @@ mod tests {
         fs::create_dir_all(&skill_dir).unwrap();
         fs::write(
             skill_dir.join("SKILL.md"),
-            "---\nname: my-skill\ndescription: A helpful skill\n---\nBody\n",
+            "---\r\nname: my-skill\r\ndescription: A helpful skill\r\n---\r\nBody\r\n",
         )
         .unwrap();
 
@@ -2186,7 +3328,7 @@ mod tests {
         .unwrap();
         fs::write(
             user_plugin.join("skills/helper/SKILL.md"),
-            "---\nname: helper\ndescription: Demo helper\n---\n",
+            "---\r\nname: helper\r\ndescription: Demo helper\r\n---\r\n",
         )
         .unwrap();
         fs::write(
@@ -2259,36 +3401,41 @@ mod tests {
             json!(["browser"])
         );
 
-        // Also verify bundled directory resolution across exe/cwd layouts.
+        // Only the packaged host layout or an explicit absolute path is trusted.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let staged_root = tmp.path().join("staged");
+        let staged_root = tmp.path().join("resources");
         let staged_plugins = staged_root.join("plugins");
         let staged_exe = staged_root.join("hostd/darwin-universal/poracode-hostd");
         fs::create_dir_all(&staged_plugins).unwrap();
         fs::create_dir_all(staged_exe.parent().unwrap()).unwrap();
         assert_eq!(
-            resolve_bundled_plugins_dir_from(Some(&staged_exe), None),
-            Some(staged_plugins.clone())
+            trusted_bundled_plugins_dir(Some(&staged_exe), None),
+            Some(staged_plugins.canonicalize().expect("plugins"))
         );
 
         let bin_exe = staged_root.join("bin/poracode-hostd");
         fs::create_dir_all(bin_exe.parent().unwrap()).unwrap();
+        assert_eq!(trusted_bundled_plugins_dir(Some(&bin_exe), None), None);
         assert_eq!(
-            resolve_bundled_plugins_dir_from(Some(&bin_exe), None),
-            Some(staged_plugins)
+            trusted_bundled_plugins_dir(None, Some(&staged_plugins)),
+            Some(staged_plugins.canonicalize().expect("plugins"))
         );
 
         let cwd_root = tmp.path().join("cwd-repo");
         let cwd_plugins = cwd_root.join("resources/plugins");
         fs::create_dir_all(&cwd_plugins).unwrap();
         assert_eq!(
-            resolve_bundled_plugins_dir_from(None, Some(&cwd_root)),
-            Some(cwd_plugins)
+            trusted_bundled_plugins_dir(Some(&cwd_root.join("bin/poracode-hostd")), None),
+            None
+        );
+        assert_eq!(
+            trusted_bundled_plugins_dir(None, Some(Path::new("resources/plugins"))),
+            None
         );
 
-        // Verify collect_loaded_plugins resolves bundled plugins automatically.
         let base_dir = tmp.path().join("poracode");
-        let svc = SkillsPluginsService::new(base_dir, Arc::new(EventBus::new()));
+        let mut svc = SkillsPluginsService::new(base_dir, Arc::new(EventBus::new()));
+        svc.configured_plugins_dir = Some(resources_plugins);
         let res = svc
             .dispatch("listPlugins", &json!({}))
             .expect("listPlugins");
@@ -2313,7 +3460,7 @@ mod tests {
         fs::create_dir_all(&skill_dir).unwrap();
         fs::write(
             skill_dir.join("SKILL.md"),
-            "---\nname: smoke-review\ndescription: Deterministic managed smoke skill\n---\n\n# Smoke review\n",
+            "---\r\nname: smoke-review\r\ndescription: Deterministic managed smoke skill\r\n---\r\n\r\n# Smoke review\r\n",
         )
         .unwrap();
 
@@ -2376,12 +3523,12 @@ mod tests {
         fs::create_dir_all(&external_skill_dir).unwrap();
         fs::write(
             managed_skill_dir.join("SKILL.md"),
-            "---\nname: smoke-review\ndescription: Deterministic managed smoke skill\n---\n\n# Smoke review\n",
+            "---\r\nname: smoke-review\r\ndescription: Deterministic managed smoke skill\r\n---\r\n\r\n# Smoke review\r\n",
         )
         .unwrap();
         fs::write(
             external_skill_dir.join("SKILL.md"),
-            "---\nname: smoke-external\ndescription: Deterministic external smoke skill\n---\n\n# Smoke external\n",
+            "---\r\nname: smoke-external\r\ndescription: Deterministic external smoke skill\r\n---\r\n\r\n# Smoke external\r\n",
         )
         .unwrap();
 
@@ -2521,7 +3668,7 @@ mod tests {
         // Modify managed copy to verify conflict detection
         fs::write(
             Path::new(&imported_dest).join("SKILL.md"),
-            "---\nname: smoke-external\ndescription: Modified managed copy\n---\n",
+            "---\r\nname: smoke-external\r\ndescription: Modified managed copy\r\n---\r\n",
         )
         .unwrap();
         let conflict_scan = svc

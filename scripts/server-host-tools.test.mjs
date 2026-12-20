@@ -250,15 +250,21 @@ void test("writeDirectoryLink creates a junction with an absolute target on Wind
   assert.deepEqual(calls, [["C:\\p\\releases\\r1", "C:\\p\\current", "junction"]]);
 });
 
-void test("writeDirectoryLink creates a relative directory symlink on POSIX", () => {
+void test("writeDirectoryLink uses the native link target and removal preserves the release", () => {
   const prefix = mkdtempSync(join(tmpdir(), "poracode-link-"));
   tempDirs.push(prefix);
-  mkdirSync(join(prefix, "releases", "r1"), { recursive: true });
-  writeDirectoryLink(join(prefix, "current"), join(prefix, "releases", "r1"));
-  assert.equal(readlinkSync(join(prefix, "current")), join("releases", "r1"));
-  removeDirectoryLink(join(prefix, "current"));
-  removeDirectoryLink(join(prefix, "current"));
-  writeFileSync(join(prefix, "sentinel"), "");
+  const release = join(prefix, "releases", "r1");
+  const current = join(prefix, "current");
+  mkdirSync(release, { recursive: true });
+  writeDirectoryLink(current, release);
+  assert.equal(
+    readlinkSync(current),
+    process.platform === "win32" ? release : join("releases", "r1"),
+  );
+  removeDirectoryLink(current);
+  removeDirectoryLink(current);
+  assert.throws(() => readlinkSync(current), { code: "ENOENT" });
+  writeFileSync(join(release, "sentinel"), "");
 });
 
 void test("removeDirectoryLink falls back to rmdir for a Windows junction seen as a directory", () => {

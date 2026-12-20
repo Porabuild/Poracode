@@ -94,6 +94,23 @@ export function readRunningStatus(runCli, entry, env) {
   return status;
 }
 
+/** Keep only the identity fields needed in the qualification evidence. */
+export function buildIdentityEvidence(build) {
+  return {
+    version:
+      typeof build.version === "string" &&
+      build.version.length <= 128 &&
+      /^\d+\.\d+\.\d+(?:-nightly\.\d+)?$/u.test(build.version)
+        ? build.version
+        : null,
+    entrypointSha256:
+      typeof build.entrypointSha256 === "string" && /^[0-9a-f]{64}$/u.test(build.entrypointSha256)
+        ? build.entrypointSha256
+        : null,
+    layoutKind: ["prefix", "checkout"].includes(build.layoutKind) ? build.layoutKind : null,
+  };
+}
+
 /** Tolerant read of a list route: modern bounded reads first, plain fallback. */
 export async function listRoute(fetchImpl, url, token, modernQuery, fallbackQuery) {
   const modern = await jsonRequest(fetchImpl, `${url}${modernQuery}`, { token });

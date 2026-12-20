@@ -5,6 +5,7 @@ import { AGENT_UPDATE_REQUEST_TIMEOUT_MS } from "@/shared/agents/updatePolicy";
 import { resolveBundledWebClientDir } from "@/shared/host/remote/bundledWebClient";
 import type { ChildProcess } from "node:child_process";
 import { constants as osConstants, setPriority } from "node:os";
+import { dirname, resolve as resolvePath } from "node:path";
 import type { Readable } from "node:stream";
 import {
   BACKEND_HOST_DISPOSE_TIMEOUT_MS as DISPOSE_TIMEOUT_MS,
@@ -92,11 +93,11 @@ export interface BackendHostClientOptions {
   onNativeEvent?(event: BackendNativeEvent): void;
 }
 
-function pipeChildStreamsToParent(child: ChildProcess): void {
+function pipeChildStreamsToParent(child: ChildProcess, diagnosticsStdout: boolean): void {
   const pipeTo = (stream: Readable | null | undefined, output: NodeJS.WriteStream): void => {
     stream?.on("data", (chunk: string | Buffer) => output.write(chunk));
   };
-  pipeTo(child.stdout, process.stdout);
+  if (diagnosticsStdout) pipeTo(child.stdout, process.stdout);
   pipeTo(child.stderr, process.stderr);
 }
 
@@ -208,6 +209,20 @@ export class BackendHostClient {
     }
     if (process.versions.electron) {
       args.push("--electron-run-as-node");
+      if (
+        process.platform === "win32" &&
+        process.arch === "x64" &&
+        init.supervisor.bundledPluginsDir
+      ) {
+        const hubRoot = resolvePath(
+          dirname(init.supervisor.bundledPluginsDir),
+          "device-hub",
+          "win32-x64",
+        );
+        if (existsSync(resolvePath(hubRoot, "manifest.json"))) {
+          args.push("--device-hub-root", hubRoot, "--device-hub-abi", process.versions.modules);
+        }
+      }
     }
     args.push("--exit-on-stdin-eof");
     if (process.platform !== "win32") {
@@ -222,7 +237,12 @@ export class BackendHostClient {
     if (this.disposed || this.child || this.retiringChild) return;
     let child: ChildProcess | null;
     try {
-      child = launchFramedChild(this.options.backendHostPath, process.env, this.buildHostdArgs());
+      const args = this.buildHostdArgs();
+      const env = { ...process.env };
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === "PORACODE_HOSTD_FRAMED_IPC_TOKEN") delete env[key];
+      }
+      child = launchFramedChild(this.options.backendHostPath, env, args);
     } catch (error) {
       this.handleSpawnFailure(
         error instanceof Error ? error : new Error("Failed to spawn backend host."),
@@ -234,7 +254,7 @@ export class BackendHostClient {
       return;
     }
     this.child = child;
-    pipeChildStreamsToParent(child);
+    pipeChildStreamsToParent(child, process.platform !== "win32");
 
     let assignmentPromise = Promise.resolve();
     if (typeof child.pid === "number") {

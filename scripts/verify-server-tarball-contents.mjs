@@ -13,8 +13,10 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
 
   const required = new Set([
     "npm-shrinkwrap.json",
+    "lib/sidecarEntry.cjs",
     "renderer/index.html",
     "native-overlay/overlay.json",
+    "resources/wsl-helpers/pi-mcp-extension.mjs",
   ]);
   const advertised = new Set(
     overlay.targets.map((candidate) => (typeof candidate === "string" ? candidate : candidate.dir)),

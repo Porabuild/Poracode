@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { ProfileClient } from "./concurrencyProfileClient.ts";
 import { summarizeLatencies, type LatencySummary } from "./profileMetrics.ts";
-import { expectOk, posixLocation, type WorkloadProject } from "./sharedHostWorkload.ts";
+import { expectOk, workloadLocation, type WorkloadProject } from "./sharedHostWorkload.ts";
 
 /**
  * Distinct real Git worktrees and burst refreshes for the §4 Git-burst cell.
@@ -60,7 +60,7 @@ export async function createGitBurstWorktrees(input: {
       branch: `gitburst/wt-${label}`,
     };
     const added = await input.client.gitProcedure("git-add-worktree", "gitAddWorktree", {
-      projectLocation: posixLocation(input.project),
+      projectLocation: workloadLocation(input.project),
       path: worktree.path,
       branch: worktree.branch,
       createBranch: true,
@@ -90,7 +90,7 @@ export async function assertWorktreesRegistered(
   expected: readonly GitBurstWorktree[],
 ): Promise<void> {
   const listed = await client.gitProcedure("git-list-worktrees", "gitListWorktrees", {
-    projectLocation: posixLocation(project),
+    projectLocation: workloadLocation(project),
   });
   expectOk(listed.status, "gitListWorktrees after creation", listed.body);
   const listedPaths = new Set(
@@ -113,7 +113,7 @@ export async function refreshWorktree(
   worktree: GitBurstWorktree,
 ): Promise<{ outcome: GitBurstRefreshOutcome; branch: string | null }> {
   const response = await client.gitProcedure("git-status-refresh", "getGitStatus", {
-    projectLocation: { kind: "posix", path: worktree.path },
+    projectLocation: workloadLocation({ ...project, locationPath: worktree.path }),
   });
   if (response.status === 200) {
     const body = response.body as { isRepo?: unknown; branch?: unknown };

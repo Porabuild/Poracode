@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { DeviceClientTransport } from "@expo/hub-client";
 import { useLingui } from "@lingui/react/macro";
 import type { DeviceSession } from "@/shared/deviceWorkspace";
@@ -33,6 +33,8 @@ export function useDeviceLivePreview(
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retiring = useRef<Promise<void>>(Promise.resolve());
+  const failMediaRef = useRef<(() => void) | null>(null);
+  const failMedia = useCallback(() => failMediaRef.current?.(), []);
   const denied = useEffectEvent((error: RemoteClientError, sessionId: string) =>
     onDenied(
       new RemoteClientError(t`Device access expired. Attach again.`, error.status, error.code),
@@ -54,10 +56,12 @@ export function useDeviceLivePreview(
       | undefined;
     let closing: Promise<void> | undefined;
     const previousRetirement = retiring.current;
-    const close = () =>
-      (closing ??= owned
-        ? owned.client.closeDevicePreview(owned.threadId, owned.preview).catch(() => undefined)
-        : Promise.resolve());
+    const close = () => {
+      if (!owned) return Promise.resolve();
+      return (closing ??= owned.client
+        .closeDevicePreview(owned.threadId, owned.preview)
+        .catch(() => undefined));
+    };
     const fail = (error: unknown) => {
       if (controller.signal.aborted) return;
       setFailure({ attempt, sessionId: session.id, message: unavailable(error) });
@@ -68,6 +72,7 @@ export function useDeviceLivePreview(
       clearTimeout(timer);
       void close();
     };
+    failMediaRef.current = () => fail(new Error("Device preview stream failed."));
     const renew = async () => {
       if (!owned || controller.signal.aborted) return;
       try {
@@ -138,6 +143,9 @@ export function useDeviceLivePreview(
     })();
     void setup.catch(fail);
     return () => {
+      failMediaRef.current = null;
+      setState(null);
+      setFailure(null);
       controller.abort();
       clearTimeout(timer);
       // A new setup waits for the exact old resource close. A delayed close
@@ -155,6 +163,7 @@ export function useDeviceLivePreview(
       enabled && failure?.attempt === attempt && failure.sessionId === session?.id && !state
         ? failure.message
         : null,
+    failMedia,
     retry: () => setAttempt((value) => value + 1),
   };
 }

@@ -20,6 +20,8 @@ pub enum Command {
     Status(StatusOptions),
     /// Report the platform service manager and owner state.
     ServiceStatus(ServiceStatusOptions),
+    /// Remove an owned native service after its host stops.
+    ServiceUninstall(ServiceStatusOptions),
     /// Snapshot host state artifacts.
     Backup(BackupOptions),
     /// Probe installed Rust helpers.
@@ -205,8 +207,14 @@ pub struct UninstallOptions {
 /// Options for `upgrade`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpgradeOptions {
-    /// Tarball path to stage.
-    pub from: PathBuf,
+    /// Tarball path to stage, or an optional path when resuming.
+    pub from: Option<PathBuf>,
+    /// Resume an interrupted upgrade.
+    pub resume: bool,
+    /// Remove an interrupted upgrade journal.
+    pub abandon_journal: bool,
+    /// Confirm recovery when required.
+    pub confirm: bool,
     /// Target install prefix.
     pub prefix: Option<PathBuf>,
     /// Emit one JSON document.
@@ -237,7 +245,7 @@ Usage:
   {HELPER_NAME} up [--local-only|--tailnet|--lan|--bind-mode <mode>] [--no-service] [--root <dir>] [--host <ip>] [--port <port>] [--relay-host <url>]
   {HELPER_NAME} update [<version>] [--channel stable|nightly] [--prefix <dir>] [--json]
   {HELPER_NAME} uninstall [--yes] [--json] [--bin-dir <dir>] [--prefix <dir>]
-  {HELPER_NAME} upgrade --from <tarball> [--prefix <dir>] [--json]
+  {HELPER_NAME} upgrade (--from <tarball> | --resume [--from <tarball>] [--confirm] | --abandon-journal --confirm) [--prefix <dir>] [--json]
 
 Environment:
   PORACODE_BASE_DIR        Profile namespace owned as <dir>.host-v1.
@@ -399,6 +407,10 @@ fn parse_service(mut parser: Parser) -> Result<Command, String> {
         .ok_or_else(|| "service requires a subcommand: status".to_owned())?;
     match subcommand.as_str() {
         "status" => parse_service_status(parser),
+        "uninstall" => parse_service_status(parser).map(|command| match command {
+            Command::ServiceStatus(options) => Command::ServiceUninstall(options),
+            _ => unreachable!(),
+        }),
         other => Err(format!("unknown service command: {other}")),
     }
 }
@@ -592,8 +604,16 @@ fn parse_up(mut parser: Parser) -> Result<Command, String> {
             "--root" => options.root = Some(PathBuf::from(parser.value(inline, "--root")?)),
             "--host" => options.host = Some(parser.value(inline, "--host")?),
             "--port" => options.port = Some(parse_port(parser.value(inline, "--port")?)?),
-            "--relay-host" => options.relay_host = Some(parser.value(inline, "--relay-host")?),
-            "--relay-url" => options.relay_host = Some(parser.value(inline, "--relay-url")?),
+            "--relay-host" | "--relay-url" => {
+                let value = parser.value(inline, name)?;
+                let valid = url::Url::parse(&value).is_ok_and(|url| {
+                    matches!(url.scheme(), "wss" | "https") && url.host_str().is_some()
+                });
+                if !valid {
+                    return Err("--relay-url must be a wss:// or https:// URL.".to_owned());
+                }
+                options.relay_host = Some(value);
+            }
             "--prefix" => {
                 let _ = parser.value(inline, "--prefix")?;
             }
@@ -652,19 +672,38 @@ fn parse_upgrade(mut parser: Parser) -> Result<Command, String> {
     let mut from = None;
     let mut prefix = None;
     let mut json = false;
+    let mut resume = false;
+    let mut abandon_journal = false;
+    let mut confirm = false;
     while let Some(argument) = parser.next() {
         let (name, inline) = split_flag(&argument);
         match name {
             "--from" => from = Some(PathBuf::from(parser.value(inline, "--from")?)),
             "--prefix" => prefix = Some(PathBuf::from(parser.value(inline, "--prefix")?)),
             "--json" if inline.is_none() => json = true,
+            "--resume" if inline.is_none() => resume = true,
+            "--abandon-journal" if inline.is_none() => abandon_journal = true,
+            "--confirm" if inline.is_none() => confirm = true,
             _ => return Err(format!("unknown upgrade argument: {argument}")),
         }
     }
-    let Some(from) = from else {
+    if resume && abandon_journal
+        || abandon_journal && (!confirm || from.is_some())
+        || !resume && !abandon_journal && confirm
+    {
+        return Err("invalid upgrade recovery options".to_owned());
+    }
+    if !resume && !abandon_journal && from.is_none() {
         return Err("upgrade requires --from <tarball>".to_owned());
-    };
-    Ok(Command::Upgrade(UpgradeOptions { from, prefix, json }))
+    }
+    Ok(Command::Upgrade(UpgradeOptions {
+        from,
+        resume,
+        abandon_journal,
+        confirm,
+        prefix,
+        json,
+    }))
 }
 
 #[cfg(test)]
@@ -682,6 +721,76 @@ mod tests {
         parse(args.iter().map(|value| (*value).to_owned()).collect())
             .err()
             .unwrap_or_else(|| panic!("expected a parse error"))
+    }
+
+    #[test]
+    fn upgrade_recovery_options() {
+        assert_eq!(
+            parse_ok(&[
+                "upgrade",
+                "--resume",
+                "--from",
+                "/tmp/a.tar.gz",
+                "--prefix",
+                "/tmp/p",
+                "--json",
+            ]),
+            Command::Upgrade(UpgradeOptions {
+                from: Some(PathBuf::from("/tmp/a.tar.gz")),
+                resume: true,
+                abandon_journal: false,
+                confirm: false,
+                prefix: Some(PathBuf::from("/tmp/p")),
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["upgrade", "--resume", "--confirm"]),
+            Command::Upgrade(UpgradeOptions {
+                from: None,
+                resume: true,
+                abandon_journal: false,
+                confirm: true,
+                prefix: None,
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["upgrade", "--abandon-journal", "--confirm"]),
+            Command::Upgrade(UpgradeOptions {
+                from: None,
+                resume: false,
+                abandon_journal: true,
+                confirm: true,
+                prefix: None,
+                json: false,
+            })
+        );
+        for args in [
+            vec!["upgrade", "--abandon-journal"],
+            vec!["upgrade", "--resume", "--abandon-journal", "--confirm"],
+            vec!["upgrade", "--from", "/tmp/a.tar.gz", "--confirm"],
+            vec![
+                "upgrade",
+                "--abandon-journal",
+                "--confirm",
+                "--from",
+                "/tmp/a.tar.gz",
+            ],
+            vec!["upgrade", "--resume=1"],
+        ] {
+            let _ = parse_err(&args);
+        }
+    }
+
+    #[test]
+    fn up_relay_requires_secure_url() {
+        let _ = parse_ok(&["up", "--relay-url", "wss://relay.example/host"]);
+        let _ = parse_ok(&["up", "--relay-url", "https://relay.example"]);
+        assert!(
+            parse_err(&["up", "--relay-url", "http://relay.example"])
+                .contains("wss:// or https://")
+        );
     }
 
     #[test]
@@ -1001,7 +1110,10 @@ mod tests {
                 "--json"
             ]),
             Command::Upgrade(UpgradeOptions {
-                from: PathBuf::from("/tmp/poracode.tar.gz"),
+                from: Some(PathBuf::from("/tmp/poracode.tar.gz")),
+                resume: false,
+                abandon_journal: false,
+                confirm: false,
                 prefix: Some(PathBuf::from("/tmp/prefix")),
                 json: true,
             })

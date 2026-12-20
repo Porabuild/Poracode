@@ -35,6 +35,8 @@ pub const MCP_HELPER_CONFIG_ENVS: &[&str] = &[
     "PORACODE_MCP_FILTER_CONFIG_V3",
     "PORACODE_MCP_STDIO_CONFIG",
     "PORACODE_MCP_HTTP_RELAY_CONFIG",
+    "PORACODE_PI_MCP",
+    "PORACODE_PI_MCP_FILE",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +125,92 @@ pub struct FilterConfig {
     pub max_schema_depth: Option<usize>,
     pub schema_only: bool,
     pub isolate_connection_failures: bool,
+}
+
+pub enum LaunchConfig {
+    Filter(FilterConfig),
+    Stdio(StdioLauncherConfig),
+    HttpRelay(RelayConfig),
+}
+
+pub fn parse_launch_config(encoded: Option<&str>) -> Result<LaunchConfig, ConfigError> {
+    let object = encoded
+        .and_then(decode_json_object)
+        .ok_or(ConfigError::Unsupported)?;
+    if let Some(kind) = object.get("kind") {
+        if kind.as_str() != Some("httpRelay")
+            || object.get("version").and_then(Value::as_u64) != Some(1)
+            || object.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "version" | "kind" | "url" | "headers" | "timeoutMs" | "disabledTools"
+                )
+            })
+            || parse_string_vec(object.get("disabledTools")).is_none()
+        {
+            return Err(ConfigError::Unsupported);
+        }
+        return parse_relay_config(encoded).map(LaunchConfig::HttpRelay);
+    }
+    if object.contains_key("url") {
+        return Err(ConfigError::Unsupported);
+    }
+    match object.get("version").and_then(Value::as_u64) {
+        Some(1) => parse_stdio_config(encoded).map(LaunchConfig::Stdio),
+        Some(3) => parse_filter_config(encoded, None, None, None).map(LaunchConfig::Filter),
+        _ => Err(ConfigError::Unsupported),
+    }
+}
+
+pub fn load_launch_file(path: &std::path::Path) -> Result<LaunchConfig, ConfigError> {
+    use std::fs::{self, OpenOptions};
+    use std::io::Read;
+
+    fn is_link(metadata: &fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0
+        }
+        #[cfg(not(windows))]
+        {
+            metadata.file_type().is_symlink()
+        }
+    }
+
+    if !path.is_absolute()
+        || path
+            .ancestors()
+            .any(|part| !fs::symlink_metadata(part).is_ok_and(|metadata| !is_link(&metadata)))
+    {
+        return Err(ConfigError::Unsupported);
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path).map_err(|_| ConfigError::Unsupported)?;
+    let metadata = file.metadata().map_err(|_| ConfigError::Unsupported)?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(ConfigError::Unsupported);
+    }
+    const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+    let mut encoded = String::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_string(&mut encoded)
+        .map_err(|_| ConfigError::Unsupported)?;
+    if encoded.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(ConfigError::Unsupported);
+    }
+    parse_launch_config(Some(&encoded))
 }
 
 fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
@@ -455,6 +543,52 @@ mod tests {
     fn encode(config: &str) -> String {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         URL_SAFE_NO_PAD.encode(config)
+    }
+
+    #[test]
+    fn scoped_launch_accepts_only_v1_and_v3_envelopes() {
+        let server = r#""server":{"name":"test","transport":{"type":"stdio","command":"test"}}"#;
+        let stdio = encode(&format!(r#"{{"version":1,{server}}}"#));
+        let filter = encode(&format!(r#"{{"version":3,"disabledTools":[],{server}}}"#));
+        assert!(matches!(
+            parse_launch_config(Some(&stdio)),
+            Ok(LaunchConfig::Stdio(_))
+        ));
+        assert!(matches!(
+            parse_launch_config(Some(&filter)),
+            Ok(LaunchConfig::Filter(_))
+        ));
+        assert!(parse_launch_config(Some(&encode(r#"{"version":3}"#))).is_err());
+        assert!(parse_launch_config(Some(&encode(r#"{"version":2}"#))).is_err());
+        assert!(parse_launch_config(None).is_err());
+    }
+
+    #[test]
+    fn scoped_http_relay_requires_unambiguous_explicit_kind() {
+        let valid = encode(
+            r#"{"version":1,"kind":"httpRelay","url":"http://127.0.0.1:8123/mcp","headers":{"Authorization":"Bearer fixture"},"timeoutMs":5000,"disabledTools":[]}"#,
+        );
+        let parsed = parse_launch_config(Some(&valid));
+        assert!(matches!(&parsed, Ok(LaunchConfig::HttpRelay(_))));
+        if let Ok(LaunchConfig::HttpRelay(config)) = parsed {
+            assert_eq!(config.url, "http://127.0.0.1:8123/mcp");
+            assert_eq!(
+                config.headers,
+                vec![("Authorization".to_owned(), "Bearer fixture".to_owned())]
+            );
+            assert_eq!(config.timeout, Duration::from_millis(5000));
+        }
+
+        for invalid in [
+            r#"{"version":1,"kind":"unknown","url":"http://127.0.0.1/mcp","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
+            r#"{"version":1,"kind":"httpRelay","server":{},"url":"http://127.0.0.1/mcp","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
+            r#"{"version":3,"kind":"httpRelay","url":"http://127.0.0.1/mcp","headers":{},"timeoutMs":1,"disabledTools":[]}"#,
+            r#"{"version":1,"kind":null,"server":{}}"#,
+            r#"{"version":1,"kind":"httpRelay","url":"http://127.0.0.1/mcp","headers":{},"timeoutMs":1,"disabledTools":[null]}"#,
+            r#"{"version":1,"url":"http://127.0.0.1/mcp","server":{}}"#,
+        ] {
+            assert!(parse_launch_config(Some(&encode(invalid))).is_err());
+        }
     }
 
     fn valid_json() -> String {

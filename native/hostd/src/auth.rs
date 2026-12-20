@@ -244,6 +244,7 @@ struct AuthState {
     refresh_replay_grace: HashMap<String, ReplayGrace>,
     /// Successor access-token hash -> the presented hash whose grace it holds.
     replay_grace_by_successor_token: HashMap<String, String>,
+    media_lifetimes: HashMap<String, Vec<(u64, crate::forward_registry::ForwardLifetime)>>,
 }
 
 /// The persisted remote-access auth store (`<root>/remote-access-auth.json`).
@@ -366,6 +367,7 @@ impl AuthStore {
                 environment_tickets: HashMap::new(),
                 refresh_replay_grace: HashMap::new(),
                 replay_grace_by_successor_token: HashMap::new(),
+                media_lifetimes: HashMap::new(),
             }),
         }
     }
@@ -1067,6 +1069,61 @@ impl AuthStore {
             .collect()
     }
 
+    pub(crate) fn register_media_lifetime(
+        &self,
+        session_id: &str,
+        lifetime: &crate::forward_registry::ForwardLifetime,
+        expires_ms: u64,
+    ) -> bool {
+        let now = now_ms();
+        let mut state = self.lock();
+        if Self::is_managed_denied(&state, session_id)
+            || !state
+                .file
+                .access_sessions
+                .iter()
+                .any(|session| session.id == session_id && session.expires_at_ms > now)
+        {
+            return false;
+        }
+        state.media_lifetimes.retain(|_, entries| {
+            entries.retain(|(expiry, life)| {
+                if *expiry <= now {
+                    life.revoke();
+                }
+                *expiry > now && !life.is_revoked()
+            });
+            !entries.is_empty()
+        });
+        let entries = state
+            .media_lifetimes
+            .entry(session_id.to_owned())
+            .or_default();
+        if let Some((expiry, _)) = entries
+            .iter_mut()
+            .find(|(_, life)| life.same_instance(lifetime))
+        {
+            *expiry = expires_ms;
+        } else {
+            entries.push((expires_ms, lifetime.clone()));
+        }
+        true
+    }
+
+    pub(crate) fn session_expiry_ms(&self, session_id: &str) -> Option<u64> {
+        let now = now_ms();
+        let state = self.lock();
+        if Self::is_managed_denied(&state, session_id) {
+            return None;
+        }
+        state
+            .file
+            .access_sessions
+            .iter()
+            .find(|session| session.id == session_id && session.expires_at_ms > now)
+            .map(|session| session.expires_at_ms)
+    }
+
     /// Authenticate a session id used by temporary playback grants.
     pub fn authenticate_session(
         &self,
@@ -1385,6 +1442,11 @@ impl AuthStore {
 }
 
 fn revoke_family(state: &mut AuthState, session_id: &str) {
+    if let Some(lifetimes) = state.media_lifetimes.remove(session_id) {
+        for (_, lifetime) in lifetimes {
+            lifetime.revoke();
+        }
+    }
     if let Some(index) = state
         .file
         .access_sessions

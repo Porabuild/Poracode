@@ -177,6 +177,12 @@ async function resolvePackageRoot(name, resolver, ownerManifest) {
 /** Build-only links are removed before snapshotting the independent runtime graph. */
 export async function linkBuildDependencies(repoRoot, appRoot) {
   const modules = join(repoRoot, "node_modules");
+  const manifest = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
+  const workspaces = new Map();
+  for (const workspace of manifest.workspaces ?? []) {
+    const pkg = JSON.parse(await readFile(join(repoRoot, workspace, "package.json"), "utf8"));
+    workspaces.set(pkg.name, join(appRoot, workspace));
+  }
   await mkdir(join(appRoot, "node_modules"), { recursive: true });
   for (const entry of await readdir(modules, { withFileTypes: true })) {
     if (entry.name === ".cache" || entry.name === ".vite") continue;
@@ -186,13 +192,17 @@ export async function linkBuildDependencies(repoRoot, appRoot) {
         const installed = await realpath(join(source, child));
         const rel = relative(repoRoot, installed);
         const target =
-          !rel.startsWith("..") && !isAbsolute(rel) && rel.startsWith("packages")
+          workspaces.get(entry.name + "/" + child) ??
+          (!rel.startsWith("..") && !isAbsolute(rel) && rel.startsWith("packages")
             ? join(appRoot, rel)
-            : installed;
+            : installed);
         await linkPackage(target, join(appRoot, "node_modules", entry.name, child));
       }
     } else if ((await lstat(source)).isDirectory() || entry.isSymbolicLink()) {
-      await linkPackage(await realpath(source), join(appRoot, "node_modules", entry.name));
+      await linkPackage(
+        workspaces.get(entry.name) ?? (await realpath(source)),
+        join(appRoot, "node_modules", entry.name),
+      );
     }
   }
 }

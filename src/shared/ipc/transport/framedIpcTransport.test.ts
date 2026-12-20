@@ -1,5 +1,8 @@
 import { createProcessIpcTransport, type ProcessIpcSource } from "./framedChild.testFixtures";
+import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { tcpDesktopReadyChannel } from "./framedChild";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -512,5 +515,51 @@ describe("ProcessIpcTransport", () => {
     const transport = createProcessIpcTransport();
     expect(transport.isConnected).toBe(process.connected === true);
     transport.close();
+  });
+});
+
+describe("TCP desktop readiness", () => {
+  function channel() {
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), { stdout }) as unknown as ChildProcess;
+    const readyChannel = tcpDesktopReadyChannel(child);
+    const closed = vi.fn<(error?: Error) => void>();
+    readyChannel.onClose(closed);
+    return { stdout, closed };
+  }
+
+  it("does not expose malformed token-bearing input", () => {
+    const { stdout, closed } = channel();
+    stdout.write('{"type":"ready","desktopIpc":{"token":"private-token" invalid\n');
+    expect(closed).toHaveBeenCalledOnce();
+    expect(closed.mock.calls[0]?.[0]?.message).toBe("Invalid desktop IPC ready line.");
+    expect(closed.mock.calls[0]?.[0]?.message).not.toContain("private-token");
+  });
+
+  it("rejects oversized lines before a newline", () => {
+    const { stdout, closed } = channel();
+    stdout.write(Buffer.alloc(16 * 1024, 97));
+    expect(closed).not.toHaveBeenCalled();
+    stdout.write("a");
+    expect(closed).toHaveBeenCalledOnce();
+    expect(closed.mock.calls[0]?.[0]?.message).toBe("Desktop IPC ready line exceeds the limit.");
+  });
+
+  it.each([
+    { host: "localhost", port: 1234 },
+    { host: "192.0.2.1", port: 1234 },
+    { host: "127.0.0.1", port: 0 },
+    { host: "127.0.0.1", port: 65536 },
+    { host: "127.0.0.1", port: 1.5 },
+  ])("rejects invalid coordinates %o", ({ host, port }) => {
+    const { stdout, closed } = channel();
+    const line = JSON.stringify({
+      type: "ready",
+      desktopIpc: { transport: "tcp", host, port, token: "private-token" },
+    });
+    stdout.write(line.slice(0, 10));
+    stdout.write(line.slice(10) + "\n");
+    expect(closed).toHaveBeenCalledOnce();
+    expect(closed.mock.calls[0]?.[0]?.message).toBe("Invalid desktop IPC ready line.");
   });
 });

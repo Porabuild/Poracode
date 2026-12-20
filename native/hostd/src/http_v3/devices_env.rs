@@ -496,7 +496,10 @@ fn handle_env_ws_ticket(
     let Some(token) = req.bearer_token() else {
         return V3Response::error(401, "missing_access_token", "Missing access token.");
     };
-    let scopes = vec!["session:read".to_owned(), "session:operate".to_owned()];
+    let scopes: Vec<_> = super::ENV_USE
+        .iter()
+        .map(|scope| (*scope).to_owned())
+        .collect();
     match auth.issue_environment_ws_ticket(&token, env_id, &scopes, crate::auth::WS_TICKET_TTL_MS) {
         Ok((ticket, expires_at)) => {
             V3Response::json(200, json!({ "ticket": ticket, "expiresAt": expires_at }))
@@ -837,6 +840,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: false,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
@@ -917,6 +922,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,

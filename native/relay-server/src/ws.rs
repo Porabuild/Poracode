@@ -4,6 +4,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::base64;
@@ -163,12 +164,17 @@ impl WsReader {
         }
     }
 
-    pub(crate) fn read_message(&mut self, idle: Duration, max_message: usize) -> ReadOutcome {
+    pub(crate) fn read_message(
+        &mut self,
+        idle: Duration,
+        max_message: usize,
+        shutdown: &AtomicBool,
+    ) -> ReadOutcome {
         let idle = idle.max(IO_POLL);
         let mut deadline = Instant::now() + idle;
         loop {
             let mut head = [0u8; 2];
-            match self.read_exact(&mut head, &mut deadline) {
+            match self.read_exact(&mut head, &mut deadline, shutdown) {
                 ReadStatus::Ok => {}
                 ReadStatus::Timeout => return ReadOutcome::Timeout,
                 ReadStatus::Closed => return ReadOutcome::Closed,
@@ -191,7 +197,7 @@ impl WsReader {
             deadline = Instant::now() + Duration::from_secs(30);
             if length == 126 {
                 let mut extended = [0u8; 2];
-                match self.read_exact(&mut extended, &mut deadline) {
+                match self.read_exact(&mut extended, &mut deadline, shutdown) {
                     ReadStatus::Ok => {}
                     ReadStatus::Timeout => return ReadOutcome::Timeout,
                     ReadStatus::Closed | ReadStatus::Error => return ReadOutcome::Closed,
@@ -199,7 +205,7 @@ impl WsReader {
                 length = u64::from(u16::from_be_bytes(extended));
             } else if length == 127 {
                 let mut extended = [0u8; 8];
-                match self.read_exact(&mut extended, &mut deadline) {
+                match self.read_exact(&mut extended, &mut deadline, shutdown) {
                     ReadStatus::Ok => {}
                     ReadStatus::Timeout => return ReadOutcome::Timeout,
                     ReadStatus::Closed | ReadStatus::Error => return ReadOutcome::Closed,
@@ -214,7 +220,7 @@ impl WsReader {
             }
             let mut mask_key = [0u8; 4];
             if !matches!(
-                self.read_exact(&mut mask_key, &mut deadline),
+                self.read_exact(&mut mask_key, &mut deadline, shutdown),
                 ReadStatus::Ok
             ) {
                 return ReadOutcome::Closed;
@@ -226,7 +232,11 @@ impl WsReader {
                 return ReadOutcome::ProtocolError(CLOSE_MESSAGE_TOO_BIG);
             }
             let mut payload = vec![0u8; length];
-            if length > 0 && !matches!(self.read_exact(&mut payload, &mut deadline), ReadStatus::Ok)
+            if length > 0
+                && !matches!(
+                    self.read_exact(&mut payload, &mut deadline, shutdown),
+                    ReadStatus::Ok
+                )
             {
                 return ReadOutcome::Closed;
             }
@@ -282,9 +292,17 @@ impl WsReader {
         }
     }
 
-    fn read_exact(&mut self, out: &mut [u8], deadline: &mut Instant) -> ReadStatus {
+    fn read_exact(
+        &mut self,
+        out: &mut [u8],
+        deadline: &mut Instant,
+        shutdown: &AtomicBool,
+    ) -> ReadStatus {
         let mut filled = 0;
         while filled < out.len() {
+            if shutdown.load(Ordering::SeqCst) {
+                return ReadStatus::Closed;
+            }
             if self.position < self.buffer.len() {
                 let take = (self.buffer.len() - self.position).min(out.len() - filled);
                 out[filled..filled + take]

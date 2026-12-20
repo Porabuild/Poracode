@@ -71,7 +71,7 @@ describe("v2q partial run manifest", () => {
       contaminatedSamples: 0,
       peakLoad1: 2.5,
       maxForeignBuildProcesses: 0,
-      samplerVersion: 2,
+      samplerVersion: 3,
       sampling: {} as HostLoadSummary["sampling"],
       cpuCount: 4,
       probeFailures: 0,
@@ -83,7 +83,7 @@ describe("v2q partial run manifest", () => {
       contaminatedSamples: 3,
       peakLoad1: 9,
       maxForeignBuildProcesses: 2,
-      samplerVersion: 2,
+      samplerVersion: 3,
       sampling: {} as HostLoadSummary["sampling"],
       cpuCount: 4,
       probeFailures: 1,
@@ -94,6 +94,40 @@ describe("v2q partial run manifest", () => {
     );
   });
 
+  it("requires complete, valid and uncontaminated capacity evidence", () => {
+    const clean: HostLoadSummary = {
+      samples: 1,
+      contaminatedSamples: 0,
+      peakLoad1: 4,
+      maxForeignBuildProcesses: 0,
+      samplerVersion: 3,
+      sampling: {} as HostLoadSummary["sampling"],
+      cpuCount: 4,
+      probeFailures: 0,
+    };
+    expect(buildContaminationRecord(clean)).toMatchObject({ capacityClaimAllowed: true });
+    const ineligible: Partial<HostLoadSummary>[] = [
+      { samples: 0 },
+      { samples: NaN },
+      { samples: Infinity },
+      { probeFailures: 1 },
+      { contaminatedSamples: 1 },
+      { maxForeignBuildProcesses: null },
+      { maxForeignBuildProcesses: 1 },
+      { peakLoad1: null },
+      { peakLoad1: NaN },
+      { peakLoad1: Infinity },
+      { peakLoad1: -1 },
+      { peakLoad1: 4.01 },
+      { cpuCount: 0 },
+      { cpuCount: NaN },
+    ];
+    for (const override of ineligible) {
+      expect(buildContaminationRecord({ ...clean, ...override })).toMatchObject({
+        capacityClaimAllowed: false,
+      });
+    }
+  });
   it("returns null contamination when the host-load sampler never started", () => {
     expect(buildContaminationRecord(null)).toBeNull();
   });

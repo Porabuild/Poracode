@@ -106,7 +106,7 @@ import {
  * Honest-refusal rules (plan A0 — unsupported ≠ no samples ≠ measured zero):
  * host event-loop delay and client-facing queued-work cancellation are
  * UNSUPPORTED on this surface and are recorded as such, never simulated; the
- * windows/wsl environment gauges are recorded as not-exercised; heartbeat-gap
+ * native environment gauges are recorded without claiming other environments; heartbeat-gap
  * windows with fewer than two server liveness pings are reported as
  * no-sample. Latency distributions are recorded so the §4 budget freeze can
  * happen from this evidence — nothing here invents a passing number.

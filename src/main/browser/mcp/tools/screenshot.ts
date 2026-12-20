@@ -237,8 +237,11 @@ export async function runScreenshotTool(
   ctx: ToolContext,
   payload: Record<string, unknown>,
 ): Promise<unknown> {
+  ctx.signal?.throwIfAborted();
   const { tab } = await requireTab(ctx, payload);
+  ctx.signal?.throwIfAborted();
   await tab.cdp.attach();
+  ctx.signal?.throwIfAborted();
   const selector = typeof payload.selector === "string" ? payload.selector : undefined;
   const fullPage = payload.fullPage === true;
   const maxBytes = requestedMaxScreenshotBytes(payload);
@@ -261,6 +264,7 @@ export async function runScreenshotTool(
   let headlessFallback = false;
 
   return await withCursorOverlayHidden(tab.cdp, async () => {
+    ctx.signal?.throwIfAborted();
     try {
       // Prefer `webContents.capturePage` for in-viewport captures — it reads
       // the renderer's already-painted bitmap without resizing the page, so
@@ -293,6 +297,7 @@ export async function runScreenshotTool(
         };
       })()`,
         );
+        ctx.signal?.throwIfAborted();
         if (!viewport.rect) throw new Error(`selector not found: ${selector}`);
         if (viewport.inView) {
           const img = await tryCapturePage(
@@ -320,11 +325,13 @@ export async function runScreenshotTool(
         headlessFallback = true;
       }
 
+      ctx.signal?.throwIfAborted();
       // Off-viewport selector or fullPage — must use CDP, which will visibly
       // re-lay out the page to capture content outside the current viewport.
       let clip: { x: number; y: number; width: number; height: number } | undefined;
       if (selector) {
         const rect = await queryFirstDocumentRect(tab.cdp, selector);
+        ctx.signal?.throwIfAborted();
         if (!rect) throw new Error(`selector not found: ${selector}`);
         clip = {
           x: Math.max(0, Math.floor(rect.x)),
@@ -365,6 +372,7 @@ export async function runScreenshotTool(
         { format: "jpeg" as const, quality: 50, scale: 0.5 },
         { format: "jpeg" as const, quality: 40, scale: 0.35 },
       ]) {
+        ctx.signal?.throwIfAborted();
         const retry = await withScreenshotTimeout(
           captureScreenshotPng(tab.cdp, {
             fullPage: effectiveFullPage,

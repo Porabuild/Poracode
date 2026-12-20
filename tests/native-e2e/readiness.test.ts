@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { isPrivatePath, protectNewDirectory } from "./harness/privatePermissions.ts";
 import { writeReadinessDescriptor } from "./harness/readiness.ts";
 import { collectSecretViolations } from "./harness/secrets.ts";
 import type { ReadinessDescriptor } from "./harness/types.ts";
@@ -17,6 +18,7 @@ describe("readiness descriptor", () => {
   it("writes mode 0600 JSON without secrets", () => {
     const dir = mkdtempSync(join(tmpdir(), "native-e2e-ready-"));
     dirs.push(dir);
+    protectNewDirectory(dir);
     const path = join(dir, "ready.json");
     const descriptor: ReadinessDescriptor = {
       schemaVersion: 1,
@@ -52,7 +54,7 @@ describe("readiness descriptor", () => {
       },
     };
     writeReadinessDescriptor(path, descriptor);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(isPrivatePath(path)).toBe(true);
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     expect(collectSecretViolations(parsed)).toEqual([]);
     expect(JSON.stringify(parsed)).not.toMatch(/lc_(pair|access|ws)_/);

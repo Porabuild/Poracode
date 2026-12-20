@@ -60,7 +60,7 @@ afterEach(async () => {
   }
   if (db?.open) db.close();
   db = undefined;
-  rmSync(directory, { recursive: true, force: true });
+  rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 interface ExportRun {
   child: ChildProcess;

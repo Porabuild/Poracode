@@ -9,8 +9,8 @@ import {
   cleanupRunDirectory,
   createRunDirectory,
   isValidatedRunDirectory,
-  statMode,
 } from "./harness/runDirectory.ts";
+import { isPrivatePath } from "./harness/privatePermissions.ts";
 import { collectSecretViolations } from "./harness/secrets.ts";
 import { pairingTokenFromUrl } from "./harness/wireLab.ts";
 import { controlRequest, exchangeToken, startLab } from "./helpers/testClient.ts";
@@ -61,7 +61,7 @@ describe("secret-free state and log output", () => {
     harness = await startLab({ secretsDir: run.secretsDir });
     const secretPath = pairingSecretPath(run.secretsDir);
     expect(pairingSecretExists(run.secretsDir)).toBe(true);
-    expect(statMode(secretPath)).toBe(0o600);
+    expect(isPrivatePath(secretPath)).toBe(true);
     const recorded = JSON.parse(readFileSync(secretPath, "utf8")) as { credential: string };
     expect(recorded.credential.startsWith("lc_pair_")).toBe(true);
 

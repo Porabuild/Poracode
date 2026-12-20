@@ -415,7 +415,20 @@ fn send_once(
         .as_reader()
         .take((max_response_bytes + 1) as u64)
         .read_to_end(&mut response_body)
-        .map_err(|_| SendError::permanent("request-failed"))?;
+        .map_err(|error| {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) || error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<ureq::Error>())
+                .is_some_and(|source| matches!(source, ureq::Error::Timeout(_)))
+            {
+                SendError::permanent("request-timeout")
+            } else {
+                SendError::permanent("request-failed")
+            }
+        })?;
     if response_body.len() > max_response_bytes {
         return Err(SendError::permanent("response-too-large"));
     }
@@ -671,45 +684,56 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let _ = poracode_forge_http::tls_config().map_err(io::Error::other)?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
-        listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
-        let server = std::thread::spawn(move || -> io::Result<usize> {
-            let deadline = Instant::now() + Duration::from_millis(350);
-            let mut accepted = 0;
-            let mut held = Vec::new();
-            while Instant::now() < deadline {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        stream.set_nonblocking(false)?;
-                        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                        accepted += 1;
-                        read_headers(&mut stream)?;
-                        held.push(stream);
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            drop(held);
-            Ok(accepted)
-        });
+        // Leave the request queued until the client deadline expires.
         let started = Instant::now();
         let response = perform(local_request(
             format!("http://{address}/slow"),
             "GET",
-            75,
+            250,
             1024,
         ));
         assert!(matches!(response, Err("request-timeout")));
         assert!(started.elapsed() < Duration::from_millis(700));
-        assert_eq!(
-            server
-                .join()
-                .map_err(|_| io::Error::other("fixture panicked"))??,
-            1
-        );
+        listener.set_nonblocking(true)?;
+        let (mut stream, _) = listener.accept()?;
+        stream.set_nonblocking(false)?;
+        read_headers(&mut stream)?;
+        assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        Ok(())
+    }
+
+    #[test]
+    fn response_body_timeout_is_reported_as_timeout() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            let _ = accepted_tx.send(());
+            read_headers(&mut stream)?;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\na")?;
+            stream.flush()?;
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        });
+        let response = perform(local_request(
+            format!("http://{address}/slow-body"),
+            "GET",
+            1_000,
+            1024,
+        ));
+        let _ = release_tx.send(());
+        if accepted_rx.try_recv().is_err() {
+            let stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))?;
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        server
+            .join()
+            .map_err(|_| io::Error::other("fixture panicked"))??;
+        assert!(matches!(response, Err("request-timeout")));
         Ok(())
     }
 

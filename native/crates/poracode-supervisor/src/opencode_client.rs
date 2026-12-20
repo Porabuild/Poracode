@@ -27,7 +27,7 @@
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -151,6 +151,7 @@ impl From<io::Error> for OpenCodeClientError {
 }
 
 /// A blocking OpenCode client for a loopback server address.
+#[derive(Clone)]
 pub struct OpenCodeClient {
     address: SocketAddr,
     authorization: Option<String>,
@@ -261,6 +262,75 @@ impl OpenCodeClient {
         );
         let body = json!({ "parts": [{ "type": "text", "text": text }] });
         self.request_json("POST", &path, Some(&body))?;
+        Ok(())
+    }
+
+    /// List commands registered for the session's project directory.
+    pub fn list_commands(&self, directory: &str) -> Result<Value, OpenCodeClientError> {
+        let path = format!(
+            "/api/command?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        self.request_json("GET", &path, None)?
+            .ok_or_else(|| invalid("command catalog is empty"))
+    }
+
+    /// Read configuration documents for the project directory.
+    pub fn goal_config(&self, directory: &str) -> Result<Value, OpenCodeClientError> {
+        let path = format!(
+            "/api/config?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        self.request_json("GET", &path, None)?
+            .ok_or_else(|| invalid("configuration catalog is empty"))
+    }
+
+    /// Read the built-in goal for this session, when supported.
+    pub fn native_goal(
+        &self,
+        directory: &str,
+        session_id: &str,
+    ) -> Result<Option<Value>, OpenCodeClientError> {
+        let path = format!(
+            "/api/rpc/opencode.goal/get?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        let result = self.request_json(
+            "POST",
+            &path,
+            Some(&json!({"input": {"sessionID": session_id}})),
+        )?;
+        Ok(result.and_then(|value| value.get("output").cloned()))
+    }
+
+    /// Execute a registered slash command without sending a chat prompt.
+    pub fn session_command(
+        &self,
+        session_id: &str,
+        name: &str,
+        text: &str,
+    ) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() || name.trim().is_empty() {
+            return Err(invalid("session id and command name must not be empty"));
+        }
+        let path = format!("/api/session/{}/command", encode_path_segment(session_id));
+        let body = serde_json::to_vec(&json!({"name": name, "text": text}))
+            .map_err(|error| invalid(error.to_string()))?;
+        let stream = self
+            .send_http_request("POST", &path, Some(&body), Some("application/json"))?
+            .into_inner();
+        let mut reader = BufReader::new(DeadlineReader {
+            stream,
+            deadline: Instant::now() + self.timeout,
+        });
+        let head = read_response_head(&mut reader)?;
+        let body = read_response_body(&mut reader, &head)?;
+        if !(200..300).contains(&head.status) {
+            return Err(OpenCodeClientError::HttpStatus {
+                status: head.status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
         Ok(())
     }
 
@@ -413,6 +483,25 @@ impl OpenCodeClient {
         }
         stream.flush()?;
         Ok(BufReader::new(stream))
+    }
+}
+
+struct DeadlineReader {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "OpenCode command deadline exceeded",
+            ));
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(buffer)
     }
 }
 
@@ -885,6 +974,45 @@ mod tests {
             .expect("chunk size");
         stream.write_all(payload).expect("chunk body");
         stream.write_all(b"\r\n").expect("chunk terminator");
+    }
+
+    #[test]
+    fn goal_commands_and_discovery_use_scoped_endpoints() {
+        let address = serve_once(|mut stream| {
+            let (line, _, body) = read_request(&mut stream);
+            assert_eq!(line, "POST /api/session/s%2F1/command HTTP/1.1");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).expect("body"),
+                json!({"name":"custom-goal","text":"edit Ship"})
+            );
+            write_response(&mut stream, "204 No Content", None, b"");
+        });
+        OpenCodeClient::new(address)
+            .session_command("s/1", "custom-goal", "edit Ship")
+            .expect("command");
+        let address = serve_once(|mut stream| {
+            let (line, _, body) = read_request(&mut stream);
+            assert_eq!(
+                line,
+                "POST /api/rpc/opencode.goal/get?location%5Bdirectory%5D=%2Frepo%20a HTTP/1.1"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).expect("body"),
+                json!({"input":{"sessionID":"s/1"}})
+            );
+            write_response(
+                &mut stream,
+                "200 OK",
+                Some("application/json"),
+                br#"{"output":null}"#,
+            );
+        });
+        assert_eq!(
+            OpenCodeClient::new(address)
+                .native_goal("/repo a", "s/1")
+                .expect("goal"),
+            Some(Value::Null)
+        );
     }
 
     #[test]

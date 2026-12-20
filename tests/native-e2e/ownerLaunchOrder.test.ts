@@ -22,11 +22,11 @@
 // - a concurrently quitting owner is waited out by the bounded reprobe
 //   instead of failing the launch immediately.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
 import { callHostControl, HostControlRefusedError } from "@/shared/hostOwnership/hostControlClient";
 import { readHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
 import {
@@ -34,6 +34,7 @@ import {
   HostDataFenceInUseError,
 } from "@/shared/hostOwnership/hostDataFence";
 import { HostOwnerLease, HostRootInUseError } from "@/shared/hostOwnership/hostOwnerLease";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
 import {
   resolveDesktopHostRootPaths,
   resolveHostRootPaths,
@@ -52,6 +53,13 @@ import {
   requireTestHostdBinary,
   startTestHostd,
 } from "../fixtures/hostdTestFixture";
+import { launchWindowsHost } from "./harness/windowsHostJob";
+
+const launch =
+  process.platform === "win32"
+    ? (binary: string, args: string[], env: NodeJS.ProcessEnv) =>
+        launchWindowsHost(binary, process.cwd(), env, args)
+    : undefined;
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -67,28 +75,33 @@ async function startDesktopHostd(
   dispose: () => Promise<void>;
 }> {
   const binary = requireTestHostdBinary();
+  prepareOwnedHostRoot(lease);
   mkdirSync(paths.dataRoot, { recursive: true, mode: 0o700 });
   const dbPath = join(paths.dataRoot, "state.sqlite");
   createMigratedTestDb(dbPath).close();
-  const child = spawn(
-    binary,
-    [
-      "--desktop-ipc",
-      "--root",
-      paths.dataRoot,
-      "--database",
-      dbPath,
-      "--host-control",
-      "--profile-namespace",
-      paths.profileNamespace,
-      "--delegated-owner",
-      "--data-fence",
-      paths.dataFencePath,
-      "--owner-generation",
-      lease.generation,
-    ],
-    { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
-  );
+  const args = [
+    "--desktop-ipc",
+    "--exit-on-stdin-eof",
+    "--root",
+    paths.dataRoot,
+    "--database",
+    dbPath,
+    "--host-control",
+    "--profile-namespace",
+    paths.profileNamespace,
+    "--delegated-owner",
+    "--data-fence",
+    paths.dataFencePath,
+    "--owner-generation",
+    lease.generation,
+  ];
+  const owned = await launch?.(binary, args, process.env);
+  const child =
+    owned?.child ??
+    spawn(binary, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
   const stderrChunks: string[] = [];
   child.stderr.on("data", (chunk: Buffer | string) => stderrChunks.push(chunk.toString("utf8")));
   await new Promise<void>((resolve, reject) => {
@@ -127,14 +140,25 @@ async function startDesktopHostd(
     };
     child.stdout.on("data", onData);
     child.once("exit", onExit);
+  }).catch(async (error: unknown) => {
+    await owned?.retire();
+    throw error;
   });
   return {
     child,
     async dispose() {
-      child.kill("SIGTERM");
-      await awaitProcessTermination(child, {
-        graceMs: 5_000,
+      const exited = new Promise<void>((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) resolve();
+        else child.once("exit", () => resolve());
       });
+      child.stdin.end();
+      const deadline = setTimeout(() => child.kill("SIGKILL"), 5_000);
+      try {
+        await exited;
+      } finally {
+        clearTimeout(deadline);
+        await owned?.retire();
+      }
     },
   };
 }
@@ -147,7 +171,7 @@ interface OwnerFixture {
 function fixture(kind: "desktop" | "headless"): OwnerFixture {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-owner-launch-order-")));
   const namespace = join(root, "profile");
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return {
     namespace,
     paths:
@@ -171,10 +195,10 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
   it("desktop owner first: the latecomer discovers it, attach admission refuses with the batch reason, and the lease refusal carries desktop guidance", async () => {
     const { namespace, paths } = fixture("desktop");
     const lease = HostOwnerLease.acquire(paths, "desktop");
-    lease.setPhase("ready");
-    const hostd = await startDesktopHostd(paths, lease);
-
+    let hostd: Awaited<ReturnType<typeof startDesktopHostd>> | undefined;
     try {
+      lease.setPhase("ready");
+      hostd = await startDesktopHostd(paths, lease);
       await waitForDiscovery(paths);
       const describeReply = await callHostControl(paths, "describe");
       expect(describeReply.ownerGeneration).toBe(lease.generation);
@@ -196,10 +220,9 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
 
       // A second desktop admission never acquires: bounded reprobe, then a
       // loud refusal whose guidance matches the holder kind.
-      await expect(admitDesktopManagedOwner(namespace)).rejects.toThrow(HostRootInUseError);
-      await expect(admitDesktopManagedOwner(namespace)).rejects.toThrow(
-        /Quit the running Poracode app/,
-      );
+      const admission = admitDesktopManagedOwner(namespace);
+      await expect(admission).rejects.toThrow(HostRootInUseError);
+      await expect(admission).rejects.toThrow(/Quit the running Poracode app/);
       expect(() => HostOwnerLease.acquire(paths, "desktop")).toThrow(HostRootInUseError);
 
       // The desktop owner mints no attach pairings: the handler failure maps
@@ -211,8 +234,11 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
       expect(pairingError).toBeInstanceOf(HostControlRefusedError);
       expect((pairingError as HostControlRefusedError).code).toBe("unavailable");
     } finally {
-      await hostd.dispose();
-      lease.release();
+      try {
+        await hostd?.dispose();
+      } finally {
+        await lease.close();
+      }
     }
   });
 
@@ -230,7 +256,7 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
       // The refused admission released its lease before throwing: a clean
       // owner can acquire immediately.
       const lease = HostOwnerLease.acquire(paths, "desktop");
-      lease.release();
+      await lease.close();
     } finally {
       fence.release();
     }
@@ -251,9 +277,12 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
       attempts: 6,
       delayMs: 100,
     });
-    await released;
-    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
-    lease.release();
+    try {
+      await released;
+      expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+    } finally {
+      await lease.close();
+    }
   });
 
   it("a genuinely held root fails loudly after the bounded reprobe instead of waiting forever", async () => {
@@ -279,6 +308,7 @@ describe("owner launch-order drill (Gate 2.1 freeze matrix, native seam)", () =>
       hostControl: true,
       mintPairingToken: false,
       extraArgs: ["--profile-namespace", namespace],
+      ...(launch ? { launch } : {}),
     });
 
     try {

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import {
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -254,12 +257,19 @@ if (process.platform === "win32") {
     );
     assert.equal(existsSync(join(outDir, "manifest.json")), false);
   });
-  async function fixture(transform) {
+  async function fixture(transform, aliasLib = false) {
     const own = realpathSync.native(mkdtempSync(join(root, "case ü-"))),
       prefix = join(own, "selected prefix"),
       profile = join(own, "profile"),
       release = join(prefix, "releases", "selected-release");
-    mkdirSync(join(release, "lib"), { recursive: true });
+    if (aliasLib) {
+      const outside = join(own, "outside lib");
+      mkdirSync(outside, { recursive: true });
+      mkdirSync(release, { recursive: true });
+      symlinkSync(outside, join(release, "lib"), "junction");
+    } else {
+      mkdirSync(join(release, "lib"), { recursive: true });
+    }
     copyFileSync(qualified.path, join(prefix, "service-launcher-v1.exe"));
     symlinkSync(release, join(prefix, "current"), "junction");
     const nonce = randomBytes(24).toString("hex"),
@@ -376,6 +386,221 @@ if (process.platform === "win32") {
     assert.equal((await f.closed).code, 1);
     assert.equal(existsSync(f.profile + ".ready"), false);
   });
+
+  await test("v1 refuses a hardlinked startup log without modifying its target", async () => {
+    let logTarget;
+    const f = await fixture((args, { own, prefix }) => {
+      logTarget = join(own, "outside log");
+      writeFileSync(logTarget, "preserve");
+      linkSync(logTarget, join(prefix, "service-startup.log"));
+      return args;
+    });
+    assert.equal((await f.closed).code, 1);
+    assert.equal(readFileSync(logTarget, "utf8"), "preserve");
+    assert.equal(existsSync(f.profile + ".ready"), false);
+  });
+  await test("v1 refuses a junctioned lib before opening the log", async () => {
+    const f = await fixture((args) => args, true);
+    assert.equal((await f.closed).code, 1);
+    assert.equal(existsSync(f.profile + ".ready"), false);
+    assert.equal(existsSync(join(f.prefix, "service-startup.log")), false);
+  });
+
+  const fakeSource = join(root, "fixture.rs"),
+    fakeExe = join(root, "fixture.exe");
+  writeFileSync(
+    fakeSource,
+    String.raw`use std::{env,fs,io::Read,net::TcpStream,path::PathBuf,time::Duration};
+fn main() {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let profile = env::var("PORACODE_BASE_DIR").unwrap_or_default();
+    if args.len() != 3 || args[0] != "serve" || args[1] != "--root" || args[2] != format!("{profile}.custom-root") || profile.is_empty() {
+        std::process::exit(64);
+    }
+    let base = PathBuf::from(&profile);
+    let helpers = ["PORACODE_HOSTD_BIN", "PORACODE_HOSTDB_WRITER_BIN", "PORACODE_EXECD_BIN", "PORACODE_MCP_RELAY_BIN"]
+        .map(|key| env::var(key).unwrap_or_default());
+    let mut keys: Vec<_> = env::vars_os().filter_map(|(k,_)| {
+        let key = k.to_string_lossy().to_uppercase();
+        (key.starts_with("PORACODE_") || matches!(key.as_str(),"NODE_OPTIONS"|"NODE_PATH"|"ELECTRON_RUN_AS_NODE")).then_some(key)
+    }).collect();
+    keys.sort();
+    let report = format!("{profile}\n{}\n{}\n{}\n{}\n{}\n", helpers[0], helpers[1], helpers[2], helpers[3], keys.join(","));
+    fs::write(base.with_extension("report"), report).unwrap();
+    let port: u16 = fs::read_to_string(base.with_extension("port")).unwrap().parse().unwrap();
+    let mut socket = TcpStream::connect(("127.0.0.1",port)).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut byte=[0u8;1];
+    if socket.read_exact(&mut byte).is_err() { std::process::exit(70); }
+    drop(socket);
+    std::process::exit(7);
+}`,
+  );
+  execFileSync("rustc", ["--edition=2021", fakeSource, "-o", fakeExe], { windowsHide: true });
+  const sha = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+  function nativeFixture(alias) {
+    const own = realpathSync.native(mkdtempSync(join(root, "native ü-")));
+    const prefix = join(own, "selected prefix"),
+      profile = join(own, "profile"),
+      release = join(prefix, "releases", "selected-release"),
+      arch = "win32-" + process.arch;
+    const files = [
+      join(release, "bin", "poracode.exe"),
+      join(release, "resources", "hostd", arch, "poracode-hostd.exe"),
+      join(release, "resources", "hostdb-writer", arch, "poracode-hostdb-writer.exe"),
+      join(release, "resources", "execd", arch, "execd-v1.exe"),
+      join(release, "resources", "wsl-helpers", "mcp-relay", arch, "poracode-mcp-relay.exe"),
+    ];
+    for (const [index, file] of files.entries()) {
+      if (alias === index) {
+        const outside = join(own, "outside directory");
+        mkdirSync(outside, { recursive: true });
+        mkdirSync(dirname(dirname(file)), { recursive: true });
+        symlinkSync(outside, dirname(file), "junction");
+      } else {
+        mkdirSync(dirname(file), { recursive: true });
+      }
+      copyFileSync(fakeExe, file);
+    }
+    copyFileSync(qualified.path, join(prefix, "service-launcher-v2.exe"));
+    symlinkSync(release, join(prefix, "current"), "junction");
+    const nonce = randomBytes(24).toString("hex");
+    const args = [
+      "--run-native-v2",
+      nonce,
+      prefix,
+      profile,
+      ...files.map(sha),
+      `${profile}.custom-root`,
+    ];
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !/^(PORACODE_|NODE_OPTIONS$|NODE_PATH$|ELECTRON_RUN_AS_NODE$)/i.test(key),
+      ),
+    );
+    Object.assign(env, {
+      PORACODE_BASE_DIR: join(own, "wrong"),
+      PORACODE_HOSTD_BIN: join(own, "wrong.exe"),
+      PORACODE_HOSTDB_WRITER_BIN: join(own, "wrong.exe"),
+      PORACODE_EXECD_BIN: join(own, "wrong.exe"),
+      PORACODE_MCP_RELAY_BIN: join(own, "wrong.exe"),
+      PORACODE_UPGRADE_STAGING: "1",
+      PORACODE_TEST_SECRET: "synthetic-only",
+      NODE_OPTIONS: "--invalid-node-option",
+      NODE_PATH: join(own, "wrong"),
+      ELECTRON_RUN_AS_NODE: "1",
+    });
+    return { own, prefix, profile, release, files, args, env };
+  }
+  await test("native v2 rejects changed or missing digests and malformed input before effects", () => {
+    const f = nativeFixture();
+    const invalid = [
+      [f.args[0], "invalid", ...f.args.slice(2)],
+      f.args.slice(0, -1),
+      [...f.args, "extra"],
+      [...f.args.slice(0, -1), "relative-root"],
+      [...f.args.slice(0, 8), f.args[9]],
+      ...f.files.map((_, index) =>
+        f.args.map((arg, i) => (i === index + 4 ? "0".repeat(64) : arg)),
+      ),
+    ];
+    for (const args of invalid) {
+      const result = spawnSync(join(f.prefix, "service-launcher-v2.exe"), args, {
+        windowsHide: true,
+        env: f.env,
+        timeout: 10000,
+      });
+      assert.equal(result.status, 1);
+      assert.equal(existsSync(join(f.prefix, "service-startup.log")), false);
+      assert.equal(existsSync(f.profile + ".report"), false);
+    }
+  });
+  await test("native v2 refuses missing images before effects", () => {
+    for (let index = 0; index < 5; index++) {
+      const f = nativeFixture();
+      unlinkSync(f.files[index]);
+      const result = spawnSync(join(f.prefix, "service-launcher-v2.exe"), f.args, {
+        windowsHide: true,
+        env: f.env,
+        timeout: 10000,
+      });
+      assert.equal(result.status, 1);
+      assert.equal(existsSync(join(f.prefix, "service-startup.log")), false);
+      assert.equal(existsSync(f.profile + ".report"), false);
+    }
+  });
+  await test("native v2 refuses aliased binaries and logs before effects", () => {
+    for (const alias of [0, 1, 2, 3, 4, "log"]) {
+      const f = nativeFixture(alias);
+      const outside = join(f.own, "outside log");
+      if (alias === "log") {
+        writeFileSync(outside, "preserve");
+        linkSync(outside, join(f.prefix, "service-startup.log"));
+      }
+      const result = spawnSync(join(f.prefix, "service-launcher-v2.exe"), f.args, {
+        windowsHide: true,
+        env: f.env,
+        timeout: 10000,
+      });
+      assert.equal(result.status, 1);
+      assert.equal(existsSync(f.profile + ".report"), false);
+      if (alias === "log") assert.equal(readFileSync(outside, "utf8"), "preserve");
+      else assert.equal(existsSync(join(f.prefix, "service-startup.log")), false);
+    }
+  });
+  await test("native v2 pins all binaries, sanitizes environment and joins exact exit", async () => {
+    const f = nativeFixture(),
+      server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    writeFileSync(f.profile + ".port", String(server.address().port));
+    const connected = once(server, "connection");
+    const child = spawn(join(f.prefix, "service-launcher-v2.exe"), f.args, {
+      windowsHide: true,
+      env: f.env,
+      stdio: "ignore",
+    });
+    const closed = new Promise((done, reject) => {
+      child.once("error", reject);
+      child.once("close", (code, signal) => done({ code, signal }));
+    });
+    let socket;
+    try {
+      [socket] = await Promise.race([
+        connected,
+        closed.then((result) => {
+          throw new Error("Launcher exited before fixture connected: " + result.code);
+        }),
+      ]);
+      assert.equal(child.exitCode, null);
+      const report = readFileSync(f.profile + ".report", "utf8").split("\n");
+      assert.deepEqual(report.slice(0, 5), [f.profile, ...f.files.slice(1)]);
+      assert.deepEqual(report[5].split(","), [
+        "PORACODE_BASE_DIR",
+        "PORACODE_EXECD_BIN",
+        "PORACODE_HOSTDB_WRITER_BIN",
+        "PORACODE_HOSTD_BIN",
+        "PORACODE_MCP_RELAY_BIN",
+      ]);
+      for (const file of f.files) {
+        assert.throws(() => renameSync(dirname(file), join(f.own, "moved")), /EPERM|EBUSY|EACCES/);
+        assert.throws(() => writeFileSync(file, "changed"), /EPERM|EBUSY|EACCES/);
+      }
+      socket.end(Buffer.from([1]));
+      assert.equal((await closed).code, 7);
+      assert.match(readFileSync(join(f.prefix, "service-startup.log"), "utf8"), /exit 7/);
+    } finally {
+      if (socket && !socket.writableEnded && !socket.destroyed) socket.end(Buffer.from([1]));
+      if (!socket && child.exitCode === null) child.kill();
+      try {
+        await closed;
+      } finally {
+        socket?.destroy();
+        await new Promise((done) => server.close(done));
+      }
+    }
+  });
+
   writeFileSync(
     join(root, "qualification.json"),
     JSON.stringify(

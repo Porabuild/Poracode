@@ -17,8 +17,8 @@ export function expectOk(status: number, what: string, body: unknown): void {
   }
 }
 
-export function posixLocation(project: WorkloadProject): Record<string, string> {
-  return { kind: "posix", path: project.locationPath };
+export function workloadLocation(project: WorkloadProject): Record<string, string> {
+  return { kind: process.platform === "win32" ? "windows" : "posix", path: project.locationPath };
 }
 
 /** Key-order-insensitive serialization for set-membership checks on JSON docs
@@ -111,7 +111,7 @@ async function createAndWriteFixtureFile(
   relativePath: string,
   content: string,
 ): Promise<void> {
-  const payload = { projectLocation: posixLocation(project), path: relativePath };
+  const payload = { projectLocation: workloadLocation(project), path: relativePath };
   const created = await client.gitProcedure("git-create-file", "createProjectEntry", {
     ...payload,
     type: "file",
@@ -137,7 +137,7 @@ export async function gitWriteStageAndVerify(
 ): Promise<void> {
   await createAndWriteFixtureFile(client, project, relativePath, content);
   const read = await client.gitProcedure("git-read-file", "readProjectFile", {
-    projectLocation: posixLocation(project),
+    projectLocation: workloadLocation(project),
     path: relativePath,
   });
   expectOk(read.status, `readProjectFile ${relativePath}`, read.body);
@@ -148,12 +148,12 @@ export async function gitWriteStageAndVerify(
   );
 
   const stage = await client.gitProcedure("git-stage", "gitStage", {
-    projectLocation: posixLocation(project),
+    projectLocation: workloadLocation(project),
     filePath: relativePath,
   });
   expectOk(stage.status, `gitStage ${relativePath}`, stage.body);
   const status = await client.gitProcedure("git-status", "getGitStatus", {
-    projectLocation: posixLocation(project),
+    projectLocation: workloadLocation(project),
   });
   expectOk(status.status, "getGitStatus after stage", status.body);
   const staged = (status.body as { staged?: Array<{ path?: string }> }).staged ?? [];
@@ -184,7 +184,7 @@ export async function runConcurrentBurst(
       const relativePath = `shared-host-qa/${label}.txt`;
       await createAndWriteFixtureFile(client, project, relativePath, content);
       const read = await client.gitProcedure("git-read-file", "readProjectFile", {
-        projectLocation: posixLocation(project),
+        projectLocation: workloadLocation(project),
         path: relativePath,
       });
       expectOk(read.status, `burst readProjectFile ${relativePath}`, read.body);
@@ -194,7 +194,7 @@ export async function runConcurrentBurst(
         `burst read-back must return the written bytes for ${relativePath}`,
       );
       const readme = await client.gitProcedure("git-read-file", "readProjectFile", {
-        projectLocation: posixLocation(project),
+        projectLocation: workloadLocation(project),
         path: "README.md",
       });
       expectOk(readme.status, "burst readProjectFile README.md", readme.body);

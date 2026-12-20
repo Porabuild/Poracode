@@ -3,9 +3,8 @@
 use super::{
     CATALOG_HOST_WIRE_MAX_BYTES, CATALOG_READS_CAPABILITY, CatalogCaps, NAMED_TOOL_TIMELINE_TYPES,
     RUNTIME_ITEM_COLUMNS, RuntimeItemRow, RuntimePageSelection, TOP_LEVEL_CONVERSATION_PREDICATE,
-    TimelineKind, catalog_body_fits, child_parent_ids, classify_runtime_row,
-    project_saved_crossagent_route, read_runtime_item_row, runtime_item_value, select_page,
-    thread_has_inline_image_refs,
+    TimelineKind, catalog_body_fits, classify_runtime_row, project_saved_crossagent_route,
+    read_runtime_item_row, runtime_item_value, select_page, thread_has_inline_image_refs,
 };
 use crate::export_session::projections;
 use crate::js_json::json_string;
@@ -125,8 +124,14 @@ impl Request<'_> {
         } else {
             ""
         };
-        let sql = format!("SELECT item_id,position,type,state,NULL,NULL,parent_item_id
-            FROM thread_runtime_items WHERE thread_id=?1 {position} AND {predicate} ORDER BY position DESC LIMIT ?2");
+        let children = if self.conversation {
+            "0"
+        } else {
+            "EXISTS(SELECT 1 FROM thread_runtime_items child
+                WHERE child.thread_id=i.thread_id AND child.parent_item_id=i.item_id)"
+        };
+        let sql = format!("SELECT item_id,position,type,state,NULL,NULL,parent_item_id,{children}
+            FROM thread_runtime_items i WHERE thread_id=?1 {position} AND {predicate} ORDER BY position DESC LIMIT ?2");
         let mut stmt = conn.prepare_cached(&sql).map_err(sql_failed)?;
         let mut rows = match cursor {
             Some(before) => stmt.query(params![self.thread_id, limit, before]),
@@ -135,7 +140,9 @@ impl Request<'_> {
         .map_err(sql_failed)?;
         let mut selected = Vec::new();
         while let Some(row) = rows.next().map_err(sql_failed)? {
-            selected.push(read_runtime_item_row(row).map_err(sql_failed)?);
+            let mut item = read_runtime_item_row(row).map_err(sql_failed)?;
+            item.has_children = row.get(7).map_err(sql_failed)?;
+            selected.push(item);
         }
         Ok(selected)
     }
@@ -145,11 +152,6 @@ impl Request<'_> {
         conn: &Connection,
         previews: &mut super::inline_images::Previews,
     ) -> OpResult<Result<Window, Value>> {
-        let children = if self.conversation {
-            HashMap::new()
-        } else {
-            child_parent_ids(conn, self.thread_id)?
-        };
         let has_images = thread_has_inline_image_refs(conn, self.thread_id)?;
         // Cache just the classification and the packing delta. Keeping the
         // probed payloads alive would retain every image in a long tool group.
@@ -171,8 +173,13 @@ impl Request<'_> {
                     candidate.streams = raw;
                 }
             }
-            let kind =
-                classify_runtime_row(conn, self.thread_id, &candidate, &children, has_images)?;
+            let kind = classify_runtime_row(
+                conn,
+                self.thread_id,
+                &candidate,
+                candidate.has_children,
+                has_images,
+            )?;
             let delta = super::inline_images::packing_delta(candidate.payload.as_deref());
             probes
                 .borrow_mut()

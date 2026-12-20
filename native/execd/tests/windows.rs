@@ -24,8 +24,9 @@ use windows::Win32::Security::Cryptography::{
     BCryptHashData, BCryptOpenAlgorithmProvider,
 };
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, OpenJobObjectW,
-    QueryInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
+    JobObjectAssociateCompletionPortInformation, JobObjectBasicProcessIdList, OpenJobObjectW,
+    QueryInformationJobObject, SetInformationJobObject,
 };
 use windows::Win32::System::Pipes::{GetNamedPipeInfo, PeekNamedPipe};
 use windows::Win32::System::Threading::{
@@ -550,7 +551,8 @@ impl Service {
                 "mutual-hmac-v1",
                 "lease-renewal-v1",
                 "execution-readoption-v1",
-                "stream-writeback-v1"
+                "stream-writeback-v1",
+                "pipe-custody-v1"
             ])
         );
         let (_, frames) = mpsc::channel();
@@ -1054,6 +1056,8 @@ fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart(
     restarted.shutdown();
 }
 
+const PIPE_ECHO_PAYLOAD: &[u8] = b"{\"json\":1}\n{\"json\":2}\n\x00\xff\x01\r\n";
+
 #[test]
 fn child_process_fixture_helper() {
     let Ok(mode) = std::env::var("PORACODE_EXECD_CHILD_MODE") else {
@@ -1061,6 +1065,16 @@ fn child_process_fixture_helper() {
     };
     let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
     match mode.as_str() {
+        "pipe_echo" => {
+            let mut input = vec![0; PIPE_ECHO_PAYLOAD.len()];
+            std::io::stdin().read_exact(&mut input).unwrap();
+            assert_eq!(input, PIPE_ECHO_PAYLOAD);
+            std::io::stdout().write_all(&input).unwrap();
+            std::io::stdout().flush().unwrap();
+            std::io::stderr()
+                .write_all(b"STDERR_MUST_NOT_ENTER_STDOUT")
+                .unwrap();
+        }
         "keep_alive" => {
             let mut child = Command::new(&comspec)
                 .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
@@ -1074,6 +1088,11 @@ fn child_process_fixture_helper() {
             let _ = child.wait();
         }
         "exit_and_sleep" => {
+            println!("READY_TO_SPAWN");
+            let _ = std::io::stdout().flush();
+            let mut release = String::new();
+            std::io::stdin().read_line(&mut release).unwrap();
+            assert_eq!(release.trim(), "spawn");
             let mut child = Command::new(&comspec)
                 .args(["/d", "/c", "exit 0"])
                 .stdin(Stdio::null())
@@ -2847,6 +2866,39 @@ fn final_records_replay_through_collection_and_release_on_acknowledgement() {
 }
 
 #[test]
+fn stalled_handshakes_are_bounded_and_do_not_displace_the_active_connection() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let mut stalled = Vec::new();
+    for _ in 1..16 {
+        let pipe = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&service.endpoint)
+            .unwrap();
+        let mut reader = BufReader::new(pipe);
+        let mut challenge = String::new();
+        reader.read_line(&mut challenge).unwrap();
+        assert!(challenge.contains("server-challenge"));
+        stalled.push(reader);
+    }
+    let extra = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&service.endpoint)
+        .unwrap();
+    let mut challenge = String::new();
+    assert!(!matches!(
+        BufReader::new(extra).read_line(&mut challenge),
+        Ok(1..)
+    ));
+    service.send("inventory", authority(1, AUTHORITY));
+    assert_eq!(service.next()["type"], "inventory");
+    service.shutdown();
+}
+
+#[test]
 fn named_pipe_handshake_fences_incarnations_and_rejects_replayed_nonces() {
     let dir = Dir::new();
     let mut service = Service::new(&dir, "create");
@@ -3578,6 +3630,40 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
         env,
     );
     let mut output = Vec::new();
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        assert_ne!(frame["type"], "retired");
+        if frame["type"] == "output" {
+            output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+            if String::from_utf8_lossy(&output).contains("READY_TO_SPAWN") {
+                break;
+            }
+        }
+    }
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        e["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let job = JobGuard(unsafe { OpenJobObjectW(0x0006, false, PCWSTR(wide.as_ptr())).unwrap() });
+    let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT::default();
+    unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectAssociateCompletionPortInformation,
+            (&association as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(),
+            std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+        )
+        .unwrap();
+    }
+    service.send(
+        "input",
+        merge(
+            e.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(b"spawn\r\n")}),
+        ),
+    );
     let child_pid = loop {
         let frame = service.next();
         assert_ne!(frame["type"], "error", "{frame}");
@@ -3601,12 +3687,6 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
             }
         }
     };
-    let name = format!(
-        "Local\\poracode-execd-{ROOT}-{}",
-        e["executionGenerationId"].as_str().unwrap()
-    );
-    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-    let job = JobGuard(unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide.as_ptr())).unwrap() });
     #[repr(C)]
     struct ProcessList {
         assigned: u32,
@@ -3991,4 +4071,117 @@ fn pty_bridge_reports_exit_while_a_descendant_holds_the_console() {
     let (output, exit) = pty_bridge_exit("start /b ping -n 60 127.0.0.1 >nul & echo bridge-out");
     assert!(output.contains("bridge-out"), "bridge output: {output}");
     assert_eq!(exit["exitCode"], 0, "{exit}");
+}
+
+#[test]
+fn pipe_mode_preserves_binary_and_jsonl_without_stderr_and_retires() {
+    let mut env = environment();
+    env.insert("PORACODE_EXECD_CHILD_MODE".into(), "pipe_echo".into());
+    assert_pipe_echo_retires(
+        std::env::current_exe().unwrap(),
+        vec![
+            "--exact".into(),
+            "child_process_fixture_helper".into(),
+            "--nocapture".into(),
+        ],
+        env,
+    );
+}
+
+#[test]
+#[ignore = "requires PORACODE_TEST_WSL_DISTRO with /usr/bin/head"]
+fn wsl_pipe_forwards_stdin_and_retires_the_job() {
+    let distro = std::env::var("PORACODE_TEST_WSL_DISTRO").unwrap();
+    let wsl = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/wsl.exe");
+    assert_pipe_echo_retires(
+        wsl,
+        vec![
+            "-d".into(),
+            distro,
+            "--exec".into(),
+            "/usr/bin/head".into(),
+            "-c".into(),
+            PIPE_ECHO_PAYLOAD.len().to_string(),
+        ],
+        environment(),
+    );
+}
+
+fn assert_pipe_echo_retires(
+    helper: PathBuf,
+    args: Vec<String>,
+    env: std::collections::BTreeMap<String, String>,
+) {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let e = execution(1);
+    service.send(
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), e.clone()),
+            json!({
+                "scopeKey": "pipe-echo", "mode": "pipe", "command": helper,
+                "args": args,
+                "cwd": std::env::current_dir().unwrap(), "env": env, "cols": 80, "rows": 24
+            }),
+        ),
+    );
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "started" {
+            break;
+        }
+    }
+    service.send(
+        "input",
+        merge(
+            e.clone(),
+            json!({"inputSeq": 1, "data": STANDARD.encode(PIPE_ECHO_PAYLOAD)}),
+        ),
+    );
+    let mut output = Vec::new();
+    let mut cursor = 0;
+    let mut exited = false;
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        match frame["type"].as_str().unwrap() {
+            "output" => {
+                assert!(!exited);
+                append_output(&frame, &mut cursor, &mut output);
+            }
+            "exited" => {
+                assert_eq!(frame["exitCode"], 0);
+                exited = true;
+            }
+            "retired" => {
+                assert!(exited);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        output
+            .windows(PIPE_ECHO_PAYLOAD.len())
+            .any(|part| part == PIPE_ECHO_PAYLOAD)
+    );
+    assert!(
+        !output
+            .windows(b"STDERR_MUST_NOT_ENTER_STDOUT".len())
+            .any(|part| part == b"STDERR_MUST_NOT_ENTER_STDOUT")
+    );
+    service.send("inventory", authority(1, AUTHORITY));
+    let inventory = loop {
+        let frame = service.next();
+        if frame["type"] == "inventory" {
+            break frame;
+        }
+        assert_ne!(frame["type"], "error", "{frame}");
+    };
+    assert_eq!(inventory["highestAdmittedOperationSeq"], 1);
+    assert_eq!(inventory["items"][0]["state"], "retired");
+    service.shutdown();
 }

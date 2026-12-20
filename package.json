@@ -138,7 +138,7 @@
     "prepare": "husky"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.311",
+    "@anthropic-ai/claude-agent-sdk": "0.3.353",
     "@chenglou/pretext": "^1.0.0",
     "@dnd-kit/abstract": "^0.5.3",
     "@dnd-kit/collision": "^0.5.3",

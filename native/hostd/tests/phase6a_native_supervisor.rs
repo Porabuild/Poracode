@@ -14,7 +14,7 @@ use poracode_hostd::desktop_ipc::protocol::{
     BackendServiceCall, DesktopInitConfig, DesktopIpcClient, SupervisorInitConfig,
     SupervisorRequest,
 };
-use poracode_hostd::events::EventBus;
+use poracode_hostd::events::{BusMessage, EventBus};
 use poracode_hostd::native_supervisor::NativeSupervisor;
 use poracode_hostd::scrollback::TerminalScrollbackPersistence;
 use poracode_hostd::supervisor_core::SupervisorSessionRegistry;
@@ -70,6 +70,7 @@ fn spawn_desktop_ipc(root: &Path) -> RunningProcess {
         .arg("--exit-on-stdin-eof")
         .env("USERPROFILE", &home)
         .env("HOME", &home)
+        .env("PORACODE_MOCK_AGENTS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -102,6 +103,7 @@ fn spawn_serve(root: &Path) -> RunningProcess {
         .arg(root)
         .env("USERPROFILE", &home)
         .env("HOME", &home)
+        .env("PORACODE_MOCK_AGENTS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -224,6 +226,84 @@ fn local_project_location(path: &Path) -> Value {
         "kind": if cfg!(windows) { "windows" } else { "posix" },
         "path": path.to_string_lossy(),
     })
+}
+
+#[test]
+fn closing_threads_retires_standalone_shells() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db"));
+    let events = Arc::new(EventBus::new());
+    let scrollback = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+        &db,
+    )));
+    let supervisor = NativeSupervisor::new_direct(
+        dir.path().to_path_buf(),
+        db,
+        Arc::clone(&events),
+        scrollback,
+        Arc::new(SupervisorSessionRegistry::new()),
+    );
+    let (subscription, messages) = events.subscribe_v3(true);
+
+    for (method, shell_id) in [
+        ("closeThread", "shell:close-thread"),
+        ("closeThreadConfirmed", "shell:confirmed-thread"),
+    ] {
+        supervisor
+            .try_dispatch(
+                "startShell",
+                &json!({
+                    "shellId": shell_id,
+                    "projectLocation": local_project_location(dir.path()),
+                    "initialSize": { "cols": 80, "rows": 24 },
+                }),
+            )
+            .expect("startShell handled")
+            .expect("startShell");
+        let shells = supervisor
+            .try_dispatch("getTerminalShellSnapshots", &json!({}))
+            .expect("snapshots handled")
+            .expect("snapshots");
+        assert!(
+            shells
+                .as_array()
+                .expect("shells")
+                .iter()
+                .any(|s| s["terminalId"] == shell_id)
+        );
+
+        let result = supervisor
+            .try_dispatch(method, &json!({ "threadId": shell_id }))
+            .expect("close handled")
+            .expect("close shell thread");
+        assert_eq!(messages.try_iter().filter(|message| matches!(message,
+            BusMessage::Shared(_, event) | BusMessage::Desktop(_, event)
+            if event["type"] == "cross-host-thread-grants-retired" && event["threadId"] == shell_id
+        )).count(), 1);
+        if method == "closeThreadConfirmed" {
+            assert_eq!(result, json!({ "confirmed": true }));
+        } else {
+            assert_eq!(result, Value::Null);
+        }
+        let shells = supervisor
+            .try_dispatch("getTerminalShellSnapshots", &json!({}))
+            .expect("snapshots handled")
+            .expect("snapshots");
+        assert!(
+            !shells
+                .as_array()
+                .expect("shells")
+                .iter()
+                .any(|s| s["terminalId"] == shell_id)
+        );
+        let usage = supervisor
+            .try_dispatch("getResourceAdmissionStatus", &json!({}))
+            .expect("usage handled")
+            .expect("usage");
+        assert_eq!(usage["usage"]["terminalShells"]["retiring"], 0);
+    }
+    events.unsubscribe(&subscription);
+    supervisor.clean_shutdown();
 }
 
 #[test]
@@ -665,6 +745,9 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         &db,
     )));
     let sessions = Arc::new(SupervisorSessionRegistry::new());
+    let settings = Arc::new(
+        poracode_hostd::settings_authority::SettingsAuthority::open(&mcp_root).expect("settings"),
+    );
     let native = Arc::new(NativeSupervisor::new_direct(
         mcp_root,
         db.clone(),
@@ -672,8 +755,15 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         scrollback,
         sessions,
     ));
-    let mcp = AppControlsMcpServer::new("mcp-tok".to_owned(), "2.0.0".to_owned(), db, events, None)
-        .with_native_supervisor(Arc::clone(&native));
+    let mcp = AppControlsMcpServer::new(
+        "mcp-tok".to_owned(),
+        "2.0.0".to_owned(),
+        db,
+        events,
+        settings,
+        None,
+    )
+    .with_native_supervisor(Arc::clone(&native));
 
     let mcp_headers = [("authorization".to_owned(), "Bearer mcp-tok".to_owned())];
     let init_body = json!({

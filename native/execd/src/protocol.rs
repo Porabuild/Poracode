@@ -1,7 +1,8 @@
 //! Closed, bounded executor protocol and durable identity types.
 use std::collections::BTreeMap;
 use std::io::{self, BufRead};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -18,6 +19,26 @@ use uuid::Uuid;
 pub mod v3;
 
 pub const PROTOCOL_VERSION: u64 = 5;
+pub const INVENTORY_PROTOCOL_VERSION: u64 = 6;
+static ACTIVE_PROTOCOL_VERSION: AtomicU64 = AtomicU64::new(PROTOCOL_VERSION);
+static MIGRATION_ID: OnceLock<String> = OnceLock::new();
+
+pub fn set_protocol_version(version: u64) {
+    ACTIVE_PROTOCOL_VERSION.store(version, Ordering::Release);
+}
+
+pub fn protocol_version() -> u64 {
+    ACTIVE_PROTOCOL_VERSION.load(Ordering::Acquire)
+}
+
+pub fn set_migration_id(id: &str) {
+    let _ = MIGRATION_ID.set(id.to_owned());
+}
+
+pub fn migration_id() -> Option<&'static str> {
+    MIGRATION_ID.get().map(String::as_str)
+}
+pub const MAX_CONNECTIONS: usize = 16;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(MAX_FRAME_BYTES);
@@ -260,7 +281,7 @@ impl Identity {
 
     pub fn frame(&self, kind: &str, fields: Value) -> Value {
         let mut frame = fields.as_object().cloned().unwrap_or_default();
-        frame.insert("v".into(), json!(PROTOCOL_VERSION));
+        frame.insert("v".into(), json!(protocol_version()));
         frame.insert("rootId".into(), json!(self.root_id));
         frame.insert("type".into(), json!(kind));
         Value::Object(frame)
@@ -548,6 +569,9 @@ pub enum Action {
 pub enum Request {
     Open(Authority),
     Inventory(Authority),
+    InventoryNext(Authority, Value),
+    InventoryCommit(Authority, Value),
+    RecoveryOpen(Authority, Value),
     Shutdown(Authority),
     Start {
         authority: Authority,
@@ -588,6 +612,9 @@ impl From<v3::Request> for Request {
         match request {
             v3::Request::Open(a) => Self::Open(a),
             v3::Request::Inventory(a) => Self::Inventory(a),
+            v3::Request::InventoryNext(a, fields) => Self::InventoryNext(a, fields),
+            v3::Request::InventoryCommit(a, fields) => Self::InventoryCommit(a, fields),
+            v3::Request::RecoveryOpen(a, fields) => Self::RecoveryOpen(a, fields),
             v3::Request::Shutdown(a) => Self::Shutdown(a),
             v3::Request::Start {
                 authority,

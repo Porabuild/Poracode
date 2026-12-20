@@ -18,7 +18,8 @@ use driver::{
     resolve_locked_computer_use_resources_dir,
 };
 use locked_use::LockedUseCoordinator;
-use mcp_http::ComputerUseMcpServer;
+pub(crate) use mcp_http::ComputerUseSessionAccess;
+use mcp_http::{ComputerUseMcpServer, SessionPolicy};
 
 pub use types::*;
 
@@ -30,6 +31,12 @@ struct ServiceRuntime {
     server: Arc<ComputerUseMcpServer>,
 }
 
+#[derive(Default)]
+struct PendingSettings {
+    sequence: Option<u64>,
+    flags: (bool, bool),
+}
+
 /// Lifecycle owner for the host's Computer Use MCP server, vision store, and Locked Use state.
 pub struct ComputerUseService {
     available: AtomicBool,
@@ -37,7 +44,8 @@ pub struct ComputerUseService {
     vision: Arc<ComputerUseVisionStore>,
     activity_sink: Mutex<Option<ActivitySink>>,
     pooled_resolver: Mutex<Option<PooledIdentityResolver>>,
-    pending_setting: Mutex<(bool, bool)>,
+    pending_setting: Mutex<PendingSettings>,
+    session_policy: Arc<Mutex<SessionPolicy>>,
     start_lock: Mutex<()>,
     runtime: Mutex<Option<ServiceRuntime>>,
 }
@@ -57,7 +65,8 @@ impl ComputerUseService {
             vision: Arc::new(ComputerUseVisionStore::new()),
             activity_sink: Mutex::new(None),
             pooled_resolver: Mutex::new(None),
-            pending_setting: Mutex::new((false, false)),
+            pending_setting: Mutex::new(PendingSettings::default()),
+            session_policy: Arc::new(Mutex::new(SessionPolicy::default())),
             start_lock: Mutex::new(()),
             runtime: Mutex::new(None),
         }
@@ -76,20 +85,24 @@ impl ComputerUseService {
         if self.stopping.load(Ordering::SeqCst) {
             return Err("Computer-use service is stopping.".to_owned());
         }
-        *self
-            .pending_setting
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = (settings_enabled, dim_display);
+        let (settings_enabled, dim_display) = {
+            let mut pending = self
+                .pending_setting
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if pending.sequence.is_none() {
+                pending.flags = (settings_enabled, dim_display);
+            }
+            pending.flags
+        };
 
         if let Some(existing) = self.mcp_info() {
-            if let Some(rt) = self
-                .runtime
+            let pending = self
+                .pending_setting
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-            {
-                rt.locked_use
-                    .set_setting_flags(settings_enabled, dim_display);
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(lu) = self.locked_use_arc() {
+                lu.set_setting_flags_detached(pending.flags.0, pending.flags.1);
             }
             return Ok(Some(existing));
         }
@@ -118,10 +131,16 @@ impl ComputerUseService {
         if self.stopping.load(Ordering::SeqCst) {
             return Err("Computer-use service is stopping.".to_owned());
         }
-        *self
-            .pending_setting
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = (settings_enabled, dim_display);
+        let (settings_enabled, dim_display) = {
+            let mut pending = self
+                .pending_setting
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if pending.sequence.is_none() {
+                pending.flags = (settings_enabled, dim_display);
+            }
+            pending.flags
+        };
         if let Some(existing) = self.mcp_info() {
             return Ok(existing);
         }
@@ -162,7 +181,9 @@ impl ComputerUseService {
             .clone();
         dispatcher.set_activity_sink(sink);
 
-        let server = Arc::new(ComputerUseMcpServer::new(Arc::clone(&dispatcher))?);
+        let mut server = ComputerUseMcpServer::new(Arc::clone(&dispatcher))?;
+        server.session_policy = Arc::clone(&self.session_policy);
+        let server = Arc::new(server);
         let resolver = self
             .pooled_resolver
             .lock()
@@ -179,7 +200,13 @@ impl ComputerUseService {
         }
 
         self.available.store(true, Ordering::SeqCst);
-        let locked_use_ref = Arc::clone(&locked_use);
+        let pending = self
+            .pending_setting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if pending.flags != (settings_enabled, dim_display) {
+            locked_use.set_setting_flags_detached(pending.flags.0, pending.flags.1);
+        }
         *self.runtime.lock().unwrap_or_else(|p| p.into_inner()) = Some(ServiceRuntime {
             info: info.clone(),
             driver,
@@ -187,13 +214,6 @@ impl ComputerUseService {
             dispatcher,
             server,
         });
-        let latest = *self
-            .pending_setting
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if latest != (settings_enabled, dim_display) {
-            locked_use_ref.set_setting_flags_detached(latest.0, latest.1);
-        }
         Ok(info)
     }
 
@@ -246,21 +266,82 @@ impl ComputerUseService {
             .and_then(|rt| rt.server.info().or_else(|| Some(rt.info.clone())))
     }
 
+    pub(crate) fn session_access(
+        &self,
+        thread_id: &str,
+        disabled_tools: &[String],
+    ) -> Result<Option<ComputerUseSessionAccess>, String> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let server = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|runtime| Arc::clone(&runtime.server));
+        match server {
+            Some(server) => server.session_access(thread_id, disabled_tools),
+            None => Ok(None),
+        }
+    }
+
+    fn set_mcp_policy(&self, sequence: u64, settings: &Value) {
+        let disabled =
+            settings["disabledBuiltInMcpServers"]["computer-use"].as_bool() == Some(true);
+        let mut tools: Vec<String> = settings["disabledBuiltInMcpTools"]["computer-use"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        tools.sort();
+        tools.dedup();
+        let mut policy = self
+            .session_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if policy.sequence.is_some_and(|previous| previous >= sequence) {
+            return;
+        }
+        let changed = policy.disabled != disabled || policy.tools != tools;
+        policy.sequence = Some(sequence);
+        policy.disabled = disabled;
+        policy.tools = tools;
+        if changed
+            && let Some(runtime) = self
+                .runtime
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+        {
+            runtime.server.revoke_session_access();
+        }
+    }
+
     /// Whether the Computer Use backend was detected and started.
     pub fn is_available(&self) -> bool {
         self.available.load(Ordering::SeqCst) && !self.stopping.load(Ordering::SeqCst)
     }
 
-    /// Update Locked Computer Use user setting flags immediately without
-    /// blocking the caller on helper relock I/O.
-    pub fn set_locked_use_setting(&self, enabled: bool, dim_display: bool) {
-        *self
+    fn apply_settings(&self, sequence: u64, settings: &Value) {
+        let mut pending = self
             .pending_setting
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = (enabled, dim_display);
-        if let Some(lu) = self.locked_use_arc() {
-            lu.set_setting_flags_detached(enabled, dim_display);
+            .unwrap_or_else(|p| p.into_inner());
+        if pending
+            .sequence
+            .is_some_and(|previous| previous >= sequence)
+        {
+            return;
         }
+        pending.sequence = Some(sequence);
+        pending.flags = extract_locked_use_flags(settings);
+        if let Some(lu) = self.locked_use_arc() {
+            lu.set_setting_flags_detached(pending.flags.0, pending.flags.1);
+        }
+        self.set_mcp_policy(sequence, settings);
     }
 
     /// Notify Locked Use coordinator of supervisor turn start/end for `thread_id`
@@ -379,9 +460,11 @@ pub fn install_settings_listener(
 ) {
     let cu = Arc::clone(service);
     settings.add_commit_listener(Arc::new(move |commit| {
-        let (enabled, dim_display) = extract_locked_use_flags(&commit.settings);
-        cu.set_locked_use_setting(enabled, dim_display);
+        cu.apply_settings(commit.sequence, &commit.settings);
     }));
+    if let Ok(snapshot) = settings.read_full() {
+        service.apply_settings(snapshot.sequence, &Value::Object(snapshot.settings));
+    }
 }
 
 /// Read initial `(computerUseLockedUse, computerUseLockedUseDimDisplay)` with N-1 SQLite compatibility.
@@ -473,6 +556,160 @@ mod tests {
         assert!(res.is_none());
         assert!(!svc.is_available());
         assert!(svc.mcp_info().is_none());
+    }
+
+    #[test]
+    fn stale_settings_cannot_override_locked_use_or_mcp_policy_at_startup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ComputerUseService::new();
+        service.apply_settings(
+            2,
+            &json!({
+                "computerUseLockedUse": false,
+                "computerUseLockedUseDimDisplay": true,
+                "disabledBuiltInMcpServers": {"computer-use": true}
+            }),
+        );
+        service.apply_settings(
+            1,
+            &json!({
+                "computerUseLockedUse": true,
+                "computerUseLockedUseDimDisplay": false
+            }),
+        );
+        let config = ComputerUseConfig {
+            helper_root_dir: dir.path().to_path_buf(),
+            state_dir: dir.path().join("state"),
+            locked_use_resources_dir: None,
+            observation_settle_ms: Some(0),
+        };
+        service
+            .start_with_driver(
+                Arc::new(MockComputerUseDriver::default()),
+                &config,
+                true,
+                false,
+            )
+            .expect("start");
+        service
+            .configure_and_start(config, true, false)
+            .expect("reuse");
+        let pending = service.pending_setting.lock().expect("pending");
+        assert_eq!(pending.sequence, Some(2));
+        assert_eq!(pending.flags, (false, true));
+        drop(pending);
+        assert!(
+            service
+                .session_access("thread", &[])
+                .expect("access")
+                .is_none()
+        );
+        service.dispose();
+    }
+
+    #[test]
+    fn settings_commits_revoke_and_restrict_computer_use_grants() {
+        use crate::settings_authority::{SettingsAuthority, SettingsSubject};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = Arc::new(SettingsAuthority::open(dir.path()).expect("settings"));
+        let service = Arc::new(ComputerUseService::new());
+        install_settings_listener(&service, &settings);
+        let config = ComputerUseConfig {
+            helper_root_dir: dir.path().to_path_buf(),
+            state_dir: dir.path().join("state"),
+            locked_use_resources_dir: None,
+            observation_settle_ms: Some(0),
+        };
+        service
+            .start_with_driver(
+                Arc::new(MockComputerUseDriver::default()),
+                &config,
+                false,
+                false,
+            )
+            .expect("start");
+        let server = service
+            .runtime
+            .lock()
+            .expect("runtime")
+            .as_ref()
+            .expect("running")
+            .server
+            .clone();
+        let access = service
+            .session_access("thread", &[])
+            .expect("access")
+            .expect("grant");
+        let request = |token: &str, body: &[u8]| {
+            server.handle_http_request(
+                "POST",
+                "/mcp",
+                "",
+                &[
+                    ("host".to_owned(), "127.0.0.1".to_owned()),
+                    ("authorization".to_owned(), format!("Bearer {token}")),
+                ],
+                body,
+            )
+        };
+        let field = |name: &str| SettingsSubject::Field {
+            field: name.to_owned(),
+        };
+        settings
+            .update_subject(
+                field("disabledBuiltInMcpTools"),
+                Some(json!({"computer-use":["press_key"]})),
+                None,
+                false,
+            )
+            .expect("restrict");
+        assert_eq!(request(&access.token, b"{}").status, 401);
+        let restricted = service
+            .session_access("thread", &["click".to_owned()])
+            .expect("access")
+            .expect("grant");
+        let reply = request(
+            &restricted.token,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        );
+        let reply: Value = serde_json::from_slice(&reply.body).expect("list");
+        let tools = reply["result"]["tools"].as_array().expect("tools");
+        assert!(
+            tools
+                .iter()
+                .all(|tool| tool["name"] != "press_key" && tool["name"] != "click")
+        );
+        settings
+            .update_subject(
+                field("disabledBuiltInMcpServers"),
+                Some(json!({"computer-use":true})),
+                None,
+                false,
+            )
+            .expect("disable");
+        assert_eq!(request(&restricted.token, b"{}").status, 401);
+        assert!(
+            service
+                .session_access("thread", &[])
+                .expect("disabled")
+                .is_none()
+        );
+        settings
+            .update_subject(
+                field("disabledBuiltInMcpServers"),
+                Some(json!({})),
+                None,
+                false,
+            )
+            .expect("enable");
+        assert!(
+            service
+                .session_access("thread", &[])
+                .expect("enabled")
+                .is_some()
+        );
+        service.dispose();
     }
 
     #[test]

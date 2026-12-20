@@ -1,5 +1,5 @@
 //! Native Rust provider session executors and canonical `RuntimeEvent`
-//! adapters for `poracode-hostd` (performance-plan Phases 6.4–6.6).
+//! adapters for `poracode-hostd` (performance-plan Phases 6.4вЂ“6.6).
 //!
 //! Wires every [`RuntimeLane`] resolved by [`ProviderRuntimeDispatcher`]:
 //! - `Acp` (all 10 Class 1 ACP manifests) -> [`AcpClient`] over [`ExecdPipeIo`]
@@ -18,17 +18,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_supervisor::acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
-    InitializeResponse, McpServer, PromptResponse, RpcError, SessionOpenOutcome, SessionUpdate,
-    SessionUpdateKind,
+    EnvVariable, HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError,
+    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
 use poracode_supervisor::antigravity_client::{
@@ -40,7 +40,7 @@ use poracode_supervisor::claude_stream_client::{
     ClaudePermissionDecision, ClaudePermissionRequest, ClaudeStreamClient, ClaudeStreamFrame,
 };
 use poracode_supervisor::codex_client::{
-    CodexClient, CodexClientCapabilities, CodexClientError, CodexClientInfo, CodexNotification,
+    CodexClient, CodexClientCapabilities, CodexClientInfo, CodexInput, CodexNotification,
     CodexServerRequestError, CodexServerRequestHandler, CodexThreadResumeParams,
     CodexThreadStartParams, CodexTurnStartParams,
 };
@@ -56,8 +56,11 @@ use poracode_supervisor::muse_client::{
 };
 use poracode_supervisor::opencode_client::{OpenCodeClient, OpenCodeCreateSession};
 use poracode_supervisor::pi_client::{PiAssistantMessageEvent, PiClient, PiEvent};
-use poracode_supervisor::sidecar::SidecarToolCallStatus;
+use poracode_supervisor::sidecar::{
+    SidecarRuntimeEvent, SidecarToolCallStatus, SidecarWslLocation,
+};
 use poracode_supervisor::{OobResponseWaiters, ThreadAttention, ThreadStatus};
+
 use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
@@ -66,6 +69,15 @@ use super::execd_client::{
     ExecdClient, ExecdExecutionHandle, ExecdStartParams, ExecutionCallbacks, StartMode,
 };
 use super::sidecar_host::{SidecarManager, SidecarSessionSink};
+use super::user_mcp::{UserMcpServer, UserMcpTransport};
+
+#[path = "codex_bundled_sidecars.rs"]
+mod codex_bundled_sidecars;
+mod codex_usage;
+mod codex_voice_transcript;
+#[path = "opencode_mcp.rs"]
+mod opencode_mcp;
+use codex_voice_transcript::CodexVoiceTranscript;
 
 const DEFAULT_PIPE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const PIPE_BACKPRESSURE_WAIT: Duration = Duration::from_millis(250);
@@ -203,6 +215,7 @@ const PIPE_ACK_BATCH_BYTES: u64 = 64 * 1024;
 
 struct PipeBufferState {
     buf: VecDeque<u8>,
+    newlines: usize,
     eof: bool,
     reader_dropped: bool,
     exit_code: Option<i32>,
@@ -212,12 +225,15 @@ struct PipeBufferState {
 }
 
 struct PipeStreamCore {
+    input_lock: Mutex<()>,
     state: Mutex<PipeBufferState>,
     data_cv: Condvar,
     space_cv: Condvar,
     eof_flag: AtomicBool,
     reader_count: AtomicUsize,
     max_buffer_bytes: usize,
+    wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    handle: OnceLock<Weak<ExecdExecutionHandle>>,
 }
 
 fn mark_pipe_eof(core: &PipeStreamCore) {
@@ -226,6 +242,10 @@ fn mark_pipe_eof(core: &PipeStreamCore) {
     guard.eof = true;
     core.data_cv.notify_all();
     core.space_cv.notify_all();
+    drop(guard);
+    if let Some(wake) = core.wake.get() {
+        wake();
+    }
 }
 
 /// Adapts an [`ExecdClient`] `StartMode::Pipe` execution into synchronized
@@ -242,8 +262,10 @@ impl ExecdPipeIo {
     pub fn open(execd: &ExecdClient, mut params: ExecdStartParams) -> Result<Self, String> {
         params.mode = StartMode::Pipe;
         let core = Arc::new(PipeStreamCore {
+            input_lock: Mutex::new(()),
             state: Mutex::new(PipeBufferState {
                 buf: VecDeque::new(),
+                newlines: 0,
                 eof: false,
                 reader_dropped: false,
                 exit_code: None,
@@ -256,6 +278,8 @@ impl ExecdPipeIo {
             eof_flag: AtomicBool::new(false),
             reader_count: AtomicUsize::new(0),
             max_buffer_bytes: DEFAULT_PIPE_BUFFER_BYTES,
+            wake: OnceLock::new(),
+            handle: OnceLock::new(),
         });
 
         let out_core = Arc::clone(&core);
@@ -271,7 +295,29 @@ impl ExecdPipeIo {
                 if guard.reader_dropped || guard.eof {
                     return;
                 }
-                if guard.buf.len().saturating_add(chunk.data.len()) > out_core.max_buffer_bytes {
+                let incomplete_frame = out_core.wake.get().is_some() && guard.newlines == 0;
+                if incomplete_frame
+                    && guard.buf.len().saturating_add(
+                        chunk
+                            .data
+                            .iter()
+                            .position(|byte| *byte == b'\n')
+                            .map_or(chunk.data.len(), |index| index + 1),
+                    ) > poracode_supervisor::codex_client::MAX_IDLE_JSON_LINE_BYTES
+                {
+                    guard.buf.clear();
+                    guard.error = Some("JSONL line exceeds size limit".to_owned());
+                    guard.eof = true;
+                    out_core.data_cv.notify_all();
+                    drop(guard);
+                    if let Some(wake) = out_core.wake.get() {
+                        wake();
+                    }
+                    return;
+                }
+                if !incomplete_frame
+                    && guard.buf.len().saturating_add(chunk.data.len()) > out_core.max_buffer_bytes
+                {
                     let (next, _) = out_core
                         .space_cv
                         .wait_timeout(guard, PIPE_BACKPRESSURE_WAIT)
@@ -281,9 +327,33 @@ impl ExecdPipeIo {
                         return;
                     }
                 }
+                let newlines = chunk.data.iter().filter(|byte| **byte == b'\n').count();
+                guard.newlines += newlines;
                 guard.buf.extend(chunk.data);
                 guard.latest_to_byte = guard.latest_to_byte.max(chunk.to_byte);
+                // An idle JSONL reader waits for a complete line. Acknowledge
+                // bytes retained in its bounded buffer so the executor can
+                // produce frames larger than its unacknowledged output window.
+                let ack = (out_core.wake.get().is_some()
+                    && guard.newlines == 0
+                    && guard.latest_to_byte.saturating_sub(guard.acked_bytes)
+                        >= PIPE_ACK_BATCH_BYTES)
+                    .then_some(guard.latest_to_byte);
+                if let Some(target) = ack {
+                    guard.acked_bytes = target;
+                }
                 out_core.data_cv.notify_all();
+                drop(guard);
+                if let Some(target) = ack
+                    && let Some(handle) = out_core.handle.get().and_then(Weak::upgrade)
+                {
+                    let _ = handle.send_output_ack(target);
+                }
+                if newlines > 0
+                    && let Some(wake) = out_core.wake.get()
+                {
+                    wake();
+                }
             },
             move |code| {
                 exit_core.eof_flag.store(true, Ordering::Release);
@@ -292,15 +362,24 @@ impl ExecdPipeIo {
                 guard.exit_code = code;
                 exit_core.data_cv.notify_all();
                 exit_core.space_cv.notify_all();
+                drop(guard);
+                if let Some(wake) = exit_core.wake.get() {
+                    wake();
+                }
             },
         );
         callbacks.on_error = Some(Arc::new(move |msg| {
             let mut guard = lock_unpoisoned(&err_core.state);
             guard.error = Some(msg.to_owned());
             err_core.data_cv.notify_all();
+            drop(guard);
+            if let Some(wake) = err_core.wake.get() {
+                wake();
+            }
         }));
 
         let handle = execd.open_execution(params, callbacks)?;
+        let _ = core.handle.set(Arc::downgrade(&handle));
         Ok(Self { core, handle })
     }
 
@@ -318,6 +397,7 @@ impl ExecdPipeIo {
         guard.reader_dropped = false;
         drop(guard);
         ExecdPipeReader {
+            deadline: None,
             core: Arc::clone(&self.core),
             handle: Arc::clone(&self.handle),
         }
@@ -334,6 +414,7 @@ impl ExecdPipeIo {
 
     /// Write raw bytes to the child's stdin.
     pub fn write_input(&self, data: &[u8]) -> Result<(), String> {
+        let _input = lock_unpoisoned(&self.core.input_lock);
         self.handle.write_input(data)
     }
 
@@ -370,6 +451,7 @@ impl ExecdPipeIo {
 
 /// Synchronized `std::io::Read` half of an [`ExecdPipeIo`].
 pub struct ExecdPipeReader {
+    deadline: Option<Instant>,
     core: Arc<PipeStreamCore>,
     handle: Arc<ExecdExecutionHandle>,
 }
@@ -380,17 +462,39 @@ impl Read for ExecdPipeReader {
             return Ok(0);
         }
         let mut guard = lock_unpoisoned(&self.core.state);
-        while guard.buf.is_empty() && !guard.eof {
-            guard = self
-                .core
-                .data_cv
-                .wait(guard)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        while guard.buf.is_empty() && !guard.eof && guard.error.is_none() {
+            guard = if let Some(deadline) = self.deadline {
+                let remaining = deadline
+                    .checked_duration_since(Instant::now())
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+                self.core
+                    .data_cv
+                    .wait_timeout(guard, remaining)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0
+            } else {
+                self.core
+                    .data_cv
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
         }
         if !guard.buf.is_empty() {
             let count = out.len().min(guard.buf.len());
+            let mut newlines = 0;
             for (dst, src) in out[..count].iter_mut().zip(guard.buf.drain(..count)) {
                 *dst = src;
+                newlines += usize::from(src == b'\n');
+            }
+            guard.newlines -= newlines;
+            if guard.buf.is_empty() && guard.buf.capacity() > 1024 * 1024 {
+                guard.buf.shrink_to(PIPE_ACK_BATCH_BYTES as usize);
             }
             self.core.space_cv.notify_all();
             let target_ack = guard.latest_to_byte.saturating_sub(guard.buf.len() as u64);
@@ -406,9 +510,7 @@ impl Read for ExecdPipeReader {
             }
             return Ok(count);
         }
-        if guard.exit_code.is_none()
-            && let Some(err) = guard.error.as_ref()
-        {
+        if let Some(err) = guard.error.as_ref() {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, err.clone()));
         }
         Ok(0)
@@ -443,6 +545,7 @@ pub struct ExecdPipeWriter {
 impl ExecdPipeWriter {
     /// Write raw bytes to the child's stdin.
     pub fn write_input(&self, data: &[u8]) -> Result<(), String> {
+        let _input = lock_unpoisoned(&self.core.input_lock);
         self.handle.write_input(data)
     }
 
@@ -451,7 +554,7 @@ impl ExecdPipeWriter {
         let mut bytes = Vec::with_capacity(line.len().saturating_add(1));
         bytes.extend_from_slice(line.as_bytes());
         bytes.push(b'\n');
-        self.handle.write_input(&bytes)
+        self.write_input(&bytes)
     }
 
     /// Send an OS signal (or close on execd) to the child process.
@@ -502,7 +605,7 @@ impl Write for ExecdPipeWriter {
 // ---------------------------------------------------------------------------
 
 /// Configuration for opening a structured provider session via [`ProviderExecutor`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProviderSessionConfig {
     /// Provider identifier (`qwen`, `codex`, `claude`, `cursor`, `claude:work`, ...).
     pub provider_id: String,
@@ -524,6 +627,8 @@ pub struct ProviderSessionConfig {
     pub args_override: Option<Vec<String>>,
     /// Extra environment variables merged into the spawned process environment.
     pub env: BTreeMap<String, String>,
+    pub(crate) sidecar_profile_env: Option<BTreeMap<String, String>>,
+    pub(crate) restricted_mcp: bool,
     /// Optional approval policy (`never`, `on-request`, ...).
     pub approval_mode: Option<String>,
     /// Optional sandbox mode (`read-only`, `workspace-write`, ...).
@@ -532,6 +637,7 @@ pub struct ProviderSessionConfig {
     pub reasoning_effort: Option<String>,
     /// MCP servers forwarded to ACP sessions when supported.
     pub mcp_servers: Vec<McpServer>,
+    pub(crate) user_mcp_servers: Vec<UserMcpServer>,
     /// Additional provider-neutral launch metadata forwarded from the session config.
     pub extra: Value,
     /// Client name advertised during protocol handshakes.
@@ -559,10 +665,13 @@ impl ProviderSessionConfig {
             command_override: None,
             args_override: None,
             env: BTreeMap::new(),
+            sidecar_profile_env: None,
+            restricted_mcp: false,
             approval_mode: None,
             sandbox_mode: None,
             reasoning_effort: None,
             mcp_servers: Vec::new(),
+            user_mcp_servers: Vec::new(),
             extra: Value::Null,
             client_name: "poracode".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -633,6 +742,8 @@ pub trait ProviderEventSink: Send + Sync {
     /// `src/shared/contracts/runtimeEvent.ts`).
     fn on_runtime_event(&self, event: Value);
 
+    fn on_voice_event(&self, _event: Value) {}
+
     /// Notify host session registry when a resumable provider session id is observed.
     fn on_session_ref(&self, _session_ref: &str) {}
 
@@ -673,9 +784,34 @@ pub trait ProviderSessionHandle: Send + Sync {
         self.send_prompt(turn_id, prompt)
     }
 
+    fn start_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        _segments: Option<&Value>,
+    ) -> Result<(), String> {
+        self.start_turn(turn_id, prompt, config)
+    }
+
     /// Deliver a native mid-turn steer when the provider runtime supports it.
-    fn steer_turn(&self, _turn_id: &str, _prompt: &str) -> Result<(), String> {
+    fn steer_turn(
+        &self,
+        _turn_id: &str,
+        _prompt: &str,
+        _config: Option<&Value>,
+    ) -> Result<(), String> {
         Err("Native mid-turn steer is unsupported.".to_owned())
+    }
+
+    fn steer_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        _segments: Option<&Value>,
+    ) -> Result<(), String> {
+        self.steer_turn(turn_id, prompt, config)
     }
 
     /// Cancel or interrupt the active turn on this session.
@@ -704,14 +840,26 @@ pub trait ProviderSessionHandle: Send + Sync {
         Err("This provider does not support conversation rollback.".to_owned())
     }
 
-    /// Reload dynamic MCP servers configured for this session.
-    fn reload_mcp(&self, _servers: &[Value]) -> Result<(), String> {
-        Ok(())
-    }
-
     /// Advertised session-level actions (`listThreadSessionActions`).
     fn session_actions(&self) -> Vec<Value> {
         Vec::new()
+    }
+
+    /// Apply the current MCP configuration before submitting this prompt.
+    fn start_mcp_turn(
+        &self,
+        _turn_id: &str,
+        _prompt: &str,
+        _config: &Value,
+        _servers: &[UserMcpServer],
+        _builtins: &[McpServer],
+    ) -> Result<(), String> {
+        Err("This provider does not support live MCP updates.".to_owned())
+    }
+
+    /// Control a provider-native goal when this session supports it.
+    fn control_goal(&self, _action: &str, _objective: Option<&str>) -> Option<Result<(), String>> {
+        None
     }
 
     /// Invoke a provider session action (`invokeThreadSessionAction`).
@@ -821,7 +969,7 @@ impl ProviderExecutor {
         &self,
         provider_id: &str,
         cwd: &str,
-        model: Option<&str>,
+        selection: (Option<&str>, Option<&str>),
         prompt: &str,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
@@ -835,8 +983,13 @@ impl ProviderExecutor {
 
         let mut config =
             ProviderSessionConfig::new(provider_id, format!("oneshot-{}", Uuid::new_v4()), cwd);
-        if let Some(m) = model {
+        if let Some(m) = selection.0 {
             config = config.with_model(m);
+        }
+        if provider_id.split(':').next() == Some("codex")
+            && let Some(effort) = selection.1
+        {
+            config = config.with_reasoning_effort(effort);
         }
 
         let sink = OneShotSink::new();
@@ -1023,22 +1176,38 @@ impl ProviderEventSink for OneShotSink {
 // Shared canonical event mapping & pending server request broker
 // ---------------------------------------------------------------------------
 
+struct CodexGoalIdentity {
+    item_id: String,
+    created_at: Option<f64>,
+    objective: Option<String>,
+}
+
 struct CanonicalTurnMapper {
     thread_id: String,
+    codex_usage: Option<codex_usage::CodexUsage>,
     open_assistant_item_id: Option<String>,
     open_reasoning_item_id: Option<String>,
     open_plan_item_id: Option<String>,
+    codex_step_item_id: Option<String>,
+    goal: Option<CodexGoalIdentity>,
+    goal_seen: bool,
     open_tools: HashMap<String, (String, String)>, // provider_tool_id -> (canonical_item_id, name)
+    codex_typed_items: HashMap<String, (String, &'static str, bool)>,
 }
 
 impl CanonicalTurnMapper {
     fn new(thread_id: impl Into<String>) -> Self {
         Self {
             thread_id: thread_id.into(),
+            codex_usage: None,
             open_assistant_item_id: None,
             open_reasoning_item_id: None,
             open_plan_item_id: None,
+            codex_step_item_id: None,
+            goal: None,
+            goal_seen: false,
             open_tools: HashMap::new(),
+            codex_typed_items: HashMap::new(),
         }
     }
 
@@ -1088,7 +1257,11 @@ impl CanonicalTurnMapper {
     }
 
     fn emit_reasoning_delta(&mut self, sink: &dyn ProviderEventSink, delta: &str) {
-        if delta.is_empty() {
+        self.emit_reasoning_update(sink, delta, false);
+    }
+
+    fn emit_reasoning_update(&mut self, sink: &dyn ProviderEventSink, delta: &str, replace: bool) {
+        if delta.is_empty() && !replace {
             return;
         }
         self.close_assistant(sink);
@@ -1108,13 +1281,17 @@ impl CanonicalTurnMapper {
                 id
             }
         };
-        sink.on_runtime_event(json!({
+        let mut event = json!({
             "type": "content.delta",
             "threadId": self.thread_id,
             "itemId": item_id,
             "stream": "reasoning_text",
             "delta": delta,
-        }));
+        });
+        if replace {
+            event["replace"] = json!(true);
+        }
+        sink.on_runtime_event(event);
     }
 
     fn emit_plan_delta(&mut self, sink: &dyn ProviderEventSink, delta: &str) {
@@ -1273,6 +1450,17 @@ impl CanonicalTurnMapper {
         self.close_reasoning(sink);
         self.close_plan(sink);
         let status = if failed { "error" } else { "success" };
+        if let Some(item_id) = self.codex_step_item_id.take() {
+            sink.on_runtime_event(
+                json!({"type":"item.completed","threadId":self.thread_id,"itemId":item_id}),
+            );
+        }
+        for (_, (item_id, _, _)) in self.codex_typed_items.drain() {
+            sink.on_runtime_event(json!({
+                "type": "item.completed", "threadId": self.thread_id,
+                "itemId": item_id, "payload": { "status": status },
+            }));
+        }
         for (_, (item_id, name)) in self.open_tools.drain() {
             sink.on_runtime_event(json!({
                 "type": "item.completed",
@@ -1284,6 +1472,11 @@ impl CanonicalTurnMapper {
     }
 
     fn emit_turn_completed(&mut self, sink: &dyn ProviderEventSink, turn_id: &str, state: &str) {
+        self.emit_turn_result(sink, turn_id, state);
+        sink.on_turn_completed(turn_id, Some(state));
+    }
+
+    fn emit_turn_result(&mut self, sink: &dyn ProviderEventSink, turn_id: &str, state: &str) {
         let failed = matches!(state, "failed" | "interrupted" | "cancelled");
         self.close_open_items(sink, failed);
         sink.on_runtime_event(json!({
@@ -1292,7 +1485,6 @@ impl CanonicalTurnMapper {
             "turnId": turn_id,
             "state": state,
         }));
-        sink.on_turn_completed(turn_id, Some(state));
     }
 
     fn emit_error(&self, sink: &dyn ProviderEventSink, message: &str) {
@@ -2021,21 +2213,59 @@ enum WorkerCommand {
     Prompt {
         turn_id: String,
         prompt: String,
+        segments: Option<Value>,
+        settings: Option<Box<CodexPromptSettings>>,
+        claude_mcp: Option<Value>,
     },
     Rollback {
         num_turns: u64,
         reply: mpsc::Sender<Result<(), String>>,
     },
+    HydrateGoal {
+        goal: Value,
+    },
+    PipeReady,
     Close,
+}
+
+fn wake_pipe_worker(tx: &mpsc::Sender<WorkerCommand>, pending: &AtomicBool) {
+    if !pending.swap(true, Ordering::AcqRel) {
+        let _ = tx.send(WorkerCommand::PipeReady);
+    }
+}
+
+fn install_pipe_wake(core: &PipeStreamCore, tx: mpsc::Sender<WorkerCommand>) -> Arc<AtomicBool> {
+    let pending = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&pending);
+    let _ = core
+        .wake
+        .set(Box::new(move || wake_pipe_worker(&tx, &signal)));
+    pending
+}
+
+fn pipe_has_data(core: &PipeStreamCore) -> bool {
+    let state = lock_unpoisoned(&core.state);
+    state.newlines > 0 || state.eof || state.error.is_some()
 }
 
 type CancelSessionFn =
     Box<dyn Fn(&ExecdPipeWriter, Option<&str>, Option<&str>) -> Result<(), String> + Send + Sync>;
-type SteerSessionFn =
-    Box<dyn Fn(&ExecdPipeWriter, Option<&str>, &str, &str) -> Result<(), String> + Send + Sync>;
+type SteerSessionFn = Box<
+    dyn Fn(
+            &ExecdPipeWriter,
+            Option<&str>,
+            &str,
+            &str,
+            Option<&Value>,
+            Option<&Value>,
+        ) -> Result<(), String>
+        + Send
+        + Sync,
+>;
 type RollbackSessionFn = Box<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
 type CreateAnchorFn = Box<dyn Fn(u64) -> Result<Option<Value>, String> + Send + Sync>;
 type RestoreAnchorFn = Box<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
+type GoalSessionFn = Box<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
 
 fn send_oob_steer_line(
     writer: &ExecdPipeWriter,
@@ -2064,7 +2294,833 @@ fn send_oob_steer_line(
     }
 }
 
+fn interrupt_codex_turn(
+    writer: &ExecdPipeWriter,
+    thread_id: &str,
+    turn_id: &str,
+    sent: &Mutex<Option<String>>,
+) -> Result<(), String> {
+    let mut sent = lock_unpoisoned(sent);
+    if sent.as_deref() == Some(turn_id) {
+        return Ok(());
+    }
+    let id = format!("poracode-interrupt-{}", Uuid::new_v4());
+    let line = json!({
+        "jsonrpc": "2.0", "id": id, "method": "turn/interrupt",
+        "params": { "threadId": thread_id, "turnId": turn_id }
+    })
+    .to_string();
+    writer.write_line(&line)?;
+    *sent = Some(turn_id.to_owned());
+    Ok(())
+}
+
+pub(super) fn codex_slash_command(prompt: &str) -> Option<(&'static str, Option<&str>)> {
+    let prompt = prompt.trim();
+    if prompt == "/compact" {
+        return Some(("compact", None));
+    }
+    let args = prompt.strip_prefix("/goal")?;
+    if !args.is_empty() && !args.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let args = args.trim();
+    let action = if args.is_empty() {
+        "view"
+    } else if ["clear", "reset", "off", "none"]
+        .iter()
+        .any(|alias| args.eq_ignore_ascii_case(alias))
+    {
+        "clear"
+    } else if args.eq_ignore_ascii_case("pause") {
+        "pause"
+    } else if args.eq_ignore_ascii_case("resume") {
+        "resume"
+    } else {
+        return Some(("replace", Some(args)));
+    };
+    Some((action, None))
+}
+
+fn codex_goal_request(
+    thread_id: &str,
+    action: &str,
+    objective: Option<&str>,
+) -> Result<(&'static str, Value), String> {
+    match action {
+        "edit" | "replace" => Ok((
+            "thread/goal/set",
+            json!({
+                "threadId": thread_id,
+                "objective": objective.filter(|text| !text.trim().is_empty())
+                    .ok_or_else(|| "objective is required for edit action".to_owned())?,
+                "status": "active"
+            }),
+        )),
+        "pause" | "resume" => Ok((
+            "thread/goal/set",
+            json!({"threadId": thread_id, "status": if action == "pause" { "paused" } else { "active" }}),
+        )),
+        "clear" => Ok(("thread/goal/clear", json!({"threadId": thread_id}))),
+        "compact" => Ok(("thread/compact/start", json!({"threadId": thread_id}))),
+        _ => Err(format!("Unknown goal control action: {action}")),
+    }
+}
+
+struct CodexVoiceConnection {
+    id: String,
+    started: bool,
+    requested: bool,
+    closing: bool,
+    stop_confirmed: bool,
+    answer: Option<String>,
+    failed: bool,
+    transcript: CodexVoiceTranscript,
+}
+
+#[derive(Default)]
+struct CodexVoiceState {
+    connection: Option<CodexVoiceConnection>,
+    blocked: bool,
+    stopped: bool,
+}
+
+struct CodexVoice {
+    local_id: String,
+    remote_id: String,
+    waiters: OobResponseWaiters,
+    sink: Arc<dyn ProviderEventSink>,
+    state: Mutex<CodexVoiceState>,
+    changed: Condvar,
+}
+
+fn codex_context_tokens(raw: &str) -> Option<u32> {
+    let input = raw.trim().replace(',', "");
+    let (number, scale) = match input.as_bytes().last() {
+        Some(b'k' | b'K') => (input[..input.len() - 1].trim_end(), 1_000.0),
+        Some(b'm' | b'M') => (input[..input.len() - 1].trim_end(), 1_000_000.0),
+        _ => (input.as_str(), 1.0),
+    };
+    if number.starts_with('.')
+        || number.ends_with('.')
+        || !number.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+    {
+        return None;
+    }
+    let tokens = (number.parse::<f64>().ok()? * scale).round();
+    (1_000.0..=10_000_000.0)
+        .contains(&tokens)
+        .then_some(tokens as u32)
+}
+
+struct CodexPromptSettings {
+    turn: Value,
+    window: u32,
+    sandbox: Option<String>,
+}
+
+pub(super) fn builtin_mcp_http(server: &McpServer) -> Result<(&str, &str, &str), String> {
+    let McpServer::Http { name, url, headers } = server else {
+        return Err("Unsupported built-in MCP server.".to_owned());
+    };
+    if !matches!(
+        name.as_str(),
+        "computer_use" | "browser" | "chrome" | "poracode" | "crossagents"
+    ) || headers.len() != 1
+        || !headers[0].name.eq_ignore_ascii_case("authorization")
+    {
+        return Err("Invalid built-in MCP server.".to_owned());
+    }
+    let token = headers[0]
+        .value
+        .strip_prefix("Bearer ")
+        .filter(|token| !token.is_empty() && !token.chars().any(char::is_control))
+        .ok_or_else(|| "Invalid built-in MCP authorization.".to_owned())?;
+    let parsed = Url::parse(url).map_err(|_| "Invalid built-in MCP endpoint.".to_owned())?;
+    let port = parsed
+        .port()
+        .ok_or_else(|| "Invalid built-in MCP endpoint.".to_owned())?;
+    if url != &format!("http://127.0.0.1:{port}/mcp") || port == 0 {
+        return Err("Invalid built-in MCP endpoint.".to_owned());
+    }
+    Ok((name, url, token))
+}
+
+pub(super) fn codex_builtin_mcp_config(
+    servers: &[McpServer],
+    relay: Option<&str>,
+    files: &mut Vec<super::private_mcp::PrivateMcpFile>,
+) -> Result<(Option<Value>, BTreeMap<String, String>), String> {
+    let mut config = serde_json::Map::new();
+    let mut env = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    let scope = Uuid::new_v4().simple().to_string();
+    for server in servers {
+        let (name, url, token) = builtin_mcp_http(server)?;
+        if !names.insert(name) {
+            return Err("Conflicting built-in MCP server names.".to_owned());
+        }
+        let key = format!("mcp_servers.poracode_{name}_{}", &scope[..16]);
+        if name == "computer_use" {
+            let relay = match relay {
+                Some(path) => path.to_owned(),
+                None => super::mcp::launch_relay_path()?,
+            };
+            let envelope = json!({
+                "version": 1, "kind": "httpRelay", "url": url,
+                "headers": {"Authorization": format!("Bearer {token}")},
+                "timeoutMs": 30000, "disabledTools": []
+            });
+            let encoded = URL_SAFE_NO_PAD.encode(envelope.to_string());
+            if encoded.len() > 1024 * 1024 {
+                return Err("MCP relay configuration exceeds the 1 MiB launch limit.".into());
+            }
+            let file = super::private_mcp::PrivateMcpFile::stage(encoded.as_bytes())?;
+            let path = file.path().to_str().ok_or("Invalid private MCP path.")?;
+            config.insert(
+                key,
+                json!({
+                    "command": relay, "args": ["--launch-file", path],
+                    "tool_timeout_sec": 30, "startup_timeout_sec": 30
+                }),
+            );
+            files.push(file);
+            continue;
+        }
+        let env_var = format!(
+            "PORACODE_{}_{}_TOKEN",
+            name.to_uppercase(),
+            scope.to_uppercase()
+        );
+        config.insert(
+            key,
+            json!({
+                "url": url,
+                "bearer_token_env_var": env_var,
+                "tool_timeout_sec": if name == "crossagents" { 600 } else { 30 },
+                "startup_timeout_sec": 30
+            }),
+        );
+        env.insert(env_var, token.to_owned());
+    }
+    Ok(((!config.is_empty()).then_some(Value::Object(config)), env))
+}
+
+fn require_unrestricted_mcp(servers: &[UserMcpServer]) -> Result<(), String> {
+    if servers
+        .iter()
+        .any(|server| !server.disabled_tools.is_empty())
+    {
+        return Err("MCP tool restrictions are not supported by this provider.".to_owned());
+    }
+    Ok(())
+}
+
+pub(super) fn codex_user_mcp_config(
+    servers: &[UserMcpServer],
+) -> Result<(Option<Value>, BTreeMap<String, String>), String> {
+    require_unrestricted_mcp(servers)?;
+    let mut overrides = serde_json::Map::new();
+    let mut env = BTreeMap::new();
+    let scope = Uuid::new_v4().simple().to_string().to_uppercase();
+    for (index, server) in servers.iter().enumerate() {
+        let digest = crate::auth::sha256_hex(&json!([server.name, server.id]).to_string());
+        let digest = &digest[..16];
+        let label: String = server
+            .name
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(12)
+            .collect();
+        let key = format!("mcp_servers.poracode_{label}_{digest}");
+        let timeout = server.timeout_ms.div_ceil(1000);
+        let mut config = json!({"tool_timeout_sec": timeout, "startup_timeout_sec": timeout});
+        if server.approval_mode == Some(super::user_mcp::McpApprovalMode::Approve) {
+            config["default_tools_approval_mode"] = json!("approve");
+        }
+        match &server.transport {
+            UserMcpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                config["command"] = json!(command);
+                config["args"] = json!(args);
+                config["env"] = json!(env);
+                if let Some(cwd) = cwd {
+                    config["cwd"] = json!(cwd);
+                }
+            }
+            UserMcpTransport::Http { url, headers } | UserMcpTransport::Sse { url, headers } => {
+                config["url"] = json!(url);
+                let mut env_headers = serde_json::Map::new();
+                for (header_index, (name, value)) in headers.iter().enumerate() {
+                    let env_var = format!("PORACODE_MCP_{scope}_{index}_{header_index}_TOKEN");
+                    if name.eq_ignore_ascii_case("authorization")
+                        && let Some(token) = value
+                            .strip_prefix("Bearer ")
+                            .filter(|token| !token.is_empty())
+                    {
+                        config["bearer_token_env_var"] = json!(env_var);
+                        env.insert(env_var, token.to_owned());
+                    } else {
+                        env_headers.insert(name.clone(), json!(env_var));
+                        env.insert(env_var, value.clone());
+                    }
+                }
+                if !env_headers.is_empty() {
+                    config["env_http_headers"] = Value::Object(env_headers);
+                }
+            }
+        }
+        overrides.insert(key, config);
+    }
+    Ok((
+        (!overrides.is_empty()).then_some(Value::Object(overrides)),
+        env,
+    ))
+}
+
+fn acp_user_mcp_servers(servers: &[UserMcpServer]) -> Result<Vec<McpServer>, String> {
+    require_unrestricted_mcp(servers)?;
+    servers
+        .iter()
+        .map(|server| {
+            let name = server.settings_name();
+            let headers = |headers: &BTreeMap<String, String>| {
+                headers
+                    .iter()
+                    .map(|(name, value)| HttpHeader {
+                        name: name.clone(),
+                        value: value.clone(),
+                    })
+                    .collect()
+            };
+            match &server.transport {
+                UserMcpTransport::Stdio {
+                    command,
+                    args,
+                    env,
+                    cwd,
+                } => {
+                    if cwd.is_some() {
+                        return Err(
+                            "MCP stdio working directories are unsupported by ACP.".to_owned()
+                        );
+                    }
+                    Ok(McpServer::Stdio {
+                        name,
+                        command: command.clone(),
+                        args: args.clone(),
+                        env: env
+                            .iter()
+                            .map(|(name, value)| EnvVariable {
+                                name: name.clone(),
+                                value: value.clone(),
+                            })
+                            .collect(),
+                    })
+                }
+                UserMcpTransport::Http {
+                    url,
+                    headers: values,
+                } => Ok(McpServer::Http {
+                    name,
+                    url: url.clone(),
+                    headers: headers(values),
+                }),
+                UserMcpTransport::Sse {
+                    url,
+                    headers: values,
+                } => Ok(McpServer::Sse {
+                    name,
+                    url: url.clone(),
+                    headers: headers(values),
+                }),
+            }
+        })
+        .collect()
+}
+
+fn apply_codex_mcp(config: &mut Option<Value>, servers: &Option<Value>) {
+    if let Some(servers) = servers {
+        let config = config.get_or_insert_with(|| json!({}));
+        if let Some(servers) = servers.as_object() {
+            for (key, value) in servers {
+                config[key] = value.clone();
+            }
+        }
+    }
+}
+
+impl CodexPromptSettings {
+    fn new(config: &Value) -> Self {
+        Self {
+            turn: codex_turn_settings(config),
+            window: config["contextSize"]
+                .as_str()
+                .and_then(codex_context_tokens)
+                .unwrap_or(400_000),
+            sandbox: config["sandboxMode"].as_str().map(str::to_owned),
+        }
+    }
+
+    fn pin_local(&mut self, profile: &Value) {
+        let Some(model) = profile["model"].as_str() else {
+            return;
+        };
+        self.window = profile["contextLength"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(400_000);
+        self.turn["model"] = json!(model);
+        self.turn["serviceTier"] = Value::Null;
+        if let Some(fields) = self.turn.as_object_mut() {
+            fields.remove("effort");
+        }
+        if let Some(settings) = self.turn.pointer_mut("/collaborationMode/settings") {
+            settings["model"] = json!(model);
+            settings["reasoning_effort"] = json!("medium");
+        }
+    }
+
+    fn resume_params(&self, thread_id: &str, cwd: &str) -> CodexThreadResumeParams {
+        let mut overrides = json!({
+            "model_reasoning_summary": "auto",
+            "model_context_window": self.window,
+            "model_auto_compact_token_limit": self.window * 95 / 100,
+        });
+        if let Some(effort) = self.turn.get("effort") {
+            overrides["model_reasoning_effort"] = effort.clone();
+        }
+        let string = |key: &str| self.turn[key].as_str().map(str::to_owned);
+        CodexThreadResumeParams {
+            model: string("model"),
+            approval_policy: string("approvalPolicy"),
+            approvals_reviewer: string("approvalsReviewer"),
+            sandbox: self.sandbox.clone(),
+            config: Some(overrides),
+            ..CodexThreadResumeParams::new(thread_id).with_cwd(cwd)
+        }
+    }
+}
+
+fn codex_segment_inputs(prompt: &str, segments: Option<&Value>) -> Vec<CodexInput> {
+    let Some(segments) = segments.and_then(Value::as_array) else {
+        return vec![CodexInput::text(prompt)];
+    };
+    let mut inputs = Vec::new();
+    let has_skill = segments.iter().any(|segment| {
+        segment["kind"] == "skill" && segment.get("path").and_then(Value::as_str).is_some()
+    });
+    for segment in segments {
+        let kind = segment["kind"].as_str().unwrap_or_default();
+        let path = segment["path"].as_str().filter(|path| !path.is_empty());
+        match (kind, path) {
+            ("attachment", Some(path))
+                if [
+                    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif",
+                ]
+                .iter()
+                .any(|extension| path.to_ascii_lowercase().ends_with(extension)) =>
+            {
+                inputs.push(CodexInput::Raw(json!({"type":"localImage","path":path})));
+            }
+            ("file" | "attachment", Some(path)) => {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                inputs.push(CodexInput::Raw(
+                    json!({"type":"mention","path":path,"name":name}),
+                ));
+            }
+            ("skill", Some(path)) => {
+                if let Some(name) = segment["name"].as_str() {
+                    inputs.push(CodexInput::Raw(
+                        json!({"type":"skill","name":name,"path":path}),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = if has_skill {
+        let mut text = String::new();
+        for segment in segments {
+            match segment["kind"].as_str() {
+                Some("text") => text.push_str(segment["content"].as_str().unwrap_or_default()),
+                Some("mcp") => {
+                    text.push('@');
+                    text.push_str(segment["name"].as_str().unwrap_or_default());
+                }
+                Some("skill") if segment["path"].as_str().is_none() => {
+                    text.push_str(segment["invocation"].as_str().unwrap_or_default());
+                }
+                Some("diff_comment") => {
+                    let path = segment["path"].as_str().unwrap_or_default();
+                    let side = if segment["side"] == "old" { "-" } else { "+" };
+                    let line = &segment["lineNumber"];
+                    let state = if segment["staged"] == true {
+                        "staged"
+                    } else {
+                        "unstaged"
+                    };
+                    let body = segment["body"].as_str().unwrap_or_default().trim();
+                    text.push_str(&format!(
+                        "Review comment on {path}:{side}{line} ({state}):\n{body}"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        text.trim().to_owned()
+    } else {
+        prompt.to_owned()
+    };
+    if !text.is_empty() {
+        inputs.push(CodexInput::text(text));
+    }
+    inputs
+}
+
+fn codex_turn_settings(config: &Value) -> Value {
+    let get = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    };
+    let mut settings = json!({"summary":"auto","serviceTier": if config.get("fast").and_then(Value::as_bool) == Some(true) { json!("fast") } else { Value::Null }});
+    let effort = get("effort").or_else(|| get("reasoningEffort"));
+    if let Some(value) = effort {
+        settings["effort"] = json!(value);
+    }
+    if let Some(model) = get("model") {
+        let plan = get("mode") == Some("plan");
+        let instructions = if plan {
+            "You are operating in plan mode. Produce a clear, step-by-step plan for the user's request. Do not edit files, run shell commands, or call mutating tools вЂ” gather context with read-only tools as needed, then present the plan and wait for the user to approve before executing any changes."
+        } else {
+            "You are operating in default mode. Any prior plan-mode instructions no longer apply: you may edit files, run commands, and use mutating tools as appropriate to fulfill the user's request."
+        };
+        settings["model"] = json!(model);
+        settings["collaborationMode"] = json!({
+            "mode": if plan { "plan" } else { "default" },
+            "settings":{"model":model,"reasoning_effort":effort.unwrap_or("medium"),"developer_instructions":instructions}
+        });
+    }
+    if let Some(policy) = get("approvalPolicy") {
+        settings["approvalPolicy"] = json!(policy);
+    }
+    if get("approvalPolicy") == Some("never") {
+        settings["approvalsReviewer"] = json!("user");
+    } else if let Some(reviewer) = get("approvalsReviewer") {
+        settings["approvalsReviewer"] = json!(reviewer);
+    }
+    let sandbox = match get("sandboxMode") {
+        Some("read-only") => Some("readOnly"),
+        Some("workspace-write") => Some("workspaceWrite"),
+        Some("danger-full-access") => Some("dangerFullAccess"),
+        _ => None,
+    };
+    if let Some(sandbox) = sandbox {
+        settings["sandboxPolicy"] = json!({"type": sandbox});
+    }
+    settings
+}
+
+fn codex_voice_start_params(thread_id: &str, id: &str, offer: &str) -> Value {
+    json!({
+        "threadId":thread_id, "realtimeSessionId":id, "version":"v3",
+        "outputModality":"audio", "transport":{"type":"webrtc", "sdp":offer}
+    })
+}
+
+#[cfg(test)]
+mod codex_voice_tests {
+    use super::codex_voice_start_params;
+    use serde_json::json;
+
+    #[test]
+    fn start_uses_v3_webrtc_and_connection_identity() {
+        assert_eq!(
+            codex_voice_start_params("thread", "connection", "synthetic offer"),
+            json!({
+                "threadId":"thread", "realtimeSessionId":"connection", "version":"v3",
+                "outputModality":"audio", "transport":{"type":"webrtc", "sdp":"synthetic offer"}
+            })
+        );
+    }
+}
+
+impl CodexVoice {
+    fn new(
+        local_id: &str,
+        remote_id: &str,
+        waiters: OobResponseWaiters,
+        sink: Arc<dyn ProviderEventSink>,
+    ) -> Self {
+        Self {
+            local_id: local_id.to_owned(),
+            remote_id: remote_id.to_owned(),
+            waiters,
+            sink,
+            state: Mutex::new(CodexVoiceState::default()),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn send(
+        &self,
+        writer: &ExecdPipeWriter,
+        method: &str,
+        params: Value,
+    ) -> Result<(String, mpsc::Receiver<Result<Value, String>>), String> {
+        let id = format!("poracode-voice-{}", Uuid::new_v4());
+        let (tx, rx) = mpsc::channel();
+        lock_unpoisoned(&self.waiters).insert(id.clone(), tx);
+        let line = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}).to_string();
+        if let Err(err) = writer.write_line(&line) {
+            lock_unpoisoned(&self.waiters).remove(&id);
+            return Err(err);
+        }
+        Ok((id, rx))
+    }
+
+    fn request(
+        &self,
+        writer: &ExecdPipeWriter,
+        id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let (request_id, rx) = {
+            let mut state = lock_unpoisoned(&self.state);
+            let connection = state
+                .connection
+                .as_mut()
+                .filter(|c| c.id == id && !c.closing)
+                .ok_or_else(|| "Voice connection cancelled.".to_owned())?;
+            if method == "thread/realtime/start" {
+                connection.requested = true;
+            }
+            self.send(writer, method, params)?
+        };
+        // A late response must still be consumed by the transport.
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(result) => result.map_err(|_| "Voice connection failed.".to_owned()),
+            Err(_) => {
+                lock_unpoisoned(&self.waiters).remove(&request_id);
+                Err("Voice request timed out or session disconnected.".to_owned())
+            }
+        }
+    }
+
+    fn connect(&self, writer: &ExecdPipeWriter, payload: &Value) -> Result<Value, String> {
+        let id = payload
+            .get("connectionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "connectionId is required".to_owned())?;
+        let offer = payload
+            .get("offerSdp")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "offerSdp is required".to_owned())?;
+        let config = payload
+            .get("config")
+            .filter(|v| v.is_object())
+            .ok_or_else(|| "config must be an object".to_owned())?;
+        {
+            let mut state = lock_unpoisoned(&self.state);
+            if state.blocked || state.stopped || state.connection.is_some() {
+                return Err("Live voice is unavailable.".to_owned());
+            }
+            state.connection = Some(CodexVoiceConnection {
+                id: id.to_owned(),
+                started: false,
+                requested: false,
+                closing: false,
+                stop_confirmed: false,
+                answer: None,
+                failed: false,
+                transcript: CodexVoiceTranscript::new(&self.local_id, id),
+            });
+        }
+        let result = (|| {
+            let account =
+                self.request(writer, id, "account/read", json!({"refreshToken":false}))?;
+            if account.pointer("/account/type").and_then(Value::as_str) != Some("chatgpt") {
+                return Err("Voice requires a ChatGPT subscription sign-in.".to_owned());
+            }
+            let mut settings = codex_turn_settings(config);
+            settings["threadId"] = json!(self.remote_id);
+            self.request(writer, id, "thread/settings/update", settings)?;
+            self.request(
+                writer,
+                id,
+                "thread/realtime/start",
+                codex_voice_start_params(&self.remote_id, id, offer),
+            )?;
+            let state = lock_unpoisoned(&self.state);
+            let (state, _) = self
+                .changed
+                .wait_timeout_while(state, Duration::from_secs(30), |s| {
+                    s.connection.as_ref().is_some_and(|c| {
+                        c.id == id && !c.closing && !c.failed && c.answer.is_none()
+                    })
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let answer = state
+                .connection
+                .as_ref()
+                .filter(|c| c.id == id && !c.closing && !c.failed)
+                .and_then(|c| c.answer.clone())
+                .ok_or_else(|| "Voice connection failed or timed out.".to_owned())?;
+            Ok(json!({"answerSdp":answer}))
+        })();
+        if result.is_err() {
+            self.disconnect(writer, id);
+        }
+        result
+    }
+
+    fn notification(self: &Arc<Self>, notif: &CodexNotification, writer: &ExecdPipeWriter) {
+        let CodexNotification::Other { method, params } = notif else {
+            return;
+        };
+        if !method.starts_with("thread/realtime/")
+            || params.get("threadId").and_then(Value::as_str) != Some(self.remote_id.as_str())
+        {
+            return;
+        }
+        let mut state = lock_unpoisoned(&self.state);
+        let Some(c) = state.connection.as_mut() else {
+            return;
+        };
+        if params
+            .get("realtimeSessionId")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                params
+                    .pointer("/item/realtimeSessionId")
+                    .and_then(Value::as_str)
+            })
+            .is_some_and(|id| id != c.id)
+        {
+            return;
+        }
+        let mut stop = None;
+        match method.as_str() {
+            "thread/realtime/started" => {
+                if params.get("realtimeSessionId").and_then(Value::as_str) == Some(&c.id) {
+                    c.started = true;
+                }
+            }
+            "thread/realtime/sdp" if c.started && !c.closing => {
+                c.answer = params
+                    .get("sdp")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty() && s.len() <= 64_000)
+                    .map(str::to_owned);
+            }
+            "thread/realtime/error" if !c.failed && !c.closing => {
+                c.failed = true;
+                stop = Some(c.id.clone());
+                self.sink.on_voice_event(json!({"connectionId":c.id,"type":"error","message":"The voice connection failed. Try again."}));
+            }
+            "thread/realtime/closed" => {
+                if c.closing && params.get("reason").and_then(Value::as_str) == Some("requested") {
+                    c.stop_confirmed = true;
+                } else if !c.closing && !c.failed {
+                    c.failed = true;
+                    stop = Some(c.id.clone());
+                }
+            }
+            _ if c.started && !c.failed && !c.closing => {
+                c.transcript.handle(method, params, self.sink.as_ref())
+            }
+            _ => {}
+        }
+        self.changed.notify_all();
+        drop(state);
+        if let Some(id) = stop {
+            let voice = Arc::clone(self);
+            let writer = writer.clone();
+            if thread::Builder::new()
+                .name("codex-voice-stop".into())
+                .spawn(move || voice.disconnect(&writer, &id))
+                .is_err()
+            {
+                self.shutdown();
+            }
+        }
+    }
+
+    fn disconnect(&self, writer: &ExecdPipeWriter, id: &str) {
+        let mut state = lock_unpoisoned(&self.state);
+        let Some(c) = state.connection.as_mut().filter(|c| c.id == id) else {
+            return;
+        };
+        if c.closing {
+            return;
+        }
+        c.closing = true;
+        let requested = c.requested;
+        let response = if requested {
+            self.send(
+                writer,
+                "thread/realtime/stop",
+                json!({"threadId":self.remote_id}),
+            )
+            .ok()
+        } else {
+            None
+        };
+        self.changed.notify_all();
+        drop(state);
+        if let Some((request_id, response)) = response
+            && response.recv_timeout(Duration::from_secs(5)).is_err()
+        {
+            lock_unpoisoned(&self.waiters).remove(&request_id);
+        }
+        let state = lock_unpoisoned(&self.state);
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, Duration::from_secs(5), |s| {
+                requested
+                    && s.connection
+                        .as_ref()
+                        .is_some_and(|c| c.id == id && !c.stop_confirmed && !s.stopped)
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(mut c) = state.connection.take_if(|c| c.id == id) {
+            state.blocked |= requested && !c.stop_confirmed;
+            c.transcript.finish(self.sink.as_ref());
+            self.sink
+                .on_voice_event(json!({"connectionId":c.id,"type":"closed"}));
+        }
+        self.changed.notify_all();
+    }
+
+    fn shutdown(&self) {
+        let mut state = lock_unpoisoned(&self.state);
+        state.stopped = true;
+        if let Some(mut c) = state.connection.take() {
+            c.transcript.finish(self.sink.as_ref());
+            self.sink
+                .on_voice_event(json!({"connectionId":c.id,"type":"closed"}));
+        }
+        self.changed.notify_all();
+    }
+}
+
+#[derive(Default)]
+struct PendingCodexTurn {
+    cancelled: bool,
+    remote_id: Option<String>,
+}
+
 struct StdioSessionHandle {
+    codex_turns: Option<Arc<Mutex<BTreeMap<String, PendingCodexTurn>>>>,
     provider_id: String,
     thread_id: String,
     session_id: Arc<Mutex<Option<String>>>,
@@ -2078,6 +3134,8 @@ struct StdioSessionHandle {
     rollback_fn: Option<RollbackSessionFn>,
     create_anchor_fn: Option<CreateAnchorFn>,
     restore_anchor_fn: Option<RestoreAnchorFn>,
+    goal_fn: Option<GoalSessionFn>,
+    voice: Option<Arc<CodexVoice>>,
     active_turn_id: Mutex<Option<String>>,
     cancel_requested: Arc<AtomicBool>,
     closed: AtomicBool,
@@ -2086,7 +3144,83 @@ struct StdioSessionHandle {
     on_close_hook: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
+impl StdioSessionHandle {
+    fn enqueue_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        claude_mcp: Option<Value>,
+        segments: Option<&Value>,
+    ) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("provider session is closed".to_owned());
+        }
+        if turn_id.trim().is_empty() || prompt.trim().is_empty() {
+            return Err("turn_id and prompt must not be empty".to_owned());
+        }
+        self.cancel_requested.store(false, Ordering::Release);
+        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
+        let tx = lock_unpoisoned(&self.tx)
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "provider session worker is stopped".to_owned())?;
+        let settings = config
+            .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
+            .map(|config| Box::new(CodexPromptSettings::new(config)));
+        if let Some(turns) = &self.codex_turns {
+            lock_unpoisoned(turns).insert(turn_id.to_owned(), PendingCodexTurn::default());
+        }
+        tx.send(WorkerCommand::Prompt {
+            turn_id: turn_id.to_owned(),
+            prompt: prompt.to_owned(),
+            segments: segments
+                .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
+                .cloned(),
+            settings,
+            claude_mcp,
+        })
+        .map_err(|_| {
+            if let Some(turns) = &self.codex_turns {
+                lock_unpoisoned(turns).remove(turn_id);
+            }
+            "provider session worker exited".to_owned()
+        })
+    }
+}
+
 impl ProviderSessionHandle for StdioSessionHandle {
+    fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
+        let voice = self
+            .voice
+            .as_ref()
+            .ok_or_else(|| format!("Unknown session action: {action_id}"))?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("provider session is closed".to_owned());
+        }
+        match action_id {
+            "connect_voice" => voice.connect(&self.pipe_writer, payload),
+            "disconnect_voice" => {
+                let id = payload
+                    .get("connectionId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "connectionId is required".to_owned())?;
+                voice.disconnect(&self.pipe_writer, id);
+                Ok(Value::Null)
+            }
+            _ => Err(format!("Unknown session action: {action_id}")),
+        }
+    }
+
+    fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
+        self.goal_fn.as_ref().map(|f| {
+            if self.closed.load(Ordering::Acquire) {
+                return Err("provider session is closed".to_owned());
+            }
+            f(action, objective)
+        })
+    }
+
     fn provider_id(&self) -> &str {
         &self.provider_id
     }
@@ -2104,26 +3238,49 @@ impl ProviderSessionHandle for StdioSessionHandle {
     }
 
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err("provider session is closed".to_owned());
-        }
-        if turn_id.trim().is_empty() || prompt.trim().is_empty() {
-            return Err("turn_id and prompt must not be empty".to_owned());
-        }
-        self.cancel_requested.store(false, Ordering::Release);
-        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        let tx = lock_unpoisoned(&self.tx)
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| "provider session worker is stopped".to_owned())?;
-        tx.send(WorkerCommand::Prompt {
-            turn_id: turn_id.to_owned(),
-            prompt: prompt.to_owned(),
-        })
-        .map_err(|_| "provider session worker exited".to_owned())
+        self.start_turn(turn_id, prompt, None)
     }
 
-    fn steer_turn(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
+    fn start_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        self.enqueue_turn(turn_id, prompt, config, None, None)
+    }
+
+    fn start_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        segments: Option<&Value>,
+    ) -> Result<(), String> {
+        self.enqueue_turn(turn_id, prompt, config, None, segments)
+    }
+
+    fn start_mcp_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: &Value,
+        servers: &[UserMcpServer],
+        builtins: &[McpServer],
+    ) -> Result<(), String> {
+        if self.lane != RuntimeLane::ClaudeStreamJson {
+            return Err("This provider does not support live MCP updates.".to_owned());
+        }
+        let desired = super::claude_mcp::ClaudeMcpConfig::servers(builtins, servers)?;
+        self.enqueue_turn(turn_id, prompt, Some(config), Some(desired), None)
+    }
+
+    fn steer_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("provider session is closed".to_owned());
         }
@@ -2134,7 +3291,45 @@ impl ProviderSessionHandle for StdioSessionHandle {
             return Err("Native mid-turn steer is unsupported.".to_owned());
         };
         let session_id = lock_unpoisoned(&self.session_id).clone();
-        steer_fn(&self.pipe_writer, session_id.as_deref(), turn_id, prompt)
+        steer_fn(
+            &self.pipe_writer,
+            session_id.as_deref(),
+            turn_id,
+            prompt,
+            config,
+            None,
+        )
+    }
+
+    fn steer_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        segments: Option<&Value>,
+    ) -> Result<(), String> {
+        if self.lane != RuntimeLane::CodexJsonRpc {
+            return self.steer_turn(turn_id, prompt, config);
+        }
+        if self.closed.load(Ordering::Acquire) {
+            return Err("provider session is closed".to_owned());
+        }
+        if turn_id.trim().is_empty() || prompt.trim().is_empty() {
+            return Err("turn_id and prompt must not be empty".to_owned());
+        }
+        let steer_fn = self
+            .steer_fn
+            .as_ref()
+            .ok_or_else(|| "Native mid-turn steer is unsupported.".to_owned())?;
+        let session_id = lock_unpoisoned(&self.session_id).clone();
+        steer_fn(
+            &self.pipe_writer,
+            session_id.as_deref(),
+            turn_id,
+            prompt,
+            config,
+            segments,
+        )
     }
 
     fn create_revert_anchor(&self, num_turns: u64) -> Result<Option<Value>, String> {
@@ -2168,10 +3363,18 @@ impl ProviderSessionHandle for StdioSessionHandle {
     }
 
     fn cancel(&self) -> Result<(), String> {
+        self.interrupt(None)
+    }
+
+    fn interrupt(&self, turn_id: Option<&str>) -> Result<(), String> {
         self.cancel_requested.store(true, Ordering::Release);
-        self.broker.cancel_all();
         let session_id = lock_unpoisoned(&self.session_id).clone();
-        let active_turn = lock_unpoisoned(&self.active_turn_id).clone();
+        let active_turn = turn_id
+            .map(str::to_owned)
+            .or_else(|| lock_unpoisoned(&self.active_turn_id).clone());
+        if self.codex_turns.is_none() {
+            self.broker.cancel_all();
+        }
         (self.cancel_fn)(
             &self.pipe_writer,
             session_id.as_deref(),
@@ -2184,18 +3387,27 @@ impl ProviderSessionHandle for StdioSessionHandle {
     }
 
     fn close(&self) -> Result<(), String> {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return Ok(());
+        let mut worker = lock_unpoisoned(&self.worker);
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            self.broker.cancel_all();
+            if let Some(voice) = &self.voice {
+                voice.shutdown();
+            }
+            if let Some(tx) = lock_unpoisoned(&self.tx).take() {
+                let _ = tx.send(WorkerCommand::Close);
+            }
+            if let Some(hook) = &self.on_close_hook {
+                hook();
+            }
         }
-        self.broker.cancel_all();
-        if let Some(tx) = lock_unpoisoned(&self.tx).take() {
-            let _ = tx.send(WorkerCommand::Close);
+        if !self.pipe_writer.close()? {
+            return Err("Provider process retirement was not confirmed.".to_owned());
         }
-        if let Some(hook) = &self.on_close_hook {
-            hook();
-        }
-        let _ = self.pipe_writer.close();
-        if let Some(worker) = lock_unpoisoned(&self.worker).take() {
+        let join = worker.take();
+        drop(worker);
+        if let Some(worker) = join
+            && worker.thread().id() != thread::current().id()
+        {
             let _ = worker.join();
         }
         emit_session_exited_once(
@@ -2231,11 +3443,12 @@ fn spawn_pipe_for_config(
     params.mode = StartMode::Pipe;
     params.args = resolved_args;
     params.env = super::binary_exec::collect_sanitized_env_with_merged_path();
-    for (k, v) in extra_env {
-        params.env.insert(k, v);
-    }
     for (k, v) in &config.env {
         params.env.insert(k.clone(), v.clone());
+    }
+    for (k, v) in extra_env {
+        params.env.retain(|key, _| !key.eq_ignore_ascii_case(&k));
+        params.env.insert(k, v);
     }
     ExecdPipeIo::open(execd, params)
 }
@@ -2315,6 +3528,7 @@ fn open_acp_session(
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
     };
 
+    let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
     let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, extra_env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
@@ -2344,11 +3558,22 @@ fn open_acp_session(
         .inspect_err(|_| {
             let _ = writer_for_handle.close();
         })?;
+    let mcp_servers: Vec<_> = config
+        .mcp_servers
+        .iter()
+        .chain(user_mcp.iter())
+        .filter(|server| match server {
+            McpServer::Http { .. } => init.agent_capabilities.mcp_capabilities.http,
+            McpServer::Sse { .. } => init.agent_capabilities.mcp_capabilities.sse,
+            McpServer::Stdio { .. } => true,
+        })
+        .cloned()
+        .collect();
     let acp_session_id = backend
         .open_or_resume_session(
             &init,
             &config.cwd,
-            &config.mcp_servers,
+            &mcp_servers,
             config.resume_session_id.as_deref(),
             &mut handler,
         )
@@ -2375,7 +3600,9 @@ fn open_acp_session(
         .spawn(move || {
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    WorkerCommand::Prompt { turn_id, prompt } => {
+                    WorkerCommand::Prompt {
+                        turn_id, prompt, ..
+                    } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let mut on_update = |update: &SessionUpdate| {
                             map_acp_session_update(update, &mut mapper, worker_sink.as_ref());
@@ -2404,7 +3631,8 @@ fn open_acp_session(
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("ACP rollback is unsupported.".to_owned()));
                     }
-                    WorkerCommand::Close => {
+                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => {
                         backend.close_session(&worker_sid);
                         break;
                     }
@@ -2425,7 +3653,7 @@ fn open_acp_session(
 
     let steer_fn: Option<SteerSessionFn> =
         if supports_steering && let Some(waiters) = acp_oob_waiters {
-            Some(Box::new(move |writer, session_id, _, prompt| {
+            Some(Box::new(move |writer, session_id, _, prompt, _, _| {
                 let Some(sid) = session_id else {
                     return Err("no active ACP session id".to_owned());
                 };
@@ -2447,6 +3675,7 @@ fn open_acp_session(
         };
 
     Ok(Arc::new(StdioSessionHandle {
+        codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         session_id: Arc::new(Mutex::new(Some(acp_session_id))),
@@ -2471,6 +3700,8 @@ fn open_acp_session(
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,
+        goal_fn: None,
+        voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -2489,6 +3720,33 @@ fn open_devin_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
+    let servers: Vec<_> = config.mcp_servers.iter().chain(user_mcp.iter()).collect();
+    let mut extra_env = BTreeMap::new();
+    if servers.iter().any(|server| match server {
+        McpServer::Http { url, .. } | McpServer::Sse { url, .. } => Url::parse(url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| {
+                matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1")
+            }),
+        McpServer::Stdio { .. } => false,
+    }) {
+        let current = config
+            .env
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("no_proxy"))
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var("NO_PROXY").ok())
+            .or_else(|| std::env::var("no_proxy").ok())
+            .unwrap_or_default();
+        let no_proxy = [current.as_str(), "127.0.0.1,localhost,::1"]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
+        extra_env.insert("NO_PROXY".to_owned(), no_proxy);
+    }
     let command = config
         .command_override
         .as_deref()
@@ -2498,7 +3756,7 @@ fn open_devin_session(
         .args_override
         .clone()
         .unwrap_or_else(|| vec!["acp".to_owned()]);
-    let pipe = spawn_pipe_for_config(execd, "devin", command, args, config, BTreeMap::new())?;
+    let pipe = spawn_pipe_for_config(execd, "devin", command, args, config, extra_env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
 
@@ -2509,7 +3767,37 @@ fn open_devin_session(
             let _ = writer_for_handle.close();
             err.to_string()
         })?;
-    let start_req = DevinStartSession::new(&config.cwd);
+    let mut start_req = DevinStartSession::new(&config.cwd);
+    start_req.mcp_servers = servers
+        .into_iter()
+        .filter_map(|server| match server {
+            McpServer::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => Some(json!({"name":name, "command":command, "args":args, "env":env})),
+            McpServer::Http { .. }
+                if init
+                    .raw
+                    .pointer("/agentCapabilities/mcpCapabilities/http")
+                    .and_then(Value::as_bool)
+                    == Some(true) =>
+            {
+                Some(json!(server))
+            }
+            McpServer::Sse { .. }
+                if init
+                    .raw
+                    .pointer("/agentCapabilities/mcpCapabilities/sse")
+                    .and_then(Value::as_bool)
+                    == Some(true) =>
+            {
+                Some(json!(server))
+            }
+            _ => None,
+        })
+        .collect();
     let session = match config.resume_session_id.as_deref() {
         Some(sid) if init.supports_resume => client.resume_session(sid, &start_req),
         Some(sid) if init.load_session => client.load_session(sid, &start_req),
@@ -2535,7 +3823,9 @@ fn open_devin_session(
         .spawn(move || {
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    WorkerCommand::Prompt { turn_id, prompt } => {
+                    WorkerCommand::Prompt {
+                        turn_id, prompt, ..
+                    } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let mut saw_error = false;
                         let mut on_event = |event: &DevinEvent| match event {
@@ -2605,7 +3895,8 @@ fn open_devin_session(
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("Devin rollback is unsupported.".to_owned()));
                     }
-                    WorkerCommand::Close => {
+                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => {
                         let _ = client.close_session(&worker_sid);
                         break;
                     }
@@ -2624,6 +3915,7 @@ fn open_devin_session(
         })?;
 
     Ok(Arc::new(StdioSessionHandle {
+        codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         session_id: Arc::new(Mutex::new(Some(session.session_id))),
@@ -2648,6 +3940,8 @@ fn open_devin_session(
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,
+        goal_fn: None,
+        voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested: Arc::new(AtomicBool::new(false)),
         closed: AtomicBool::new(false),
@@ -2739,6 +4033,264 @@ impl CodexServerRequestHandler for HostCodexHandler {
     }
 }
 
+fn codex_item_payload(kind: &str, source: &Value, completed: bool) -> Value {
+    let status = if matches!(
+        source["status"].as_str(),
+        Some("failed" | "declined" | "error" | "interrupted" | "incomplete")
+    ) {
+        "error"
+    } else if completed {
+        "success"
+    } else {
+        "running"
+    };
+    match kind {
+        "assistant_message" => json!({"content": []}),
+        "mcp_tool_call" => {
+            let server = source["server"]
+                .as_str()
+                .or_else(|| source["serverId"].as_str());
+            let tool = source["tool"].as_str();
+            let (server, tool) = match (server, tool) {
+                (Some("codex_apps"), Some(tool)) => tool
+                    .split_once('.')
+                    .map_or((server, Some(tool)), |(app, name)| (Some(app), Some(name))),
+                _ => (server, tool),
+            };
+            let name = match (server, tool) {
+                (Some(server), Some(tool)) => format!("mcp__{server}__{tool}"),
+                (_, Some(tool)) => tool.to_owned(),
+                _ => "tool".to_owned(),
+            };
+            let mut payload = json!({"name":name, "status":status});
+            if let Some(server) = server {
+                payload["serverId"] = json!(server);
+            }
+            if let Some(args) = source
+                .get("args")
+                .or_else(|| source.get("input"))
+                .or_else(|| source.get("arguments"))
+            {
+                payload["args"] = args.clone();
+            }
+            if completed {
+                if let Some(result) = source
+                    .get("result")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| source.get("output"))
+                {
+                    payload["result"] = result.clone();
+                } else if let Some(message) = source["error"]["message"].as_str() {
+                    payload["result"] =
+                        json!({"content":[{"type":"text","text":message}],"isError":true});
+                }
+            }
+            payload
+        }
+        "web_search" => {
+            let action = &source["action"];
+            let query = action["queries"]
+                .as_array()
+                .filter(|v| !v.is_empty())
+                .map(|queries| {
+                    queries
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" В· ")
+                })
+                .or_else(|| match action["type"].as_str() {
+                    Some("search") => action["query"].as_str().map(str::to_owned),
+                    Some("openPage" | "open_page") => action["url"].as_str().map(str::to_owned),
+                    Some("findInPage" | "find_in_page") => {
+                        match (action["pattern"].as_str(), action["url"].as_str()) {
+                            (Some(pattern), Some(url)) => Some(format!("{pattern} in {url}")),
+                            (Some(value), None) | (None, Some(value)) => Some(value.to_owned()),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .or_else(|| source["query"].as_str().map(str::to_owned));
+            let mut payload = json!({"status":status});
+            if let Some(query) = query {
+                payload["query"] = json!(query);
+            }
+            if action.is_object() {
+                payload["args"] = action.clone();
+                for key in ["action", "queries", "url", "pattern"] {
+                    let value = if key == "action" {
+                        action.get("type").or_else(|| action.get("action"))
+                    } else {
+                        action.get(key)
+                    };
+                    if let Some(value) = value.filter(|v| !v.is_null()) {
+                        payload[key] = if key == "action" && value == "openPage" {
+                            json!("open_page")
+                        } else if key == "action" && value == "findInPage" {
+                            json!("find_in_page")
+                        } else {
+                            value.clone()
+                        };
+                    }
+                }
+            }
+            if completed && let Some(result) = source.get("result").or_else(|| source.get("output"))
+            {
+                payload["result"] = result.clone();
+            }
+            payload
+        }
+        "command_execution" => {
+            let mut payload =
+                json!({"command":source["command"].as_str().unwrap_or_default(), "status":status});
+            for key in ["cwd", "exitCode", "durationMs"] {
+                if !source[key].is_null() {
+                    payload[key] = source[key].clone();
+                }
+            }
+            if let Some(actions) = source["commandActions"].as_array() {
+                let mut mapped = Vec::new();
+                for action in actions {
+                    let kind = match action["type"].as_str() {
+                        Some("read") if action["path"].is_string() => "read",
+                        Some("listFiles") => "list",
+                        Some("search") => "search",
+                        _ => {
+                            mapped.clear();
+                            break;
+                        }
+                    };
+                    let mut entry = json!({"kind":kind});
+                    for key in ["path", "name", "query"] {
+                        if let Some(value) = action.get(key).filter(|v| v.is_string()) {
+                            entry[key] = value.clone();
+                        }
+                    }
+                    mapped.push(entry);
+                }
+                if !mapped.is_empty() {
+                    payload["actions"] = json!(mapped);
+                }
+            }
+            payload
+        }
+        "file_change" => {
+            let changes = source["changes"].as_array();
+            let path = source["path"].as_str().or_else(|| {
+                changes.and_then(|c| {
+                    c.iter().find_map(|v| {
+                        v["kind"]["move_path"]
+                            .as_str()
+                            .or_else(|| v["path"].as_str())
+                    })
+                })
+            });
+            let mut kinds = changes
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["kind"].as_str().or_else(|| v["kind"]["type"].as_str()))
+                .map(|kind| match kind {
+                    "add" | "create" => "create",
+                    "delete" => "delete",
+                    _ => "edit",
+                });
+            let first = kinds.next().unwrap_or("edit");
+            let kind = if kinds.any(|kind| kind != first) {
+                "edit"
+            } else {
+                first
+            };
+            let mut payload =
+                json!({"path":path.unwrap_or_default(), "changeKind":kind, "status":status});
+            if let Some(changes) = source.get("changes").filter(|v| v.is_array()) {
+                payload[if completed { "result" } else { "args" }] = changes.clone();
+            }
+            payload
+        }
+        _ => Value::Null,
+    }
+}
+
+fn codex_typed_item(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    provider_id: &str,
+    kind: &'static str,
+    source: &Value,
+) -> String {
+    if let Some((id, _, _)) = mapper.codex_typed_items.get(provider_id) {
+        return id.clone();
+    }
+    let id = format!("codex-item-{}", Uuid::new_v4());
+    sink.on_runtime_event(json!({
+        "type":"item.started", "threadId":mapper.thread_id, "itemId":id,
+        "itemType":kind, "payload":codex_item_payload(kind, source, false),
+    }));
+    mapper
+        .codex_typed_items
+        .insert(provider_id.to_owned(), (id.clone(), kind, false));
+    id
+}
+
+fn codex_typed_delta(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    provider_id: &str,
+    kind: &'static str,
+    stream: &str,
+    delta: &str,
+) {
+    if delta.is_empty() {
+        return;
+    }
+    let id = codex_typed_item(mapper, sink, provider_id, kind, &Value::Null);
+    if let Some((_, _, seen)) = mapper.codex_typed_items.get_mut(provider_id) {
+        *seen = true;
+    }
+    sink.on_runtime_event(json!({
+        "type":"content.delta", "threadId":mapper.thread_id, "itemId":id,
+        "stream":stream, "delta":delta,
+    }));
+}
+
+fn codex_typed_complete(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    provider_id: &str,
+    kind: &'static str,
+    source: &Value,
+) {
+    codex_typed_item(mapper, sink, provider_id, kind, source);
+    if let Some((id, _, seen)) = mapper.codex_typed_items.remove(provider_id) {
+        let fallback = match kind {
+            "assistant_message" => source["text"].as_str().map(|text| ("assistant_text", text)),
+            "command_execution" => source["aggregatedOutput"]
+                .as_str()
+                .or_else(|| source["formattedOutput"].as_str())
+                .map(|text| ("command_output", text)),
+            _ => None,
+        };
+        if !seen
+            && let Some((stream, delta)) = fallback
+            && !delta.is_empty()
+        {
+            sink.on_runtime_event(json!({"type":"content.delta", "threadId":mapper.thread_id,
+                "itemId":id, "stream":stream, "delta":delta}));
+        }
+        let payload = if kind == "assistant_message" {
+            Value::Null
+        } else {
+            codex_item_payload(kind, source, true)
+        };
+        let mut event = json!({"type":"item.completed", "threadId":mapper.thread_id, "itemId":id});
+        if !payload.is_null() {
+            event["payload"] = payload;
+        }
+        sink.on_runtime_event(event);
+    }
+}
+
 fn map_codex_notification(
     notif: &CodexNotification,
     target_codex_thread_id: &str,
@@ -2748,16 +4300,44 @@ fn map_codex_notification(
 ) {
     match notif {
         CodexNotification::AgentMessageDelta {
-            thread_id, delta, ..
+            thread_id,
+            item_id,
+            delta,
+            ..
         } => {
             if thread_id == target_codex_thread_id {
-                mapper.emit_text_delta(sink, delta);
+                codex_typed_delta(
+                    mapper,
+                    sink,
+                    item_id,
+                    "assistant_message",
+                    "assistant_text",
+                    delta,
+                );
             }
         }
         CodexNotification::ItemStarted {
             thread_id, item, ..
         } => {
             if thread_id != target_codex_thread_id {
+                return;
+            }
+            if let Some(kind) = match item.raw["type"].as_str() {
+                Some("agentMessage") => Some("assistant_message"),
+                Some("commandExecution") => Some("command_execution"),
+                Some("fileChange") => Some("file_change"),
+                Some("mcpToolCall") => Some("mcp_tool_call"),
+                Some("webSearch") => Some("web_search"),
+                _ => None,
+            } {
+                let already_started = mapper.codex_typed_items.contains_key(&item.id);
+                codex_typed_item(mapper, sink, &item.id, kind, &item.raw);
+                if kind == "assistant_message"
+                    && !already_started
+                    && let Some(text) = item.raw["text"].as_str()
+                {
+                    codex_typed_delta(mapper, sink, &item.id, kind, "assistant_text", text);
+                }
                 return;
             }
             match &item.kind {
@@ -2790,6 +4370,17 @@ fn map_codex_notification(
             if thread_id != target_codex_thread_id {
                 return;
             }
+            if let Some(kind) = match item.raw["type"].as_str() {
+                Some("agentMessage") => Some("assistant_message"),
+                Some("commandExecution") => Some("command_execution"),
+                Some("fileChange") => Some("file_change"),
+                Some("mcpToolCall") => Some("mcp_tool_call"),
+                Some("webSearch") => Some("web_search"),
+                _ => None,
+            } {
+                codex_typed_complete(mapper, sink, &item.id, kind, &item.raw);
+                return;
+            }
             if let poracode_supervisor::codex_client::CodexItemKind::ToolCall { tool, status } =
                 &item.kind
             {
@@ -2808,10 +4399,19 @@ fn map_codex_notification(
             }
         }
         CodexNotification::Error {
-            thread_id, message, ..
+            thread_id,
+            message,
+            will_retry,
+            ..
         } => {
             if thread_id == target_codex_thread_id {
-                mapper.emit_error(sink, message);
+                if *will_retry {
+                    sink.on_runtime_event(
+                        json!({"type":"warning", "threadId":mapper.thread_id, "message":message}),
+                    );
+                } else {
+                    mapper.emit_error(sink, message);
+                }
             }
         }
         CodexNotification::Other { method, params } => {
@@ -2822,7 +4422,195 @@ fn map_codex_notification(
             {
                 return;
             }
+            if let Some(usage) = &mut mapper.codex_usage {
+                if method == "model/rerouted" {
+                    usage.clear_model();
+                } else if method == "thread/settings/updated" {
+                    usage.update_model(params);
+                    return;
+                } else if method == "thread/tokenUsage/updated" {
+                    for event in usage.events(&mapper.thread_id, params) {
+                        sink.on_runtime_event(event);
+                    }
+                    return;
+                }
+            }
             if matches!(
+                method.as_str(),
+                "item/commandExecution/outputDelta" | "item/fileChange/outputDelta"
+            ) && let (Some(id), Some(delta)) =
+                (params["itemId"].as_str(), params["delta"].as_str())
+            {
+                let (kind, stream) = if method == "item/commandExecution/outputDelta" {
+                    ("command_execution", "command_output")
+                } else {
+                    ("file_change", "file_change_output")
+                };
+                codex_typed_delta(mapper, sink, id, kind, stream, delta);
+                return;
+            }
+            if method == "turn/plan/updated" {
+                let Some(plan) = params["plan"].as_array() else {
+                    return;
+                };
+                let steps = plan
+                    .iter()
+                    .filter_map(|entry| {
+                        let step = entry["step"].as_str().filter(|s| !s.is_empty())?;
+                        let status = match entry["status"].as_str() {
+                            Some("inProgress" | "in_progress") => "in_progress",
+                            Some("completed") => "completed",
+                            _ => "pending",
+                        };
+                        Some(json!({"step":step,"status":status}))
+                    })
+                    .collect::<Vec<_>>();
+                if steps.is_empty() {
+                    return;
+                }
+                if let Some(id) = &mapper.codex_step_item_id {
+                    sink.on_runtime_event(
+                        json!({"type":"item.updated","threadId":mapper.thread_id,
+                        "itemId":id,"payload":{"steps":steps}}),
+                    );
+                } else {
+                    let id = format!("plan-{}", Uuid::new_v4());
+                    sink.on_runtime_event(
+                        json!({"type":"item.started","threadId":mapper.thread_id,
+                        "itemId":id,"itemType":"plan","payload":{"steps":steps}}),
+                    );
+                    mapper.codex_step_item_id = Some(id);
+                }
+                return;
+            }
+            if matches!(
+                method.as_str(),
+                "thread/goal/updated" | "thread/goal/cleared"
+            ) {
+                let goal = &params["goal"];
+                let outer_id = params.get("threadId").and_then(Value::as_str);
+                let goal_id = goal.get("threadId").and_then(Value::as_str);
+                if goal_id.is_some_and(|id| id != target_codex_thread_id)
+                    || (outer_id.is_none() && goal_id.is_none())
+                {
+                    return;
+                }
+                mapper.goal_seen = true;
+                let (item_id, started, payload) = if method == "thread/goal/cleared" {
+                    let existing = mapper.goal.take();
+                    let item_id = existing
+                        .as_ref()
+                        .map(|g| g.item_id.clone())
+                        .unwrap_or_else(|| format!("goal-{}", Uuid::new_v4()));
+                    let mut payload = json!({"action": "cleared"});
+                    if let Some(id) = outer_id {
+                        payload["providerThreadId"] = json!(id);
+                    }
+                    (item_id, existing.is_none(), payload)
+                } else {
+                    if !goal.is_object() {
+                        return;
+                    }
+                    let objective = goal
+                        .get("objective")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if objective.is_some_and(|s| s.chars().count() > 4000) {
+                        return;
+                    }
+                    let created_at = goal.get("createdAt").and_then(Value::as_f64);
+                    let is_new =
+                        mapper
+                            .goal
+                            .as_ref()
+                            .is_none_or(|old| match (created_at, old.created_at) {
+                                (Some(new), Some(old)) => new != old,
+                                _ => objective
+                                    .zip(old.objective.as_deref())
+                                    .is_some_and(|(new, old)| new != old),
+                            });
+                    if is_new {
+                        mapper.goal = Some(CodexGoalIdentity {
+                            item_id: format!("goal-{}", Uuid::new_v4()),
+                            created_at,
+                            objective: objective.map(str::to_owned),
+                        });
+                    } else if let Some(old) = &mut mapper.goal {
+                        if created_at.is_some() {
+                            old.created_at = created_at;
+                        }
+                        if let Some(objective) = objective {
+                            old.objective = Some(objective.to_owned());
+                        }
+                    }
+                    let Some(identity) = &mapper.goal else { return };
+                    let status = goal.get("status").and_then(Value::as_str);
+                    let mut payload = json!({"action": if is_new && status == Some("active") { "set" } else { "updated" }});
+                    if let Some(objective) = objective {
+                        payload["objective"] = json!(objective);
+                    }
+                    let metadata = match status {
+                        Some("active") => Some(("active", json!(["edit", "pause", "clear"]))),
+                        Some("paused" | "blocked") => {
+                            Some(("paused", json!(["edit", "resume", "clear"])))
+                        }
+                        Some("usageLimited") => {
+                            Some(("budget_limited", json!(["edit", "resume", "clear"])))
+                        }
+                        Some("budgetLimited") => Some(("budget_limited", json!(["edit", "clear"]))),
+                        Some("complete") => Some(("complete", json!(["edit", "clear"]))),
+                        _ => None,
+                    };
+                    if let Some((status, actions)) = metadata {
+                        payload["status"] = json!(status);
+                        payload["availableActions"] = actions;
+                    }
+                    if let Some(id) = goal_id {
+                        payload["providerThreadId"] = json!(id);
+                    }
+                    if let Some(budget) = goal
+                        .get("tokenBudget")
+                        .filter(|v| v.is_number() || v.is_null())
+                    {
+                        payload["tokenBudget"] = budget.clone();
+                    }
+                    for key in ["tokensUsed", "timeUsedSeconds", "updatedAt"] {
+                        if let Some(value) = goal.get(key).filter(|v| v.is_number()) {
+                            payload[key] = value.clone();
+                        }
+                    }
+                    if status == Some("active") && payload.get("updatedAt").is_none() {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0.0, |time| time.as_secs_f64());
+                        payload["updatedAt"] = json!(now);
+                        if is_new && payload.get("timeUsedSeconds").is_none() {
+                            payload["timeUsedSeconds"] = json!(0);
+                        }
+                    } else if status == Some("active")
+                        && is_new
+                        && payload.get("timeUsedSeconds").is_none()
+                    {
+                        payload["timeUsedSeconds"] = json!(0);
+                    }
+                    (identity.item_id.clone(), is_new, payload)
+                };
+                if started {
+                    sink.on_runtime_event(
+                        json!({"type":"item.started", "threadId":mapper.thread_id,
+                        "itemId":item_id, "itemType":"goal", "payload":payload}),
+                    );
+                } else {
+                    sink.on_runtime_event(
+                        json!({"type":"item.updated", "threadId":mapper.thread_id,
+                        "itemId":item_id, "payload":payload}),
+                    );
+                }
+                sink.on_runtime_event(
+                    json!({"type":"item.completed", "threadId":mapper.thread_id, "itemId":item_id}),
+                );
+            } else if matches!(
                 method.as_str(),
                 "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta"
             ) && let Some(delta) = params.get("delta").and_then(Value::as_str)
@@ -2842,6 +4630,130 @@ fn map_codex_notification(
     }
 }
 
+pub(super) struct CodexWslCommand {
+    pub(super) distro: String,
+    pub(super) program: String,
+    pub(super) args: Vec<String>,
+    pub(super) host_cwd: String,
+    pub(super) host_env: BTreeMap<String, String>,
+    pub(super) linux_cwd: String,
+}
+
+pub(super) fn codex_wsl_command(
+    location: &Value,
+    config: &Value,
+    cwd: &str,
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+) -> Result<Option<CodexWslCommand>, String> {
+    let execution = &config["executionEnvironment"];
+    let mut selected: Option<&str> = None;
+    for source in [location, execution] {
+        if source["kind"] == "wsl" {
+            let distro =
+                super::wsl::validate_distro_name(source["distro"].as_str().unwrap_or_default())?;
+            if selected.is_some_and(|prior| !prior.eq_ignore_ascii_case(distro)) {
+                return Err("Codex project and execution distributions disagree".into());
+            }
+            selected = Some(distro);
+        }
+    }
+    let Some(distro) = selected else {
+        return Ok(None);
+    };
+    let linux_cwd = if let Some((owner, path)) = super::wsl::parse_wsl_unc_path(cwd) {
+        if !owner.eq_ignore_ascii_case(distro) {
+            return Err("Codex working directory belongs to another distribution".into());
+        }
+        path
+    } else {
+        super::wsl::windows_path_to_wsl_mnt(cwd).unwrap_or_else(|| cwd.to_owned())
+    };
+    let spec = super::wsl::build_codex_wsl_launch(distro, &linux_cwd, command, args, env)?;
+    let system = super::binary_exec::wsl_system_directory()?;
+    let root = system
+        .parent()
+        .ok_or("Missing Windows system root")?
+        .to_string_lossy()
+        .into_owned();
+    Ok(Some(CodexWslCommand {
+        distro: distro.to_owned(),
+        program: system.join("wsl.exe").to_string_lossy().into_owned(),
+        args: spec.args,
+        host_cwd: system.to_string_lossy().into_owned(),
+        host_env: BTreeMap::from([("SystemRoot".into(), root.clone()), ("WINDIR".into(), root)]),
+        linux_cwd,
+    }))
+}
+
+fn is_missing_codex_thread(
+    error: &poracode_supervisor::codex_client::CodexClientError,
+    thread_id: &str,
+) -> bool {
+    use poracode_supervisor::codex_client::CodexClientError;
+
+    let CodexClientError::Rpc { code, message, .. } = error else {
+        return false;
+    };
+    if !matches!(*code, -32000 | -32600 | -32602) || thread_id.trim().is_empty() {
+        return false;
+    }
+    let message = message.trim().to_ascii_lowercase();
+    let id = thread_id.to_ascii_lowercase();
+    [
+        "thread not found".to_owned(),
+        format!("thread not found: {id}"),
+        format!("thread {id} not found"),
+        format!("thread {id} does not exist"),
+        format!("unknown thread: {id}"),
+        format!("missing thread: {id}"),
+        format!("no rollout found for thread id {id}"),
+    ]
+    .contains(&message)
+}
+
+fn restricted_codex_overrides(response: &Value) -> Result<Value, String> {
+    let invalid = || "Cannot verify restricted Codex MCP configuration.".to_owned();
+    let config = response
+        .get("config")
+        .and_then(Value::as_object)
+        .ok_or_else(invalid)?;
+    let servers = config
+        .get("mcp_servers")
+        .or_else(|| config.get("mcpServers"))
+        .and_then(Value::as_object)
+        .ok_or_else(invalid)?;
+    let mut overrides = serde_json::Map::new();
+    for (name, server) in servers {
+        if !server.is_object()
+            || name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err(invalid());
+        }
+        overrides.insert(format!("mcp_servers.{name}"), json!({"enabled": false}));
+    }
+    if let Some(plugins) = config.get("plugins").filter(|value| !value.is_null()) {
+        for (name, plugin) in plugins.as_object().ok_or_else(invalid)? {
+            if !plugin.is_object()
+                || name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'@'))
+            {
+                return Err(invalid());
+            }
+            overrides.insert(format!("plugins.{name}"), json!({"enabled": false}));
+        }
+    }
+    overrides.insert("features.apps".into(), json!(false));
+    overrides.insert("features.plugins".into(), json!(false));
+    Ok(Value::Object(overrides))
+}
+
 fn open_codex_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -2852,14 +4764,80 @@ fn open_codex_session(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("codex");
-    let args = config
-        .args_override
-        .clone()
-        .unwrap_or_else(|| vec!["app-server".to_owned()]);
-    let pipe = spawn_pipe_for_config(execd, "codex", command, args, config, BTreeMap::new())?;
-    let (reader, writer) = pipe.split();
+    let args = config.args_override.clone().unwrap_or_else(|| {
+        vec![
+            "-c".to_owned(),
+            "features.realtime_conversation=true".to_owned(),
+            "-c".to_owned(),
+            "features.goals=true".to_owned(),
+            "app-server".to_owned(),
+        ]
+    });
+    let restricted = config.restricted_mcp;
+    if restricted && (!config.mcp_servers.is_empty() || !config.user_mcp_servers.is_empty()) {
+        return Err("Restricted Codex sessions cannot use MCP servers.".into());
+    }
+    let sidecar_config = if restricted
+        || config.extra["projectLocation"]["kind"] == "wsl"
+        || config.extra["config"]["executionEnvironment"]["kind"] == "wsl"
+    {
+        None
+    } else {
+        codex_bundled_sidecars::overrides(
+            &config.env,
+            Path::new(&config.cwd),
+            &config.user_mcp_servers,
+        )
+    };
+    let mut launch_files = Vec::new();
+    let (pipe, cwd, mcp_servers) = if let Some(launch) = codex_wsl_command(
+        &config.extra["projectLocation"],
+        &config.extra["config"],
+        &config.cwd,
+        command,
+        &args,
+        &config.env,
+    )? {
+        let mut users = config.user_mcp_servers.clone();
+        let (mut staged, staged_env) = super::wsl_mcp::prepare(
+            &launch.distro,
+            &config.mcp_servers,
+            &mut users,
+            &mut launch_files,
+            false,
+            &launch.linux_cwd,
+        )?;
+        let (user_mcp, user_env) = codex_user_mcp_config(&users)?;
+        apply_codex_mcp(&mut staged, &user_mcp);
+        if !staged_env.is_empty() || !user_env.is_empty() {
+            return Err("Codex WSL cannot use desktop MCP environment grants.".into());
+        }
+        let mut params = ExecdStartParams::new(
+            format!("codex:{}", config.thread_id),
+            launch.program,
+            launch.host_cwd,
+        );
+        params.mode = StartMode::Pipe;
+        params.args = launch.args;
+        params.env = launch.host_env;
+        (ExecdPipeIo::open(execd, params)?, launch.linux_cwd, staged)
+    } else {
+        let (mut mcp_servers, mut mcp_env) =
+            codex_builtin_mcp_config(&config.mcp_servers, None, &mut launch_files)?;
+        let (user_mcp, user_env) = codex_user_mcp_config(&config.user_mcp_servers)?;
+        apply_codex_mcp(&mut mcp_servers, &user_mcp);
+        mcp_env.extend(user_env);
+        (
+            spawn_pipe_for_config(execd, "codex", command, args, config, mcp_env)?,
+            config.cwd.clone(),
+            mcp_servers,
+        )
+    };
+    let (mut reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
-
+    if restricted {
+        reader.deadline = Some(Instant::now() + Duration::from_secs(30));
+    }
     let mut client = CodexClient::new(reader, writer);
     client
         .initialize(
@@ -2871,27 +4849,65 @@ fn open_codex_session(
         )
         .map_err(|err| {
             let _ = writer_for_handle.close();
-            err.to_string()
+            if restricted {
+                "Cannot initialize restricted Codex session.".to_owned()
+            } else {
+                err.to_string()
+            }
         })?;
-
-    let outcome = if let Some(resume_id) = &config.resume_session_id {
-        let mut resume = CodexThreadResumeParams::new(resume_id).with_cwd(&config.cwd);
-        if let Some(model) = &config.model {
-            resume = resume.with_model(model);
+    let restricted_config = if restricted {
+        let overrides = client
+            .read_config(&cwd)
+            .map_err(|_| "Cannot verify restricted Codex MCP configuration.".to_owned())
+            .and_then(|response| restricted_codex_overrides(&response));
+        client.reader_mut().deadline = None;
+        match overrides {
+            Ok(overrides) => Some(overrides),
+            Err(error) => {
+                let _ = writer_for_handle.close();
+                return Err(error);
+            }
         }
-        if let Some(approval) = &config.approval_mode {
-            resume = resume.with_approval_policy(approval);
-        }
-        client.thread_resume(&resume)
     } else {
-        let mut start = CodexThreadStartParams::new(&config.cwd);
-        if let Some(model) = &config.model {
-            start = start.with_model(model);
+        None
+    };
+
+    let local_profile = config.extra["codexLocalProfile"].clone();
+    let worker_profile = local_profile.clone();
+    let mut initial_settings = CodexPromptSettings::new(&json!({
+        "model":config.model, "effort":config.reasoning_effort,
+        "approvalPolicy":config.approval_mode, "sandboxMode":config.sandbox_mode,
+        "approvalsReviewer":config.extra["config"]["approvalsReviewer"],
+        "contextSize":config.extra["config"]["contextSize"],
+        "mode":config.extra["config"]["mode"], "fast":config.extra["config"]["fast"]
+    }));
+    initial_settings.pin_local(&local_profile);
+    let mut applied = initial_settings.resume_params(
+        config.resume_session_id.as_deref().unwrap_or_default(),
+        &cwd,
+    );
+    apply_codex_mcp(&mut applied.config, &sidecar_config);
+    apply_codex_mcp(&mut applied.config, &mcp_servers);
+    apply_codex_mcp(&mut applied.config, &restricted_config);
+    let start_params = CodexThreadStartParams {
+        model: applied.model.clone(),
+        approval_policy: applied.approval_policy.clone(),
+        approvals_reviewer: applied.approvals_reviewer.clone(),
+        sandbox: applied.sandbox.clone(),
+        config: applied.config.clone(),
+        ..CodexThreadStartParams::new(&cwd)
+    };
+    let mut fresh_thread = config.resume_session_id.is_none();
+    let outcome = if config.resume_session_id.is_some() {
+        match client.thread_resume(&applied) {
+            Err(error) if is_missing_codex_thread(&error, &applied.thread_id) => {
+                fresh_thread = true;
+                client.thread_start(&start_params)
+            }
+            result => result,
         }
-        if let Some(approval) = &config.approval_mode {
-            start = start.with_approval_policy(approval);
-        }
-        client.thread_start(&start)
+    } else {
+        client.thread_start(&start_params)
     }
     .map_err(|err| {
         let _ = writer_for_handle.close();
@@ -2899,7 +4915,11 @@ fn open_codex_session(
     })?;
 
     let codex_thread_id = outcome.thread_id;
+    if config.resume_session_id.as_deref() != Some(&codex_thread_id) {
+        sink.on_session_ref(&codex_thread_id);
+    }
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    mapper.codex_usage = Some(codex_usage::CodexUsage::new(&codex_thread_id, fresh_thread));
     mapper.emit_session_started(sink.as_ref());
 
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
@@ -2907,8 +4927,20 @@ fn open_codex_session(
         broker: Arc::clone(&broker),
     };
     let codex_oob_waiters = client.oob_waiters();
+    let voice = Arc::new(CodexVoice::new(
+        &config.thread_id,
+        &codex_thread_id,
+        Arc::clone(&codex_oob_waiters),
+        Arc::clone(&sink),
+    ));
+    let worker_voice = Arc::clone(&voice);
+    let voice_writer = writer_for_handle.clone();
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
+    let pipe_core = Arc::clone(&writer_for_handle.core);
+    let pipe_pending = install_pipe_wake(&pipe_core, tx.clone());
+    wake_pipe_worker(&tx, &pipe_pending);
+    let pipe_tx = tx.clone();
     let exited_emitted = Arc::new(AtomicBool::new(false));
     let cancel_requested = Arc::new(AtomicBool::new(false));
     let active_codex_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -2917,30 +4949,100 @@ fn open_codex_session(
     let worker_thread_id = config.thread_id.clone();
     let worker_codex_tid = codex_thread_id.clone();
     let worker_exited = Arc::clone(&exited_emitted);
-    let worker_cancel = Arc::clone(&cancel_requested);
+    let codex_turns = Arc::new(Mutex::new(BTreeMap::<String, PendingCodexTurn>::new()));
+    let worker_turns = Arc::clone(&codex_turns);
+    let cancel_turns = Arc::clone(&codex_turns);
+    let cancel_broker = Arc::clone(&broker);
     let worker_turn_slot = Arc::clone(&active_codex_turn_id);
-    let model_for_turn = config.model.clone();
+    let interrupt_sent = Arc::new(Mutex::new(None));
+    let worker_interrupt_sent = Arc::clone(&interrupt_sent);
+    applied.thread_id = worker_codex_tid.clone();
+    let mut applied_window = initial_settings.window;
+    let goal_epoch = Arc::new(Mutex::new(false));
+    let worker_goal_epoch = Arc::clone(&goal_epoch);
 
     let worker = thread::Builder::new()
         .name(format!("provider-codex-{}", config.thread_id))
         .spawn(move || {
+            let mut autonomous_turn: Option<String> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    WorkerCommand::Prompt { turn_id, prompt } => {
+                    WorkerCommand::Prompt {
+                        turn_id,
+                        prompt,
+                        segments,
+                        settings,
+                        ..
+                    } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        let mut params = CodexTurnStartParams::text(&worker_codex_tid, &prompt);
-                        if let Some(m) = &model_for_turn {
-                            params = params.with_model(m);
+                        if lock_unpoisoned(&worker_turns)
+                            .get(&turn_id)
+                            .is_some_and(|turn| turn.cancelled)
+                        {
+                            lock_unpoisoned(&worker_turns).remove(&turn_id);
+                            mapper.emit_turn_completed(
+                                worker_sink.as_ref(),
+                                &turn_id,
+                                "interrupted",
+                            );
+                            continue;
                         }
-                        let mut on_notif = |notif: &CodexNotification| {
-                            if let CodexNotification::TurnStarted {
-                                thread_id,
-                                turn_id: codex_tid,
-                            } = notif
-                                && thread_id == &worker_codex_tid
-                            {
-                                *lock_unpoisoned(&worker_turn_slot) = Some(codex_tid.clone());
+                        let mut params = CodexTurnStartParams::text(&worker_codex_tid, &prompt);
+                        params.input = codex_segment_inputs(&prompt, segments.as_ref());
+                        let mut settings = settings;
+                        if let Some(current) = &mut settings {
+                            current.pin_local(&worker_profile);
+                        }
+                        let requested = settings.as_deref().unwrap_or(&initial_settings);
+                        if requested.window != applied_window
+                            && lock_unpoisoned(&worker_turn_slot).is_none()
+                        {
+                            let mut next = requested.resume_params(
+                                &worker_codex_tid,
+                                applied.cwd.as_deref().unwrap_or_default(),
+                            );
+                            apply_codex_mcp(&mut next.config, &sidecar_config);
+                            apply_codex_mcp(&mut next.config, &mcp_servers);
+                            apply_codex_mcp(&mut next.config, &restricted_config);
+                            match client.reload_context_window(&next, &applied) {
+                                Ok(true) => {
+                                    applied = next;
+                                    applied_window = requested.window;
+                                }
+                                Ok(false) => {}
+                                Err(err) => {
+                                    mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn_id,
+                                        "failed",
+                                    );
+                                    break;
+                                }
                             }
+                        }
+                        params.settings = settings
+                            .map(|s| s.turn)
+                            .unwrap_or_else(|| initial_settings.turn.clone());
+                        let mut on_started = |codex_tid: &str| {
+                            *lock_unpoisoned(&worker_turn_slot) = Some(codex_tid.to_owned());
+                            let cancelled = lock_unpoisoned(&worker_turns)
+                                .get_mut(&turn_id)
+                                .is_some_and(|turn| {
+                                    turn.remote_id = Some(codex_tid.to_owned());
+                                    turn.cancelled
+                                });
+                            if cancelled {
+                                let _ = interrupt_codex_turn(
+                                    &voice_writer,
+                                    &worker_codex_tid,
+                                    codex_tid,
+                                    &worker_interrupt_sent,
+                                );
+                            }
+                        };
+                        let mut on_notif = |notif: &CodexNotification| {
+                            worker_voice.notification(notif, &voice_writer);
                             map_codex_notification(
                                 notif,
                                 &worker_codex_tid,
@@ -2949,7 +5051,14 @@ fn open_codex_session(
                                 worker_sink.as_ref(),
                             );
                         };
-                        match client.turn_start_with_handler(&params, &mut on_notif, &mut handler) {
+                        let outcome = client.turn_start_with_handler_on_started(
+                            &params,
+                            &mut on_notif,
+                            &mut handler,
+                            &mut on_started,
+                        );
+                        lock_unpoisoned(&worker_turns).remove(&turn_id);
+                        match outcome {
                             Ok(outcome) => {
                                 *lock_unpoisoned(&worker_turn_slot) = None;
                                 if outcome.turn.status == "failed"
@@ -2964,39 +5073,6 @@ fn open_codex_session(
                                     _ => "completed",
                                 };
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
-                            }
-                            Err(CodexClientError::InvalidMessage(_))
-                                if worker_cancel.load(Ordering::Acquire) =>
-                            {
-                                // Mid-turn `turn/interrupt` response collided with `turn/start`
-                                // response id check; drain notifications until `TurnCompleted`.
-                                let mut settled_state = "interrupted";
-                                while let Ok(Some(notif)) = client.next_notification() {
-                                    map_codex_notification(
-                                        &notif,
-                                        &worker_codex_tid,
-                                        &turn_id,
-                                        &mut mapper,
-                                        worker_sink.as_ref(),
-                                    );
-                                    if let CodexNotification::TurnCompleted { thread_id, turn } =
-                                        &notif
-                                        && thread_id == &worker_codex_tid
-                                    {
-                                        settled_state = match turn.status.as_str() {
-                                            "cancelled" => "cancelled",
-                                            "failed" => "failed",
-                                            _ => "interrupted",
-                                        };
-                                        break;
-                                    }
-                                }
-                                *lock_unpoisoned(&worker_turn_slot) = None;
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    settled_state,
-                                );
                             }
                             Err(err) => {
                                 *lock_unpoisoned(&worker_turn_slot) = None;
@@ -3020,7 +5096,97 @@ fn open_codex_session(
                         }
                         let _ = reply.send(res);
                     }
+                    WorkerCommand::HydrateGoal { goal } => {
+                        let edited = lock_unpoisoned(&worker_goal_epoch);
+                        if !mapper.goal_seen && !*edited {
+                            map_codex_notification(
+                                &CodexNotification::Other {
+                                    method: "thread/goal/updated".to_owned(),
+                                    params: json!({"threadId": worker_codex_tid, "goal": goal}),
+                                },
+                                &worker_codex_tid,
+                                "",
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                            );
+                        }
+                    }
+                    WorkerCommand::PipeReady => {
+                        pipe_pending.store(false, Ordering::Release);
+                        if !client.has_buffered_input() && !pipe_has_data(&pipe_core) {
+                            continue;
+                        }
+                        let mut on_notif = |notif: &CodexNotification| {
+                            worker_voice.notification(notif, &voice_writer);
+                            match notif {
+                                CodexNotification::TurnStarted { thread_id, turn_id }
+                                    if thread_id == &worker_codex_tid
+                                        && lock_unpoisoned(&worker_turn_slot).is_none() =>
+                                {
+                                    *lock_unpoisoned(&worker_turn_slot) = Some(turn_id.clone());
+                                    autonomous_turn = Some(turn_id.clone());
+                                    mapper.emit_turn_started(worker_sink.as_ref(), turn_id);
+                                }
+                                CodexNotification::TurnCompleted { thread_id, turn }
+                                    if thread_id == &worker_codex_tid
+                                        && lock_unpoisoned(&worker_turn_slot).as_deref()
+                                            == Some(turn.id.as_str()) =>
+                                {
+                                    *lock_unpoisoned(&worker_turn_slot) = None;
+                                    autonomous_turn = None;
+                                    let state = match turn.status.as_str() {
+                                        "interrupted" => "interrupted",
+                                        "cancelled" => "cancelled",
+                                        "failed" => "failed",
+                                        _ => "completed",
+                                    };
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn.id,
+                                        state,
+                                    );
+                                }
+                                CodexNotification::Other { method, params }
+                                    if method == "thread/status/changed"
+                                        && params["threadId"] == worker_codex_tid
+                                        && matches!(
+                                            params["status"]["type"].as_str(),
+                                            Some("idle" | "systemError")
+                                        ) =>
+                                {
+                                    let failed = params["status"]["type"] == "systemError";
+                                    if let Some(turn) = autonomous_turn.take() {
+                                        *lock_unpoisoned(&worker_turn_slot) = None;
+                                        mapper.emit_turn_completed(
+                                            worker_sink.as_ref(),
+                                            &turn,
+                                            if failed { "failed" } else { "completed" },
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                            map_codex_notification(
+                                notif,
+                                &worker_codex_tid,
+                                "",
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                            );
+                        };
+                        match client.pump_idle_message(&mut on_notif, &mut handler) {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(err) => {
+                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                break;
+                            }
+                        }
+                    }
                     WorkerCommand::Close => break,
+                }
+                if client.has_buffered_input() || pipe_has_data(&pipe_core) {
+                    wake_pipe_worker(&pipe_tx, &pipe_pending);
                 }
             }
             emit_session_exited_once(
@@ -3037,7 +5203,6 @@ fn open_codex_session(
 
     let cancel_turn_slot = Arc::clone(&active_codex_turn_id);
     let steer_turn_slot = Arc::clone(&active_codex_turn_id);
-    let cancel_seq = AtomicU64::new(900_000);
     let rollback_tx = tx.clone();
     let rollback_fn: RollbackSessionFn = Box::new(move |num_turns| {
         if num_turns == 0 {
@@ -3111,29 +5276,119 @@ fn open_codex_session(
         Ok(())
     });
 
-    let steer_fn: SteerSessionFn = Box::new(move |writer, session_id, _, prompt| {
-        let Some(tid) = session_id else {
-            return Err("no active Codex thread id".to_owned());
-        };
-        let expected_turn_id = lock_unpoisoned(&steer_turn_slot)
-            .clone()
-            .ok_or_else(|| "Codex has no active turn to steer".to_owned())?;
-        let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+    if config.resume_session_id.is_some() {
+        let request_id = format!("poracode-goal-hydrate-{}", Uuid::new_v4());
+        let (reply_tx, reply_rx) = mpsc::channel();
+        lock_unpoisoned(&codex_oob_waiters).insert(request_id.clone(), reply_tx);
         let line = json!({
+            "jsonrpc": "2.0", "id": request_id, "method": "thread/goal/get",
+            "params": {"threadId": codex_thread_id}
+        })
+        .to_string();
+        if writer_for_handle.write_line(&line).is_ok() {
+            let hydrate_tx = tx.clone();
+            // The transport owner continues processing messages while this waits.
+            // A late response remains registered until delivered so it cannot disrupt the session.
+            let _ = thread::Builder::new()
+                .name("codex-goal-hydration".into())
+                .spawn(move || {
+                    if let Ok(Ok(response)) = reply_rx.recv_timeout(Duration::from_secs(15))
+                        && let Some(goal) = response.get("goal").filter(|goal| goal.is_object())
+                    {
+                        let _ = hydrate_tx.send(WorkerCommand::HydrateGoal { goal: goal.clone() });
+                    }
+                });
+        } else {
+            lock_unpoisoned(&codex_oob_waiters).remove(&request_id);
+        }
+    }
+
+    let goal_writer = writer_for_handle.clone();
+    let goal_thread_id = codex_thread_id.clone();
+    let goal_waiters = Arc::clone(&codex_oob_waiters);
+    let goal_fn: GoalSessionFn = Box::new(move |action, objective| {
+        if action != "compact" {
+            *lock_unpoisoned(&goal_epoch) = true;
+        }
+        let request = |method: &str, params: Value| -> Result<Value, String> {
+            let request_id = format!("poracode-goal-{}", Uuid::new_v4());
+            let (reply_tx, reply_rx) = mpsc::channel();
+            lock_unpoisoned(&goal_waiters).insert(request_id.clone(), reply_tx);
+            let line = json!({"jsonrpc":"2.0", "id":request_id, "method":method, "params":params})
+                .to_string();
+            if let Err(err) = goal_writer.write_line(&line) {
+                lock_unpoisoned(&goal_waiters).remove(&request_id);
+                return Err(err);
+            }
+            match reply_rx.recv_timeout(Duration::from_secs(15)) {
+                Ok(result) => result,
+                Err(_) => {
+                    lock_unpoisoned(&goal_waiters).remove(&request_id);
+                    let _ = goal_writer.close();
+                    Err("Codex goal request timed out or session disconnected".to_owned())
+                }
+            }
+        };
+        let (method, params) = codex_goal_request(&goal_thread_id, action, objective)?;
+        if action == "replace" {
+            let current = request("thread/goal/get", json!({"threadId":goal_thread_id}))?;
+            if current.get("goal").is_some_and(|goal| !goal.is_null()) {
+                request("thread/goal/clear", json!({"threadId":goal_thread_id}))?;
+            }
+        }
+        request(method, params).map(|_| ())
+    });
+
+    let steer_fn: SteerSessionFn =
+        Box::new(move |writer, session_id, _, prompt, config, segments| {
+            let Some(tid) = session_id else {
+                return Err("no active Codex thread id".to_owned());
+            };
+            let expected_turn_id = lock_unpoisoned(&steer_turn_slot)
+                .clone()
+                .ok_or_else(|| "Codex has no active turn to steer".to_owned())?;
+            if let Some(config) = config {
+                let mut current = CodexPromptSettings::new(config);
+                current.pin_local(&local_profile);
+                let mut settings = current.turn;
+                settings["threadId"] = json!(tid);
+                let settings_id = format!("poracode-steer-{}", Uuid::new_v4());
+                let line = json!({
+                    "jsonrpc": "2.0",
+                    "id": settings_id,
+                    "method": "thread/settings/update",
+                    "params": settings,
+                })
+                .to_string();
+                send_oob_steer_line(writer, &codex_oob_waiters, &settings_id, &line)?;
+            }
+            let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+            let line = json!({
             "jsonrpc": "2.0",
             "id": steer_id,
             "method": "turn/steer",
             "params": {
                 "threadId": tid,
                 "expectedTurnId": expected_turn_id,
-                "input": [{ "type": "text", "text": prompt }],
+                "input": codex_segment_inputs(prompt, segments).iter().map(|input| match input {
+                    CodexInput::Text(text) => json!({"type":"text","text":text,"text_elements":[]}),
+                    CodexInput::Raw(value) => value.clone(),
+                }).collect::<Vec<_>>(),
             }
         })
         .to_string();
-        send_oob_steer_line(writer, &codex_oob_waiters, &steer_id, &line)
-    });
+            send_oob_steer_line(writer, &codex_oob_waiters, &steer_id, &line)
+        });
+
+    let on_close_hook: Option<Box<dyn Fn() + Send + Sync>> = if launch_files.is_empty() {
+        None
+    } else {
+        let files = Mutex::new(launch_files);
+        Some(Box::new(move || lock_unpoisoned(&files).clear()))
+    };
 
     Ok(Arc::new(StdioSessionHandle {
+        codex_turns: Some(codex_turns),
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         session_id: Arc::new(Mutex::new(Some(codex_thread_id))),
@@ -3142,34 +5397,39 @@ fn open_codex_session(
         worker: Mutex::new(Some(worker)),
         broker,
         pipe_writer: writer_for_handle,
-        cancel_fn: Box::new(move |writer, session_id, host_turn_id| {
+        cancel_fn: Box::new(move |writer, session_id, local_id| {
             let Some(tid) = session_id else {
                 return Err("no active Codex thread id".to_owned());
             };
-            let turn_id = lock_unpoisoned(&cancel_turn_slot)
-                .clone()
-                .or_else(|| host_turn_id.map(str::to_owned))
-                .unwrap_or_else(|| "active".to_owned());
-            let id = cancel_seq.fetch_add(1, Ordering::AcqRel);
-            let line = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "turn/interrupt",
-                "params": { "threadId": tid, "turnId": turn_id }
-            })
-            .to_string();
-            writer.write_line(&line)
+            let remote = {
+                let mut pending = lock_unpoisoned(&cancel_turns);
+                if let Some(turn) = local_id.and_then(|id| pending.get_mut(id)) {
+                    turn.cancelled = true;
+                    turn.remote_id.clone()
+                } else {
+                    lock_unpoisoned(&cancel_turn_slot)
+                        .clone()
+                        .filter(|id| local_id.is_none_or(|target| target == id))
+                }
+            };
+            if let Some(turn_id) = remote {
+                cancel_broker.cancel_all();
+                interrupt_codex_turn(writer, tid, &turn_id, &interrupt_sent)?;
+            }
+            Ok(())
         }),
         steer_fn: Some(steer_fn),
         rollback_fn: Some(rollback_fn),
         create_anchor_fn: Some(create_anchor_fn),
         restore_anchor_fn: Some(restore_anchor_fn),
+        goal_fn: Some(goal_fn),
+        voice: config.extra["codexLocalProfile"].is_null().then_some(voice),
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
-        on_close_hook: None,
+        on_close_hook,
     }))
 }
 
@@ -3177,6 +5437,104 @@ fn open_codex_session(
 // MuseMsp lane
 // ---------------------------------------------------------------------------
 
+fn remember_muse_completion(completed: &mut VecDeque<String>, turn_id: &str) {
+    if completed.len() == 256 {
+        completed.pop_front();
+    }
+    if !completed.iter().any(|id| id == turn_id) {
+        completed.push_back(turn_id.to_owned());
+    }
+}
+
+fn muse_goal_request(
+    session_id: &str,
+    action: &str,
+    objective: Option<&str>,
+) -> Result<(&'static str, Value), String> {
+    let method = match action {
+        "edit" if objective.is_some_and(|s| !s.trim().is_empty()) => "goal/edit",
+        "pause" => "goal/pause",
+        "resume" => "goal/resume",
+        "clear" => "goal/clear",
+        _ => return Err("Unsupported Muse goal control.".to_owned()),
+    };
+    let mut params = json!({
+        "commandId": poracode_supervisor::muse_client::mint_command_id(),
+        "sessionId": session_id,
+    });
+    if action == "edit" {
+        params["objective"] = json!(objective);
+    }
+    Ok((method, params))
+}
+
+fn muse_user_mcp_config(
+    servers: &[UserMcpServer],
+    builtins: &[McpServer],
+) -> Result<Option<Value>, String> {
+    let mut result = serde_json::Map::new();
+    for server in builtins {
+        let (name, url, token) = builtin_mcp_http(server)?;
+        if result
+            .insert(
+                name.to_owned(),
+                json!({
+                    "transport":"streamableHttp", "url":url, "mode":"optional",
+                    "headers": { "Authorization": format!("Bearer {token}") }
+                }),
+            )
+            .is_some()
+        {
+            return Err("Conflicting Muse MCP server names.".to_owned());
+        }
+    }
+    for server in servers {
+        if matches!(&server.transport, UserMcpTransport::Sse { .. }) {
+            continue;
+        }
+        if !server.disabled_tools.is_empty() {
+            return Err(
+                "Muse cannot enforce MCP tool restrictions without a filtering proxy.".to_owned(),
+            );
+        }
+        let name = server.settings_name();
+        let config = match &server.transport {
+            UserMcpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                if cwd.is_some() {
+                    return Err(
+                        "Muse cannot apply an MCP stdio working directory without a proxy."
+                            .to_owned(),
+                    );
+                }
+                let mut value = json!({"transport":"stdio","command":command,"mode":"optional"});
+                if !args.is_empty() {
+                    value["args"] = json!(args);
+                }
+                if !env.is_empty() {
+                    value["env"] = json!(env);
+                }
+                value
+            }
+            UserMcpTransport::Http { url, headers } => {
+                let mut value = json!({"transport":"streamableHttp","url":url,"mode":"optional"});
+                if !headers.is_empty() {
+                    value["headers"] = json!(headers);
+                }
+                value
+            }
+            UserMcpTransport::Sse { .. } => continue,
+        };
+        if result.insert(name, config).is_some() {
+            return Err("Conflicting Muse MCP server names.".to_owned());
+        }
+    }
+    Ok((!result.is_empty()).then_some(Value::Object(result)))
+}
 fn open_muse_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -3212,12 +5570,33 @@ fn open_muse_session(
     let writer_for_handle = writer.clone();
 
     let mut client = MuseClient::new(reader, writer, mode);
-    client
-        .initialize(&config.client_name, &config.client_version)
+    let request_mcp = !config.mcp_servers.is_empty()
+        || config
+            .user_mcp_servers
+            .iter()
+            .any(|server| !matches!(&server.transport, UserMcpTransport::Sse { .. }));
+    let requested = if request_mcp {
+        &["sessionMcp"][..]
+    } else {
+        &[][..]
+    };
+    let initialized = client
+        .initialize_with_capabilities(&config.client_name, &config.client_version, requested)
         .map_err(|err| {
             let _ = writer_for_handle.close();
             err.to_string()
         })?;
+    let mcp_servers = if initialized
+        .granted_capabilities
+        .iter()
+        .any(|cap| cap == "sessionMcp")
+    {
+        muse_user_mcp_config(&config.user_mcp_servers, &config.mcp_servers).inspect_err(|_| {
+            let _ = writer_for_handle.close();
+        })?
+    } else {
+        None
+    };
 
     let approval = match config.approval_mode.as_deref() {
         Some("never" | "allowAll") => MuseApprovalMode::AllowAll,
@@ -3227,13 +5606,15 @@ fn open_muse_session(
 
     let session = if let Some(resume_id) = &config.resume_session_id {
         let mut req = MuseResumeSession::new(resume_id);
+        req.mcp_servers = mcp_servers;
         if let Some(m) = &config.model {
             req = req.with_model(m);
         }
         client.resume_session(&req)
     } else {
         let model = config.model.as_deref().unwrap_or("default");
-        let req = MuseStartSession::new(&config.cwd, model).with_approval_mode(approval);
+        let mut req = MuseStartSession::new(&config.cwd, model).with_approval_mode(approval);
+        req.mcp_servers = mcp_servers;
         client.start_session(&req)
     }
     .map_err(|err| {
@@ -3246,6 +5627,9 @@ fn open_muse_session(
     let active_muse_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
+    if let Some(goal) = &session.goal {
+        map_muse_goal(&json!({"goal": goal}), &mut mapper, sink.as_ref());
+    }
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
     let exited_emitted = Arc::new(AtomicBool::new(false));
@@ -3257,13 +5641,24 @@ fn open_muse_session(
     let worker_cancel = Arc::clone(&cancel_requested);
     let worker_muse_turn = Arc::clone(&active_muse_turn_id);
     let effort = config.reasoning_effort.clone();
+    let goal_tracking = Arc::new(AtomicBool::new(false));
+    let worker_goal_tracking = Arc::clone(&goal_tracking);
+    let pipe_core = Arc::clone(&writer_for_handle.core);
+    let pipe_tx = tx.clone();
+    let pipe_pending = install_pipe_wake(&pipe_core, tx.clone());
+    if pipe_has_data(&pipe_core) || client.has_buffered_input() {
+        wake_pipe_worker(&tx, &pipe_pending);
+    }
 
     let worker = thread::Builder::new()
         .name(format!("provider-muse-{}", config.thread_id))
         .spawn(move || {
+            let mut completed_turns = VecDeque::new();
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    WorkerCommand::Prompt { turn_id, prompt } => {
+                    WorkerCommand::Prompt {
+                        turn_id, prompt, ..
+                    } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let mut on_event = |event: &MuseEvent| {
                             if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
@@ -3278,6 +5673,12 @@ fn open_muse_session(
                             &mut on_event,
                         ) {
                             Ok(completion) => {
+                                if worker_goal_tracking.load(Ordering::Acquire) {
+                                    remember_muse_completion(
+                                        &mut completed_turns,
+                                        &completion.turn_id,
+                                    );
+                                }
                                 *lock_unpoisoned(&worker_muse_turn) = None;
                                 if let Some(err) = &completion.error {
                                     mapper.emit_error(worker_sink.as_ref(), &err.message);
@@ -3296,6 +5697,12 @@ fn open_muse_session(
                                 while let Ok(Some(ev)) = client.next_event() {
                                     map_muse_event(&ev, &mut mapper, worker_sink.as_ref());
                                     if let MuseEvent::TurnCompleted(comp) = ev {
+                                        if worker_goal_tracking.load(Ordering::Acquire) {
+                                            remember_muse_completion(
+                                                &mut completed_turns,
+                                                &comp.turn_id,
+                                            );
+                                        }
                                         settled = match comp.status {
                                             MuseTurnStatus::Completed => "completed",
                                             MuseTurnStatus::Cancelled => "cancelled",
@@ -3324,7 +5731,113 @@ fn open_muse_session(
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("Muse rollback is unsupported.".to_owned()));
                     }
+                    WorkerCommand::HydrateGoal { .. } => {}
+                    WorkerCommand::PipeReady => {
+                        pipe_pending.store(false, Ordering::Release);
+                        if !client.has_buffered_input() && !pipe_has_data(&pipe_core) {
+                            continue;
+                        }
+                        let mut started = None;
+                        let mut completed = None;
+                        let mut on_event = |event: &MuseEvent| match event {
+                            MuseEvent::TurnStarted { turn_id, .. } => {
+                                mapper.emit_turn_started(worker_sink.as_ref(), turn_id);
+                                *lock_unpoisoned(&worker_muse_turn) = Some(turn_id.clone());
+                                started = Some(turn_id.clone());
+                            }
+                            MuseEvent::TurnCompleted(turn) => {
+                                let status = match turn.status {
+                                    MuseTurnStatus::Completed => "completed",
+                                    MuseTurnStatus::Cancelled => "cancelled",
+                                    MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => "failed",
+                                };
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn.turn_id,
+                                    status,
+                                );
+                                completed = Some(turn.turn_id.clone());
+                                if worker_goal_tracking.load(Ordering::Acquire) {
+                                    remember_muse_completion(&mut completed_turns, &turn.turn_id);
+                                }
+                                *lock_unpoisoned(&worker_muse_turn) = None;
+                            }
+                            _ => map_muse_event(event, &mut mapper, worker_sink.as_ref()),
+                        };
+                        let result = client.pump_event_batch(&worker_sid, &mut on_event);
+                        let value = match result {
+                            Ok(value) => value,
+                            Err(err) => {
+                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                break;
+                            }
+                        };
+                        if let Some(turn_id) = value
+                            .as_ref()
+                            .and_then(|v| v.get("turnId"))
+                            .and_then(Value::as_str)
+                            && !turn_id.is_empty()
+                            && !completed_turns.iter().any(|id| id == turn_id)
+                            && completed.as_deref() != Some(turn_id)
+                        {
+                            if started.as_deref() != Some(turn_id)
+                                && lock_unpoisoned(&worker_muse_turn).as_deref() != Some(turn_id)
+                            {
+                                mapper.emit_turn_started(worker_sink.as_ref(), turn_id);
+                            }
+                            *lock_unpoisoned(&worker_muse_turn) = Some(turn_id.to_owned());
+                            loop {
+                                match client.next_event() {
+                                    Ok(Some(MuseEvent::TurnCompleted(turn)))
+                                        if turn.turn_id == turn_id =>
+                                    {
+                                        let status = match turn.status {
+                                            MuseTurnStatus::Completed => "completed",
+                                            MuseTurnStatus::Cancelled => "cancelled",
+                                            MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => {
+                                                "failed"
+                                            }
+                                        };
+                                        mapper.emit_turn_completed(
+                                            worker_sink.as_ref(),
+                                            turn_id,
+                                            status,
+                                        );
+                                        remember_muse_completion(&mut completed_turns, turn_id);
+                                        break;
+                                    }
+                                    Ok(Some(event)) => {
+                                        map_muse_event(&event, &mut mapper, worker_sink.as_ref())
+                                    }
+                                    Ok(None) => {
+                                        mapper.emit_turn_completed(
+                                            worker_sink.as_ref(),
+                                            turn_id,
+                                            "failed",
+                                        );
+                                        break;
+                                    }
+                                    Err(err) => {
+                                        mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                        mapper.emit_turn_completed(
+                                            worker_sink.as_ref(),
+                                            turn_id,
+                                            "failed",
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                            *lock_unpoisoned(&worker_muse_turn) = None;
+                        }
+                        if client.has_buffered_input() || pipe_has_data(&pipe_core) {
+                            wake_pipe_worker(&pipe_tx, &pipe_pending);
+                        }
+                    }
                     WorkerCommand::Close => break,
+                }
+                if client.has_buffered_input() || pipe_has_data(&pipe_core) {
+                    wake_pipe_worker(&pipe_tx, &pipe_pending);
                 }
             }
             emit_session_exited_once(
@@ -3339,9 +5852,35 @@ fn open_muse_session(
             format!("failed to spawn Muse worker thread: {err}")
         })?;
 
+    let goal_writer = writer_for_handle.clone();
+    let goal_session_id = muse_session_id.clone();
+    let goal_waiters = Arc::clone(&muse_oob_waiters);
+    let goal_fn: GoalSessionFn = Box::new(move |action, objective| {
+        let (method, params) = muse_goal_request(&goal_session_id, action, objective)?;
+        goal_tracking.store(true, Ordering::Release);
+        let request_id = format!("poracode-goal-{}", Uuid::new_v4());
+        let (reply_tx, reply_rx) = mpsc::channel();
+        lock_unpoisoned(&goal_waiters).insert(request_id.clone(), reply_tx);
+        let line =
+            json!({ "jsonrpc": "2.0", "id": request_id, "method": method, "params": params })
+                .to_string();
+        if let Err(err) = goal_writer.write_line(&line) {
+            lock_unpoisoned(&goal_waiters).remove(&request_id);
+            return Err(err);
+        }
+        match reply_rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(result) => result.map(|_| ()),
+            Err(_) => {
+                lock_unpoisoned(&goal_waiters).remove(&request_id);
+                let _ = goal_writer.close();
+                Err("Muse goal request timed out or session disconnected".to_owned())
+            }
+        }
+    });
+
     let steer_muse_turn = Arc::clone(&active_muse_turn_id);
     let muse_steer_effort = config.reasoning_effort.clone();
-    let steer_fn: SteerSessionFn = Box::new(move |writer, session_id, _, prompt| {
+    let steer_fn: SteerSessionFn = Box::new(move |writer, session_id, _, prompt, _, _| {
         let Some(sid) = session_id else {
             return Err("no active Muse session id".to_owned());
         };
@@ -3368,8 +5907,8 @@ fn open_muse_session(
         send_oob_steer_line(writer, &muse_oob_waiters, &steer_id, &line)
     });
 
-    let cancel_seq = AtomicU64::new(900_000);
     Ok(Arc::new(StdioSessionHandle {
+        codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         session_id: Arc::new(Mutex::new(Some(muse_session_id))),
@@ -3382,7 +5921,7 @@ fn open_muse_session(
             let Some(sid) = session_id else {
                 return Err("no active Muse session id".to_owned());
             };
-            let id = cancel_seq.fetch_add(1, Ordering::AcqRel);
+            let id = format!("poracode-interrupt-{}", Uuid::new_v4());
             let line = json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -3400,6 +5939,8 @@ fn open_muse_session(
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,
+        goal_fn: Some(goal_fn),
+        voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -3407,6 +5948,102 @@ fn open_muse_session(
         sink,
         on_close_hook: None,
     }))
+}
+
+fn map_muse_goal(params: &Value, mapper: &mut CanonicalTurnMapper, sink: &dyn ProviderEventSink) {
+    let Some(goal) = params.get("goal") else {
+        return;
+    };
+    let (item_id, started, payload) = if goal.is_null() {
+        let Some(old) = mapper.goal.take() else {
+            return;
+        };
+        (
+            old.item_id,
+            false,
+            json!({"action":"cleared", "objective":old.objective.unwrap_or_default(), "status":"cancelled", "availableActions":[]}),
+        )
+    } else {
+        if !goal.is_object() {
+            return;
+        }
+        let objective = goal
+            .get("objective")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        if objective.is_some_and(|s| s.chars().count() > 4000) {
+            return;
+        }
+        let created_at = goal.get("createdAt").and_then(Value::as_f64);
+        let started = mapper.goal.as_ref().is_none_or(|old| {
+            created_at
+                .zip(old.created_at)
+                .is_some_and(|(new, old)| new != old)
+        });
+        if started {
+            mapper.goal = Some(CodexGoalIdentity {
+                item_id: format!("goal-{}", Uuid::new_v4()),
+                created_at,
+                objective: objective.map(str::to_owned),
+            });
+        } else if let Some(old) = &mut mapper.goal {
+            if created_at.is_some() {
+                old.created_at = created_at;
+            }
+            if let Some(objective) = objective {
+                old.objective = Some(objective.to_owned());
+            }
+        }
+        let Some(identity) = &mapper.goal else { return };
+        let status = goal
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("active")
+            .to_ascii_lowercase();
+        let (status, actions) = match status.as_str() {
+            "paused" | "parked" | "blocked" | "waiting" => {
+                ("paused", json!(["edit", "resume", "clear"]))
+            }
+            "budget_limited" | "budgetlimited" | "usagelimited" | "usage_limited" => {
+                ("budget_limited", json!(["edit", "resume", "clear"]))
+            }
+            "completed" | "complete" | "done" | "finished" | "success" => ("complete", json!([])),
+            "failed" | "error" => ("failed", json!([])),
+            "cancelled" | "canceled" | "cleared" => ("cancelled", json!([])),
+            _ => ("active", json!(["edit", "pause", "clear"])),
+        };
+        let mut payload = json!({"action":if started { "set" } else { "updated" }, "status":status, "availableActions":actions});
+        if let Some(objective) = &identity.objective {
+            payload["objective"] = json!(objective);
+        }
+        for (source, dest) in [("iteration", "iterations"), ("updatedAt", "updatedAt")] {
+            if let Some(value) = goal.get(source).filter(|v| v.is_number()) {
+                payload[dest] = value.clone();
+            }
+        }
+        if let Some(work) = goal.get("currentWork").and_then(Value::as_str) {
+            payload["lastReason"] = json!(work);
+        }
+        if status == "active" && payload.get("updatedAt").is_none() {
+            payload["updatedAt"] = json!(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |time| time.as_secs_f64())
+            );
+        }
+        if started && status == "active" {
+            payload["timeUsedSeconds"] = json!(0);
+        }
+        (identity.item_id.clone(), started, payload)
+    };
+    if started {
+        sink.on_runtime_event(json!({"type":"item.started", "threadId":mapper.thread_id, "itemId":item_id, "itemType":"goal", "payload":payload}));
+    } else {
+        sink.on_runtime_event(json!({"type":"item.updated", "threadId":mapper.thread_id, "itemId":item_id, "payload":payload}));
+    }
+    sink.on_runtime_event(
+        json!({"type":"item.completed", "threadId":mapper.thread_id, "itemId":item_id}),
+    );
 }
 
 fn map_muse_event(
@@ -3449,6 +6086,9 @@ fn map_muse_event(
                 mapper.emit_text_delta(sink, text);
             }
         }
+        MuseEvent::Notification { method, params } if method == "session/goalChanged" => {
+            map_muse_goal(params, mapper, sink);
+        }
         MuseEvent::TurnStarted { .. }
         | MuseEvent::TurnCompleted(_)
         | MuseEvent::Request(_)
@@ -3470,7 +6110,7 @@ fn open_pi_session(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("pi");
-    let args = config.args_override.clone().unwrap_or_else(|| {
+    let mut args = config.args_override.clone().unwrap_or_else(|| {
         let mut a = vec![
             "--mode".to_owned(),
             "rpc".to_owned(),
@@ -3484,8 +6124,15 @@ fn open_pi_session(
         }
         a
     });
+    let mut mcp_files = Vec::new();
+    let (mcp_args, mcp_env) = super::pi_mcp::pi_mcp_launch(
+        &config.mcp_servers,
+        &config.user_mcp_servers,
+        &mut mcp_files,
+    )?;
+    args.extend(mcp_args);
 
-    let pipe = spawn_pipe_for_config(execd, "pi", command, args, config, BTreeMap::new())?;
+    let pipe = spawn_pipe_for_config(execd, "pi", command, args, config, mcp_env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
 
@@ -3512,9 +6159,12 @@ fn open_pi_session(
     let worker = thread::Builder::new()
         .name(format!("provider-pi-{}", config.thread_id))
         .spawn(move || {
+            let _mcp_files = mcp_files;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    WorkerCommand::Prompt { turn_id, prompt } => {
+                    WorkerCommand::Prompt {
+                        turn_id, prompt, ..
+                    } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let mut saw_error = false;
                         let mut on_event = |event: &PiEvent| match event {
@@ -3583,7 +6233,8 @@ fn open_pi_session(
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("Pi rollback is unsupported.".to_owned()));
                     }
-                    WorkerCommand::Close => break,
+                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => break,
                 }
             }
             emit_session_exited_once(
@@ -3598,7 +6249,7 @@ fn open_pi_session(
             format!("failed to spawn Pi worker thread: {err}")
         })?;
 
-    let steer_fn: SteerSessionFn = Box::new(move |writer, _, _, prompt| {
+    let steer_fn: SteerSessionFn = Box::new(move |writer, _, _, prompt, _, _| {
         let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
         let line = json!({
             "id": steer_id,
@@ -3610,6 +6261,7 @@ fn open_pi_session(
     });
 
     Ok(Arc::new(StdioSessionHandle {
+        codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         session_id: Arc::new(Mutex::new(config.resume_session_id.clone())),
@@ -3623,6 +6275,8 @@ fn open_pi_session(
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,
+        goal_fn: None,
+        voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -3704,6 +6358,17 @@ fn open_claude_stream_session(
         a
     });
 
+    let initial_mcp =
+        super::claude_mcp::ClaudeMcpConfig::servers(&config.mcp_servers, &config.user_mcp_servers)?;
+    if initial_mcp
+        .as_object()
+        .is_some_and(|servers| !servers.is_empty())
+        && args
+            .iter()
+            .any(|arg| arg == "--mcp-config" || arg.starts_with("--mcp-config="))
+    {
+        return Err("Claude MCP configuration was already supplied.".to_owned());
+    }
     let pipe = spawn_pipe_for_config(
         execd,
         "claude-stream",
@@ -3739,10 +6404,55 @@ fn open_claude_stream_session(
     let worker = thread::Builder::new()
         .name(format!("provider-claude-{}", config.thread_id))
         .spawn(move || {
+            // Manage the whole set dynamically so removal never replays launch credentials.
+            let mut exit_reason = None;
+            let mut initial_mcp = Some(initial_mcp);
+            let mut applied_mcp = json!({});
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    WorkerCommand::Prompt { turn_id, prompt } => {
+                    WorkerCommand::Prompt {
+                        turn_id,
+                        prompt,
+                        claude_mcp,
+                        ..
+                    } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        if let Some(desired) = claude_mcp.or(initial_mcp.take()) {
+                            if desired != applied_mcp {
+                                let deadline = Instant::now() + Duration::from_secs(30);
+                                client.reader_mut().deadline = Some(deadline);
+                                struct DenyTools;
+                                impl ClaudeControlHandler for DenyTools {}
+                                let result = client.set_mcp_servers(
+                                    &desired,
+                                    deadline,
+                                    &mut DenyTools,
+                                    &mut |_| {},
+                                );
+                                client.reader_mut().deadline = None;
+                                if !matches!(result, Ok(reply) if reply.failed.is_empty()) {
+                                    let reason =
+                                        "Claude MCP synchronization failed. Restart the session.";
+                                    exit_reason = Some(reason);
+                                    mapper.emit_error(worker_sink.as_ref(), reason);
+                                    mapper.emit_turn_result(
+                                        worker_sink.as_ref(),
+                                        &turn_id,
+                                        "failed",
+                                    );
+                                    break;
+                                }
+                                applied_mcp = desired;
+                            }
+                            if worker_cancel.load(Ordering::Acquire) {
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "interrupted",
+                                );
+                                continue;
+                            }
+                        }
                         let mut on_frame = |frame: &ClaudeStreamFrame| match frame {
                             ClaudeStreamFrame::System(sys) => {
                                 if let Some(sid) = &sys.session_id {
@@ -3806,12 +6516,9 @@ fn open_claude_stream_session(
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
+                                exit_reason = Some("Claude stream terminated during the turn.");
                                 mapper.emit_error(worker_sink.as_ref(), &err.to_string());
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    "failed",
-                                );
+                                mapper.emit_turn_result(worker_sink.as_ref(), &turn_id, "failed");
                                 break;
                             }
                         }
@@ -3822,14 +6529,15 @@ fn open_claude_stream_session(
                                 .to_owned(),
                         ));
                     }
-                    WorkerCommand::Close => break,
+                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => break,
                 }
             }
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),
                 &worker_thread_id,
-                None,
+                exit_reason,
             );
         })
         .map_err(|err| {
@@ -3838,6 +6546,7 @@ fn open_claude_stream_session(
         })?;
 
     Ok(Arc::new(StdioSessionHandle {
+        codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         session_id: session_id_slot,
@@ -3859,6 +6568,8 @@ fn open_claude_stream_session(
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,
+        goal_fn: None,
+        voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -3891,11 +6602,603 @@ struct OpenCodePendingRequest {
     session_id: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenCodeGoalSource {
+    Plugin,
+    Native,
+}
+
+#[derive(Default)]
+struct OpenCodeGoals {
+    source: Option<OpenCodeGoalSource>,
+    item_id: Option<String>,
+    fingerprint: Option<Value>,
+    updated_at: Option<f64>,
+    revision: u64,
+    command: Option<String>,
+    native_command: bool,
+    pause_command: bool,
+}
+
+impl OpenCodeGoals {
+    fn discover(&mut self, commands: &Value, config: &Value) {
+        self.command = None;
+        self.native_command = false;
+        self.pause_command = false;
+        let Some(commands) = commands.get("data").and_then(Value::as_array) else {
+            return;
+        };
+        let has = |name: &str| {
+            commands
+                .iter()
+                .any(|entry| entry["name"].as_str() == Some(name))
+        };
+        self.native_command = has("goal");
+        self.pause_command = has("pause_goal");
+        let Some(documents) = config.as_array() else {
+            return;
+        };
+        let mut name = "goal".to_owned();
+        for document in documents {
+            if document["type"] != "document" {
+                continue;
+            }
+            if let Some(plugins) = document["info"]["plugins"].as_array() {
+                for plugin in plugins {
+                    if !plugin["package"].as_str().is_some_and(|package| {
+                        package
+                            .to_ascii_lowercase()
+                            .contains("prevalentware/opencode-goal-plugin")
+                    }) {
+                        continue;
+                    }
+                    if plugin["options"]["register_command"] == false {
+                        return;
+                    }
+                    if let Some(candidate) =
+                        plugin["options"]["command_name"].as_str().map(str::trim)
+                        && candidate
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_alphanumeric)
+                        && candidate
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+                        && !candidate.eq_ignore_ascii_case("pause_goal")
+                        && !candidate.eq_ignore_ascii_case("resume_goal")
+                    {
+                        name = candidate.to_owned();
+                    }
+                }
+            }
+        }
+        self.command = has(&name).then_some(name);
+    }
+
+    fn project(
+        &mut self,
+        source: OpenCodeGoalSource,
+        goal: &Value,
+        session_id: &str,
+        thread_id: &str,
+        sink: &dyn ProviderEventSink,
+    ) {
+        if goal.is_null() {
+            if self.source.is_some_and(|owner| owner != source)
+                || self.fingerprint.as_ref() == Some(&json!({"action":"cleared"}))
+            {
+                return;
+            }
+            let starts = self.item_id.is_none();
+            let item_id = self
+                .item_id
+                .take()
+                .unwrap_or_else(|| format!("opencode-goal-{}", Uuid::new_v4()));
+            let payload = json!({"action":"cleared"});
+            sink.on_runtime_event(
+                json!({"type": if starts { "item.started" } else { "item.updated" },
+                "threadId":thread_id, "itemId":item_id, "itemType":"goal", "payload":payload}),
+            );
+            sink.on_runtime_event(json!({"type":"item.completed", "threadId":thread_id, "itemId":item_id, "payload":payload}));
+            self.source = Some(source);
+            self.fingerprint = Some(payload);
+            self.updated_at = None;
+            self.revision += 1;
+            return;
+        }
+        if goal
+            .get("sessionID")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id != session_id)
+        {
+            return;
+        }
+        let Some(objective) = goal["objective"].as_str().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let status = match goal["status"].as_str() {
+            Some("active") => "active",
+            Some("paused") => "paused",
+            Some("budgetLimited" | "usageLimited") => "budget_limited",
+            Some("complete") => "complete",
+            Some("unmet") => "failed",
+            Some("cancelled") => "cancelled",
+            _ => return,
+        };
+        let id = match goal["id"].as_str().filter(|s| !s.is_empty()) {
+            Some(id) => id.to_owned(),
+            None if source == OpenCodeGoalSource::Plugin => {
+                let Some(created) = goal["createdAt"].as_f64() else {
+                    return;
+                };
+                format!("legacy:{session_id}:{created}")
+            }
+            None => return,
+        };
+        let updated_at = goal["updatedAt"].as_f64();
+        if self.source == Some(source)
+            && updated_at.zip(self.updated_at).is_some_and(|(a, b)| a < b)
+        {
+            return;
+        }
+        let id = if source == OpenCodeGoalSource::Native {
+            format!("opencode-goal-{thread_id}-native:{id}")
+        } else {
+            format!("opencode-goal-{thread_id}-{id}")
+        };
+        let actions = if matches!(status, "complete" | "failed" | "cancelled") {
+            if self.source == Some(source) && self.command.is_none() && !self.native_command {
+                vec![]
+            } else {
+                vec!["clear"]
+            }
+        } else {
+            let mut actions = Vec::new();
+            if source == OpenCodeGoalSource::Plugin && self.command.is_some() {
+                actions.push("edit");
+            }
+            if (source == OpenCodeGoalSource::Plugin && self.command.is_some())
+                || (source == OpenCodeGoalSource::Native && self.native_command)
+            {
+                actions.push(if status == "active" {
+                    "pause"
+                } else {
+                    "resume"
+                });
+                actions.push("clear");
+            }
+            actions
+        };
+        let mut payload = json!({"objective":objective, "status":status, "providerThreadId":session_id,
+            "availableActions":actions});
+        for (from, to) in [
+            ("tokenBudget", "tokenBudget"),
+            ("tokensUsed", "tokensUsed"),
+            ("timeUsedSeconds", "timeUsedSeconds"),
+            ("autoTurns", "iterations"),
+            ("rounds", "iterations"),
+            ("stopReason", "lastReason"),
+            ("reason", "lastReason"),
+        ] {
+            if let Some(value) = goal.get(from) {
+                payload[to] = value.clone();
+            }
+        }
+        if self.item_id.as_ref() == Some(&id) && self.fingerprint.as_ref() == Some(&payload) {
+            return;
+        }
+        let starts = self.item_id.as_ref() != Some(&id);
+        self.source = Some(source);
+        self.revision += 1;
+        self.item_id = Some(id.clone());
+        self.fingerprint = Some(payload.clone());
+        self.updated_at = updated_at;
+        payload["action"] = json!(if starts { "set" } else { "updated" });
+        sink.on_runtime_event(
+            json!({"type": if starts { "item.started" } else { "item.updated" },
+            "threadId":thread_id, "itemId":id, "itemType":"goal", "payload":payload}),
+        );
+        sink.on_runtime_event(
+            json!({"type":"item.completed", "threadId":thread_id, "itemId":id, "payload":payload}),
+        );
+    }
+
+    fn reflected(
+        &self,
+        source: OpenCodeGoalSource,
+        revision: u64,
+        action: &str,
+        objective: Option<&str>,
+    ) -> bool {
+        if self.source != Some(source) || self.revision <= revision {
+            return false;
+        }
+        let Some(payload) = self.fingerprint.as_ref() else {
+            return false;
+        };
+        match action {
+            "edit" => objective.is_some_and(|text| payload["objective"].as_str() == Some(text)),
+            "clear" => payload["action"] == "cleared",
+            "resume" => payload["status"] == "active",
+            "pause" => matches!(
+                payload["status"].as_str(),
+                Some("paused" | "budget_limited")
+            ),
+            _ => false,
+        }
+    }
+
+    fn command(&self, action: &str, objective: Option<&str>) -> Result<(String, String), String> {
+        if self.item_id.is_none() {
+            return Err("No OpenCode goal is available.".to_owned());
+        }
+        let source = self.source.ok_or("No OpenCode goal is available.")?;
+        let command = match source {
+            OpenCodeGoalSource::Native if self.native_command => "goal",
+            OpenCodeGoalSource::Plugin => self
+                .command
+                .as_deref()
+                .ok_or("The goal plugin command is unavailable in this session.")?,
+            _ => return Err("The goal command is unavailable in this session.".to_owned()),
+        };
+        let text = match action {
+            "pause" if source == OpenCodeGoalSource::Plugin && self.pause_command => {
+                return Ok(("pause_goal".to_owned(), String::new()));
+            }
+            "pause" | "resume" | "clear" => action.to_owned(),
+            "edit" if source == OpenCodeGoalSource::Plugin => format!(
+                "edit {}",
+                objective
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("A goal objective is required.")?
+            ),
+            _ => return Err("This OpenCode goal does not support this control.".to_owned()),
+        };
+        Ok((command.to_owned(), text))
+    }
+}
+
+fn opencode_plugin_goal_path(config: &ProviderSessionConfig) -> Option<std::path::PathBuf> {
+    let env = |name: &str| {
+        config
+            .env
+            .get(name)
+            .cloned()
+            .or_else(|| std::env::var(name).ok())
+            .filter(|s| !s.is_empty())
+    };
+    let path = if let Some(path) = env("OPENCODE_GOAL_STATE_PATH") {
+        std::path::PathBuf::from(path)
+    } else {
+        let data = env("XDG_DATA_HOME")
+            .or_else(|| if cfg!(windows) { env("APPDATA") } else { None })
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                env("HOME")
+                    .or_else(|| env("USERPROFILE"))
+                    .map(|home| std::path::PathBuf::from(home).join(".local/share"))
+            })?;
+        data.join("opencode-goal-plugin").join("goals.json")
+    };
+    Some(if path.is_absolute() {
+        path
+    } else {
+        Path::new(&config.cwd).join(path)
+    })
+}
+
+fn opencode_plugin_goals(path: &Path) -> Option<Value> {
+    if !path.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut state: Value = serde_json::from_slice(&bytes).ok()?;
+    if !matches!(state["version"].as_u64(), Some(1..=3)) {
+        return None;
+    }
+    state
+        .as_object_mut()?
+        .remove("goals")
+        .filter(Value::is_object)
+}
+
+struct OpenCodeGoalFileState {
+    goals: Option<Arc<Value>>,
+    listeners: HashMap<Uuid, mpsc::SyncSender<()>>,
+}
+
+struct OpenCodeGoalFile {
+    state: Mutex<OpenCodeGoalFileState>,
+    wake: mpsc::SyncSender<()>,
+}
+
+impl Drop for OpenCodeGoalFile {
+    fn drop(&mut self) {
+        let _ = self.wake.try_send(());
+    }
+}
+
+struct OpenCodeGoalSubscription {
+    file: Arc<OpenCodeGoalFile>,
+    id: Uuid,
+}
+
+impl OpenCodeGoalSubscription {
+    fn goal(&self, session_id: &str) -> Option<Value> {
+        let state = lock_unpoisoned(&self.file.state);
+        let goals = state.goals.as_ref()?;
+        Some(goals.get(session_id).cloned().unwrap_or(Value::Null))
+    }
+}
+
+impl Drop for OpenCodeGoalSubscription {
+    fn drop(&mut self) {
+        lock_unpoisoned(&self.file.state).listeners.remove(&self.id);
+    }
+}
+
+fn opencode_goal_files() -> &'static Mutex<HashMap<std::path::PathBuf, Weak<OpenCodeGoalFile>>> {
+    static FILES: OnceLock<Mutex<HashMap<std::path::PathBuf, Weak<OpenCodeGoalFile>>>> =
+        OnceLock::new();
+    FILES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn opencode_watch_goal_parent(
+    watcher: &mut notify::RecommendedWatcher,
+    path: &Path,
+    watched: &mut Vec<std::path::PathBuf>,
+) {
+    use notify::Watcher as _;
+
+    for previous in watched.drain(..) {
+        let _ = watcher.unwatch(&previous);
+    }
+    let Some(parent) = path
+        .parent()
+        .and_then(|p| p.ancestors().find(|p| p.is_dir()))
+    else {
+        return;
+    };
+    for directory in [parent, parent.parent().unwrap_or(parent)] {
+        if !watched.iter().any(|entry| entry == directory)
+            && watcher
+                .watch(directory, notify::RecursiveMode::NonRecursive)
+                .is_ok()
+        {
+            watched.push(directory.to_path_buf());
+        }
+    }
+}
+
+fn opencode_goal_subscribe(
+    path: &Path,
+    listener: mpsc::SyncSender<()>,
+) -> Option<OpenCodeGoalSubscription> {
+    let mut files = lock_unpoisoned(opencode_goal_files());
+    files.retain(|_, file| file.strong_count() > 0);
+    let file = if let Some(file) = files.get(path).and_then(Weak::upgrade) {
+        file
+    } else {
+        let (wake, changes) = mpsc::sync_channel(1);
+        let target = path.to_path_buf();
+        let event_wake = wake.clone();
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                let changed = match event {
+                    Ok(event) => {
+                        !matches!(event.kind, notify::EventKind::Access(_))
+                            && event
+                                .paths
+                                .iter()
+                                .any(|changed| target.starts_with(changed))
+                    }
+                    Err(_) => true,
+                };
+                if changed {
+                    let _ = event_wake.try_send(());
+                }
+            })
+            .ok()?;
+        let mut watched = Vec::new();
+        opencode_watch_goal_parent(&mut watcher, path, &mut watched);
+        let file = Arc::new(OpenCodeGoalFile {
+            state: Mutex::new(OpenCodeGoalFileState {
+                goals: opencode_plugin_goals(path).map(Arc::new),
+                listeners: HashMap::new(),
+            }),
+            wake,
+        });
+        let weak = Arc::downgrade(&file);
+        let watched_path = path.to_path_buf();
+        thread::Builder::new()
+            .name("opencode-goal-file".to_owned())
+            .spawn(move || {
+                let path = watched_path;
+                while changes.recv().is_ok() {
+                    let Some(file) = weak.upgrade() else { break };
+                    opencode_watch_goal_parent(&mut watcher, &path, &mut watched);
+                    let mut goals = None;
+                    let mut missing = 0;
+                    for attempt in 0..4 {
+                        goals = opencode_plugin_goals(&path);
+                        if goals.is_some() {
+                            break;
+                        }
+                        if std::fs::metadata(&path)
+                            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                        {
+                            missing += 1;
+                        } else {
+                            missing = 0;
+                        }
+                        if attempt < 3 {
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                    if missing == 4 {
+                        goals = Some(json!({}));
+                    }
+                    if let Some(goals) = goals {
+                        let mut state = lock_unpoisoned(&file.state);
+                        if state.goals.as_deref() != Some(&goals) {
+                            state.goals = Some(Arc::new(goals));
+                            for listener in state.listeners.values() {
+                                let _ = listener.try_send(());
+                            }
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        files.insert(path.to_path_buf(), Arc::downgrade(&file));
+        file
+    };
+    let id = Uuid::new_v4();
+    lock_unpoisoned(&file.state).listeners.insert(id, listener);
+    Some(OpenCodeGoalSubscription { file, id })
+}
+
+fn opencode_goal_monitor(
+    client: Arc<OpenCodeClient>,
+    config: ProviderSessionConfig,
+    session_id: String,
+    goals: Arc<Mutex<OpenCodeGoals>>,
+    signal: Arc<Condvar>,
+    sink: Arc<dyn ProviderEventSink>,
+    lifecycle: (Arc<AtomicBool>, mpsc::SyncSender<()>, mpsc::Receiver<()>),
+) {
+    let (stopped, wake, changes) = lifecycle;
+    if stopped.load(Ordering::Acquire) {
+        return;
+    }
+    let revision = lock_unpoisoned(&goals).revision;
+    let discovery = client.as_ref().clone().with_timeout(Duration::from_secs(3));
+    let mut plugin_configured = false;
+    if let Ok(commands) = discovery.list_commands(&config.cwd) {
+        if stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let settings = discovery.goal_config(&config.cwd).unwrap_or(Value::Null);
+        if stopped.load(Ordering::Acquire) {
+            return;
+        }
+        plugin_configured = settings.as_array().is_some_and(|documents| {
+            documents.iter().any(|document| {
+                document["type"] == "document"
+                    && document["info"]["plugins"]
+                        .as_array()
+                        .is_some_and(|plugins| {
+                            plugins.iter().any(|plugin| {
+                                plugin["package"].as_str().is_some_and(|package| {
+                                    package
+                                        .to_ascii_lowercase()
+                                        .contains("prevalentware/opencode-goal-plugin")
+                                })
+                            })
+                        })
+            })
+        });
+        lock_unpoisoned(&goals).discover(&commands, &settings);
+    }
+    if stopped.load(Ordering::Acquire) {
+        return;
+    }
+    let path =
+        opencode_plugin_goal_path(&config).filter(|path| plugin_configured || path.is_file());
+    let subscription = path
+        .as_deref()
+        .and_then(|path| opencode_goal_subscribe(path, wake));
+    let native = discovery
+        .native_goal(&config.cwd, &session_id)
+        .ok()
+        .flatten();
+    if stopped.load(Ordering::Acquire) {
+        return;
+    }
+    let mut last_plugin = subscription.as_ref().and_then(|sub| sub.goal(&session_id));
+    let mut goals_guard = lock_unpoisoned(&goals);
+    if !stopped.load(Ordering::Acquire) && goals_guard.revision == revision {
+        if let Some(goal) = &last_plugin {
+            goals_guard.project(
+                OpenCodeGoalSource::Plugin,
+                goal,
+                &session_id,
+                &config.thread_id,
+                sink.as_ref(),
+            );
+        }
+        if let Some(goal) = native {
+            goals_guard.project(
+                OpenCodeGoalSource::Native,
+                &goal,
+                &session_id,
+                &config.thread_id,
+                sink.as_ref(),
+            );
+        }
+        signal.notify_all();
+    }
+    drop(goals_guard);
+    let Some(subscription) = subscription else {
+        return;
+    };
+    while changes.recv().is_ok() && !stopped.load(Ordering::Acquire) {
+        let current = subscription.goal(&session_id);
+        if current == last_plugin {
+            continue;
+        }
+        last_plugin = current.clone();
+        if let Some(goal) = current {
+            let mut goals = lock_unpoisoned(&goals);
+            if !stopped.load(Ordering::Acquire) {
+                goals.project(
+                    OpenCodeGoalSource::Plugin,
+                    &goal,
+                    &session_id,
+                    &config.thread_id,
+                    sink.as_ref(),
+                );
+                signal.notify_all();
+            }
+        }
+    }
+}
+
+struct OpenCodeGoalAdmission<'a>(&'a AtomicBool);
+
+impl Drop for OpenCodeGoalAdmission<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct OpenCodeGoalWorker(Arc<AtomicUsize>);
+
+impl Drop for OpenCodeGoalWorker {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 struct OpenCodeSessionHandle {
     provider_id: String,
     thread_id: String,
     opencode_session_id: String,
+    goals: Arc<Mutex<OpenCodeGoals>>,
+    goal_signal: Arc<Condvar>,
+    goal_stopped: Arc<AtomicBool>,
+    goal_admitting: AtomicBool,
+    goal_workers: Arc<AtomicUsize>,
     client: Arc<OpenCodeClient>,
+    mcp: Mutex<opencode_mcp::OpenCodeMcp>,
     pipe_writer: ExecdPipeWriter,
     active_turn_id: Arc<Mutex<Option<String>>>,
     pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
@@ -3907,6 +7210,115 @@ struct OpenCodeSessionHandle {
 }
 
 impl ProviderSessionHandle for OpenCodeSessionHandle {
+    fn start_mcp_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: &Value,
+        servers: &[UserMcpServer],
+        builtins: &[McpServer],
+    ) -> Result<(), String> {
+        {
+            let mut mcp = lock_unpoisoned(&self.mcp);
+            if self.closed.load(Ordering::Acquire) {
+                return Err("OpenCode session is closed".to_owned());
+            }
+            mcp.sync(
+                servers,
+                builtins,
+                config.get("approvalPolicy").and_then(Value::as_str),
+            )?;
+        }
+        self.send_prompt(turn_id, prompt)
+    }
+
+    fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
+        Some((|| {
+            if self.closed.load(Ordering::Acquire) || self.goal_stopped.load(Ordering::Acquire) {
+                return Err("OpenCode session is closed".to_owned());
+            }
+            self.goal_admitting
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| "An OpenCode goal command is awaiting admission.".to_owned())?;
+            let _admission = OpenCodeGoalAdmission(&self.goal_admitting);
+            let (source, revision, command, text) = {
+                let goals = lock_unpoisoned(&self.goals);
+                let (command, text) = goals.command(action, objective)?;
+                (
+                    goals.source.ok_or("No OpenCode goal is available.")?,
+                    goals.revision,
+                    command,
+                    text,
+                )
+            };
+            self.goal_workers
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < 8).then_some(count + 1)
+                })
+                .map_err(|_| "Too many pending OpenCode goal commands.".to_owned())?;
+            let worker = OpenCodeGoalWorker(Arc::clone(&self.goal_workers));
+            let client = Arc::clone(&self.client);
+            let session_id = self.opencode_session_id.clone();
+            let goals = Arc::clone(&self.goals);
+            let signal = Arc::clone(&self.goal_signal);
+            let sink = Arc::clone(&self.sink);
+            let stopped = Arc::clone(&self.goal_stopped);
+            let thread_id = self.thread_id.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            thread::Builder::new().name("opencode-goal-command".to_owned()).spawn(move || {
+                let _worker = worker;
+                let result = if stopped.load(Ordering::Acquire) {
+                    None
+                } else {
+                    Some(client.session_command(&session_id, &command, &text))
+                };
+                let _guard = lock_unpoisoned(&goals);
+                let Some(result) = result else {
+                    signal.notify_all();
+                    return;
+                };
+                let sent = tx.send(result);
+                signal.notify_all();
+                if !stopped.load(Ordering::Acquire)
+                    && let Err(mpsc::SendError(Err(error))) = sent
+                {
+                    let timed_out = matches!(&error, poracode_supervisor::opencode_client::OpenCodeClientError::Io(err)
+                        if matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock));
+                    if !timed_out {
+                        sink.on_runtime_event(json!({"type":"error","threadId":thread_id,
+                            "message":format!("OpenCode goal command: {error}")}));
+                    }
+                }
+            }).map_err(|err| err.to_string())?;
+            let deadline = Instant::now() + Duration::from_secs(31);
+            let mut goals = lock_unpoisoned(&self.goals);
+            loop {
+                if self.goal_stopped.load(Ordering::Acquire) {
+                    return Err("OpenCode session is closed".to_owned());
+                }
+                match rx.try_recv() {
+                    Ok(result) => return result.map_err(|err| err.to_string()),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("OpenCode goal command worker exited.".to_owned());
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                if goals.reflected(source, revision, action, objective) {
+                    return Ok(());
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("OpenCode goal command timed out.".to_owned());
+                }
+                goals = self
+                    .goal_signal
+                    .wait_timeout(goals, remaining)
+                    .unwrap_or_else(|err| err.into_inner())
+                    .0;
+            }
+        })())
+    }
+
     fn provider_id(&self) -> &str {
         &self.provider_id
     }
@@ -3933,7 +7345,12 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             .map_err(|err| err.to_string())
     }
 
-    fn steer_turn(&self, _turn_id: &str, prompt: &str) -> Result<(), String> {
+    fn steer_turn(
+        &self,
+        _turn_id: &str,
+        prompt: &str,
+        _config: Option<&Value>,
+    ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("OpenCode session is closed".to_owned());
         }
@@ -4004,14 +7421,22 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
     }
 
     fn close(&self) -> Result<(), String> {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return Ok(());
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            let _goals = lock_unpoisoned(&self.goals);
+            self.goal_stopped.store(true, Ordering::Release);
+            self.goal_signal.notify_all();
         }
-        let _ = self.pipe_writer.close();
-        if let Some(handle) = lock_unpoisoned(&self.stdout_thread).take() {
+        if !self.pipe_writer.close()? {
+            return Err("Provider process retirement was not confirmed.".to_owned());
+        }
+        if let Some(handle) = lock_unpoisoned(&self.stdout_thread).take()
+            && handle.thread().id() != thread::current().id()
+        {
             let _ = handle.join();
         }
-        if let Some(handle) = lock_unpoisoned(&self.sse_thread).take() {
+        if let Some(handle) = lock_unpoisoned(&self.sse_thread).take()
+            && handle.thread().id() != thread::current().id()
+        {
             let _ = handle.join();
         }
         emit_session_exited_once(
@@ -4173,7 +7598,7 @@ fn open_opencode_session(
 
     let mut client = OpenCodeClient::new(addr);
     let mut sse_client = OpenCodeClient::new(addr).with_timeout(OPENCODE_SSE_TIMEOUT);
-    if let Some(pw) = ready_password {
+    if let Some(pw) = ready_password.as_ref() {
         let encoded = STANDARD.encode(format!("opencode:{pw}"));
         let auth = format!("Basic {encoded}");
         client = client.with_authorization(auth.clone());
@@ -4195,6 +7620,45 @@ fn open_opencode_session(
     })?;
 
     let opencode_session_id = session.id;
+    let mcp = (|| {
+        let mut mcp = opencode_mcp::OpenCodeMcp::new(
+            addr,
+            ready_password.as_deref(),
+            &config.cwd,
+            &opencode_session_id,
+            config.approval_mode.as_deref(),
+        )?;
+        mcp.sync(
+            &config.user_mcp_servers,
+            &config.mcp_servers,
+            config.approval_mode.as_deref(),
+        )?;
+        Ok::<_, String>(mcp)
+    })()
+    .inspect_err(|_| {
+        let _ = writer.close();
+    })?;
+    let client = Arc::new(client);
+    let goals = Arc::new(Mutex::new(OpenCodeGoals::default()));
+    let sse_goals = Arc::clone(&goals);
+    let goal_signal = Arc::new(Condvar::new());
+    let sse_goal_signal = Arc::clone(&goal_signal);
+    let goal_stopped = Arc::new(AtomicBool::new(false));
+    let sse_goal_stopped = Arc::clone(&goal_stopped);
+    let goal_client = Arc::clone(&client);
+    let mut goal_config =
+        ProviderSessionConfig::new(&config.provider_id, &config.thread_id, &config.cwd);
+    for key in [
+        "OPENCODE_GOAL_STATE_PATH",
+        "XDG_DATA_HOME",
+        "APPDATA",
+        "HOME",
+        "USERPROFILE",
+    ] {
+        if let Some(value) = config.env.get(key) {
+            goal_config.env.insert(key.to_owned(), value.clone());
+        }
+    }
     let active_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -4213,14 +7677,37 @@ fn open_opencode_session(
     let sse_thread = thread::Builder::new()
         .name(format!("provider-opencode-sse-{}", config.thread_id))
         .spawn(move || {
+            let (goal_wake, goal_changes) = mpsc::sync_channel(1);
+            let goal_stopped = sse_goal_stopped;
+            let monitor_stopped = Arc::clone(&goal_stopped);
+            let monitor_wake = goal_wake.clone();
+            let monitor_goals = Arc::clone(&sse_goals);
+            let monitor_signal = Arc::clone(&sse_goal_signal);
+            let monitor_sink = Arc::clone(&sse_sink);
+            let monitor_sid = sse_sid.clone();
+            let monitor = thread::Builder::new()
+                .name("opencode-goal-monitor".to_owned())
+                .spawn(move || {
+                    opencode_goal_monitor(
+                        goal_client,
+                        goal_config,
+                        monitor_sid,
+                        monitor_goals,
+                        monitor_signal,
+                        monitor_sink,
+                        (monitor_stopped, monitor_wake, goal_changes),
+                    )
+                });
             let mut active_turn: Option<String> = None;
+            let mut goal_tools: BTreeSet<String> = BTreeSet::new();
             while let Ok(Some(sse)) = sse_stream.next_event() {
-                let data: Value = serde_json::from_str(&sse.data).unwrap_or_else(|_| json!({}));
-                let event_type = sse
-                    .event
-                    .as_deref()
-                    .or_else(|| data.get("type").and_then(Value::as_str))
+                let envelope: Value = serde_json::from_str(&sse.data).unwrap_or_else(|_| json!({}));
+                let event_type = envelope
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .or(sse.event.as_deref())
                     .unwrap_or("");
+                let data = envelope.get("data").unwrap_or(&envelope);
                 if let Some(ev_sid) = data
                     .get("sessionID")
                     .or_else(|| data.get("info").and_then(|i| i.get("sessionID")))
@@ -4231,6 +7718,20 @@ fn open_opencode_session(
                 }
 
                 match event_type {
+                    "rpc.opencode.goal.changed" => {
+                        if data["sessionID"].as_str() == Some(sse_sid.as_str())
+                            && let Some(goal) = data.get("goal")
+                        {
+                            lock_unpoisoned(&sse_goals).project(
+                                OpenCodeGoalSource::Native,
+                                goal,
+                                &sse_sid,
+                                &sse_thread_id,
+                                sse_sink.as_ref(),
+                            );
+                            sse_goal_signal.notify_all();
+                        }
+                    }
                     "session.execution.started" => {
                         let tid = lock_unpoisoned(&sse_turn_slot)
                             .clone()
@@ -4249,6 +7750,30 @@ fn open_opencode_session(
                         }
                     }
                     "session.tool.input.started" | "session.tool.called" => {
+                        if event_type == "session.tool.input.started"
+                            && data["sessionID"].as_str() == Some(sse_sid.as_str())
+                            && let (Some(id), Some(name)) =
+                                (data["id"].as_str(), data["name"].as_str())
+                            && matches!(
+                                name,
+                                "get_goal"
+                                    | "create_goal"
+                                    | "set_goal"
+                                    | "update_goal"
+                                    | "update_goal_plan"
+                                    | "update_goal_status"
+                                    | "update_goal_objective"
+                                    | "stop_goal"
+                                    | "replace_goal"
+                                    | "clear_goal"
+                            )
+                            && id.len() <= 256
+                        {
+                            if goal_tools.len() >= 256 {
+                                goal_tools.clear();
+                            }
+                            goal_tools.insert(id.to_owned());
+                        }
                         if let Some(id) = data.get("id").and_then(Value::as_str) {
                             let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
                             mapper.emit_tool_call(
@@ -4262,6 +7787,27 @@ fn open_opencode_session(
                         }
                     }
                     "session.tool.success" => {
+                        let tracked = data["id"].as_str().is_some_and(|id| goal_tools.remove(id));
+                        if data["sessionID"].as_str() == Some(sse_sid.as_str())
+                            && tracked
+                            && let Some(content) = data["content"].as_array()
+                            && let Ok(result) = serde_json::from_str::<Value>(
+                                &content
+                                    .iter()
+                                    .filter_map(|part| part["text"].as_str())
+                                    .collect::<String>(),
+                            )
+                            && let Some(goal) = result.get("goal")
+                        {
+                            lock_unpoisoned(&sse_goals).project(
+                                OpenCodeGoalSource::Plugin,
+                                goal,
+                                &sse_sid,
+                                &sse_thread_id,
+                                sse_sink.as_ref(),
+                            );
+                            sse_goal_signal.notify_all();
+                        }
                         if let Some(id) = data.get("id").and_then(Value::as_str) {
                             let name = data.get("name").and_then(Value::as_str).unwrap_or("");
                             mapper.emit_tool_call(
@@ -4276,6 +7822,7 @@ fn open_opencode_session(
                     }
                     "session.tool.failed" => {
                         if let Some(id) = data.get("id").and_then(Value::as_str) {
+                            goal_tools.remove(id);
                             let name = data.get("name").and_then(Value::as_str).unwrap_or("");
                             mapper.emit_tool_call(
                                 sse_sink.as_ref(),
@@ -4398,6 +7945,15 @@ fn open_opencode_session(
                     _ => {}
                 }
             }
+            {
+                let _goals = lock_unpoisoned(&sse_goals);
+                goal_stopped.store(true, Ordering::Release);
+                sse_goal_signal.notify_all();
+            }
+            let _ = goal_wake.try_send(());
+            if let Ok(monitor) = monitor {
+                let _ = monitor.join();
+            }
             emit_session_exited_once(&sse_exited, sse_sink.as_ref(), &sse_thread_id, None);
         })
         .map_err(|err| {
@@ -4409,7 +7965,13 @@ fn open_opencode_session(
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         opencode_session_id,
-        client: Arc::new(client),
+        goals,
+        goal_signal,
+        goal_stopped,
+        goal_admitting: AtomicBool::new(false),
+        goal_workers: Arc::new(AtomicUsize::new(0)),
+        client,
+        mcp: Mutex::new(mcp),
         pipe_writer: writer,
         active_turn_id,
         pending_requests,
@@ -4428,6 +7990,7 @@ fn open_opencode_session(
 struct SidecarBridgeSink {
     thread_id: String,
     mapper: Mutex<CanonicalTurnMapper>,
+    reasoning_source: Mutex<Option<String>>,
     sink: Arc<dyn ProviderEventSink>,
 }
 
@@ -4436,6 +7999,7 @@ impl SidecarBridgeSink {
         Arc::new(Self {
             thread_id: thread_id.to_owned(),
             mapper: Mutex::new(CanonicalTurnMapper::new(thread_id)),
+            reasoning_source: Mutex::new(None),
             sink,
         })
     }
@@ -4498,6 +8062,7 @@ impl SidecarSessionSink for SidecarBridgeSink {
         name: &str,
         status: SidecarToolCallStatus,
         input: Option<&Value>,
+        result: Option<&Value>,
     ) {
         let status_str = match status {
             SidecarToolCallStatus::Running => "running",
@@ -4511,8 +8076,59 @@ impl SidecarSessionSink for SidecarBridgeSink {
             name,
             status_str,
             input.cloned(),
-            None,
+            result.cloned(),
         );
+    }
+
+    fn on_runtime_event(&self, _session_id: &str, turn_id: &str, event: &SidecarRuntimeEvent) {
+        let mut mapper = lock_unpoisoned(&self.mapper);
+        match event {
+            SidecarRuntimeEvent::ContentDelta {
+                item_id,
+                stream,
+                delta,
+                replace,
+            } if stream == "reasoning_text" && !item_id.is_empty() => {
+                let mut source = lock_unpoisoned(&self.reasoning_source);
+                if source.as_ref() != Some(item_id) {
+                    mapper.close_reasoning(self.sink.as_ref());
+                    *source = Some(item_id.clone());
+                }
+                mapper.emit_reasoning_update(self.sink.as_ref(), delta, replace.unwrap_or(false));
+            }
+            SidecarRuntimeEvent::UsageSpent { usage }
+                if matches!(usage.counter_kind.as_str(), "cumulative" | "per-call")
+                    && !usage.scope_id.is_empty()
+                    && !usage.sample_id.is_empty()
+                    && usage.counter <= 9_007_199_254_740_991
+                    && usage.cost.as_ref().is_none_or(|cost| {
+                        cost.amount.as_f64().is_some_and(|amount| amount >= 0.0)
+                            && cost.currency.len() == 3
+                            && cost.currency.bytes().all(|b| b.is_ascii_uppercase())
+                    }) =>
+            {
+                let mut usage = json!(usage);
+                if usage.get("turnId").is_some() {
+                    usage["turnId"] = json!(turn_id);
+                }
+                self.sink.on_runtime_event(json!({
+                    "type": "usage.spent", "threadId": mapper.thread_id, "usage": usage
+                }));
+            }
+            SidecarRuntimeEvent::ContextUpdated { usage }
+                if usage.max_tokens != Some(0)
+                    && usage.breakdown.as_ref().is_none_or(|entries| {
+                        entries
+                            .iter()
+                            .all(|entry| !entry.id.is_empty() && !entry.label.is_empty())
+                    }) =>
+            {
+                self.sink.on_runtime_event(json!({
+                    "type": "context.updated", "threadId": mapper.thread_id, "usage": usage
+                }));
+            }
+            _ => {}
+        }
     }
 
     fn on_turn_completed(&self, _session_id: &str, turn_id: &str, stop_reason: Option<&str>) {
@@ -4522,8 +8138,9 @@ impl SidecarSessionSink for SidecarBridgeSink {
             Some("failed" | "error") => "failed",
             _ => "completed",
         };
-        let mut mapper = lock_unpoisoned(&self.mapper);
-        mapper.emit_turn_completed(self.sink.as_ref(), turn_id, state);
+        lock_unpoisoned(&self.mapper).emit_turn_result(self.sink.as_ref(), turn_id, state);
+        // Draining a queued prompt synchronously re-enters this mapper.
+        self.sink.on_turn_completed(turn_id, Some(state));
     }
 
     fn on_request_opened(&self, _session_id: &str, request_id: &str, method: &str, params: &Value) {
@@ -4559,6 +8176,15 @@ impl SidecarSessionSink for SidecarBridgeSink {
         self.sink.on_status_change(parsed_status, parsed_attention);
     }
 
+    fn on_session_warning(&self, _session_id: &str, message: &str) {
+        self.sink.on_runtime_event(json!({
+            "type": "warning",
+            "threadId": self.thread_id,
+            "message": message,
+            "presentation": "notice",
+        }));
+    }
+
     fn on_error(&self, _session_id: Option<&str>, code: &str, message: &str, fatal: bool) {
         let mut mapper = lock_unpoisoned(&self.mapper);
         if fatal {
@@ -4570,10 +8196,44 @@ impl SidecarSessionSink for SidecarBridgeSink {
             format!("{code}: {message}")
         };
         mapper.emit_error(self.sink.as_ref(), &msg);
+        drop(mapper);
+        if fatal {
+            self.sink.on_exit(None, Some(&msg));
+        }
     }
 }
 
+fn sidecar_turn_settings(config: &Value, launch: &Value, local: bool) -> Value {
+    let mut selected = json!({});
+    for key in [
+        "model",
+        "effort",
+        "contextSize",
+        "fast",
+        "mode",
+        "approvalPolicy",
+        "approvalsReviewer",
+        "sandboxMode",
+    ] {
+        let value = if local && matches!(key, "model" | "effort" | "fast" | "contextSize") {
+            &launch[key]
+        } else {
+            &config[key]
+        };
+        if !value.is_null() {
+            selected[key] = value.clone();
+        }
+    }
+    if selected["model"].is_null() {
+        selected["model"] = json!(launch["model"].as_str().unwrap_or("auto"));
+    }
+    selected
+}
+
 struct SidecarProviderSessionHandle {
+    wsl_mcp: Mutex<WslSidecarMcp>,
+    launch_settings: Value,
+    local_profile: bool,
     provider_id: String,
     thread_id: String,
     session_id: String,
@@ -4582,6 +8242,35 @@ struct SidecarProviderSessionHandle {
     active_turn_id: Mutex<Option<String>>,
     closed: AtomicBool,
     exited_emitted: AtomicBool,
+}
+
+impl SidecarProviderSessionHandle {
+    fn submit_prompt(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        mcp: Option<Vec<Value>>,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
+        {
+            let mapper = lock_unpoisoned(&self.bridge.mapper);
+            mapper.emit_turn_started(self.bridge.sink.as_ref(), turn_id);
+        }
+        let settings =
+            config.map(|v| sidecar_turn_settings(v, &self.launch_settings, self.local_profile));
+        self.sidecar.send_prompt_with_mcp_and_config(
+            &self.session_id,
+            turn_id,
+            prompt,
+            mcp,
+            settings.as_ref(),
+            lock_unpoisoned(&self.wsl_mcp).relay_path.as_deref(),
+        )
+    }
 }
 
 impl ProviderSessionHandle for SidecarProviderSessionHandle {
@@ -4602,22 +8291,40 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
     }
 
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err("sidecar session is closed".to_owned());
-        }
-        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        {
-            let mapper = lock_unpoisoned(&self.bridge.mapper);
-            mapper.emit_turn_started(self.bridge.sink.as_ref(), turn_id);
-        }
-        self.sidecar.send_prompt(&self.session_id, turn_id, prompt)
+        self.submit_prompt(turn_id, prompt, None, None)
     }
 
-    fn steer_turn(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
+    fn start_mcp_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: &Value,
+        servers: &[UserMcpServer],
+        builtins: &[McpServer],
+    ) -> Result<(), String> {
+        let mcp = {
+            let mut scope = lock_unpoisoned(&self.wsl_mcp);
+            if self.closed.load(Ordering::Acquire) {
+                return Err("sidecar session is closed".to_owned());
+            }
+            scope.servers(&self.provider_id, servers, builtins)?
+        };
+        self.submit_prompt(turn_id, prompt, Some(mcp), Some(config))
+    }
+
+    fn steer_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("sidecar session is closed".to_owned());
         }
-        self.sidecar.steer_turn(&self.session_id, turn_id, prompt)
+        let settings =
+            config.map(|v| sidecar_turn_settings(v, &self.launch_settings, self.local_profile));
+        self.sidecar
+            .steer_turn_with_config(&self.session_id, turn_id, prompt, settings.as_ref())
     }
 
     fn cancel(&self) -> Result<(), String> {
@@ -4665,6 +8372,7 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
             return Ok(());
         }
         let res = self.sidecar.end_session(&self.session_id);
+        lock_unpoisoned(&self.wsl_mcp).grants.clear();
         emit_session_exited_once(
             &self.exited_emitted,
             self.bridge.sink.as_ref(),
@@ -4681,24 +8389,297 @@ impl Drop for SidecarProviderSessionHandle {
     }
 }
 
+struct WslSidecarMcp {
+    distro: Option<String>,
+    linux_cwd: String,
+    relay_path: Option<String>,
+    grants: Vec<(String, Vec<Value>, Vec<super::private_mcp::PrivateMcpFile>)>,
+}
+
+impl WslSidecarMcp {
+    fn servers(
+        &mut self,
+        provider_id: &str,
+        users: &[UserMcpServer],
+        builtins: &[McpServer],
+    ) -> Result<Vec<Value>, String> {
+        let Some(distro) = self.distro.as_deref() else {
+            return sidecar_mcp_servers(provider_id, users, builtins);
+        };
+        if users.is_empty() && builtins.is_empty() {
+            self.grants.clear();
+            return Ok(Vec::new());
+        }
+        if provider_id != "claude" {
+            return Err("This sidecar MCP configuration is unsupported in WSL.".into());
+        }
+        let builtin_servers = sidecar_mcp_servers(provider_id, &[], builtins)?;
+        let mut original: Vec<_> = users
+            .iter()
+            .map(|server| {
+                json!({
+                    "id":server.id, "name":server.name, "timeoutMs":server.timeout_ms,
+                    "disabledTools":server.disabled_tools, "transport":server.transport
+                })
+            })
+            .collect();
+        original.extend(builtin_servers.iter().cloned());
+        if original.is_empty() {
+            return Ok(original);
+        }
+        let digest = crate::auth::sha256_hex(&Value::Array(original).to_string());
+        if let Some(index) = self.grants.iter().position(|(key, _, _)| *key == digest) {
+            let grant = self.grants.remove(index);
+            let relay = grant.1.clone();
+            self.grants.push(grant);
+            return Ok(relay);
+        }
+        let mut files = Vec::new();
+        let mut users = users.to_vec();
+        let (config, env) = super::wsl_mcp::prepare(
+            distro,
+            builtins,
+            &mut users,
+            &mut files,
+            true,
+            &self.linux_cwd,
+        )?;
+        let mut relay = sidecar_mcp_servers(provider_id, &users, &[])?;
+        if !env.is_empty() {
+            return Err("Unexpected WSL MCP environment grant.".into());
+        }
+        if !builtin_servers.is_empty() {
+            relay.extend(sidecar_wsl_relay_servers(
+                &builtin_servers,
+                &config.ok_or("Missing WSL MCP relay.")?,
+            )?);
+        }
+        for server in &relay {
+            let transport = &server["transport"];
+            if transport["type"] != "stdio"
+                || transport["args"].as_array().is_none_or(|args| {
+                    args.len() != 2 || args[0] != "--launch-file" || !args[1].is_string()
+                })
+                || transport["env"] != json!({})
+            {
+                return Err("Invalid WSL MCP relay transport.".into());
+            }
+            let path = server["transport"]["command"]
+                .as_str()
+                .ok_or("Missing WSL MCP relay path.")?;
+            if self
+                .relay_path
+                .as_deref()
+                .is_some_and(|prior| prior != path)
+            {
+                return Err("WSL MCP relay path changed.".into());
+            }
+            self.relay_path = Some(path.to_owned());
+        }
+        self.grants.push((digest, relay.clone(), files));
+        if self.grants.len() > 2 {
+            self.grants.remove(0);
+        }
+        Ok(relay)
+    }
+}
+
+fn sidecar_wsl_relay_servers(original: &[Value], config: &Value) -> Result<Vec<Value>, String> {
+    let entries = config
+        .as_object()
+        .ok_or("Invalid WSL MCP relay configuration.")?;
+    original.iter().map(|server| {
+        let name = server["name"].as_str().ok_or("Missing WSL MCP name.")?;
+        let prefix = format!("mcp_servers.poracode_{name}_");
+        let entry = entries.iter().find(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, value)| value).ok_or("Missing WSL MCP relay.")?;
+        if !entry["command"].is_string() || !entry["args"].is_array() {
+            return Err("Invalid WSL MCP relay configuration.".into());
+        }
+        Ok(json!({
+            "id": server["id"], "name": name, "enabled": true, "timeoutMs": server["timeoutMs"],
+            "transport": {"type":"stdio", "command":entry["command"], "args":entry["args"], "env":{}}
+        }))
+    }).collect()
+}
+
+fn sidecar_mcp_servers(
+    provider_id: &str,
+    users: &[UserMcpServer],
+    builtins: &[McpServer],
+) -> Result<Vec<Value>, String> {
+    require_unrestricted_mcp(users)?;
+    let mut mcp_servers = Vec::new();
+    for server in users {
+        let transport = match &server.transport {
+            UserMcpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                if provider_id == "claude" && cwd.is_some() {
+                    return Err(
+                        "MCP working directories are not supported by this provider.".to_owned(),
+                    );
+                }
+                let mut transport =
+                    json!({ "type": "stdio", "command": command, "args": args, "env": env });
+                if let Some(cwd) = cwd {
+                    transport["cwd"] = json!(cwd);
+                }
+                transport
+            }
+            UserMcpTransport::Http { url, headers } => {
+                json!({ "type": "http", "url": url, "headers": headers })
+            }
+            UserMcpTransport::Sse { url, headers } => {
+                json!({ "type": "sse", "url": url, "headers": headers })
+            }
+        };
+        mcp_servers.push(json!({
+            "id": server.id, "name": server.name, "enabled": true,
+            "timeoutMs": server.timeout_ms, "transport": transport
+        }));
+    }
+    let mut builtin_names = BTreeSet::new();
+    for server in builtins {
+        let (name, url, token) = builtin_mcp_http(server)?;
+        if !builtin_names.insert(name) {
+            return Err("Conflicting sidecar built-in MCP server names.".to_owned());
+        }
+        let id = match name {
+            "computer_use" => "computer-use",
+            "poracode" => "app-controls",
+            _ => name,
+        };
+        mcp_servers.push(json!({
+            "id": id, "name": name, "enabled": true, "timeoutMs": if name == "crossagents" { 600000 } else { 30000 },
+            "transport": { "type": "http", "url": url, "headers": { "Authorization": format!("Bearer {token}") } }
+        }));
+    }
+    Ok(mcp_servers)
+}
+
+fn sidecar_wsl_location(
+    location: &Value,
+    execution: &Value,
+    cwd: &str,
+) -> Result<Option<SidecarWslLocation>, String> {
+    let mut distro: Option<&str> = None;
+    for source in [location, execution] {
+        if source["kind"] != "wsl" {
+            continue;
+        }
+        let selected =
+            super::wsl::validate_distro_name(source["distro"].as_str().unwrap_or_default())?;
+        if distro.is_some_and(|prior| !prior.eq_ignore_ascii_case(selected)) {
+            return Err("Sidecar WSL distributions disagree".into());
+        }
+        distro = Some(selected);
+    }
+    let Some(distro) = distro else {
+        return Ok(None);
+    };
+    let valid_path = |path: &str| {
+        path == "/"
+            || (path.starts_with('/')
+                && !path
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '\\' | ':'))
+                && !path
+                    .split('/')
+                    .skip(1)
+                    .any(|part| matches!(part, "" | "." | "..")))
+    };
+    if location["kind"] == "wsl" && !location["linuxPath"].as_str().is_some_and(valid_path) {
+        return Err("Invalid WSL project location".into());
+    }
+    let linux_path = if let Some((owner, path)) = super::wsl::parse_wsl_unc_path(cwd) {
+        if !owner.eq_ignore_ascii_case(distro) {
+            return Err("Sidecar working directory belongs to another WSL distribution".into());
+        }
+        path
+    } else if location["kind"] != "wsl"
+        && cwd.len() > 2
+        && let Some(path) = super::wsl::windows_path_to_wsl_mnt(cwd)
+    {
+        path
+    } else {
+        cwd.to_owned()
+    };
+    if !valid_path(&linux_path) {
+        return Err("Invalid WSL working directory".into());
+    }
+    Ok(Some(SidecarWslLocation {
+        distro: distro.to_owned(),
+        linux_path,
+        relay_path: None,
+    }))
+}
+
 fn open_sidecar_session(
     sidecar: &Arc<SidecarManager>,
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let mut wsl_location = sidecar_wsl_location(
+        &config.extra["projectLocation"],
+        &config.extra["config"]["executionEnvironment"],
+        &config.cwd,
+    )?;
+    if wsl_location.is_some()
+        && (!cfg!(windows)
+            || !matches!(config.provider_id.as_str(), "claude" | "cursor")
+            || config.sidecar_profile_env.is_some())
+    {
+        return Err("This sidecar configuration is not supported in WSL.".into());
+    }
+    let mut wsl_mcp = WslSidecarMcp {
+        distro: wsl_location
+            .as_ref()
+            .map(|location| location.distro.clone()),
+        linux_cwd: wsl_location.as_ref().map_or_else(
+            || config.cwd.clone(),
+            |location| location.linux_path.clone(),
+        ),
+        relay_path: None,
+        grants: Vec::new(),
+    };
+    let mcp_servers = wsl_mcp.servers(
+        &config.provider_id,
+        &config.user_mcp_servers,
+        &config.mcp_servers,
+    )?;
+    if let Some(location) = &mut wsl_location {
+        location.relay_path = wsl_mcp.relay_path.clone();
+    }
     let session_id = format!("sidecar-{}", Uuid::new_v4());
     let bridge = SidecarBridgeSink::new(&config.thread_id, sink);
-    sidecar.start_session(
+    sidecar.start_session_with_profile_env(
         &session_id,
         &config.thread_id,
         &config.provider_id,
-        &config.cwd,
+        wsl_location
+            .as_ref()
+            .map_or(config.cwd.as_str(), |loc| loc.linux_path.as_str()),
         config.model.as_deref(),
         config.resume_session_id.as_deref(),
+        &mcp_servers,
+        config.sidecar_profile_env.as_ref(),
+        config.extra["config"]["contextSize"].as_str(),
+        wsl_location.as_ref(),
         bridge.clone(),
     )?;
 
     Ok(Arc::new(SidecarProviderSessionHandle {
+        wsl_mcp: Mutex::new(wsl_mcp),
+        launch_settings: sidecar_turn_settings(
+            &config.extra["config"],
+            &json!({"model":config.model}),
+            false,
+        ),
+        local_profile: config.extra["localClaude"] == true,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         session_id,
@@ -4713,7 +8694,1336 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn wsl_sidecar_relays_only_scoped_configurations() {
+        use super::*;
+
+        let original = vec![
+            json!({"id":"crossagents", "name":"crossagents", "timeoutMs":600000,
+            "transport":{"type":"http", "headers":{"Authorization":"Bearer fixture"}}}),
+        ];
+        let config = json!({"mcp_servers.poracode_crossagents_fixture": {
+            "command":"/mnt/c/relay.exe", "args":["--launch-file", r"C:\temp\poracode-mcp-fixture\mcp.json"]
+        }});
+        let relay = sidecar_wsl_relay_servers(&original, &config).expect("relay");
+        assert_eq!(relay[0]["transport"]["command"], "/mnt/c/relay.exe");
+        assert_eq!(relay[0]["timeoutMs"], 600000);
+        assert!(!relay[0].to_string().contains("Bearer fixture"));
+        assert!(sidecar_wsl_relay_servers(&original, &json!({})).is_err());
+
+        let mut scope = WslSidecarMcp {
+            distro: Some("Ubuntu".into()),
+            linux_cwd: "/home/fixture".into(),
+            relay_path: None,
+            grants: Vec::new(),
+        };
+        assert!(scope.servers("cursor", &[], &[]).expect("empty").is_empty());
+        let user = UserMcpServer {
+            id: "user".into(),
+            name: "user".into(),
+            timeout_ms: 30000,
+            disabled_tools: Vec::new(),
+            approval_mode: None,
+            transport: UserMcpTransport::Stdio {
+                command: "arbitrary".into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                cwd: None,
+            },
+        };
+        assert!(scope.servers("cursor", &[user], &[]).is_err());
+    }
+
+    #[test]
+    fn sidecar_wsl_location_preserves_distribution_and_rejects_conflicts() {
+        use super::*;
+
+        let project = json!({"kind":"wsl", "distro":"Ubuntu", "linuxPath":"/home/user/project"});
+        let execution = json!({"kind":"wsl", "distro":"ubuntu"});
+        let location = sidecar_wsl_location(
+            &project,
+            &execution,
+            r"\\wsl.localhost\Ubuntu\home\user\worktree",
+        )
+        .expect("matching distribution")
+        .expect("WSL location");
+        assert_eq!(location.distro, "ubuntu");
+        assert_eq!(location.linux_path, "/home/user/worktree");
+        assert!(
+            sidecar_wsl_location(
+                &project,
+                &json!({"kind":"wsl", "distro":"Debian"}),
+                "/home/user/project"
+            )
+            .is_err()
+        );
+        assert!(
+            sidecar_wsl_location(&project, &Value::Null, r"\\wsl.localhost\Debian\home\user")
+                .is_err()
+        );
+        for path in [
+            "relative",
+            "/home/../other",
+            "/home//user",
+            "/home/user\n",
+            r"C:\work",
+        ] {
+            assert!(sidecar_wsl_location(&project, &Value::Null, path).is_err());
+        }
+        assert!(
+            sidecar_wsl_location(
+                &json!({"kind":"wsl", "distro":"-bad", "linuxPath":"/tmp"}),
+                &Value::Null,
+                "/tmp"
+            )
+            .is_err()
+        );
+        assert!(
+            sidecar_wsl_location(
+                &json!({"kind":"windows", "path":r"C:\work"}),
+                &Value::Null,
+                r"C:\work"
+            )
+            .expect("local location")
+            .is_none()
+        );
+        let mapped = sidecar_wsl_location(&Value::Null, &execution, r"C:\work")
+            .expect("execution distribution")
+            .expect("WSL location");
+        assert_eq!(mapped.linux_path, "/mnt/c/work");
+        assert!(sidecar_wsl_location(&Value::Null, &execution, "C:").is_err());
+    }
+
+    #[test]
+    fn sidecar_maps_reasoning_usage_context_and_tool_results() {
+        use poracode_supervisor::sidecar::SidecarEvent;
+
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Arc::new(Sink(Mutex::new(Vec::new())));
+        let bridge = SidecarBridgeSink::new("host", sink.clone());
+        for frame in [
+            json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"content.delta","threadId":"foreign","itemId":"r1","stream":"reasoning_text","delta":"first"}}),
+            json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"content.delta","itemId":"r2","stream":"reasoning_text","delta":"second","replace":true}}),
+            json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"usage.spent","usage":{"counterKind":"per-call","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample"}}}),
+            json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"context.updated","usage":{"usedTokens":7,"maxTokens":100}}}),
+        ] {
+            let event: SidecarEvent = serde_json::from_value(frame).expect("decode sidecar event");
+            if let SidecarEvent::RuntimeEvent { event, .. } = event {
+                bridge.on_runtime_event("s", "t", &event);
+            }
+        }
+        bridge.on_tool_call(
+            "s",
+            "t",
+            "call",
+            "read",
+            SidecarToolCallStatus::Running,
+            Some(&json!({"path":"a"})),
+            None,
+        );
+        bridge.on_tool_call(
+            "s",
+            "t",
+            "call",
+            "read",
+            SidecarToolCallStatus::Completed,
+            None,
+            Some(&json!({"text":"ok"})),
+        );
+        let events = lock_unpoisoned(&sink.0);
+        assert!(events.iter().all(|event| event["threadId"] == "host"));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "item.started" && event["itemType"] == "reasoning")
+                .count(),
+            2
+        );
+        assert!(events.iter().any(|event| event["type"] == "item.completed"));
+        assert!(
+            events
+                .iter()
+                .any(|event| event["replace"] == true && event["delta"] == "second")
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event["type"] == "usage.spent" && event["usage"]["counter"] == 7)
+        );
+        assert!(
+            events.iter().any(
+                |event| event["type"] == "context.updated" && event["usage"]["usedTokens"] == 7
+            )
+        );
+        assert!(
+            events.iter().any(|event| event["type"] == "item.completed"
+                && event["payload"]["result"]["text"] == "ok")
+        );
+    }
+
+    #[test]
+    fn restricted_codex_disables_inherited_servers_and_plugins() {
+        let config = restricted_codex_overrides(&json!({"config": {
+            "mcp_servers": {"local": {"command": "fixture"}, "remote": {"url": "https://example.test"}},
+            "plugins": {"example@local": {"enabled": true}}
+        }})).expect("overrides");
+        assert_eq!(config["mcp_servers.local"]["enabled"], false);
+        assert_eq!(config["mcp_servers.remote"]["enabled"], false);
+        assert_eq!(config["plugins.example@local"]["enabled"], false);
+        assert_eq!(config["features.apps"], false);
+        assert_eq!(config["features.plugins"], false);
+        assert!(
+            restricted_codex_overrides(&json!({"config": {"mcp_servers": {}, "plugins": {}}}))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn restricted_codex_rejects_unverifiable_config() {
+        for response in [
+            json!({}),
+            json!({"config": {}}),
+            json!({"config": {"mcp_servers": []}}),
+            json!({"config": {"mcp_servers": {"name.with.dot": {}}}}),
+            json!({"config": {"mcp_servers": {"name": null}}}),
+            json!({"config": {"mcp_servers": {}, "plugins": ["invalid"]}}),
+            json!({"config": {"mcp_servers": {}, "plugins": {"bad.name": {}}}}),
+        ] {
+            assert!(restricted_codex_overrides(&response).is_err());
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn codex_initial_text_and_mcp_search_payloads_are_preserved() {
+        use poracode_supervisor::codex_client::{CodexItem, CodexItemKind};
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Sink(Mutex::new(Vec::new()));
+        let mut mapper = CanonicalTurnMapper::new("host");
+        let item = |id: &str, raw: Value| CodexItem {
+            id: id.into(),
+            kind: CodexItemKind::Other {
+                item_type: raw["type"].as_str().unwrap_or_default().into(),
+            },
+            raw,
+        };
+        let mut notify = |notification| {
+            map_codex_notification(&notification, "remote", "turn", &mut mapper, &sink)
+        };
+        notify(CodexNotification::ItemStarted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item("a", json!({"type":"agentMessage","text":"Hello"})),
+        });
+        notify(CodexNotification::AgentMessageDelta {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item_id: "a".into(),
+            delta: " world".into(),
+        });
+        notify(CodexNotification::ItemCompleted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item("a", json!({"type":"agentMessage","text":"Hello world"})),
+        });
+        notify(CodexNotification::ItemStarted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item(
+                "m",
+                json!({"type":"mcpToolCall","server":"codex_apps","tool":"app.lookup","arguments":{"id":1}}),
+            ),
+        });
+        notify(CodexNotification::ItemCompleted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item(
+                "m",
+                json!({"type":"mcpToolCall","server":"codex_apps","tool":"app.lookup","result":{"ok":true},"status":"completed"}),
+            ),
+        });
+        notify(CodexNotification::ItemCompleted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item(
+                "w",
+                json!({"type":"webSearch","query":"fallback","action":{"type":"search","queries":["one","two"]},"status":"completed"}),
+            ),
+        });
+        let events = lock_unpoisoned(&sink.0);
+        let text: String = events
+            .iter()
+            .filter(|e| e["type"] == "content.delta")
+            .filter_map(|e| e["delta"].as_str())
+            .collect();
+        assert_eq!(text, "Hello world");
+        let mcp = events
+            .iter()
+            .find(|e| e["itemType"] == "mcp_tool_call")
+            .expect("MCP start");
+        assert_eq!(mcp["payload"]["name"], "mcp__app__lookup");
+        assert_eq!(mcp["payload"]["serverId"], "app");
+        assert_eq!(mcp["payload"]["args"]["id"], 1);
+        assert!(events.iter().any(|e| e["payload"]["result"]["ok"] == true));
+        let web = events
+            .iter()
+            .find(|e| e["itemType"] == "web_search")
+            .expect("web start");
+        assert_eq!(web["payload"]["query"], "one В· two");
+        assert_eq!(web["payload"]["action"], "search");
+    }
+
+    #[test]
+    fn codex_typed_items_keep_streams_and_completion_fallbacks_separate() {
+        use poracode_supervisor::codex_client::{CodexItem, CodexItemKind};
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Sink(Mutex::new(Vec::new()));
+        let mut mapper = CanonicalTurnMapper::new("host");
+        let item = |id: &str, raw: Value| CodexItem {
+            id: id.into(),
+            kind: CodexItemKind::Other {
+                item_type: raw["type"].as_str().unwrap_or_default().into(),
+            },
+            raw,
+        };
+        let mut notify = |notification| {
+            map_codex_notification(&notification, "remote", "turn", &mut mapper, &sink)
+        };
+        notify(CodexNotification::ItemStarted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item(
+                "cmd",
+                json!({"type":"commandExecution","command":"pwd","cwd":"/tmp"}),
+            ),
+        });
+        notify(CodexNotification::Other {
+            method: "item/commandExecution/outputDelta".into(),
+            params: json!({"threadId":"remote","itemId":"cmd","delta":"/tmp"}),
+        });
+        notify(CodexNotification::ItemCompleted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item(
+                "cmd",
+                json!({"type":"commandExecution","command":"pwd","aggregatedOutput":"/tmp","status":"completed"}),
+            ),
+        });
+        notify(CodexNotification::AgentMessageDelta {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item_id: "a".into(),
+            delta: "first".into(),
+        });
+        notify(CodexNotification::ItemCompleted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item("a", json!({"type":"agentMessage","text":"first"})),
+        });
+        notify(CodexNotification::ItemCompleted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item("b", json!({"type":"agentMessage","text":"second"})),
+        });
+        notify(CodexNotification::ItemCompleted {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            item: item(
+                "file",
+                json!({"type":"fileChange","changes":[{"path":"a.rs","kind":"add"}],"status":"completed"}),
+            ),
+        });
+        notify(CodexNotification::Error {
+            thread_id: "remote".into(),
+            turn_id: "turn".into(),
+            message: "retry".into(),
+            will_retry: true,
+        });
+        let events = lock_unpoisoned(&sink.0);
+        let starts: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "item.started")
+            .collect();
+        assert_eq!(starts.len(), 4);
+        assert_eq!(starts[0]["itemType"], "command_execution");
+        assert_eq!(starts[0]["payload"]["command"], "pwd");
+        assert_eq!(starts[3]["itemType"], "file_change");
+        assert_eq!(starts[3]["payload"]["path"], "a.rs");
+        assert_eq!(starts[3]["payload"]["changeKind"], "create");
+        let deltas: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "content.delta")
+            .collect();
+        assert_eq!(deltas.len(), 3);
+        assert_eq!(deltas[0]["stream"], "command_output");
+        assert_eq!(deltas[1]["delta"], "first");
+        assert_eq!(deltas[2]["delta"], "second");
+        assert!(events.iter().any(|e| e["type"] == "warning"));
+    }
+
+    #[test]
+    fn codex_segments_preserve_structured_inputs_and_plain_text() {
+        let segments = json!([
+            {"kind":"text","content":"Review "},
+            {"kind":"attachment","path":"C:\\shots\\image.PNG"},
+            {"kind":"file","path":"/src/main.rs"},
+            {"kind":"skill","name":"review","path":"/skills/review/SKILL.md"},
+            {"kind":"mcp","name":"Browser"}
+        ]);
+        assert_eq!(
+            codex_segment_inputs("flattened", Some(&segments)),
+            vec![
+                CodexInput::Raw(json!({"type":"localImage","path":"C:\\shots\\image.PNG"})),
+                CodexInput::Raw(json!({"type":"mention","path":"/src/main.rs","name":"main.rs"})),
+                CodexInput::Raw(
+                    json!({"type":"skill","name":"review","path":"/skills/review/SKILL.md"})
+                ),
+                CodexInput::text("Review @Browser"),
+            ]
+        );
+        assert_eq!(
+            codex_segment_inputs("hello", None),
+            vec![CodexInput::text("hello")]
+        );
+        assert_eq!(
+            codex_segment_inputs("@file", Some(&json!([{"kind":"file","path":"/file"}]))),
+            vec![
+                CodexInput::Raw(json!({"type":"mention","path":"/file","name":"file"})),
+                CodexInput::text("@file")
+            ]
+        );
+        assert_eq!(
+            codex_segment_inputs(
+                "  original @file  ",
+                Some(
+                    &json!([{"kind":"file","path":"/file"},{"kind":"text","content":"different"}])
+                )
+            ),
+            vec![
+                CodexInput::Raw(json!({"type":"mention","path":"/file","name":"file"})),
+                CodexInput::text("  original @file  ")
+            ]
+        );
+        assert_eq!(
+            codex_segment_inputs(
+                "flattened",
+                Some(&json!([
+                    {"kind":"skill","name":"review","path":"/skill"},
+                    {"kind":"file","path":"/file"},
+                    {"kind":"text","content":"  See "},
+                    {"kind":"diff_comment","path":"src/a.rs","side":"old","lineNumber":3,"staged":true,"body":"  fix this  "},
+                    {"kind":"skill","name":"other","invocation":"$other"},
+                    {"kind":"mcp","name":"Browser"}
+                ]))
+            ),
+            vec![
+                CodexInput::Raw(json!({"type":"skill","name":"review","path":"/skill"})),
+                CodexInput::Raw(json!({"type":"mention","path":"/file","name":"file"})),
+                CodexInput::text(
+                    "See Review comment on src/a.rs:-3 (staged):\nfix this$other@Browser"
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_resume_falls_back_only_for_a_missing_thread() {
+        use poracode_supervisor::codex_client::CodexClientError;
+
+        let rpc = |code, message: &str| CodexClientError::Rpc {
+            code,
+            message: message.to_owned(),
+            data: None,
+        };
+        for message in [
+            "thread not found",
+            "thread not found: abc",
+            "thread abc not found",
+            "thread abc does not exist",
+            "unknown thread: abc",
+            "missing thread: abc",
+            "no rollout found for thread id abc",
+        ] {
+            assert!(is_missing_codex_thread(&rpc(-32600, message), "abc"));
+        }
+        for message in [
+            "failed to acquire thread writer lock: thread abc already has an active writer",
+            "permission denied: thread not found",
+            "file not found",
+            "thread not found: other",
+            "connection closed: thread not found",
+        ] {
+            assert!(!is_missing_codex_thread(&rpc(-32600, message), "abc"));
+        }
+        assert!(!is_missing_codex_thread(
+            &rpc(-32603, "thread not found"),
+            "abc"
+        ));
+        assert!(!is_missing_codex_thread(&CodexClientError::Closed, "abc"));
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    fn codex_wsl_command_checks_distribution_before_launch() {
+        let wsl = json!({"kind":"wsl","distro":"Ubuntu"});
+        let env = BTreeMap::from([
+            ("WSLENV".into(), "TOKEN".into()),
+            ("TOKEN".into(), "private".into()),
+        ]);
+        let launch = |location: &Value, config: &Value, cwd: &str| {
+            codex_wsl_command(location, config, cwd, "codex", &[], &env)
+        };
+        assert!(
+            launch(&Value::Null, &Value::Null, "/tmp")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            launch(
+                &wsl,
+                &json!({"executionEnvironment":{"kind":"wsl","distro":"Debian"}}),
+                "/tmp"
+            )
+            .is_err()
+        );
+        assert!(launch(&wsl, &Value::Null, r"\\wsl.localhost\Debian\work").is_err());
+        let result = launch(
+            &Value::Null,
+            &json!({"executionEnvironment":wsl}),
+            r"C:\my project",
+        );
+        #[cfg(not(windows))]
+        assert!(result.is_err());
+        #[cfg(windows)]
+        if super::super::binary_exec::wsl_system_directory().is_ok() {
+            let cmd = result.unwrap().unwrap();
+            assert_eq!(cmd.distro, "Ubuntu");
+            assert_eq!(cmd.linux_cwd, "/mnt/c/my project");
+            assert!(cmd.args.contains(&cmd.linux_cwd));
+            assert_eq!(cmd.host_env.len(), 2);
+            assert!(!cmd.args.iter().any(|arg| arg.contains("private")));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    fn codex_context_matches_composer_presets_and_custom_sizes() {
+        for (raw, expected) in [
+            ("272k", 272_000),
+            ("1M", 1_000_000),
+            ("1.25 m", 1_250_000),
+            ("32,768", 32_768),
+            ("1k", 1_000),
+            ("10m", 10_000_000),
+        ] {
+            assert_eq!(codex_context_tokens(raw), Some(expected));
+        }
+        for invalid in ["", "0", "999", "11m", "1e6", ".4m", "1.k"] {
+            assert_eq!(codex_context_tokens(invalid), None);
+        }
+        let settings = CodexPromptSettings::new(
+            &json!({"approvalPolicy":"never","approvalsReviewer":"guardian_subagent","effort":"low"}),
+        );
+        let params = settings.resume_params("id", "/work");
+        assert_eq!(params.approvals_reviewer.as_deref(), Some("user"));
+        let overrides = params.config.expect("context and reasoning");
+        assert_eq!(overrides["model_context_window"], 400_000);
+        assert_eq!(overrides["model_auto_compact_token_limit"], 380_000);
+        assert_eq!(overrides["model_reasoning_effort"], "low");
+    }
+
+    #[test]
+    fn sidecar_turns_apply_current_policy_without_forwarding_private_fields() {
+        let launch = json!({"model":"alias","contextSize":"128k"});
+        let latest = json!({"model":"new","fast":true,"mode":"plan","approvalPolicy":"never","env":{"SECRET":"private"}});
+        assert_eq!(
+            sidecar_turn_settings(&latest, &launch, true),
+            json!({"model":"alias","contextSize":"128k","mode":"plan","approvalPolicy":"never"})
+        );
+        assert_eq!(
+            sidecar_turn_settings(&latest, &launch, false),
+            json!({"model":"new","fast":true,"mode":"plan","approvalPolicy":"never"})
+        );
+    }
+
+    #[test]
+    fn codex_local_profile_pins_settings_across_context_changes() {
+        let mut settings = CodexPromptSettings::new(&json!({
+            "model":"cloud", "effort":"high", "fast":true, "contextSize":"1m",
+            "approvalPolicy":"never","mode":"plan"
+        }));
+        settings.pin_local(&json!({"model":"alias","contextLength":32768}));
+        assert_eq!(settings.turn["model"], "alias");
+        assert_eq!(
+            settings.turn["collaborationMode"]["settings"]["model"],
+            "alias"
+        );
+        assert_eq!(settings.turn["collaborationMode"]["mode"], "plan");
+        assert_eq!(
+            settings.turn["collaborationMode"]["settings"]["reasoning_effort"],
+            "medium"
+        );
+        assert_eq!(settings.turn["approvalPolicy"], "never");
+        assert!(settings.turn.get("effort").is_none());
+        assert!(settings.turn["serviceTier"].is_null());
+        assert_eq!(settings.window, 32768);
+    }
+
+    #[test]
+    fn codex_turn_settings_follow_current_permissions_mode_and_tier() {
+        let plan = codex_turn_settings(
+            &json!({"model":"gpt-6.1-terra","mode":"plan","effort":"low",
+            "approvalPolicy":"never","approvalsReviewer":"guardian_subagent","sandboxMode":"read-only","fast":false}),
+        );
+        assert_eq!(plan["collaborationMode"]["mode"], "plan");
+        assert_eq!(
+            plan["collaborationMode"]["settings"]["reasoning_effort"],
+            "low"
+        );
+        assert_eq!(plan["sandboxPolicy"]["type"], "readOnly");
+        assert_eq!(plan["approvalsReviewer"], "user");
+        assert_eq!(plan.get("serviceTier"), Some(&Value::Null));
+        let next = codex_turn_settings(
+            &json!({"model":"other","sandboxMode":"workspace-write","fast":true,
+            "approvalPolicy":"on-request","approvalsReviewer":"guardian_subagent"}),
+        );
+        assert_eq!(next["collaborationMode"]["mode"], "default");
+        assert_eq!(
+            next["collaborationMode"]["settings"]["reasoning_effort"],
+            "medium"
+        );
+        assert!(next.get("effort").is_none());
+        assert_eq!(next["approvalsReviewer"], "guardian_subagent");
+        assert_eq!(next["sandboxPolicy"]["type"], "workspaceWrite");
+        assert_eq!(next["serviceTier"], "fast");
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    fn opencode_goal_file_is_shared_and_released_after_last_subscription() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("goals.json");
+        let replacement = dir.path().join("replacement.json");
+        std::fs::write(
+            &path,
+            br#"{"version":3,"goals":{"one":{"objective":"First"},"two":{"objective":"Second"}}}"#,
+        )
+        .expect("initial state");
+        let (wake_one, changes_one) = mpsc::sync_channel(1);
+        let (wake_two, changes_two) = mpsc::sync_channel(1);
+        let one = opencode_goal_subscribe(&path, wake_one).expect("first subscription");
+        let two = opencode_goal_subscribe(&path, wake_two).expect("second subscription");
+        assert!(Arc::ptr_eq(&one.file, &two.file));
+        let weak = Arc::downgrade(&one.file);
+        assert_eq!(one.goal("one").expect("first")["objective"], "First");
+        assert_eq!(two.goal("two").expect("second")["objective"], "Second");
+        std::fs::write(&replacement, br#"{"version":3,"goals":{"one":{"objective":"Updated"},"two":{"objective":"Second"}}}"#)
+            .expect("replacement");
+        std::fs::rename(&replacement, &path).expect("replace");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for (changes, subscription) in [(&changes_one, &one), (&changes_two, &two)] {
+            loop {
+                changes
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("change");
+                if subscription
+                    .goal("one")
+                    .is_some_and(|goal| goal["objective"] == "Updated")
+                {
+                    break;
+                }
+            }
+        }
+        assert_eq!(two.goal("two").expect("second")["objective"], "Second");
+        std::fs::write(&replacement, b"{").expect("invalid replacement");
+        std::fs::rename(&replacement, &path).expect("replace with invalid JSON");
+        let _ = changes_one.recv_timeout(Duration::from_millis(500));
+        assert_eq!(one.goal("one").expect("retained")["objective"], "Updated");
+        std::fs::remove_file(&path).expect("delete");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for (changes, subscription) in [(&changes_one, &one), (&changes_two, &two)] {
+            loop {
+                changes
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("deletion");
+                if subscription.goal("one").is_some_and(|goal| goal.is_null()) {
+                    break;
+                }
+            }
+        }
+        assert!(two.goal("two").expect("cleared").is_null());
+        drop(one);
+        assert_eq!(lock_unpoisoned(&two.file.state).listeners.len(), 1);
+        drop(two);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while weak.strong_count() != 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    fn opencode_goal_monitor_watches_atomic_replacements_and_stops() {
+        use std::fs;
+
+        struct Sink(mpsc::Sender<Value>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                let _ = self.0.send(event);
+            }
+        }
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("goals.json");
+        let replacement = dir.path().join("goals.tmp");
+        let write_state = |objective: &str, updated: u64| {
+            let state = json!({"version":3,"goals":{
+                "session":{"id":"g","sessionID":"session","objective":objective,"status":"active","updatedAt":updated},
+                "other":{"id":"other","sessionID":"other","objective":"Other","status":"active","updatedAt":updated}
+            }});
+            fs::write(&replacement, serde_json::to_vec(&state).expect("encode")).expect("write");
+            fs::rename(&replacement, &path).expect("replace");
+        };
+        write_state("Initial", 1);
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
+        let address = listener.local_addr().expect("address");
+        let server = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .expect("timeout");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("request");
+                let body = if line.starts_with("GET /api/command?") {
+                    r#"{"data":[{"name":"goal"},{"name":"pause_goal"}]}"#
+                } else if line.starts_with("GET /api/config?") {
+                    r#"[{"type":"document","info":{"plugins":[{"package":"@prevalentware/opencode-goal-plugin"}]}}]"#
+                } else {
+                    assert!(line.starts_with("POST /api/rpc/opencode.goal/get?"));
+                    r#"{"output":null}"#
+                };
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).expect("header"), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse::<usize>().expect("length");
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).expect("body");
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .expect("response");
+            }
+        });
+        let config = ProviderSessionConfig::new("opencode", "thread", dir.path().to_string_lossy())
+            .with_env("OPENCODE_GOAL_STATE_PATH", path.to_string_lossy());
+        let (events_tx, events_rx) = mpsc::channel();
+        let (wake, changes) = mpsc::sync_channel(1);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let goals = Arc::new(Mutex::new(OpenCodeGoals::default()));
+        let signal = Arc::new(Condvar::new());
+        let monitor_stopped = Arc::clone(&stopped);
+        let monitor_wake = wake.clone();
+        let monitor = thread::spawn(move || {
+            opencode_goal_monitor(
+                Arc::new(OpenCodeClient::new(address)),
+                config,
+                "session".into(),
+                goals,
+                signal,
+                Arc::new(Sink(events_tx)),
+                (monitor_stopped, monitor_wake, changes),
+            )
+        });
+        let wait_for = |objective: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let event = events_rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("goal event");
+                assert_eq!(event["threadId"], "thread");
+                assert_ne!(event["payload"]["providerThreadId"], "other");
+                if event["payload"]["objective"] == objective {
+                    break;
+                }
+            }
+        };
+        wait_for("Initial");
+        write_state("Updated", 2);
+        wait_for("Updated");
+        fs::write(&replacement, br#"{"version":3,"goals":{}}"#).expect("write clear");
+        fs::rename(&replacement, &path).expect("replace clear");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = events_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("clear event");
+            assert_eq!(event["threadId"], "thread");
+            if event["payload"]["action"] == "cleared" {
+                break;
+            }
+        }
+        stopped.store(true, Ordering::Release);
+        let _ = wake.try_send(());
+        monitor.join().expect("monitor");
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn opencode_goal_controls_use_discovered_source_and_commands() {
+        let mut goals = OpenCodeGoals::default();
+        let commands =
+            json!({"data":[{"name":"goal"},{"name":"custom-goal"},{"name":"pause_goal"}]});
+        let config = json!([{"type":"document","info":{"plugins":[{
+            "package":"@prevalentware/opencode-goal-plugin","options":{"command_name":"custom-goal"}
+        }]}}]);
+        goals.discover(&commands, &config);
+        assert!(goals.command("pause", None).is_err());
+        goals.source = Some(OpenCodeGoalSource::Plugin);
+        goals.item_id = Some("goal".into());
+        assert_eq!(
+            goals.command("pause", None),
+            Ok(("pause_goal".into(), "".into()))
+        );
+        assert_eq!(
+            goals.command("edit", Some("new")),
+            Ok(("custom-goal".into(), "edit new".into()))
+        );
+        assert_eq!(
+            goals.command("resume", None),
+            Ok(("custom-goal".into(), "resume".into()))
+        );
+        goals.source = Some(OpenCodeGoalSource::Native);
+        assert_eq!(
+            goals.command("pause", None),
+            Ok(("goal".into(), "pause".into()))
+        );
+        assert!(goals.command("edit", Some("new")).is_err());
+        goals.source = Some(OpenCodeGoalSource::Plugin);
+        goals.discover(
+            &commands,
+            &json!([{"type":"document","info":{"plugins":[{
+                "package":"@prevalentware/opencode-goal-plugin","options":{"register_command":false}
+            }]}}]),
+        );
+        assert!(goals.command("clear", None).is_err());
+    }
+
+    #[test]
+    fn opencode_goal_projection_keeps_owner_and_session_separate() {
+        #[derive(Default)]
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Sink::default();
+        let mut goals = OpenCodeGoals {
+            native_command: true,
+            ..Default::default()
+        };
+        let goal =
+            json!({"id":"g","sessionID":"s","objective":"Ship","status":"active","updatedAt":10});
+        goals.project(OpenCodeGoalSource::Native, &goal, "other", "thread", &sink);
+        assert!(lock_unpoisoned(&sink.0).is_empty());
+        goals.project(OpenCodeGoalSource::Native, &goal, "s", "thread", &sink);
+        let count = lock_unpoisoned(&sink.0).len();
+        assert_eq!(count, 2);
+        goals.project(
+            OpenCodeGoalSource::Plugin,
+            &Value::Null,
+            "s",
+            "thread",
+            &sink,
+        );
+        assert_eq!(lock_unpoisoned(&sink.0).len(), count);
+        goals.project(
+            OpenCodeGoalSource::Native,
+            &Value::Null,
+            "s",
+            "thread",
+            &sink,
+        );
+        assert!(goals.source == Some(OpenCodeGoalSource::Native));
+        assert!(goals.command("clear", None).is_err());
+        assert_eq!(
+            lock_unpoisoned(&sink.0)[count]["payload"]["action"],
+            "cleared"
+        );
+    }
+
+    #[test]
+    fn opencode_goal_reflection_requires_a_new_matching_owner_update() {
+        let mut goals = OpenCodeGoals {
+            source: Some(OpenCodeGoalSource::Native),
+            fingerprint: Some(json!({"status":"active","objective":"Ship"})),
+            revision: 2,
+            ..Default::default()
+        };
+        assert!(!goals.reflected(OpenCodeGoalSource::Native, 2, "resume", None));
+        assert!(!goals.reflected(OpenCodeGoalSource::Plugin, 1, "resume", None));
+        assert!(goals.reflected(OpenCodeGoalSource::Native, 1, "resume", None));
+        assert!(!goals.reflected(OpenCodeGoalSource::Native, 1, "edit", Some("Other")));
+        goals.fingerprint = Some(json!({"status":"budget_limited"}));
+        assert!(goals.reflected(OpenCodeGoalSource::Native, 1, "pause", None));
+        goals.fingerprint = Some(json!({"action":"cleared"}));
+        assert!(goals.reflected(OpenCodeGoalSource::Native, 1, "clear", None));
+    }
+
+    #[test]
+    fn muse_goal_controls_use_session_commands() {
+        for action in ["edit", "pause", "resume", "clear"] {
+            let objective = (action == "edit").then_some("Ship");
+            let (method, params) =
+                muse_goal_request("session", action, objective).expect("goal request");
+            assert_eq!(method, format!("goal/{action}"));
+            assert_eq!(params["sessionId"], "session");
+            assert!(
+                params["commandId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            );
+            assert_eq!(params.get("objective").and_then(Value::as_str), objective);
+        }
+        assert!(muse_goal_request("session", "edit", None).is_err());
+        assert!(muse_goal_request("session", "unknown", None).is_err());
+    }
+
+    #[test]
+    fn muse_goal_notifications_preserve_identity_and_clear() {
+        #[derive(Default)]
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Sink::default();
+        let mut mapper = CanonicalTurnMapper::new("thread");
+        map_muse_goal(
+            &json!({"goal":{"objective":"Ship","status":"active","createdAt":1}}),
+            &mut mapper,
+            &sink,
+        );
+        map_muse_goal(
+            &json!({"goal":{"objective":"Ship more","status":"paused","createdAt":1}}),
+            &mut mapper,
+            &sink,
+        );
+        map_muse_goal(&json!({"goal":null}), &mut mapper, &sink);
+        let events = lock_unpoisoned(&sink.0);
+        assert_eq!(events.len(), 6);
+        assert_eq!(events[0]["type"], "item.started");
+        assert_eq!(events[2]["itemId"], events[0]["itemId"]);
+        assert_eq!(events[2]["payload"]["status"], "paused");
+        assert_eq!(events[4]["payload"]["action"], "cleared");
+    }
+
+    #[test]
+    fn custom_mcp_translation_scopes_headers_and_preserves_stdio() {
+        let http = UserMcpServer {
+            id: "http-id".to_owned(),
+            name: "example.tools".to_owned(),
+            timeout_ms: 1501,
+            disabled_tools: Vec::new(),
+            approval_mode: Some(super::super::user_mcp::McpApprovalMode::Approve),
+            transport: UserMcpTransport::Http {
+                url: "https://example.test/mcp".to_owned(),
+                headers: BTreeMap::from([
+                    (
+                        "Authorization".to_owned(),
+                        "Bearer fixture-secret".to_owned(),
+                    ),
+                    ("X-Api-Key".to_owned(), "fixture-key".to_owned()),
+                ]),
+            },
+        };
+        let stdio = UserMcpServer {
+            id: "stdio-id".to_owned(),
+            name: "local".to_owned(),
+            timeout_ms: 30_000,
+            disabled_tools: Vec::new(),
+            approval_mode: None,
+            transport: UserMcpTransport::Stdio {
+                command: "fixture".to_owned(),
+                args: vec!["literal;argument".to_owned()],
+                env: BTreeMap::from([("KEY".to_owned(), "value".to_owned())]),
+                cwd: Some("/work".to_owned()),
+            },
+        };
+        let (config, env) =
+            codex_user_mcp_config(&[http.clone(), stdio.clone()]).expect("Codex config");
+        let config = config.expect("overrides");
+        let entries = config.as_object().expect("entries");
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries
+                .keys()
+                .all(|key| key.starts_with("mcp_servers.poracode_"))
+        );
+        let http_config = entries
+            .values()
+            .find(|entry| entry.get("url").is_some())
+            .expect("HTTP");
+        assert_eq!(http_config["tool_timeout_sec"], 2);
+        assert_eq!(http_config["default_tools_approval_mode"], "approve");
+        assert!(env.keys().all(|key| key.ends_with("_TOKEN")));
+        assert_eq!(
+            env.get(
+                http_config["bearer_token_env_var"]
+                    .as_str()
+                    .expect("bearer")
+            )
+            .map(String::as_str),
+            Some("fixture-secret")
+        );
+        assert!(!config.to_string().contains("fixture-secret"));
+        assert!(!config.to_string().contains("fixture-key"));
+        let stdio_config = entries
+            .values()
+            .find(|entry| entry.get("command").is_some())
+            .expect("stdio");
+        assert_eq!(stdio_config["cwd"], "/work");
+        assert!(stdio_config.get("default_tools_approval_mode").is_none());
+        assert_eq!(stdio_config["args"][0], "literal;argument");
+        assert!(acp_user_mcp_servers(&[stdio]).is_err());
+        assert!(
+            matches!(acp_user_mcp_servers(&[http]).expect("ACP").as_slice(), [McpServer::Http { name, .. }] if name == "example_tools_ee27e082")
+        );
+    }
+
+    #[test]
+    fn custom_mcp_rejects_unsupported_restrictions() {
+        let server = UserMcpServer {
+            id: "id".to_owned(),
+            name: "test".to_owned(),
+            timeout_ms: 30_000,
+            disabled_tools: vec!["danger".to_owned()],
+            approval_mode: None,
+            transport: UserMcpTransport::Http {
+                url: "https://example.test/mcp".to_owned(),
+                headers: BTreeMap::new(),
+            },
+        };
+        assert!(codex_user_mcp_config(std::slice::from_ref(&server)).is_err());
+        assert!(acp_user_mcp_servers(std::slice::from_ref(&server)).is_err());
+    }
+
+    #[test]
+    fn codex_builtin_mcp_config_keeps_credentials_out_of_overrides() {
+        let server = McpServer::Http {
+            name: "computer_use".to_owned(),
+            url: "http://127.0.0.1:1234/mcp".to_owned(),
+            headers: vec![poracode_supervisor::acp_client::HttpHeader {
+                name: "Authorization".to_owned(),
+                value: "Bearer fixture-token".to_owned(),
+            }],
+        };
+        let mut files = Vec::new();
+        let (servers, env) = codex_builtin_mcp_config(
+            std::slice::from_ref(&server),
+            Some("/trusted/relay"),
+            &mut files,
+        )
+        .expect("config");
+        let (other, _) = codex_builtin_mcp_config(&[server], Some("/trusted/relay"), &mut files)
+            .expect("second config");
+        assert_ne!(servers, other);
+        let servers = servers.expect("servers");
+        let (key, entry) = servers
+            .as_object()
+            .expect("server object")
+            .iter()
+            .next()
+            .expect("server");
+        assert!(key.starts_with("mcp_servers.poracode_computer_use_"));
+        assert!(env.is_empty());
+        assert_eq!(entry["command"], "/trusted/relay");
+        assert_eq!(entry["args"][0], "--launch-file");
+        let path = Path::new(entry["args"][1].as_str().expect("private file"));
+        assert_eq!(path, files[0].path());
+        let bytes = URL_SAFE_NO_PAD
+            .decode(std::fs::read(path).expect("read"))
+            .expect("decode");
+        let envelope: Value = serde_json::from_slice(&bytes).expect("envelope");
+        assert_eq!(envelope["headers"]["Authorization"], "Bearer fixture-token");
+        assert_eq!(envelope["kind"], "httpRelay");
+        drop(files);
+        assert!(!path.exists());
+        assert!(!servers.to_string().contains("fixture-token"));
+        assert_eq!(entry["tool_timeout_sec"], 30);
+        assert_eq!(entry["startup_timeout_sec"], 30);
+        let mut overrides = Some(
+            json!({"mcp_servers.other": {"enabled": true}, "model_reasoning_summary": "auto"}),
+        );
+        apply_codex_mcp(&mut overrides, &Some(servers.clone()));
+        assert_eq!(
+            overrides.as_ref().expect("overrides")["mcp_servers.other"]["enabled"],
+            true
+        );
+        assert_eq!(overrides.as_ref().expect("overrides")[key], *entry);
+    }
+
+    #[test]
+    fn builtin_mcp_rejects_invalid_servers() {
+        let server = |name: &str| McpServer::Http {
+            name: name.to_owned(),
+            url: "http://127.0.0.1:1234/mcp".to_owned(),
+            headers: Vec::new(),
+        };
+        assert!(
+            codex_builtin_mcp_config(&[server("computer_use")], None, &mut Vec::new()).is_err()
+        );
+        assert!(codex_builtin_mcp_config(&[server("other")], None, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn builtins_preserve_distinct_servers_and_reject_unsafe_endpoints() {
+        let server = |name: &str, url: &str| McpServer::Http {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            headers: vec![HttpHeader {
+                name: "Authorization".to_owned(),
+                value: format!("Bearer {name}-token"),
+            }],
+        };
+        let servers = [
+            server("computer_use", "http://127.0.0.1:1234/mcp"),
+            server("browser", "http://127.0.0.1:1235/mcp"),
+            server("chrome", "http://127.0.0.1:1236/mcp"),
+            server("crossagents", "http://127.0.0.1:1237/mcp"),
+            server("poracode", "http://127.0.0.1:1238/mcp"),
+        ];
+        let (config, env) =
+            codex_builtin_mcp_config(&servers, Some("/trusted/relay"), &mut Vec::new())
+                .expect("config");
+        let config = config.expect("servers");
+        assert_eq!(config.as_object().expect("object").len(), 5);
+        assert_eq!(env.len(), 4);
+        assert!(!config.to_string().contains("computer_use-token"));
+        for name in ["browser", "chrome", "crossagents", "poracode"] {
+            let (key, entry) = config
+                .as_object()
+                .expect("object")
+                .iter()
+                .find(|(key, _)| key.starts_with(&format!("mcp_servers.poracode_{name}_")))
+                .expect("builtin");
+            assert!(key.contains(name));
+            let var = entry["bearer_token_env_var"].as_str().expect("env var");
+            assert_eq!(env.get(var), Some(&format!("{name}-token")));
+            assert!(!config.to_string().contains(&format!("{name}-token")));
+        }
+        let muse = muse_user_mcp_config(&[], &servers)
+            .expect("muse")
+            .expect("builtins");
+        for name in [
+            "computer_use",
+            "browser",
+            "chrome",
+            "crossagents",
+            "poracode",
+        ] {
+            assert_eq!(
+                muse[name]["headers"]["Authorization"],
+                format!("Bearer {name}-token")
+            );
+        }
+        let sidecar = sidecar_mcp_servers("claude", &[], &servers).expect("sidecar");
+        let crossagents = sidecar
+            .iter()
+            .find(|server| server["id"] == "crossagents")
+            .expect("crossagents");
+        assert_eq!(crossagents["name"], "crossagents");
+        assert_eq!(crossagents["timeoutMs"], 600_000);
+        let codex = codex_builtin_mcp_config(
+            &[server("crossagents", "http://127.0.0.1:1237/mcp")],
+            None,
+            &mut Vec::new(),
+        )
+        .expect("codex crossagents")
+        .0
+        .expect("codex config");
+        assert!(
+            codex
+                .as_object()
+                .expect("servers")
+                .values()
+                .any(|entry| entry["tool_timeout_sec"] == 600)
+        );
+        for url in [
+            "http://example.com:1235/mcp",
+            "http://127.0.0.1:1235/mcp?token=other",
+            "http://127.0.0.1:1235/other",
+        ] {
+            assert!(
+                codex_builtin_mcp_config(&[server("browser", url)], None, &mut Vec::new()).is_err()
+            );
+            assert!(
+                codex_builtin_mcp_config(&[server("crossagents", url)], None, &mut Vec::new())
+                    .is_err()
+            );
+            assert!(muse_user_mcp_config(&[], &[server("browser", url)]).is_err());
+        }
+        assert!(
+            codex_builtin_mcp_config(
+                &[
+                    server("browser", "http://127.0.0.1:1235/mcp"),
+                    server("browser", "http://127.0.0.1:1236/mcp"),
+                ],
+                None,
+                &mut Vec::new()
+            )
+            .is_err()
+        );
+        assert!(
+            muse_user_mcp_config(
+                &[],
+                &[
+                    server("browser", "http://127.0.0.1:1235/mcp"),
+                    server("browser", "http://127.0.0.1:1236/mcp"),
+                ]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn muse_mcp_maps_supported_transports_and_rejects_unenforceable_restrictions() {
+        let server = |name: &str, transport| UserMcpServer {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            timeout_ms: 30_000,
+            disabled_tools: Vec::new(),
+            approval_mode: None,
+            transport,
+        };
+        let stdio = server(
+            "local",
+            UserMcpTransport::Stdio {
+                command: "example".to_owned(),
+                args: vec!["arg".to_owned()],
+                env: BTreeMap::new(),
+                cwd: None,
+            },
+        );
+        let http = server(
+            "remote",
+            UserMcpTransport::Http {
+                url: "https://example.test/mcp".to_owned(),
+                headers: BTreeMap::new(),
+            },
+        );
+        let sse = server(
+            "sse",
+            UserMcpTransport::Sse {
+                url: "https://example.test/sse".to_owned(),
+                headers: BTreeMap::new(),
+            },
+        );
+        let config = muse_user_mcp_config(&[stdio.clone(), http, sse], &[])
+            .expect("MCP config")
+            .expect("supported servers");
+        assert_eq!(config["local"]["transport"], "stdio");
+        assert_eq!(config["local"]["mode"], "optional");
+        assert_eq!(config["remote"]["transport"], "streamableHttp");
+        assert!(config.get("sse").is_none());
+        let builtin = McpServer::Http {
+            name: "computer_use".to_owned(),
+            url: "http://127.0.0.1:1234/mcp".to_owned(),
+            headers: vec![HttpHeader {
+                name: "Authorization".to_owned(),
+                value: "Bearer test-token".to_owned(),
+            }],
+        };
+        let builtin_config = muse_user_mcp_config(&[], &[builtin])
+            .expect("built-in config")
+            .expect("built-in server");
+        assert_eq!(
+            builtin_config["computer_use"]["headers"]["Authorization"],
+            "Bearer test-token"
+        );
+        assert_eq!(
+            builtin_config["computer_use"]["transport"],
+            "streamableHttp"
+        );
+        let mut restricted = stdio;
+        restricted.disabled_tools.push("write".to_owned());
+        assert!(muse_user_mcp_config(&[restricted], &[]).is_err());
+    }
+    #[test]
+    fn codex_slash_commands_match_native_grammar() {
+        assert_eq!(codex_slash_command(" /goal "), Some(("view", None)));
+        for alias in ["clear", "RESET", "off", "None"] {
+            assert_eq!(
+                codex_slash_command(&format!("/goal {alias}")),
+                Some(("clear", None))
+            );
+        }
+        assert_eq!(codex_slash_command("/goal PAUSE"), Some(("pause", None)));
+        assert_eq!(codex_slash_command("/goal resume"), Some(("resume", None)));
+        assert_eq!(
+            codex_slash_command("/goal finish\nthis"),
+            Some(("replace", Some("finish\nthis")))
+        );
+        assert_eq!(codex_slash_command(" /compact "), Some(("compact", None)));
+        assert_eq!(codex_slash_command("/compact text"), None);
+        assert_eq!(codex_slash_command("/goals"), None);
+    }
+
+    #[test]
+    fn codex_goal_controls_use_native_methods() {
+        assert_eq!(
+            codex_goal_request("remote", "edit", Some("new goal")),
+            Ok((
+                "thread/goal/set",
+                json!({"threadId":"remote", "objective":"new goal", "status":"active"})
+            ))
+        );
+        for (action, status) in [("pause", "paused"), ("resume", "active")] {
+            assert_eq!(
+                codex_goal_request("remote", action, None),
+                Ok((
+                    "thread/goal/set",
+                    json!({"threadId":"remote", "status":status})
+                ))
+            );
+        }
+        assert_eq!(
+            codex_goal_request("remote", "clear", None),
+            Ok(("thread/goal/clear", json!({"threadId":"remote"})))
+        );
+        assert!(codex_goal_request("remote", "edit", None).is_err());
+        assert!(codex_goal_request("remote", "unknown", None).is_err());
+    }
     #[cfg(unix)]
     use crate::native_supervisor::execd_client::ExecdClientConfig;
     #[cfg(unix)]
@@ -4724,6 +10034,117 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use tempfile::TempDir;
+
+    #[test]
+    fn codex_plan_updates_one_item_until_turn_settlement() {
+        #[derive(Default)]
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Sink::default();
+        let mut mapper = CanonicalTurnMapper::new("host");
+        for (thread, status) in [
+            ("other", "pending"),
+            ("provider", "inProgress"),
+            ("provider", "completed"),
+        ] {
+            map_codex_notification(
+                &CodexNotification::Other {
+                    method: "turn/plan/updated".into(),
+                    params: json!({"threadId":thread,"plan":[{},{"step":"Build","status":status}]}),
+                },
+                "provider",
+                "turn",
+                &mut mapper,
+                &sink,
+            );
+        }
+        mapper.emit_turn_result(&sink, "turn", "completed");
+        let events = lock_unpoisoned(&sink.0);
+        assert_eq!(events[0]["itemType"], "plan");
+        assert_eq!(
+            events[0]["payload"]["steps"],
+            json!([{"step":"Build","status":"in_progress"}])
+        );
+        assert_eq!(events[1]["type"], "item.updated");
+        assert_eq!(events[1]["payload"]["steps"][0]["status"], "completed");
+        assert_eq!(events[2]["type"], "item.completed");
+        assert_eq!(events[0]["itemId"], events[1]["itemId"]);
+        assert_eq!(events[0]["itemId"], events[2]["itemId"]);
+        assert!(mapper.codex_step_item_id.is_none());
+    }
+
+    #[test]
+    fn codex_goal_notifications_preserve_identity_and_filter_threads() {
+        #[derive(Default)]
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Sink::default();
+        let mut mapper = CanonicalTurnMapper::new("host");
+        let notify = |mapper: &mut CanonicalTurnMapper, method: &str, params: Value| {
+            map_codex_notification(
+                &CodexNotification::Other {
+                    method: method.into(),
+                    params,
+                },
+                "provider",
+                "",
+                mapper,
+                &sink,
+            );
+        };
+        notify(
+            &mut mapper,
+            "thread/goal/updated",
+            json!({"threadId":"other","goal":{"status":"active"}}),
+        );
+        assert!(lock_unpoisoned(&sink.0).is_empty());
+        notify(
+            &mut mapper,
+            "thread/goal/updated",
+            json!({"threadId":"provider","goal":{
+                "threadId":"provider","objective":" First ","status":"active","createdAt":1,"updatedAt":2
+            }}),
+        );
+        notify(
+            &mut mapper,
+            "thread/goal/updated",
+            json!({"threadId":"provider","goal":{
+                "threadId":"provider","objective":"First","status":"blocked","createdAt":1
+            }}),
+        );
+        notify(
+            &mut mapper,
+            "thread/goal/updated",
+            json!({"threadId":"provider","goal":{
+                "threadId":"provider","objective":"Second","status":"usageLimited","createdAt":3
+            }}),
+        );
+        notify(
+            &mut mapper,
+            "thread/goal/cleared",
+            json!({"threadId":"provider"}),
+        );
+        let events = lock_unpoisoned(&sink.0);
+        assert_eq!(events.len(), 8);
+        assert_eq!(events[0]["type"], "item.started");
+        assert_eq!(events[0]["payload"]["action"], "set");
+        assert_eq!(events[2]["type"], "item.updated");
+        assert_eq!(events[2]["itemId"], events[0]["itemId"]);
+        assert_eq!(events[2]["payload"]["status"], "paused");
+        assert_ne!(events[4]["itemId"], events[0]["itemId"]);
+        assert_eq!(events[4]["payload"]["status"], "budget_limited");
+        assert_eq!(events[6]["itemId"], events[4]["itemId"]);
+        assert_eq!(events[6]["payload"]["action"], "cleared");
+        assert!(mapper.goal_seen);
+    }
 
     #[cfg(unix)]
     struct CollectingSink {
@@ -4806,6 +10227,185 @@ mod tests {
         ProviderExecutor::new(execd, sidecar, dispatcher)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn provider_exit_can_release_last_handle_on_its_worker() {
+        struct ExitSink {
+            owner: Mutex<mpsc::Receiver<Arc<dyn ProviderSessionHandle>>>,
+            done: mpsc::Sender<()>,
+        }
+        impl ProviderEventSink for ExitSink {
+            fn on_runtime_event(&self, _: Value) {}
+            fn on_exit(&self, _: Option<i32>, _: Option<&str>) {
+                let handle = lock_unpoisoned(&self.owner)
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("handle");
+                drop(handle);
+                self.done.send(()).expect("exit completed");
+            }
+        }
+        let dir = TempDir::new().expect("tempdir");
+        let script = write_exec_script(&dir, "exit.sh", "#!/bin/sh\nread -r line\nexit 1\n");
+        let executor = make_executor(&dir, SidecarHostConfig::new(), true);
+        let (owner_tx, owner) = mpsc::channel();
+        let (done, done_rx) = mpsc::channel();
+        let config = ProviderSessionConfig::new(
+            "claude",
+            "exit-worker",
+            dir.path().to_string_lossy().as_ref(),
+        )
+        .with_command_override(script)
+        .with_args_override(Vec::new());
+        let session = executor
+            .open_session(
+                config,
+                Arc::new(ExitSink {
+                    owner: Mutex::new(owner),
+                    done,
+                }),
+            )
+            .expect("session");
+        session.send_prompt("turn", "fixture").expect("enqueue");
+        assert!(owner_tx.send(session).is_ok());
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker released its last handle");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_mcp_updates_precede_prompts_and_rejection_stops_the_session() {
+        let dir = TempDir::new().expect("temporary directory");
+        let trace = dir.path().join("trace");
+        let script = write_exec_script(
+            &dir,
+            "fake-claude.sh",
+            r#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$PORACODE_FIXTURE_TRACE"
+  case "$line" in
+    *'"subtype":"mcp_set_servers"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      if [ -z "$id" ]; then exit 1; fi
+      case "$line" in
+        *'"rejected"'*)
+          printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"private-fixture-error"}}\n' "$id"
+          ;;
+        *)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"added":[],"removed":[],"errors":{}}}}\n' "$id"
+          ;;
+      esac
+      ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+      ;;
+  esac
+done
+"#,
+        );
+        let server = |name: &str, port: u16| UserMcpServer {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            timeout_ms: 1000,
+            disabled_tools: Vec::new(),
+            approval_mode: None,
+            transport: UserMcpTransport::Http {
+                url: format!("http://127.0.0.1:{port}/mcp"),
+                headers: BTreeMap::new(),
+            },
+        };
+        let initial = vec![server("docs", 1234)];
+        let mut config = ProviderSessionConfig::new(
+            "claude",
+            "claude-mcp-fixture",
+            dir.path().to_string_lossy().as_ref(),
+        )
+        .with_command_override(script)
+        .with_args_override(Vec::new());
+        config.env.insert(
+            "PORACODE_FIXTURE_TRACE".to_owned(),
+            trace.to_string_lossy().into_owned(),
+        );
+        config.user_mcp_servers = initial.clone();
+        let executor = make_executor(&dir, SidecarHostConfig::new(), true);
+        let sink = CollectingSink::new();
+        let session = executor
+            .open_session(config, sink.clone())
+            .expect("open fixture session");
+        for (index, servers) in [
+            initial.clone(),
+            initial.clone(),
+            vec![server("docs", 1235)],
+            vec![],
+        ]
+        .iter()
+        .enumerate()
+        {
+            session
+                .start_mcp_turn("turn", "fixture prompt", &json!({}), servers, &[])
+                .expect("enqueue turn");
+            assert!(sink.wait_until(Duration::from_secs(5), |events| {
+                events
+                    .iter()
+                    .filter(|event| event["type"] == "turn.completed")
+                    .count()
+                    > index
+            }));
+        }
+        session
+            .start_mcp_turn(
+                "rejected-turn",
+                "must not be sent",
+                &json!({}),
+                &[server("rejected", 1236)],
+                &[],
+            )
+            .expect("enqueue rejected turn");
+        assert!(sink.wait_until(Duration::from_secs(5), |events| {
+            events.iter().any(|event| event["type"] == "session.exited")
+                && events.iter().any(|event| {
+                    event["type"] == "turn.completed"
+                        && event["turnId"] == "rejected-turn"
+                        && event["state"] == "failed"
+                })
+        }));
+        session.close().expect("close session");
+        assert!(
+            session
+                .start_mcp_turn("after-close", "must not be sent", &json!({}), &initial, &[])
+                .is_err()
+        );
+        let trace = fs::read_to_string(trace).expect("read fixture trace");
+        let frames: Vec<Value> = trace
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("frame"))
+            .collect();
+        assert_eq!(frames.len(), 8);
+        assert_eq!(
+            frames[0]["request"]["servers"]["docs"]["url"],
+            "http://127.0.0.1:1234/mcp"
+        );
+        assert_eq!(frames[1]["type"], "user");
+        assert_eq!(frames[2]["type"], "user");
+        assert_eq!(frames[3]["request"]["subtype"], "mcp_set_servers");
+        assert_eq!(
+            frames[3]["request"]["servers"]["docs"]["url"],
+            "http://127.0.0.1:1235/mcp"
+        );
+        assert_eq!(frames[4]["type"], "user");
+        assert_eq!(frames[5]["request"]["servers"], json!({}));
+        assert_eq!(frames[6]["type"], "user");
+        assert_eq!(frames[7]["request"]["subtype"], "mcp_set_servers");
+        assert!(frames[7]["request"]["servers"].get("rejected").is_some());
+        assert!(!trace.contains("must not be sent"));
+        assert!(
+            sink.snapshot()
+                .iter()
+                .all(|event| !event.to_string().contains("private-fixture-error"))
+        );
+    }
+
     #[test]
     fn default_class1_acp_manifests_contains_all_10_providers() {
         let manifests = default_class1_acp_manifests();
@@ -4849,6 +10449,12 @@ mod tests {
 
         let pipe = ExecdPipeIo::open(&execd, params).expect("open pipe");
         let (mut reader, mut writer) = pipe.split();
+        reader.deadline = Some(Instant::now() + Duration::from_millis(50));
+        assert_eq!(
+            reader.read(&mut [0]).expect_err("deadline").kind(),
+            io::ErrorKind::TimedOut
+        );
+        reader.deadline = None;
         writer.write_all(b"ping\n").expect("write");
         writer.flush().expect("flush");
 
@@ -4912,6 +10518,50 @@ mod tests {
             .expect("reader eof");
         assert_eq!(eof_read, 0);
         assert!(writer.is_eof());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_json_pipe_acknowledges_partial_frames_and_releases_capacity() {
+        let dir = TempDir::new().expect("tempdir");
+        let execd =
+            ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
+        let mut params = ExecdStartParams::new(
+            "test:idle-json",
+            "/bin/sh",
+            dir.path().to_string_lossy().as_ref(),
+        );
+        params.args = vec![
+            "-c".into(),
+            "read start; head -c 5000000 /dev/zero | tr '\\0' x; read finish; printf '\\n'".into(),
+        ];
+        let (mut reader, mut writer) = ExecdPipeIo::open(&execd, params)
+            .expect("open pipe")
+            .split();
+        let (tx, _rx) = mpsc::channel();
+        let _pending = install_pipe_wake(&writer.core, tx);
+        writer.write_all(b"start\n").expect("start output");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut state = lock_unpoisoned(&writer.core.state);
+        while state.buf.len() < 5_000_000 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "partial frame stalled");
+            state = writer
+                .core
+                .data_cv
+                .wait_timeout(state, remaining)
+                .expect("wait")
+                .0;
+        }
+        assert!(state.acked_bytes >= 4 * 1024 * 1024);
+        assert_eq!(state.newlines, 0);
+        drop(state);
+        writer.write_all(b"finish\n").expect("finish frame");
+        let mut bytes = vec![0; 5_000_001];
+        reader.read_exact(&mut bytes).expect("read frame");
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert!(lock_unpoisoned(&writer.core.state).buf.capacity() <= 1024 * 1024);
+        let _ = writer.close();
     }
 
     #[cfg(unix)]
@@ -5024,6 +10674,8 @@ while IFS= read -r line; do
       printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"codex-th-1"}}}'
       ;;
     *'"method":"turn/start"'*)
+      case "$line" in *'"model":"gpt-5.6-terra"'*) ;; *) exit 1 ;; esac
+      case "$line" in *'"effort":"low"'*) ;; *) exit 1 ;; esac
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"codex-turn-1","status":"inProgress"}}}'
       printf '%s\n' '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"codex-th-1","turn":{"id":"codex-turn-1","status":"inProgress"}}}'
       printf '%s\n' '{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"codex-th-1","turnId":"codex-turn-1","itemId":"msg-1","delta":"codex ok"}}'
@@ -5041,12 +10693,20 @@ done
             "thread-codex-1",
             dir.path().to_string_lossy().as_ref(),
         )
+        .with_model("initial-model")
+        .with_reasoning_effort("high")
         .with_command_override(&codex_script)
         .with_args_override(Vec::new());
         let session = executor
             .open_session(cfg, sink.clone())
             .expect("open codex");
-        session.send_prompt("t1", "hi").expect("prompt codex");
+        session
+            .start_turn(
+                "t1",
+                "hi",
+                Some(&json!({"model":"gpt-5.6-terra","effort":"low"})),
+            )
+            .expect("prompt codex");
         assert!(sink.wait_until(Duration::from_secs(3), |evs| {
             evs.iter().any(|e| e["type"] == "turn.completed")
         }));
@@ -5071,7 +10731,7 @@ set -eu
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{"type":"hello","protocolVersion":1,"sidecarVersion":"test"}'
+      printf '%s\n' '{"type":"hello","protocolVersion":4,"sidecarVersion":"test"}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -5080,6 +10740,10 @@ while IFS= read -r line; do
     *'"type":"send_prompt"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       tid=$(printf '%s' "$line" | sed -n 's/.*"turnId":"\([^"]*\)".*/\1/p')
+      case "$line" in
+        *'"mcpServers":[]'*) ;;
+        *) exit 1 ;;
+      esac
       printf '{"type":"text_delta","sessionId":"%s","turnId":"%s","delta":"sidecar ok"}\n' "$sid" "$tid"
       printf '{"type":"turn_completed","sessionId":"%s","turnId":"%s","stopReason":"end_turn"}\n' "$sid" "$tid"
       ;;
@@ -5107,7 +10771,7 @@ done
             .expect("open cursor");
         assert_eq!(session.lane(), RuntimeLane::NodeSidecar);
         session
-            .send_prompt("turn-c1", "hello")
+            .start_mcp_turn("turn-c1", "hello", &json!({}), &[], &[])
             .expect("send_prompt");
         assert!(sink.wait_until(Duration::from_secs(3), |evs| {
             evs.iter().any(|e| e["type"] == "turn.completed")
@@ -5119,6 +10783,39 @@ done
         );
         session.close().expect("close");
         executor.clean_shutdown();
+    }
+
+    #[test]
+    fn sidecar_completion_releases_mapper_before_draining_followups() {
+        struct FollowUp {
+            bridge: OnceLock<Weak<SidecarBridgeSink>>,
+            drained: AtomicBool,
+        }
+        impl ProviderEventSink for FollowUp {
+            fn on_runtime_event(&self, _: Value) {}
+            fn on_turn_completed(&self, _: &str, reason: Option<&str>) {
+                assert_eq!(reason, Some("failed"));
+                let bridge = self
+                    .bridge
+                    .get()
+                    .and_then(Weak::upgrade)
+                    .expect("live bridge");
+                let mapper = bridge
+                    .mapper
+                    .try_lock()
+                    .expect("mapper available for next turn");
+                mapper.emit_turn_started(self, "queued");
+                self.drained.store(true, Ordering::Release);
+            }
+        }
+        let sink = Arc::new(FollowUp {
+            bridge: OnceLock::new(),
+            drained: AtomicBool::new(false),
+        });
+        let bridge = SidecarBridgeSink::new("thread", sink.clone());
+        assert!(sink.bridge.set(Arc::downgrade(&bridge)).is_ok());
+        bridge.on_turn_completed("session", "turn", Some("failed"));
+        assert!(sink.drained.load(Ordering::Acquire));
     }
 
     #[test]
@@ -5149,6 +10846,7 @@ done
         bridge.on_request_opened("s-1", "req-1", "tool_user_input", &json!({ "k": 1 }));
         bridge.on_request_resolved("s-1", "req-1");
         bridge.on_session_status("s-1", "working", Some("needs_approval"), Some("sdk-ref-1"));
+        bridge.on_session_warning("s-1", "Free space before resuming.");
 
         let events = lock_unpoisoned(&capture.events);
         assert_eq!(events[0]["type"], "request.opened");
@@ -5158,6 +10856,13 @@ done
         assert_eq!(events[0]["payload"], json!({ "k": 1 }));
         assert_eq!(events[1]["type"], "request.resolved");
         assert_eq!(events[1]["requestId"], "req-1");
+        assert_eq!(
+            events[2],
+            json!({
+                "type":"warning", "threadId":"thread-sc", "message":"Free space before resuming.",
+                "presentation":"notice"
+            })
+        );
         assert_eq!(
             *lock_unpoisoned(&capture.session_refs),
             vec!["sdk-ref-1".to_owned()]

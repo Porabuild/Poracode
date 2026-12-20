@@ -806,15 +806,16 @@ export async function runIosCapableHistoryJourney(
       { cwd: inputs.repoRoot, stdio: ["ignore", "pipe", "pipe"] },
     );
     state.xcodebuild = xcodebuild;
+    const xcodebuildClosed = waitForChildClose(xcodebuild);
     cleanup.trackChild(xcodebuild);
     xcodebuild.on("error", (error: Error) => {
       testSpawnError.current ??= error;
     });
-    xcodebuild.stdout?.on("data", (chunk: Buffer) => {
-      testOutput += chunk.toString("utf8");
+    xcodebuild.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      testOutput += chunk;
     });
-    xcodebuild.stderr?.on("data", (chunk: Buffer) => {
-      testOutput += chunk.toString("utf8");
+    xcodebuild.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      testOutput += chunk;
     });
 
     // Wait until the device's explicit acknowledgement is durable on the host:
@@ -997,7 +998,7 @@ export async function runIosCapableHistoryJourney(
 
     const timeoutMs = options.testTimeoutMs ?? 900_000;
     const testExit = await Promise.race([
-      waitForChildClose(xcodebuild),
+      xcodebuildClosed,
       new Promise<null>((resolveWait) => {
         setTimeout(() => resolveWait(null), timeoutMs).unref?.();
       }),

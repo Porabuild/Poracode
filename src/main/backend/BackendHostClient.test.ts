@@ -3,6 +3,10 @@ vi.mock(
   async () => import("@/shared/ipc/transport/framedChild.testFixtures"),
 );
 import { EventEmitter } from "node:events";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { serializeBackendDiagnosticError } from "@/shared/diagnostics/backendDiagnosticError";
@@ -138,6 +142,7 @@ async function connectFramedLoopback(): Promise<FramedLoopbackPair> {
 function createClient(
   assignPid = vi.fn<(pid: number) => Promise<void>>(async () => undefined),
   options: {
+    bundledPluginsDir?: string;
     initWaitTimeoutMs?: number;
     queueDiagnostics?: IpcQueueCapture;
     localControl?: DesktopHostControlGrant;
@@ -169,6 +174,7 @@ function createClient(
         appVersion: "test",
         isDev: true,
         supervisorPath: "/dist/supervisor.cjs",
+        ...(options.bundledPluginsDir ? { bundledPluginsDir: options.bundledPluginsDir } : {}),
         wslHelpersDir: "/wsl",
         secretStorageKey: "secret",
         preferUiResponsiveness: true,
@@ -1398,6 +1404,86 @@ describe("BackendHostClient", () => {
     expect(awaitTerminationMock).toHaveBeenCalledExactlyOnceWith(child, {
       graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
     });
+  });
+
+  it.each(["PORACODE_HOSTD_FRAMED_IPC_TOKEN", "poracode_hostd_framed_ipc_token"])(
+    "omits the standalone IPC token override from private desktop launches (%s)",
+    async (key) => {
+      vi.stubEnv(key, "test-override");
+      forkMock.mockReturnValue(makeFakeChild());
+      const { client } = createClient();
+      try {
+        const options = forkMock.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
+        expect(
+          Object.keys(options.env).some(
+            (name) => name.toUpperCase() === "PORACODE_HOSTD_FRAMED_IPC_TOKEN",
+          ),
+        ).toBe(false);
+        expect(process.env[key] === "test-override").toBe(true);
+      } finally {
+        vi.unstubAllEnvs();
+        await client.disposeAsync({ timeoutMs: 0 });
+      }
+    },
+  );
+
+  it.each(["win32", "linux"] as const)(
+    "keeps TCP readiness private and forwards diagnostics on %s",
+    async (platform) => {
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const child = makeFakeChild();
+      Object.assign(child, { stdout, stderr });
+      forkMock.mockReturnValue(child);
+      const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      const errors = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      let client: BackendHostClient | undefined;
+      try {
+        Object.defineProperty(process, "platform", { value: platform, configurable: true });
+        ({ client } = createClient());
+        stdout.write('{"type":"ready","desktopIpc":{"token":"private-');
+        stdout.write('readiness-token"}}\n');
+        stderr.write("diagnostic");
+        expect(output).toHaveBeenCalledTimes(platform === "win32" ? 0 : 2);
+        expect(errors).toHaveBeenCalledWith(Buffer.from("diagnostic"));
+      } finally {
+        if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
+        output.mockRestore();
+        errors.mockRestore();
+        await client?.disposeAsync({ timeoutMs: 0 });
+      }
+    },
+  );
+
+  it("passes the staged Windows x64 Hub and Electron ABI only when present", () => {
+    const root = mkdtempSync(join(tmpdir(), "poracode-hub-args-"));
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const arch = Object.getOwnPropertyDescriptor(process, "arch");
+    const electron = Object.getOwnPropertyDescriptor(process.versions, "electron");
+    try {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      Object.defineProperty(process, "arch", { value: "x64", configurable: true });
+      Object.defineProperty(process.versions, "electron", { value: "test", configurable: true });
+      forkMock.mockReturnValue(makeFakeChild());
+      const { client } = createClient(undefined, { bundledPluginsDir: join(root, "plugins") });
+      const argsFor = () => (client as unknown as { buildHostdArgs(): string[] }).buildHostdArgs();
+      expect(argsFor()).not.toContain("--device-hub-root");
+      const hub = join(root, "device-hub", "win32-x64");
+      mkdirSync(hub, { recursive: true });
+      writeFileSync(join(hub, "manifest.json"), "{}");
+      const args = argsFor();
+      expect(args[args.indexOf("--device-hub-root") + 1]).toBe(hub);
+      expect(args[args.indexOf("--device-hub-abi") + 1]).toBe(process.versions.modules);
+      expect(args).toContain("--electron-run-as-node");
+      expect(args[args.indexOf("--supervisor-executable") + 1]).toBe(process.execPath);
+    } finally {
+      if (platform) Object.defineProperty(process, "platform", platform);
+      if (arch) Object.defineProperty(process, "arch", arch);
+      if (electron) Object.defineProperty(process.versions, "electron", electron);
+      else Reflect.deleteProperty(process.versions, "electron");
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("includes --build-version and desktop IPC arguments when launching native hostd", () => {

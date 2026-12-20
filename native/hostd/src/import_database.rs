@@ -7,9 +7,11 @@
 
 #[cfg(windows)]
 use crate::windows_file::FileIdentity;
+use std::fs;
 #[cfg(not(windows))]
 use std::fs::Metadata;
-use std::fs::{self, File, OpenOptions};
+#[cfg(not(windows))]
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -22,7 +24,6 @@ use serde_json::{Value, json};
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub(crate) const BACKUP_PAGES_PER_STEP: i32 = 128;
 pub(crate) const BACKUP_PAUSE: Duration = Duration::from_millis(10);
-const MAX_CUSTODY_SCHEMA_VERSION: i64 = 6;
 const MAIN_DATABASE: &str = "state.sqlite";
 const CUSTODY_DATABASE: &str = "execution-custody.sqlite";
 const MAIN_SIDECARS: &[&str] = &[
@@ -205,11 +206,6 @@ impl ImportSession {
             let database = open_exclusive_query_only(&custody_path)?;
             let version =
                 poracode_hostdb_writer::writer::custody::validate_offline_snapshot(&database)?;
-            if !(0..=MAX_CUSTODY_SCHEMA_VERSION).contains(&version) {
-                return Err(format!(
-                    "Unsupported execution custody schema version: {version}"
-                ));
-            }
             if version == 0 {
                 return Err(
                     "Execution custody database uses an unsupported schema version.".to_owned(),
@@ -335,10 +331,12 @@ impl ImportSession {
     }
 }
 
-fn open_exclusive_query_only(path: &Path) -> Result<Connection, String> {
+pub(crate) fn open_exclusive_query_only(path: &Path) -> Result<Connection, String> {
     let database = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|error| error.to_string())?;
     database
@@ -382,7 +380,10 @@ fn ensure_absent(path: &Path, message: &str) -> Result<(), String> {
     }
 }
 
-fn independent_file_identity(path: &Path, require_nonempty: bool) -> Result<FileIdentity, String> {
+pub(crate) fn independent_file_identity(
+    path: &Path,
+    require_nonempty: bool,
+) -> Result<FileIdentity, String> {
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     #[cfg(windows)]
     let identity = crate::windows_file::at_path(path);
@@ -408,7 +409,7 @@ fn independent_file_identity(path: &Path, require_nonempty: bool) -> Result<File
 
 #[cfg(not(windows))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileIdentity {
+pub(crate) struct FileIdentity {
     #[cfg(unix)]
     device: u64,
     #[cfg(unix)]
@@ -447,6 +448,12 @@ fn metadata_links(_: &Metadata) -> u64 {
     1
 }
 
+#[cfg(windows)]
+pub(crate) fn create_private_destination(path: &Path) -> Result<(), String> {
+    crate::windows_file::create_owner_only_file(path).map_err(|error| error.to_string())
+}
+
+#[cfg(not(windows))]
 pub(crate) fn create_private_destination(path: &Path) -> Result<(), String> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -547,4 +554,49 @@ fn write_progress(
     )?;
     writer.write_all(b"\n")?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_writer_validated_current_custody_schema() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let root = dir.path();
+        let db = crate::db::EmbeddedDb::open(&root.join(MAIN_DATABASE))?;
+        let path = root.join(CUSTODY_DATABASE);
+        db.execute_op(
+            "execution_custody_open",
+            &json!({
+                "path": path,
+                "ownerGeneration": uuid::Uuid::new_v4().to_string(),
+                "writerGeneration": uuid::Uuid::new_v4().to_string()
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+        db.clean_shutdown();
+        drop(db);
+        crate::sqlite_ops::finalize_custody_snapshot(&path)?;
+        let session = ImportSession::open(root.to_owned())?;
+        assert!(session.custody.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_foreign_custody_with_supported_version() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let root = dir.path();
+        let db = crate::db::EmbeddedDb::open(&root.join(MAIN_DATABASE))?;
+        db.clean_shutdown();
+        drop(db);
+        let path = root.join(CUSTODY_DATABASE);
+        let foreign = Connection::open(&path).map_err(|e| e.to_string())?;
+        foreign
+            .execute_batch("CREATE TABLE unrelated(value TEXT); PRAGMA user_version=7;")
+            .map_err(|e| e.to_string())?;
+        drop(foreign);
+        assert!(ImportSession::open(root.to_owned()).is_err());
+        Ok(())
+    }
 }

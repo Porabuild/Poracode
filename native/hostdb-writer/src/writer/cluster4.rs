@@ -204,12 +204,34 @@ fn op_patch_schedule_runtime(conn: &Connection, params: &Value) -> OpResult<Valu
         }
     }
     values.push(Value::String(id));
+    let mut condition = String::new();
+    if let Some(expected) = params.get("expected") {
+        let next = expected
+            .get("nextRunAt")
+            .ok_or_else(|| failed("expected.nextRunAt is required"))?;
+        let enabled = expected
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| failed("expected.enabled must be a boolean"))?;
+        let updated = expected
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| failed("expected.updatedAt must be a string"))?;
+        condition.push_str(" AND next_run_at IS ? AND enabled = ? AND updated_at IS ?");
+        values.push(next.clone());
+        values.push(Value::Bool(enabled));
+        values.push(Value::String(updated.to_owned()));
+    }
     let sql = format!(
-        "UPDATE scheduled_tasks SET {} WHERE id = ?",
+        "UPDATE scheduled_tasks SET {} WHERE id = ?{condition}",
         assignments.join(", ")
     );
     execute_mixed(&sql, conn, &values)?;
-    Ok(Value::Null)
+    Ok(if params.get("expected").is_some() {
+        Value::Bool(conn.changes() == 1)
+    } else {
+        Value::Null
+    })
 }
 
 fn op_update_run(conn: &Connection, params: &Value) -> OpResult<Value> {
@@ -543,6 +565,92 @@ mod tests {
             assert!(save(legacy.clone()).is_err());
         }
         save(Value::Null)?;
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_admission_and_runtime_patch_reject_changed_schedule() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        let due = "2026-01-01T00:00:00.000Z";
+        let later = "2026-02-01T00:00:00.000Z";
+        op(
+            &conn,
+            "upsert_schedule",
+            json!({"task": {
+                "id": "schedule", "name": "Task", "prompt": "Run", "agentKind": "codex",
+                "config": {}, "recurrence": {"kind": "interval", "everyMinutes": 60},
+                "enabled": true, "nextRunAt": due, "createdAt": due, "updatedAt": due
+            }}),
+        )?;
+        let snapshot = op(&conn, "read_schedules", json!({}))?[0].clone();
+        let admit = || {
+            op(
+                &conn,
+                "admit_schedule_execution",
+                json!({
+                    "task": snapshot, "scheduledFor": due
+                }),
+            )
+        };
+        let guarded_patch = || {
+            op(
+                &conn,
+                "patch_schedule_runtime",
+                json!({
+                    "id": "schedule",
+                    "expected": {"nextRunAt": due, "enabled": true, "updatedAt": due},
+                    "patch": {"nextRunAt": "2026-03-01T00:00:00.000Z", "updatedAt": later}
+                }),
+            )
+        };
+        assert_eq!(admit()?, "accepted");
+        op(
+            &conn,
+            "patch_schedule_runtime",
+            json!({
+                "id": "schedule", "patch": {"nextRunAt": later, "updatedAt": due}
+            }),
+        )?;
+        assert_eq!(admit()?, "stale");
+        assert_eq!(guarded_patch()?, false);
+        assert_eq!(
+            op(&conn, "read_schedules", json!({}))?[0]["nextRunAt"],
+            later
+        );
+
+        op(
+            &conn,
+            "patch_schedule_runtime",
+            json!({
+                "id": "schedule", "patch": {"enabled": false, "nextRunAt": due, "updatedAt": due}
+            }),
+        )?;
+        assert_eq!(admit()?, "stale");
+        assert_eq!(guarded_patch()?, false);
+        let disabled = op(&conn, "read_schedules", json!({}))?[0].clone();
+        assert_eq!(disabled["enabled"], false);
+        assert_eq!(disabled["nextRunAt"], due);
+        assert_eq!(
+            op(&conn, "admit_schedule_execution", json!({"task": disabled}))?,
+            "accepted"
+        );
+        assert_eq!(
+            op(
+                &conn,
+                "patch_schedule_runtime",
+                json!({
+                    "id": "schedule",
+                    "expected": {"nextRunAt": due, "enabled": false, "updatedAt": due},
+                    "patch": {"nextRunAt": later, "updatedAt": later}
+                }),
+            )?,
+            true
+        );
+        assert_eq!(
+            op(&conn, "read_schedules", json!({}))?[0]["nextRunAt"],
+            later
+        );
         Ok(())
     }
 

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BACKEND_HOST_PROTOCOL_VERSION,
   isBackendHostOutboundMessage,
@@ -14,7 +14,25 @@ import { BackendHostClient } from "./BackendHostClient";
 const realHostdBinary = tryResolveHostdBinary();
 const tempDirs: string[] = [];
 
+async function prepareRoot(root: string) {
+  await writeFile(
+    join(root, "host-root.json"),
+    JSON.stringify({
+      layoutVersion: 1,
+      profileNamespace: root,
+      dataRoot: root,
+      createdAt: new Date().toISOString(),
+      source: { kind: "empty", activation: "ready" },
+    }),
+  );
+}
+
+beforeEach(() => {
+  vi.stubEnv("PORACODE_MOCK_AGENTS", "1");
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     await rm(dir, { recursive: true, force: true });
   }
@@ -25,6 +43,7 @@ describe.skipIf(!realHostdBinary)("BackendHostClient (real hostd)", () => {
     const root = await mkdtemp(join(tmpdir(), "poracode-backend-hostd-"));
     tempDirs.push(root);
     const dbPath = join(root, "state.sqlite");
+    await prepareRoot(root);
     const sshConfigPath = join(root, "ssh_config");
     await writeFile(sshConfigPath, "Host devbox\n  HostName 127.0.0.1\n", "utf8");
 
@@ -72,6 +91,7 @@ describe.skipIf(!realHostdBinary)("BackendHostClient (real hostd)", () => {
     const root = await mkdtemp(join(tmpdir(), "poracode-backend-hostd-tcp-"));
     tempDirs.push(root);
     const dbPath = join(root, "state.sqlite");
+    await prepareRoot(root);
 
     const child = spawn(
       realHostdBinary!,

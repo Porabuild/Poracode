@@ -3,7 +3,7 @@
 //!
 //! Owns the 35 thread-session supervisor IPC procedures, CLI hook ingress
 //! state transitions, generation-fenced lifecycle management against
-//! [`SupervisorSessionRegistry`], bounded [`RuntimeEventBuffer`] admission,
+//! [`SupervisorSessionRegistry`], bounded [`poracode_supervisor::RuntimeEventBuffer`] admission,
 //! terminal PTY custody via [`ExecdClient`] + [`TerminalScrollbackPersistence`],
 //! structured GUI provider sessions via [`ProviderExecutor`], follow-up queue
 //! FIFO coordination, replace-latest pending steer, revert anchors, live
@@ -12,16 +12,22 @@
 //!
 //! Strictly provider-agnostic: zero provider-name branches exist here.
 
+mod runtime_events;
+
+const RUNTIME_PERSISTENCE_ERROR: &str =
+    "Thread history could not be saved. Reopen the thread after resolving the history gap.";
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poracode_custody::ExecutionGeneration;
+use poracode_supervisor::acp_client::{HttpHeader, McpServer};
 use poracode_supervisor::{
     AgentEventDisposition, HookCoordinator, HookEventRejection, ProviderRuntimeDispatcher,
-    RoutingKey, RuntimeEventBuffer, RuntimeLane, RuntimeLaunchPlan, SupervisorSessionRegistration,
+    RoutingKey, RuntimeLane, RuntimeLaunchPlan, SupervisorSessionRegistration,
     SupervisorSessionRegistry, ThreadAttention, ThreadStatus,
 };
 use serde_json::{Map, Value, json};
@@ -33,13 +39,18 @@ use super::execd_client::{
 };
 use super::providers::{
     ProviderEventSink, ProviderExecutor, ProviderSessionConfig, ProviderSessionHandle,
+    codex_slash_command,
 };
-use crate::computer_use::ComputerUseService;
+use super::terminal_buffer::{LiveScrollbackRing, Utf8StreamBuffer};
+use crate::app_controls::{
+    AppControlsMcpServer, AppControlsSessionAccess, CrossagentSessionAccess,
+};
+use crate::computer_use::{ComputerUseService, ComputerUseSessionAccess};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::scrollback::{
     MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS, MAX_TERMINAL_COLS, MIN_TERMINAL_COLS, StreamCommitRef,
-    TerminalColumnChange, TerminalScrollbackPersistence, utf16_len,
+    TerminalColumnChange, TerminalScrollbackPersistence,
 };
 
 /// All 35 thread-session supervisor IPC procedure names handled by [`ThreadSessionService`].
@@ -84,7 +95,6 @@ pub const THREAD_SESSION_METHODS: [&str; 35] = [
 const DEFAULT_TERMINAL_COLS: u16 = 120;
 const DEFAULT_TERMINAL_ROWS: u16 = 30;
 const MAX_TERMINAL_ROWS: u16 = 200;
-const MAX_COLUMN_CHANGES: usize = 1024;
 const MAX_CONTROLLED_EXECUTIONS: usize = 128;
 const MAX_GOAL_OBJECTIVE_LENGTH: usize = 4000;
 const MAX_OFFER_SDP_BYTES: usize = 64_000;
@@ -174,240 +184,73 @@ impl PresentationMode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum McpScope {
+    Local,
+    WslRelay,
+    WslUnsupported,
+}
+
+fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
+    matches!(
+        (lane, provider),
+        (RuntimeLane::CodexJsonRpc, "codex") | (RuntimeLane::NodeSidecar, "claude")
+    )
+}
+
 #[derive(Default)]
-struct Utf8StreamBuffer {
-    pending: Vec<u8>,
+struct LaunchMcp {
+    access: Option<ComputerUseSessionAccess>,
+    app_controls_access: Option<AppControlsSessionAccess>,
+    crossagent_access: Option<CrossagentSessionAccess>,
+    browser_access: Vec<(&'static str, super::browser_mcp::BrowserAccess)>,
+    builtins: Vec<McpServer>,
+    users: Vec<super::user_mcp::UserMcpServer>,
 }
 
-impl Utf8StreamBuffer {
-    fn push(&mut self, bytes: &[u8]) -> String {
-        if bytes.is_empty() && self.pending.is_empty() {
-            return String::new();
-        }
-        self.pending.extend_from_slice(bytes);
-        let mut out = String::new();
-        loop {
-            match std::str::from_utf8(&self.pending) {
-                Ok(valid) => {
-                    out.push_str(valid);
-                    self.pending.clear();
-                    break;
-                }
-                Err(err) => {
-                    let valid_up_to = err.valid_up_to();
-                    if valid_up_to > 0 {
-                        if let Ok(prefix) = std::str::from_utf8(&self.pending[..valid_up_to]) {
-                            out.push_str(prefix);
-                        }
-                        self.pending.drain(..valid_up_to);
-                    }
-                    match err.error_len() {
-                        None => break,
-                        Some(invalid_len) => {
-                            out.push('\u{FFFD}');
-                            let drop_len = invalid_len.min(self.pending.len());
-                            self.pending.drain(..drop_len);
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    fn finish(&mut self) -> String {
-        if self.pending.is_empty() {
-            return String::new();
-        }
-        let leftover = std::mem::take(&mut self.pending);
-        String::from_utf8_lossy(&leftover).into_owned()
-    }
+#[derive(Default)]
+struct TerminalMcpLaunch {
+    access: Option<ComputerUseSessionAccess>,
+    app_controls_access: Option<AppControlsSessionAccess>,
+    crossagent_access: Option<CrossagentSessionAccess>,
+    browser_access: Vec<(&'static str, super::browser_mcp::BrowserAccess)>,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    files: Vec<super::private_mcp::PrivateMcpFile>,
 }
 
-#[derive(Clone, Debug)]
-struct LiveScrollbackRing {
-    chunks: VecDeque<String>,
-    chunk_utf16: VecDeque<usize>,
-    head_offset: usize,
-    retained_chars: usize,
-    output_length: usize,
-    from_cursor: usize,
-    column_changes: VecDeque<TerminalColumnChange>,
-    max_chars: usize,
-}
-
-impl LiveScrollbackRing {
-    fn new(max_chars: usize) -> Self {
-        Self {
-            chunks: VecDeque::new(),
-            chunk_utf16: VecDeque::new(),
-            head_offset: 0,
-            retained_chars: 0,
-            output_length: 0,
-            from_cursor: 0,
-            column_changes: VecDeque::new(),
-            max_chars,
-        }
-    }
-
-    fn append(&mut self, text: &str, columns: Option<u32>) -> (usize, usize) {
-        let len_utf16 = utf16_len(text);
-        let chunk_from = self.output_length;
-        self.output_length = self.output_length.saturating_add(len_utf16);
-        if len_utf16 == 0 || text.is_empty() {
-            return (chunk_from, self.output_length);
-        }
-        if let Some(cols) = columns.filter(|c| (MIN_TERMINAL_COLS..=MAX_TERMINAL_COLS).contains(c))
-        {
-            let should_push = self
-                .column_changes
-                .back()
-                .is_none_or(|last| last.columns != Some(cols));
-            if should_push {
-                self.column_changes.push_back(TerminalColumnChange {
-                    from_cursor: chunk_from,
-                    columns: Some(cols),
-                });
-                while self.column_changes.len() > MAX_COLUMN_CHANGES {
-                    self.column_changes.pop_front();
-                }
+impl TerminalMcpLaunch {
+    fn prepare(provider: &str, mut mcp: LaunchMcp) -> Result<Self, String> {
+        let mut launch = Self {
+            access: mcp.access,
+            app_controls_access: mcp.app_controls_access,
+            crossagent_access: mcp.crossagent_access,
+            browser_access: mcp.browser_access,
+            ..Self::default()
+        };
+        match provider {
+            "codex" => {
+                (launch.args, launch.env) =
+                    super::terminal_mcp::prepare(&mut mcp.users, &mcp.builtins, &mut launch.files)?
             }
-        }
-        self.chunks.push_back(text.to_owned());
-        self.chunk_utf16.push_back(len_utf16);
-        self.retained_chars = self.retained_chars.saturating_add(len_utf16);
-        self.trim_to_max();
-        (chunk_from, self.output_length)
-    }
-
-    fn trim_to_max(&mut self) {
-        while self.retained_chars > self.max_chars {
-            let excess = self.retained_chars - self.max_chars;
-            let Some(front_utf16) = self.chunk_utf16.front().copied() else {
-                break;
-            };
-            if front_utf16 <= excess {
-                self.chunks.pop_front();
-                self.chunk_utf16.pop_front();
-                self.head_offset = 0;
-                self.retained_chars = self.retained_chars.saturating_sub(front_utf16);
-                self.from_cursor = self.from_cursor.saturating_add(front_utf16);
-                continue;
+            "pi" => {
+                (launch.args, launch.env) =
+                    super::pi_mcp::pi_mcp_launch(&mcp.builtins, &mcp.users, &mut launch.files)?
             }
-            let Some(front) = self.chunks.front() else {
-                break;
-            };
-            let slice = &front[self.head_offset..];
-            let mut dropped_utf16 = 0usize;
-            let mut cut_byte = slice.len();
-            for (idx, ch) in slice.char_indices() {
-                if dropped_utf16 >= excess {
-                    cut_byte = idx;
-                    break;
-                }
-                dropped_utf16 += ch.len_utf16();
-            }
-            if cut_byte >= slice.len() {
-                self.chunks.pop_front();
-                self.chunk_utf16.pop_front();
-                self.head_offset = 0;
-                self.retained_chars = self.retained_chars.saturating_sub(front_utf16);
-                self.from_cursor = self.from_cursor.saturating_add(front_utf16);
-            } else {
-                self.head_offset += cut_byte;
-                if let Some(slot) = self.chunk_utf16.front_mut() {
-                    *slot = slot.saturating_sub(dropped_utf16);
-                }
-                self.retained_chars = self.retained_chars.saturating_sub(dropped_utf16);
-                self.from_cursor = self.from_cursor.saturating_add(dropped_utf16);
-            }
-            break;
-        }
-        if self.chunks.is_empty() {
-            self.head_offset = 0;
-        }
-        while self
-            .column_changes
-            .get(1)
-            .is_some_and(|next| next.from_cursor <= self.from_cursor)
-        {
-            self.column_changes.pop_front();
-        }
-        if let Some(first) = self.column_changes.front_mut()
-            && first.from_cursor < self.from_cursor
-        {
-            first.from_cursor = self.from_cursor;
-        }
-    }
-
-    fn materialize(&self) -> String {
-        let mut out = String::new();
-        for (idx, chunk) in self.chunks.iter().enumerate() {
-            if idx == 0 {
-                if self.head_offset < chunk.len() {
-                    out.push_str(&chunk[self.head_offset..]);
-                }
-            } else {
-                out.push_str(chunk);
-            }
-        }
-        out
-    }
-
-    fn read_tail(&self, max_chars: usize) -> (usize, usize, String, Vec<TerminalColumnChange>) {
-        let full = self.materialize();
-        if self.retained_chars <= max_chars {
-            let changes = self.column_changes.iter().cloned().collect();
-            return (self.from_cursor, self.output_length, full, changes);
-        }
-        let mut keep_units = 0usize;
-        let mut cut = full.len();
-        for (idx, ch) in full.char_indices().rev() {
-            let w = ch.len_utf16();
-            if keep_units + w > max_chars {
-                break;
-            }
-            keep_units += w;
-            cut = idx;
-        }
-        let tail = full[cut..].to_owned();
-        let from = self.output_length.saturating_sub(keep_units);
-        let changes = self.column_changes_in_range(from, self.output_length);
-        (from, self.output_length, tail, changes)
-    }
-
-    fn column_changes_in_range(
-        &self,
-        from_cursor: usize,
-        to_cursor: usize,
-    ) -> Vec<TerminalColumnChange> {
-        let mut out = Vec::new();
-        let mut latest_before: Option<Option<u32>> = None;
-        for change in &self.column_changes {
-            if change.from_cursor <= from_cursor {
-                latest_before = Some(change.columns);
-            } else if change.from_cursor < to_cursor {
-                if out.is_empty()
-                    && let Some(cols) = latest_before
+            "claude" => {
+                if let Some(config) =
+                    super::claude_mcp::ClaudeMcpConfig::stage(&mcp.builtins, &mcp.users)?
                 {
-                    out.push(TerminalColumnChange {
-                        from_cursor,
-                        columns: cols,
-                    });
+                    launch.args.extend([
+                        "--mcp-config".to_owned(),
+                        config.path().to_string_lossy().into_owned(),
+                    ]);
+                    launch.files.push(config);
                 }
-                out.push(change.clone());
             }
+            _ => {}
         }
-        if out.is_empty()
-            && let Some(cols) = latest_before
-            && to_cursor > from_cursor
-        {
-            out.push(TerminalColumnChange {
-                from_cursor,
-                columns: cols,
-            });
-        }
-        out
+        Ok(launch)
     }
 }
 
@@ -419,6 +262,38 @@ struct TerminalRuntimeState {
     utf8: Utf8StreamBuffer,
     exited: bool,
     handle: Option<Arc<ExecdExecutionHandle>>,
+    input_serial: Arc<Mutex<u64>>,
+    goal_pending: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct TerminalInput {
+    handle: Arc<ExecdExecutionHandle>,
+    serial: Arc<Mutex<u64>>,
+    goal_pending: Arc<AtomicBool>,
+}
+
+impl TerminalRuntimeState {
+    fn input(&self) -> Option<TerminalInput> {
+        Some(TerminalInput {
+            handle: self.handle.clone()?,
+            serial: Arc::clone(&self.input_serial),
+            goal_pending: Arc::clone(&self.goal_pending),
+        })
+    }
+}
+
+impl TerminalInput {
+    fn write_input(&self, data: &[u8]) -> Result<(), String> {
+        self.write_and_revision(data).map(|_| ())
+    }
+
+    fn write_and_revision(&self, data: &[u8]) -> Result<u64, String> {
+        let mut serial = lock_unpoisoned(&self.serial);
+        *serial = serial.wrapping_add(1);
+        self.handle.write_input(data)?;
+        Ok(*serial)
+    }
 }
 
 #[derive(Clone)]
@@ -699,6 +574,7 @@ struct LiveThreadSession {
     session_ref: Option<Value>,
     can_resume_with_config: bool,
     error_message: Option<String>,
+    persistence_failed: bool,
     thread_status_source: &'static str,
     has_cli_hook_plugin_activity: bool,
     slash_commands: Option<Value>,
@@ -706,20 +582,51 @@ struct LiveThreadSession {
     thread_mention_tools_available: bool,
     cross_host_thread_reads_available: bool,
     mcp_title: Option<String>,
+    computer_use_access: Option<ComputerUseSessionAccess>,
+    app_controls_access: Option<AppControlsSessionAccess>,
+    crossagent_access: Option<CrossagentSessionAccess>,
+    browser_access: Vec<(&'static str, super::browser_mcp::BrowserAccess)>,
     disabled_built_in_mcp_servers: Vec<String>,
     disabled_built_in_mcp_tools: HashMap<String, Vec<String>>,
-    mcp_server_overrides: HashMap<String, bool>,
+    wsl_launch: bool,
+    wsl_distro: Option<String>,
+    cwd: String,
     active_turn_id: Option<String>,
     last_completed_event_turn_id: Option<String>,
     pending_steer: Option<PendingSteerSlot>,
     structured_handle: Option<Arc<dyn ProviderSessionHandle>>,
     terminal: Option<TerminalRuntimeState>,
     pending_requests: BTreeMap<String, PendingServerRequest>,
-    voice_connections: HashSet<String>,
+    voice_connection: Option<VoiceConnection>,
     background_tasks: Vec<Value>,
 }
 
 impl LiveThreadSession {
+    fn update_config(&mut self, config: &Value) {
+        if config["computerUse"] != true || config["executionEnvironment"]["kind"] == "wsl" {
+            self.computer_use_access = None;
+        }
+        let switched_to_wsl = !self.wsl_launch && config["executionEnvironment"]["kind"] == "wsl";
+        let changed_distro = config["executionEnvironment"]["kind"] == "wsl"
+            && self.wsl_distro.as_deref().is_none_or(|distro| {
+                !config["executionEnvironment"]["distro"]
+                    .as_str()
+                    .is_some_and(|current| current.eq_ignore_ascii_case(distro))
+            });
+        let switched_from_wsl = self.config["executionEnvironment"]["kind"] == "wsl"
+            && config["executionEnvironment"]["kind"] != "wsl";
+        let environment_changed = switched_to_wsl || switched_from_wsl || changed_distro;
+        if config["crossagentMcp"] != true || environment_changed {
+            self.crossagent_access = None;
+        }
+        if environment_changed {
+            self.app_controls_access = None;
+        }
+        self.browser_access
+            .retain(|(flag, _)| config[*flag] == true && !environment_changed);
+        self.config = config.clone();
+    }
+
     fn snapshot_json(&self) -> Value {
         let mut obj = Map::new();
         obj.insert("threadId".to_owned(), json!(self.thread_id));
@@ -873,6 +780,7 @@ impl RetainedTerminalCache {
 
 #[derive(Default)]
 struct SessionsState {
+    pending_starts: HashSet<String>,
     sessions: BTreeMap<String, LiveThreadSession>,
     sessions_by_provider_session_id: HashMap<String, String>,
     follow_up_queues: HashMap<String, ThreadFollowUpQueue>,
@@ -912,6 +820,16 @@ pub struct ThreadSessionService {
     inner: Arc<ThreadSessionInner>,
 }
 
+struct AgentStartGuard<'a>(&'a ThreadSessionInner, String);
+
+impl Drop for AgentStartGuard<'_> {
+    fn drop(&mut self) {
+        lock_unpoisoned(&self.0.state)
+            .pending_starts
+            .remove(&self.1);
+    }
+}
+
 struct ThreadSessionInner {
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
@@ -920,8 +838,13 @@ struct ThreadSessionInner {
     scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
     sessions_registry: Arc<SupervisorSessionRegistry>,
     hook_coordinator: Arc<HookCoordinator>,
-    event_buffer: RuntimeEventBuffer,
+    // Acquire before state when routing a provider event. Release state before DB I/O.
+    runtime_routing: Mutex<()>,
+    runtime: Arc<runtime_events::RuntimePublisher>,
     backend: Arc<dyn ProviderBackend>,
+    mcp: Mutex<Option<Arc<super::mcp::McpService>>>,
+    plugins: OnceLock<Arc<super::skills_plugins::SkillsPluginsService>>,
+    app_controls: Mutex<Option<Arc<AppControlsMcpServer>>>,
     computer_use: Mutex<Option<Arc<ComputerUseService>>>,
     extra_env: Mutex<BTreeMap<String, String>>,
     state: Mutex<SessionsState>,
@@ -968,6 +891,16 @@ pub(crate) fn apply_reopen_worktree_location(
 }
 
 impl ThreadSessionService {
+    pub(super) fn agent_usage(&self) -> (usize, usize) {
+        let state = lock_unpoisoned(&self.inner.state);
+        let pending = state
+            .pending_starts
+            .iter()
+            .filter(|id| !state.sessions.contains_key(*id))
+            .count();
+        (state.sessions.len(), pending)
+    }
+
     /// Construct a new [`ThreadSessionService`] backed by [`ProviderExecutor`].
     pub fn new(
         base_dir: PathBuf,
@@ -1049,28 +982,73 @@ impl ThreadSessionService {
         hook_coordinator: Arc<HookCoordinator>,
         backend: Arc<dyn ProviderBackend>,
     ) -> Self {
-        Self {
-            inner: Arc::new(ThreadSessionInner {
-                base_dir,
-                db,
-                settings,
-                events,
-                scrollback,
-                sessions_registry: sessions,
-                hook_coordinator,
-                event_buffer: RuntimeEventBuffer::default(),
-                backend,
-                computer_use: Mutex::new(None),
-                extra_env: Mutex::new(BTreeMap::new()),
-                state: Mutex::new(SessionsState::default()),
-                disposed: AtomicBool::new(false),
-            }),
-        }
+        let inner = Arc::new(ThreadSessionInner {
+            runtime_routing: Mutex::new(()),
+            runtime: runtime_events::RuntimePublisher::new(db.clone(), events.clone()),
+            base_dir,
+            db,
+            settings,
+            events,
+            scrollback,
+            sessions_registry: sessions,
+            hook_coordinator,
+            backend,
+            mcp: Mutex::new(None),
+            plugins: OnceLock::new(),
+            app_controls: Mutex::new(None),
+            computer_use: Mutex::new(None),
+            extra_env: Mutex::new(BTreeMap::new()),
+            state: Mutex::new(SessionsState::default()),
+            disposed: AtomicBool::new(false),
+        });
+        inner.runtime.set_owner(Arc::downgrade(&inner));
+        Self { inner }
     }
 
     /// Attach or replace the host's [`ComputerUseService`].
     pub fn set_computer_use(&self, service: Option<Arc<ComputerUseService>>) {
         *lock_unpoisoned(&self.inner.computer_use) = service;
+    }
+
+    pub(super) fn set_app_controls(&self, server: Arc<AppControlsMcpServer>) {
+        *lock_unpoisoned(&self.inner.app_controls) = Some(server);
+    }
+
+    pub(super) fn crossagent_parent(
+        &self,
+        thread_id: &str,
+        grant_id: &str,
+    ) -> Option<(Option<super::subagent_runs::SubagentParentPolicy>, String)> {
+        let state = lock_unpoisoned(&self.inner.state);
+        let session = state.sessions.get(thread_id)?;
+        let grant = session.crossagent_access.as_ref()?;
+        if grant.is_revoked()
+            || grant.grant_id() != grant_id
+            || session.active_turn_id.is_none()
+            || session.persistence_failed
+            || (session.wsl_launch && session.wsl_distro.is_none())
+            || session.config["crossagentMcp"] != true
+        {
+            return None;
+        }
+        let policy = super::subagent_runs::SubagentParentPolicy::from_config(
+            &session.config,
+            grant.revocation(),
+        )
+        .and_then(|policy| match session.wsl_distro.as_deref() {
+            Some(distro) => policy.with_wsl(distro),
+            None => Ok(policy),
+        })
+        .ok();
+        Some((policy, session.cwd.clone()))
+    }
+
+    pub(super) fn set_plugins(&self, service: Arc<super::skills_plugins::SkillsPluginsService>) {
+        let _ = self.inner.plugins.set(service);
+    }
+
+    pub(super) fn set_mcp(&self, service: Arc<super::mcp::McpService>) {
+        *lock_unpoisoned(&self.inner.mcp) = Some(service);
     }
 
     /// Borrow the attached [`ComputerUseService`], if configured.
@@ -1082,6 +1060,7 @@ impl ThreadSessionService {
     /// into subsequent provider/terminal launches.
     pub fn set_extra_env(&self, extra: &BTreeMap<String, String>) {
         let mut guard = lock_unpoisoned(&self.inner.extra_env);
+        guard.retain(|key, _| !super::host_only_env(key));
         for (k, v) in extra {
             guard.insert(k.clone(), v.clone());
         }
@@ -1147,7 +1126,12 @@ impl ThreadSessionService {
             "resolveThreadServerRequest" => self
                 .resolve_thread_server_request(payload)
                 .map(|()| Value::Null),
-            "reloadAgentMcpServers" => self.reload_agent_mcp_servers(payload).map(|()| Value::Null),
+            "reloadAgentMcpServers" => {
+                req_str(payload, "agentKind")?;
+                // This notification only targets agentSettings providers. Native
+                // providers use thread-scoped MCP configuration.
+                Ok(Value::Null)
+            }
             "resolveMcpSessionIdentity" => self.resolve_mcp_session_identity(payload),
             "closeThread" => self.close_thread(payload).map(|()| Value::Null),
             "closeThreadConfirmed" => self.close_thread_confirmed(payload),
@@ -1338,6 +1322,9 @@ impl ThreadSessionService {
             state_event: Value,
         }
         let drained: Vec<DrainedSession> = {
+            // Wait for accepted events before detaching sessions. Never close a
+            // provider handle under this lock, since close may invoke callbacks.
+            let _routing = lock_unpoisoned(&self.inner.runtime_routing);
             let mut guard = lock_unpoisoned(&self.inner.state);
             let keys: Vec<String> = guard.sessions.keys().cloned().collect();
             let mut out = Vec::with_capacity(keys.len());
@@ -1393,6 +1380,7 @@ impl ThreadSessionService {
             cu.stop_all_vision();
             cu.reset_thread_turns();
         }
+        self.inner.runtime.flush_all();
         let _ = self.inner.scrollback.flush_all();
     }
 
@@ -1420,7 +1408,7 @@ impl ThreadSessionService {
             session
                 .terminal
                 .as_ref()
-                .and_then(|t| t.handle.clone())
+                .and_then(TerminalRuntimeState::input)
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?
         };
         handle.write_input(data.as_bytes())
@@ -1520,6 +1508,10 @@ impl ThreadSessionService {
             }
             obj
         })
+    }
+
+    pub fn flush_runtime_events(&self, thread_id: &str) {
+        self.inner.runtime.flush(thread_id);
     }
 
     /// Read live background tasks reported for a thread.
@@ -1646,6 +1638,36 @@ impl ThreadSessionService {
         self.start_thread(&Value::Object(hydrated), false)
     }
 
+    fn admit_agent_start(&self, thread_id: &str) -> Result<(AgentStartGuard<'_>, Value), String> {
+        let (document, _) = crate::settings_authority::read_compat_shared_object(
+            self.inner.settings.as_deref(),
+            Some(&self.inner.db),
+        )
+        .map_err(|_| "host_resource_policy_unavailable".to_owned())?;
+        let limit = super::generation::admission_limit(&document, "maxActiveAgentSessions")?;
+        let mut state = lock_unpoisoned(&self.inner.state);
+        if state.pending_starts.contains(thread_id) {
+            return Err("Agent session is already starting.".to_owned());
+        }
+        let pending = state
+            .pending_starts
+            .iter()
+            .filter(|id| !state.sessions.contains_key(*id))
+            .count();
+        let active = state
+            .sessions
+            .keys()
+            .filter(|id| id.as_str() != thread_id)
+            .count();
+        if limit != 0 && active + pending >= limit as usize {
+            return Err(format!(
+                "host_resource_busy: Active agent session limit ({limit}) reached."
+            ));
+        }
+        state.pending_starts.insert(thread_id.to_owned());
+        Ok((AgentStartGuard(&self.inner, thread_id.to_owned()), document))
+    }
+
     fn start_thread(&self, payload: &Value, controlled: bool) -> Result<Value, String> {
         let thread_id = payload
             .get("threadId")
@@ -1702,15 +1724,123 @@ impl ThreadSessionService {
             .map(str::to_owned);
         let initial_session_ref = payload.get("sessionRef").filter(|v| v.is_object()).cloned();
 
-        // Retire any incumbent live session for this thread_id first.
-        let _ = self.retire_thread_runtime(&thread_id)?;
-
         let resolve_target = match agent_instance_id.as_deref() {
             Some(instance_id) if !agent_kind.contains(':') => {
                 format!("{agent_kind}:{instance_id}")
             }
             _ => agent_kind.clone(),
         };
+        let launch_plan = self
+            .inner
+            .backend
+            .dispatcher()
+            .resolve(&resolve_target)
+            .map_err(|err| err.to_string());
+        if launch_plan
+            .as_ref()
+            .is_ok_and(|plan| plan.provider_id == "codex")
+            && (payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl")
+        {
+            validate_codex_wsl_overrides(&parse_env_map(payload.get("env")))?;
+        }
+        if presentation_mode == PresentationMode::Gui
+            && let Err(err) = &launch_plan
+        {
+            return Err(err.clone());
+        }
+
+        // Validate the launch before retiring the incumbent session.
+        let (_admission, settings) = self.admit_agent_start(&thread_id)?;
+        let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
+        let instance = if let Some(id) = instance_id
+            && (presentation_mode == PresentationMode::Gui || matches!(driver, "codex" | "claude"))
+        {
+            if matches!(driver, "codex" | "claude")
+                && (agent_instance_id
+                    .as_deref()
+                    .is_some_and(|explicit| explicit != id)
+                    || launch_plan.is_err())
+            {
+                return Err("The selected provider profile could not be resolved.".into());
+            }
+            let mut selected = self.resolve_agent_instance_launch(driver, id, &settings)?;
+            if let Some(instance) = &mut selected
+                && matches!(driver, "codex" | "claude")
+                && instance.codex_local.is_some()
+                && (!parse_string_array(payload.get("argsOverride")).is_empty()
+                    || !instance.args.is_empty())
+            {
+                return Err("Local profiles cannot override their launch arguments.".into());
+            }
+            if driver == "codex"
+                && let Some(instance) = &mut selected
+            {
+                if payload["projectLocation"]["kind"] == "wsl"
+                    || config["executionEnvironment"]["kind"] == "wsl"
+                {
+                    validate_codex_wsl_overrides(&instance.env)?;
+                }
+                instance.codex = Some(self.prepare_codex_profile(
+                    id,
+                    instance,
+                    &payload["projectLocation"],
+                    &config,
+                )?);
+            }
+            if driver == "claude"
+                && let Some(instance) = &mut selected
+            {
+                instance.claude = Some(super::claude_profile::claude_profile_launch(
+                    &self.inner.base_dir,
+                    id,
+                    &instance.claude_config,
+                    &instance.env,
+                    payload["projectLocation"]["kind"] == "wsl"
+                        || config["executionEnvironment"]["kind"] == "wsl",
+                )?);
+            }
+            selected
+        } else {
+            None
+        };
+        let policies = extract_mcp_policies(payload, &settings);
+        let mut mcp = LaunchMcp::default();
+        if let Ok(plan) = &launch_plan
+            && (presentation_mode == PresentationMode::Gui
+                || matches!(plan.provider_id.as_str(), "codex" | "claude" | "pi"))
+        {
+            let wsl = payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl";
+            let scope = if !wsl {
+                McpScope::Local
+            } else if cfg!(windows)
+                && presentation_mode.is_gui()
+                && supports_wsl_relay(plan.lane, &plan.provider_id)
+                && super::subagent_runs::wsl_distro(&payload["projectLocation"], &config).is_some()
+            {
+                McpScope::WslRelay
+            } else {
+                McpScope::WslUnsupported
+            };
+            mcp.users = self
+                .inner
+                .resolve_mcp_servers(&settings, &thread_id, &config, scope)?;
+            if !wsl && (presentation_mode.is_gui() || plan.provider_id != "codex") {
+                super::user_mcp::prepare_relays(&mut mcp.users, plan.lane)?;
+            }
+            if scope != McpScope::WslUnsupported {
+                self.inner.add_missing_builtins(
+                    &mut mcp,
+                    &thread_id,
+                    first_line_trimmed(&prompt).as_deref(),
+                    &config,
+                    &policies,
+                    wsl,
+                )?;
+            }
+        }
+        drop(settings);
 
         let generation = new_generation();
         let session_id = Uuid::new_v4().to_string();
@@ -1718,12 +1848,11 @@ impl ThreadSessionService {
 
         match presentation_mode {
             PresentationMode::Gui => {
-                let launch_plan = self
-                    .inner
-                    .backend
-                    .dispatcher()
-                    .resolve(&resolve_target)
-                    .map_err(|err| err.to_string())?;
+                if !self.retire_thread_runtime(&thread_id)? {
+                    return Err(
+                        "Previous thread execution retirement was not confirmed.".to_owned()
+                    );
+                }
                 self.start_gui_session(
                     thread_id,
                     session_id,
@@ -1734,19 +1863,26 @@ impl ThreadSessionService {
                     cwd,
                     resume_session_id,
                     initial_session_ref,
-                    launch_plan,
+                    launch_plan?,
+                    instance,
                     generation,
                     started_at_ms,
                     payload,
+                    policies,
+                    mcp,
                 )
             }
             PresentationMode::Terminal => {
-                let resolved_plan = self
-                    .inner
-                    .backend
-                    .dispatcher()
-                    .resolve(&resolve_target)
-                    .ok();
+                let resolved_plan = launch_plan.ok();
+                let provider = resolved_plan
+                    .as_ref()
+                    .map_or("", |plan| plan.provider_id.as_str());
+                let terminal_mcp = TerminalMcpLaunch::prepare(provider, mcp)?;
+                if !self.retire_thread_runtime(&thread_id)? {
+                    return Err(
+                        "Previous thread execution retirement was not confirmed.".to_owned()
+                    );
+                }
                 self.start_terminal_session(
                     thread_id,
                     session_id,
@@ -1759,9 +1895,12 @@ impl ThreadSessionService {
                     rows,
                     initial_session_ref,
                     resolved_plan,
+                    instance,
                     generation,
                     started_at_ms,
                     payload,
+                    policies,
+                    terminal_mcp,
                 )
             }
         }
@@ -1773,18 +1912,21 @@ impl ThreadSessionService {
         thread_id: String,
         session_id: String,
         agent_kind: String,
-        config: Value,
+        mut config: Value,
         prompt: String,
         segments: Option<Value>,
         cwd: String,
         resume_session_id: Option<String>,
         initial_session_ref: Option<Value>,
         launch_plan: RuntimeLaunchPlan,
+        instance: Option<AgentInstanceLaunch>,
         generation: ExecutionGeneration,
         started_at_ms: u64,
         payload: &Value,
+        policies: ExtractedMcpPolicies,
+        mcp: LaunchMcp,
     ) -> Result<Value, String> {
-        let model = config
+        let mut model = config
             .get("model")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
@@ -1803,10 +1945,83 @@ impl ThreadSessionService {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let mut args_override = parse_string_array(payload.get("argsOverride"));
+        let (disabled_servers, disabled_tools) = policies;
         let mut env = self.inner.collect_mcp_env();
-        if let Some(inst_id) = launch_plan.instance_id.as_deref()
-            && let Some(inst) = self.resolve_agent_instance_launch(inst_id)?
-        {
+        let mut profile_env = BTreeMap::new();
+        let mut local_profile = None;
+        let mut local_claude = false;
+        let mut sidecar_profile_env = None;
+        let LaunchMcp {
+            access: computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
+            builtins: mcp_servers,
+            users: user_mcp_servers,
+        } = mcp;
+        if let Some(inst) = instance {
+            if let Some(CodexProfileLaunch {
+                env: resolved_env,
+                args: profile_args,
+                model: profile_model,
+            }) = inst.codex
+            {
+                profile_env = resolved_env;
+                if !profile_args.is_empty() {
+                    if args_override.is_empty() && inst.args.is_empty() {
+                        args_override = vec![
+                            "-c".into(),
+                            "features.realtime_conversation=true".into(),
+                            "-c".into(),
+                            "features.goals=true".into(),
+                            "app-server".into(),
+                        ];
+                    } else if args_override.is_empty() {
+                        args_override = inst.args.clone();
+                    }
+                    args_override.splice(0..0, profile_args);
+                }
+                if let Some(pinned_model) = profile_model {
+                    if let Some(object) = config.as_object_mut() {
+                        for key in ["effort", "reasoningEffort", "fast", "contextSize"] {
+                            object.remove(key);
+                        }
+                        if let Some(length) = inst
+                            .codex_local
+                            .as_ref()
+                            .and_then(|route| route["contextLength"].as_u64())
+                        {
+                            let size = profile_context_size(length);
+                            object.insert("contextSize".into(), json!(size));
+                        }
+                    }
+                    config["model"] = json!(pinned_model);
+                    model = Some(pinned_model);
+                    local_profile = inst.codex_local.clone();
+                }
+            }
+            if launch_plan.provider_id == "cursor" && !inst.env.is_empty() {
+                sidecar_profile_env = Some(inst.env.clone());
+            }
+            if let Some(profile) = inst.claude {
+                if let Some(pinned) = profile.model {
+                    local_claude = true;
+                    model = Some(pinned.clone());
+                    config["model"] = json!(pinned);
+                    if let Some(fields) = config.as_object_mut() {
+                        for key in ["effort", "reasoningEffort", "fast"] {
+                            fields.remove(key);
+                        }
+                    }
+                    if let Some(length) = profile.context_length {
+                        config["contextSize"] = json!(profile_context_size(length));
+                    }
+                }
+                profile_env = profile.env;
+                if launch_plan.lane == RuntimeLane::NodeSidecar {
+                    sidecar_profile_env = Some(profile_env.clone());
+                }
+            }
             if command_override.is_none() {
                 command_override = inst.binary;
             }
@@ -1816,10 +2031,12 @@ impl ThreadSessionService {
             env.extend(inst.env);
         }
         env.extend(parse_env_map(payload.get("env")));
+        for (key, value) in profile_env {
+            env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
+            env.insert(key, value);
+        }
         env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
 
-        let (disabled_servers, disabled_tools, mcp_overrides) =
-            extract_mcp_policies(payload, &config);
         let provider_id = launch_plan.provider_id.clone();
         let instance_id = launch_plan.instance_id.clone();
 
@@ -1849,6 +2066,12 @@ impl ThreadSessionService {
             .map(str::to_owned);
 
         let record = LiveThreadSession {
+            cwd: cwd.clone(),
+            wsl_distro: (cfg!(windows) && supports_wsl_relay(launch_plan.lane, &provider_id))
+                .then(|| super::subagent_runs::wsl_distro(&payload["projectLocation"], &config))
+                .flatten(),
+            wsl_launch: payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl",
             thread_id: thread_id.clone(),
             session_id: session_id.clone(),
             agent_kind: agent_kind.clone(),
@@ -1862,6 +2085,7 @@ impl ThreadSessionService {
             session_ref: initial_session_ref,
             can_resume_with_config: can_resume,
             error_message: None,
+            persistence_failed: false,
             thread_status_source: "server",
             has_cli_hook_plugin_activity: false,
             slash_commands: None,
@@ -1869,16 +2093,19 @@ impl ThreadSessionService {
             thread_mention_tools_available: false,
             cross_host_thread_reads_available: false,
             mcp_title,
+            computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
             disabled_built_in_mcp_servers: disabled_servers,
             disabled_built_in_mcp_tools: disabled_tools,
-            mcp_server_overrides: mcp_overrides,
             active_turn_id: None,
             last_completed_event_turn_id: None,
             pending_steer: None,
             structured_handle: None,
             terminal: None,
             pending_requests: BTreeMap::new(),
-            voice_connections: HashSet::new(),
+            voice_connection: None,
             background_tasks: Vec::new(),
         };
 
@@ -1890,8 +2117,13 @@ impl ThreadSessionService {
             }
         }
 
-        let extra = build_provider_extra(payload, &config);
+        let mut extra = build_provider_extra(payload, &config);
+        extra["localClaude"] = json!(local_claude);
+        if let Some(profile) = local_profile {
+            extra["codexLocalProfile"] = profile;
+        }
         let session_config = ProviderSessionConfig {
+            restricted_mcp: false,
             provider_id,
             thread_id: thread_id.clone(),
             session_id,
@@ -1902,13 +2134,17 @@ impl ThreadSessionService {
             command_override,
             args_override: (!args_override.is_empty()).then_some(args_override),
             env,
+            sidecar_profile_env,
             approval_mode: approval_policy,
             sandbox_mode,
             reasoning_effort: config
-                .get("reasoningEffort")
+                .get("effort")
+                .or_else(|| config.get("reasoningEffort"))
                 .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned),
-            mcp_servers: Vec::new(),
+            mcp_servers,
+            user_mcp_servers,
             extra,
             client_name: "poracode".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -2002,9 +2238,12 @@ impl ThreadSessionService {
         rows: u16,
         initial_session_ref: Option<Value>,
         resolved_plan: Option<RuntimeLaunchPlan>,
+        instance: Option<AgentInstanceLaunch>,
         generation: ExecutionGeneration,
         started_at_ms: u64,
         payload: &Value,
+        policies: ExtractedMcpPolicies,
+        terminal_mcp: TerminalMcpLaunch,
     ) -> Result<Value, String> {
         let (base_provider, instance_id) = split_provider_instance_parts(&agent_kind);
         let provider_id = resolved_plan
@@ -2020,7 +2259,7 @@ impl ThreadSessionService {
             .map(|p| p.lane)
             .unwrap_or(RuntimeLane::Acp);
 
-        let command = payload
+        let mut command = payload
             .get("commandOverride")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
@@ -2038,18 +2277,112 @@ impl ThreadSessionService {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| provider_id.clone());
-        let args = parse_string_array(payload.get("argsOverride"));
-        let (resolved_cmd, resolved_args) =
-            super::binary_exec::resolve_launch_command(&command, &args);
+        let mut profile_env = BTreeMap::new();
+        let mut profile_args = Vec::new();
+        let mut instance_args = Vec::new();
+        let mut instance_env = BTreeMap::new();
+        if let Some(profile) = instance.as_ref().and_then(|i| i.claude.as_ref()) {
+            profile_env.clone_from(&profile.env);
+            if let Some(model) = &profile.model {
+                profile_args.extend(["--model".into(), model.clone()]);
+            }
+        }
+        if let Some(instance) = instance
+            && let Some(CodexProfileLaunch {
+                env: resolved_env,
+                args,
+                model,
+            }) = instance.codex
+        {
+            profile_env = resolved_env;
+            profile_args = args;
+            if let Some(model) = model {
+                profile_args.extend(["--model".into(), model]);
+            }
+            if payload
+                .get("commandOverride")
+                .and_then(Value::as_str)
+                .is_none()
+                && let Some(binary) = instance.binary
+            {
+                command = binary;
+            }
+            instance_args = instance.args;
+            instance_env.extend(instance.env.into_iter().filter(|(key, _)| {
+                !matches!(
+                    key.to_ascii_uppercase().as_str(),
+                    "CODEX_HOME"
+                        | "OPENAI_API_KEY"
+                        | "CODEX_API_KEY"
+                        | "CODEX_ACCESS_TOKEN"
+                        | "CODEX_OAUTH_TOKEN"
+                )
+            }));
+        }
+        let TerminalMcpLaunch {
+            access: computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
+            mut args,
+            env: mcp_env,
+            files,
+        } = terminal_mcp;
+        if provider_id == "codex"
+            && (payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl")
+            && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty())
+        {
+            return Err("MCP descriptors are not supported in WSL".into());
+        }
+        let override_args = parse_string_array(payload.get("argsOverride"));
+        profile_args.append(&mut args);
+        profile_args.extend(if override_args.is_empty() {
+            instance_args
+        } else {
+            override_args
+        });
 
+        let (disabled_servers, disabled_tools) = policies;
         let mut env = super::binary_exec::collect_sanitized_env_with_merged_path();
+        if provider_id == "codex"
+            && (payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl")
+        {
+            env.retain(|key, _| !key.eq_ignore_ascii_case("CODEX_HOME"));
+        }
         env.extend(self.inner.collect_mcp_env());
+        env.extend(instance_env);
         env.extend(parse_env_map(payload.get("env")));
+        env.extend(mcp_env);
+        for (key, value) in profile_env {
+            env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
+            env.insert(key, value);
+        }
         env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
         env.entry("TERM".to_owned())
             .or_insert_with(|| "xterm-256color".to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
+        let wsl_command = if provider_id == "codex" {
+            super::providers::codex_wsl_command(
+                &payload["projectLocation"],
+                &config,
+                &cwd,
+                &command,
+                &profile_args,
+                &env,
+            )?
+        } else {
+            None
+        };
+        let (resolved_cmd, resolved_args, cwd, env) = if let Some(wsl) = wsl_command {
+            (wsl.program, wsl.args, wsl.host_cwd, wsl.host_env)
+        } else {
+            let (program, args) =
+                super::binary_exec::resolve_launch_command(&command, &profile_args);
+            (program, args, cwd, env)
+        };
 
         let registration = SupervisorSessionRegistration {
             thread_id: thread_id.clone(),
@@ -2070,8 +2403,8 @@ impl ThreadSessionService {
         let _ = self.inner.scrollback.clear_thread(&thread_id);
 
         let term_instance_id = Uuid::new_v4().to_string();
-        let (disabled_servers, disabled_tools, mcp_overrides) =
-            extract_mcp_policies(payload, &config);
+        let input_serial = Arc::new(Mutex::new(0));
+        let goal_pending = Arc::new(AtomicBool::new(false));
         let initial_provider_sid = initial_session_ref
             .as_ref()
             .and_then(|sr| sr.get("providerSessionId"))
@@ -2079,6 +2412,10 @@ impl ThreadSessionService {
             .map(str::to_owned);
 
         let record = LiveThreadSession {
+            cwd: cwd.clone(),
+            wsl_distro: None,
+            wsl_launch: payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl",
             thread_id: thread_id.clone(),
             session_id,
             agent_kind,
@@ -2092,6 +2429,7 @@ impl ThreadSessionService {
             session_ref: initial_session_ref,
             can_resume_with_config: initial_provider_sid.is_some(),
             error_message: None,
+            persistence_failed: false,
             thread_status_source: "terminal_parse",
             has_cli_hook_plugin_activity: false,
             slash_commands: None,
@@ -2099,9 +2437,12 @@ impl ThreadSessionService {
             thread_mention_tools_available: false,
             cross_host_thread_reads_available: false,
             mcp_title: first_line_trimmed(&prompt),
+            computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
             disabled_built_in_mcp_servers: disabled_servers,
             disabled_built_in_mcp_tools: disabled_tools,
-            mcp_server_overrides: mcp_overrides,
             active_turn_id: None,
             last_completed_event_turn_id: None,
             pending_steer: None,
@@ -2114,9 +2455,11 @@ impl ThreadSessionService {
                 utf8: Utf8StreamBuffer::default(),
                 exited: false,
                 handle: None,
+                input_serial: Arc::clone(&input_serial),
+                goal_pending: Arc::clone(&goal_pending),
             }),
             pending_requests: BTreeMap::new(),
-            voice_connections: HashSet::new(),
+            voice_connection: None,
             background_tasks: Vec::new(),
         };
 
@@ -2137,7 +2480,7 @@ impl ThreadSessionService {
         params.mode = StartMode::Pty;
 
         let callbacks =
-            self.build_terminal_callbacks(thread_id.clone(), generation, term_instance_id);
+            self.build_terminal_callbacks(thread_id.clone(), generation, term_instance_id, files);
         let handle = match self.inner.backend.execd().open_execution(params, callbacks) {
             Ok(h) => h,
             Err(err) => {
@@ -2185,7 +2528,12 @@ impl ThreadSessionService {
             if !to_send.ends_with('\r') && !to_send.ends_with('\n') {
                 to_send.push('\r');
             }
-            handle.write_input(to_send.as_bytes())?;
+            TerminalInput {
+                handle,
+                serial: input_serial,
+                goal_pending,
+            }
+            .write_input(to_send.as_bytes())?;
         }
 
         Ok(json!({ "threadId": thread_id }))
@@ -2219,6 +2567,7 @@ impl ThreadSessionService {
         thread_id: String,
         generation: ExecutionGeneration,
         term_instance_id: String,
+        files: Vec<super::private_mcp::PrivateMcpFile>,
     ) -> ExecutionCallbacks {
         let inner_out = Arc::downgrade(&self.inner);
         let tid_out = thread_id.clone();
@@ -2395,7 +2744,9 @@ impl ThreadSessionService {
         let inner_exit = Arc::downgrade(&self.inner);
         let tid_exit = thread_id;
         let inst_exit = term_instance_id;
+        let files = Mutex::new(files);
         let on_exit = Arc::new(move |exit_code: Option<i32>| {
+            drop(std::mem::take(&mut *lock_unpoisoned(&files)));
             let Some(inner) = inner_exit.upgrade() else {
                 return;
             };
@@ -2486,6 +2837,8 @@ impl ThreadSessionService {
             on_status: Some(on_status),
             on_auto_response: None,
             on_exit,
+            on_start_unconfirmed: None,
+            on_retired: None,
             on_error: None,
         }
     }
@@ -2526,7 +2879,7 @@ impl ThreadSessionService {
             if session.status == ThreadStatus::Inactive {
                 return Err(format!("Unknown thread session: {thread_id}"));
             }
-            session.config = config.clone();
+            session.update_config(&config);
             if session.mcp_title.is_none()
                 && let Some(title) = first_line_trimmed(prompt)
             {
@@ -2538,7 +2891,10 @@ impl ThreadSessionService {
                 session.status,
                 session.active_turn_id.clone(),
                 session.pending_steer.is_some(),
-                session.terminal.as_ref().and_then(|t| t.handle.clone()),
+                session
+                    .terminal
+                    .as_ref()
+                    .and_then(TerminalRuntimeState::input),
                 session.structured_handle.clone(),
             )
         };
@@ -2557,10 +2913,33 @@ impl ThreadSessionService {
 
         let handle = structured_handle
             .ok_or_else(|| format!("Thread {thread_id} has no live structured session."))?;
+        let formatted = if handle.lane() == RuntimeLane::CodexJsonRpc {
+            prompt.to_owned()
+        } else {
+            formatted
+        };
 
         if status == ThreadStatus::Working {
+            if self
+                .inner
+                .try_codex_command(
+                    thread_id,
+                    generation,
+                    &handle,
+                    &formatted,
+                    segments.as_ref(),
+                    payload.get("userMessageItemId").and_then(Value::as_str),
+                    &config,
+                    true,
+                )
+                .is_some()
+            {
+                return Ok(());
+            }
             if let Some(turn_id) = active_turn_id.as_deref()
-                && handle.steer_turn(turn_id, &formatted).is_ok()
+                && handle
+                    .steer_segmented_turn(turn_id, &formatted, Some(&config), segments.as_ref())
+                    .is_ok()
             {
                 return Ok(());
             }
@@ -2634,6 +3013,38 @@ impl ThreadSessionService {
         automatic: bool,
         is_steer_drain: bool,
     ) -> Result<(), String> {
+        let command_handle = if codex_slash_command(prompt).is_some() {
+            let guard = lock_unpoisoned(&self.inner.state);
+            guard.sessions.get(thread_id).and_then(|session| {
+                (session.generation == generation)
+                    .then(|| session.structured_handle.clone())
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        if let Some(handle) = command_handle
+            && self
+                .inner
+                .try_codex_command(
+                    thread_id,
+                    generation,
+                    &handle,
+                    prompt,
+                    segments,
+                    user_item_id,
+                    config,
+                    false,
+                )
+                .is_some()
+        {
+            if is_steer_drain {
+                self.inner.events.publish(json!({
+                    "type": "thread-pending-steer", "threadId": thread_id, "pending": Value::Null,
+                }));
+            }
+            return Ok(());
+        }
         let (handle, state_event) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let session = guard
@@ -2647,7 +3058,7 @@ impl ThreadSessionService {
                 .structured_handle
                 .clone()
                 .ok_or_else(|| format!("Thread {thread_id} has no live structured session."))?;
-            session.config = config.clone();
+            session.update_config(config);
             session.active_turn_id = Some(turn_id.to_owned());
             session.status = ThreadStatus::Working;
             session.attention = ThreadAttention::Working;
@@ -2707,7 +3118,10 @@ impl ThreadSessionService {
             }));
         }
 
-        if let Err(err) = handle.start_turn(turn_id, prompt, Some(config)) {
+        if let Err(err) = self
+            .inner
+            .start_structured_turn(&handle, thread_id, turn_id, prompt, config, segments)
+        {
             let revert_event = {
                 let mut guard = lock_unpoisoned(&self.inner.state);
                 if let Some(session) = guard.sessions.get_mut(thread_id)
@@ -2769,7 +3183,7 @@ impl ThreadSessionService {
             session
                 .terminal
                 .as_ref()
-                .and_then(|t| t.handle.clone())
+                .and_then(TerminalRuntimeState::input)
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?
         };
 
@@ -2824,11 +3238,17 @@ impl ThreadSessionService {
                 return Ok(());
             };
 
+            if let Some(grant) = &session.crossagent_access {
+                grant.interrupt_children();
+            }
             let had_steer = session.pending_steer.take().is_some();
             let active_turn = session.active_turn_id.take();
             let generation = session.generation;
             let structured = session.structured_handle.clone();
-            let pty = session.terminal.as_ref().and_then(|t| t.handle.clone());
+            let pty = session
+                .terminal
+                .as_ref()
+                .and_then(TerminalRuntimeState::input);
             let mut state_ev = None;
             if matches!(
                 session.status,
@@ -2902,7 +3322,7 @@ impl ThreadSessionService {
             other => return Err(format!("Unknown goal control action: {other}")),
         };
 
-        let (presentation, generation, config, handle) = {
+        let (presentation, provider, config, handle, terminal_input) = {
             let guard = lock_unpoisoned(&self.inner.state);
             let session = guard
                 .sessions
@@ -2910,58 +3330,86 @@ impl ThreadSessionService {
                 .ok_or_else(|| format!("Unknown thread session: {thread_id}"))?;
             (
                 session.presentation_mode,
-                session.generation,
+                session.provider_id.clone(),
                 session.config.clone(),
                 session.structured_handle.clone(),
+                session
+                    .terminal
+                    .as_ref()
+                    .filter(|terminal| !terminal.exited)
+                    .and_then(TerminalRuntimeState::input),
             )
         };
 
         if presentation == PresentationMode::Gui
-            && let Some(h) = handle
+            && let Some(handle) = handle
+            && let Some(result) = handle.control_goal(action, objective.as_deref())
         {
-            let actions = h.session_actions();
-            let supports_goal_action = actions
-                .iter()
-                .any(|a| a.get("id").and_then(Value::as_str) == Some("control_goal"));
-            if supports_goal_action {
-                let _ = h.invoke_session_action("control_goal", payload)?;
-                return Ok(());
-            }
+            return result;
         }
 
-        if action == "pause" {
+        if provider == "devin" && action == "pause" {
             return self.interrupt_thread(payload);
         }
 
-        let prompt = match action {
-            "edit" => format!(
-                "Update the active goal objective to: {}",
-                objective.as_deref().unwrap_or("")
-            ),
-            "resume" => "Resume the paused goal.".to_owned(),
-            "clear" => "Clear the active goal.".to_owned(),
-            _ => return Err("Unsupported goal control action.".to_owned()),
-        };
-
-        if presentation == PresentationMode::Gui {
-            let turn_id = Uuid::new_v4().to_string();
-            return self.dispatch_structured_turn(
-                thread_id, generation, &turn_id, &prompt, None, &config, None, true, false,
-            );
+        let prompt = goal_control_prompt(&provider, action)
+            .ok_or_else(|| "This provider does not support this goal control.".to_owned())?;
+        if presentation == PresentationMode::Terminal {
+            let input = terminal_input
+                .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?;
+            return self.submit_terminal_goal(thread_id, &provider, prompt, input);
         }
+        self.send_thread_input(&json!({
+            "threadId": thread_id, "prompt": prompt, "config": config
+        }))
+    }
 
-        let pty = {
-            let guard = lock_unpoisoned(&self.inner.state);
-            guard
-                .sessions
-                .get(thread_id)
-                .and_then(|s| s.terminal.as_ref())
-                .and_then(|t| t.handle.clone())
-                .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?
-        };
-        let mut line = prompt;
-        line.push('\r');
-        pty.write_input(line.as_bytes())
+    fn submit_terminal_goal(
+        &self,
+        thread_id: &str,
+        provider: &str,
+        prompt: &str,
+        input: TerminalInput,
+    ) -> Result<(), String> {
+        if input.goal_pending.swap(true, Ordering::AcqRel) {
+            return Err("A terminal goal submission is already pending.".to_owned());
+        }
+        let result = (|| {
+            let revision = if provider == "devin" {
+                let mut bytes = b"\x1b[200~".to_vec();
+                bytes.extend_from_slice(prompt.as_bytes());
+                bytes.extend_from_slice(b"\x1b[201~");
+                input.write_and_revision(&bytes)?
+            } else {
+                input.write_and_revision(prompt.as_bytes())?
+            };
+            std::thread::sleep(std::time::Duration::from_millis(if provider == "devin" {
+                500
+            } else {
+                120
+            }));
+            let mut serial = lock_unpoisoned(&input.serial);
+            if *serial != revision {
+                return Err("Terminal input changed before goal submission.".to_owned());
+            }
+            {
+                let guard = lock_unpoisoned(&self.inner.state);
+                let current = guard
+                    .sessions
+                    .get(thread_id)
+                    .and_then(|session| session.terminal.as_ref())
+                    .filter(|terminal| !terminal.exited)
+                    .and_then(|terminal| terminal.handle.as_ref())
+                    .is_some_and(|handle| Arc::ptr_eq(handle, &input.handle));
+                if !current {
+                    return Err("Terminal session changed before goal submission.".to_owned());
+                }
+            }
+            *serial = serial.wrapping_add(1);
+            input.handle.write_input(b"\r")
+        })();
+        input.goal_pending.store(false, Ordering::Release);
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3026,7 +3474,7 @@ impl ThreadSessionService {
             if !session.presentation_mode.is_gui() {
                 return Err("Pending steer is only supported for GUI threads.".to_owned());
             }
-            session.config = config.clone();
+            session.update_config(&config);
             let handle = session
                 .structured_handle
                 .clone()
@@ -3040,13 +3488,38 @@ impl ThreadSessionService {
             )
         };
 
-        let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let formatted = if handle.lane() == RuntimeLane::CodexJsonRpc {
+            prompt.to_owned()
+        } else {
+            format_prompt_from_segments(segments.as_ref(), prompt)
+        };
         let user_item_id = format!("user-{}", Uuid::new_v4());
 
         if status == ThreadStatus::Working
             && !has_existing_steer
+            && self
+                .inner
+                .try_codex_command(
+                    thread_id,
+                    generation,
+                    &handle,
+                    &formatted,
+                    segments.as_ref(),
+                    Some(&user_item_id),
+                    &config,
+                    true,
+                )
+                .is_some()
+        {
+            return Ok(());
+        }
+
+        if status == ThreadStatus::Working
+            && !has_existing_steer
             && let Some(turn_id) = active_turn_id.as_deref()
-            && handle.steer_turn(turn_id, &formatted).is_ok()
+            && handle
+                .steer_segmented_turn(turn_id, &formatted, Some(&config), segments.as_ref())
+                .is_ok()
         {
             return Ok(());
         }
@@ -3417,6 +3890,9 @@ impl ThreadSessionService {
         let thread_id = req_str(payload, "threadId")?;
         self.assert_unowned(thread_id)?;
         let action_id = req_str(payload, "actionId")?;
+        if matches!(action_id, "connect_voice" | "disconnect_voice") {
+            return Err("Use the dedicated thread voice operation.".to_owned());
+        }
         let action_payload = payload
             .get("payload")
             .filter(|v| v.is_object())
@@ -3463,16 +3939,18 @@ impl ThreadSessionService {
         self.assert_unowned(thread_id)?;
         let connection_id = req_str(payload, "connectionId")?;
         let offer_sdp = req_str(payload, "offerSdp")?;
+        let provider_id = Uuid::new_v4().to_string();
         if offer_sdp.len() > MAX_OFFER_SDP_BYTES {
             return Err("offerSdp exceeds maximum size.".to_owned());
         }
-        let config = payload
+        let mut config = payload
             .get("config")
             .filter(|v| v.is_object())
             .cloned()
             .ok_or_else(|| "config must be an object".to_owned())?;
 
         let (generation, handle) = {
+            let _routing = lock_unpoisoned(&self.inner.runtime_routing);
             let mut guard = lock_unpoisoned(&self.inner.state);
             let session = guard
                 .sessions
@@ -3487,64 +3965,123 @@ impl ThreadSessionService {
                 .structured_handle
                 .clone()
                 .ok_or_else(|| "Live voice is unavailable for this thread.".to_owned())?;
-            session.config = config.clone();
+            if session.voice_connection.is_some() {
+                return Err("Voice is already connected.".to_owned());
+            }
+            if config.get("executionEnvironment").is_some()
+                && config["executionEnvironment"] != session.config["executionEnvironment"]
+            {
+                return Err(
+                    "Changing the execution environment requires a session restart.".to_owned(),
+                );
+            }
+            for key in [
+                "executionEnvironment",
+                "runtimeVariant",
+                "mcpServerOverrides",
+                "pluginOverrides",
+                "crew",
+            ] {
+                if config.get(key).is_none()
+                    && let Some(previous) = session.config.get(key)
+                {
+                    config[key] = previous.clone();
+                }
+            }
+            session.voice_connection = Some(VoiceConnection {
+                client_id: connection_id.to_owned(),
+                provider_id: provider_id.clone(),
+            });
+            session.update_config(&config);
             (session.generation, handle)
         };
 
-        let reply = handle.invoke_session_action(
-            "connect_voice",
-            &json!({
-                "connectionId": connection_id,
-                "offerSdp": offer_sdp,
-                "config": config,
-            }),
-        )?;
+        let reply = handle
+            .invoke_session_action(
+                "connect_voice",
+                &json!({
+                    "connectionId": provider_id,
+                    "offerSdp": offer_sdp,
+                    "config": config,
+                }),
+            )
+            .and_then(|reply| {
+                let answer = req_str(&reply, "answerSdp")?;
+                Ok(json!({ "answerSdp": answer }))
+            });
 
-        let answer_sdp = reply
-            .get("answerSdp")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Voice connection did not return answerSdp.".to_owned())?
-            .to_owned();
-
-        {
+        let current = {
             let mut guard = lock_unpoisoned(&self.inner.state);
-            if let Some(session) = guard.sessions.get_mut(thread_id)
-                && session.generation == generation
-            {
-                session.voice_connections.insert(connection_id.to_owned());
-            }
+            guard.sessions.get_mut(thread_id).is_some_and(|session| {
+                if session.generation != generation
+                    || !session
+                        .voice_connection
+                        .as_ref()
+                        .is_some_and(|c| c.provider_id == provider_id)
+                {
+                    return false;
+                }
+                if reply.is_err() {
+                    session.voice_connection = None;
+                }
+                true
+            })
+        };
+        if !current || reply.is_err() {
+            let _ = handle
+                .invoke_session_action("disconnect_voice", &json!({ "connectionId": provider_id }));
         }
-        Ok(json!({ "answerSdp": answer_sdp }))
+        let answer = reply?;
+        if !current {
+            return Err("Voice connection was cancelled.".to_owned());
+        }
+        Ok(answer)
     }
 
     fn disconnect_thread_voice(&self, payload: &Value) -> Result<(), String> {
         let thread_id = req_str(payload, "threadId")?;
         let connection_id = req_str(payload, "connectionId")?;
-        let (was_connected, handle) = {
-            let mut guard = lock_unpoisoned(&self.inner.state);
-            let Some(session) = guard.sessions.get_mut(thread_id) else {
+        let (provider_id, handle) = {
+            let guard = lock_unpoisoned(&self.inner.state);
+            let Some(session) = guard.sessions.get(thread_id) else {
                 return Ok(());
             };
-            let removed = session.voice_connections.remove(connection_id);
-            (removed, session.structured_handle.clone())
+            let Some(connection) = session
+                .voice_connection
+                .as_ref()
+                .filter(|c| c.client_id == connection_id)
+            else {
+                return Ok(());
+            };
+            (
+                connection.provider_id.clone(),
+                session.structured_handle.clone(),
+            )
         };
         if let Some(h) = handle {
-            let _ = h.invoke_session_action(
-                "disconnect_voice",
-                &json!({ "connectionId": connection_id }),
-            );
+            let _ = h
+                .invoke_session_action("disconnect_voice", &json!({ "connectionId": provider_id }));
         }
-        if was_connected {
-            self.inner.events.publish(json!({
-                "type": "thread-voice",
-                "threadId": thread_id,
-                "event": {
-                    "connectionId": connection_id,
-                    "type": "closed",
-                },
-            }));
+        let _routing = lock_unpoisoned(&self.inner.runtime_routing);
+        let removed = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .get_mut(thread_id)
+            .and_then(|session| {
+                session
+                    .voice_connection
+                    .take_if(|c| c.provider_id == provider_id)
+            });
+        if removed.is_none() {
+            return Ok(());
         }
+        self.inner.events.publish(json!({
+            "type": "thread-voice",
+            "threadId": thread_id,
+            "event": {
+                "connectionId": connection_id,
+                "type": "closed",
+            },
+        }));
         Ok(())
     }
 
@@ -4109,58 +4646,6 @@ impl ThreadSessionService {
     // MCP Reload & Session Identity
     // -----------------------------------------------------------------------
 
-    fn reload_agent_mcp_servers(&self, payload: &Value) -> Result<(), String> {
-        let agent_kind = req_str(payload, "agentKind")?;
-        let settings = crate::settings_authority::read_compat_shared_object(
-            self.inner.settings.as_deref(),
-            Some(&self.inner.db),
-        )
-        .map(|(obj, _)| obj)
-        .unwrap_or(Value::Null);
-        let global_servers = settings
-            .get("mcpServers")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        struct ReloadTarget {
-            handle: Arc<dyn ProviderSessionHandle>,
-            overrides: HashMap<String, bool>,
-        }
-        let targets: Vec<ReloadTarget> = {
-            let guard = lock_unpoisoned(&self.inner.state);
-            guard
-                .sessions
-                .values()
-                .filter(|s| s.agent_kind == agent_kind || s.provider_id == agent_kind)
-                .filter_map(|s| {
-                    s.structured_handle.as_ref().map(|h| ReloadTarget {
-                        handle: Arc::clone(h),
-                        overrides: s.mcp_server_overrides.clone(),
-                    })
-                })
-                .collect()
-        };
-
-        for ReloadTarget { handle, overrides } in targets {
-            let servers: Vec<Value> = global_servers
-                .iter()
-                .filter(|server| {
-                    let id = server.get("id").and_then(Value::as_str).unwrap_or("");
-                    overrides.get(id).copied().unwrap_or_else(|| {
-                        server
-                            .get("enabled")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true)
-                    })
-                })
-                .cloned()
-                .collect();
-            let _ = handle.reload_mcp(&servers);
-        }
-        Ok(())
-    }
-
     fn resolve_mcp_session_identity(&self, payload: &Value) -> Result<Value, String> {
         let metadata = payload
             .get("metadata")
@@ -4274,7 +4759,10 @@ impl ThreadSessionService {
 
     fn close_thread_confirmed(&self, payload: &Value) -> Result<Value, String> {
         let thread_id = req_str(payload, "threadId")?;
-        let confirmed = self.retire_thread_runtime(thread_id)?;
+        let confirmed = self.retire_thread_runtime(thread_id)? && {
+            let state = lock_unpoisoned(&self.inner.state);
+            !state.pending_starts.contains(thread_id) && !state.sessions.contains_key(thread_id)
+        };
         Ok(json!({ "confirmed": confirmed }))
     }
 
@@ -4289,7 +4777,8 @@ impl ThreadSessionService {
             guard.follow_up_queues.remove(thread_id);
             guard.subagents.clear_thread(thread_id);
             let Some(mut session) = guard.sessions.remove(thread_id) else {
-                return Ok(true);
+                drop(guard);
+                return Ok(self.inner.backend.execd().thread_scopes_clear(thread_id));
             };
             if let Some(sid) = session.provider_session_id().map(str::to_owned) {
                 guard.index_session_ref(thread_id, Some(&sid), None);
@@ -4338,7 +4827,7 @@ impl ThreadSessionService {
         }
 
         let _ = &self.inner.base_dir;
-        Ok(confirmed)
+        Ok(confirmed && self.inner.backend.execd().thread_scopes_clear(thread_id))
     }
 
     fn subagent_subscribe(&self, payload: &Value) -> Result<Value, String> {
@@ -4349,6 +4838,7 @@ impl ThreadSessionService {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
 
+        let _routing = lock_unpoisoned(&self.inner.runtime_routing);
         let (buffered, lease_ms) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             guard
@@ -4393,18 +4883,386 @@ impl Drop for ThreadSessionService {
 // ---------------------------------------------------------------------------
 
 impl ThreadSessionInner {
+    fn resolve_mcp_servers(
+        &self,
+        settings: &Value,
+        thread_id: &str,
+        config: &Value,
+        scope: McpScope,
+    ) -> Result<Vec<super::user_mcp::UserMcpServer>, String> {
+        let (mut servers, project) =
+            super::user_mcp::resolve(&self.db, settings, thread_id, &config["mcpServerOverrides"])?;
+        if scope == McpScope::WslUnsupported {
+            if !servers.is_empty() {
+                return Err(
+                    "Saved MCP servers require a launch inside the selected WSL distribution."
+                        .to_owned(),
+                );
+            }
+            return Ok(servers);
+        }
+        let mcp = lock_unpoisoned(&self.mcp).clone();
+        if let Some(mcp) = mcp {
+            super::user_mcp::apply_cached_tokens(&mcp, &mut servers);
+        }
+        if let Some(plugins) = self.plugins.get()
+            && let Some(kind @ ("windows" | "posix" | "wsl")) = project["location"]["kind"].as_str()
+            && let Some(path) =
+                project["location"][if kind == "wsl" { "linuxPath" } else { "path" }].as_str()
+        {
+            let kind = if scope == McpScope::WslRelay {
+                "wsl"
+            } else {
+                kind
+            };
+            let mut overrides = project["pluginOverrides"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(thread) = config["pluginOverrides"].as_object() {
+                overrides.extend(thread.clone());
+            }
+            let platform = match std::env::consts::OS {
+                "windows" => "win32",
+                "macos" => "darwin",
+                os => os,
+            };
+            let contributions = plugins.mcp_contributions(
+                Some(std::path::Path::new(path)),
+                settings,
+                &Value::Object(overrides),
+                platform,
+                kind,
+            );
+            super::plugin_mcp::resolve(
+                &contributions,
+                &self.base_dir.join("plugin-data"),
+                kind,
+                &mut servers,
+            )?;
+        }
+        Ok(servers)
+    }
+
+    fn start_structured_turn(
+        &self,
+        handle: &Arc<dyn ProviderSessionHandle>,
+        thread_id: &str,
+        turn_id: &str,
+        prompt: &str,
+        config: &Value,
+        segments: Option<&Value>,
+    ) -> Result<(), String> {
+        if matches!(
+            handle.lane(),
+            RuntimeLane::OpenCodeHttpSse | RuntimeLane::ClaudeStreamJson | RuntimeLane::NodeSidecar
+        ) {
+            let (settings, _) = crate::settings_authority::read_compat_shared_object(
+                self.settings.as_deref(),
+                Some(&self.db),
+            )
+            .map_err(|_| "Failed to read MCP settings.".to_owned())?;
+            let current = |session: &&mut LiveThreadSession| {
+                session
+                    .structured_handle
+                    .as_ref()
+                    .is_some_and(|h| Arc::ptr_eq(h, handle))
+                    && session.active_turn_id.as_deref() == Some(turn_id)
+                    && session.config == *config
+            };
+            let stale = || "Session changed before MCP refresh.".to_owned();
+            let mut mcp = LaunchMcp::default();
+            let (scope, title, policies) = {
+                let mut state = lock_unpoisoned(&self.state);
+                let session = state
+                    .sessions
+                    .get_mut(thread_id)
+                    .filter(current)
+                    .ok_or_else(stale)?;
+                let execution = &config["executionEnvironment"];
+                let scope = if let Some(distro) = &session.wsl_distro {
+                    if (execution["kind"] == "wsl"
+                        && !execution["distro"]
+                            .as_str()
+                            .is_some_and(|next| next.eq_ignore_ascii_case(distro)))
+                        || (execution["kind"] != "wsl"
+                            && session.launch_config.as_ref().is_some_and(|launch| {
+                                launch["executionEnvironment"]["kind"] == "wsl"
+                            }))
+                    {
+                        return Err("WSL execution environment changed before MCP refresh.".into());
+                    }
+                    McpScope::WslRelay
+                } else if session.wsl_launch || execution["kind"] == "wsl" {
+                    McpScope::WslUnsupported
+                } else {
+                    McpScope::Local
+                };
+                let unsupported = scope == McpScope::WslUnsupported;
+                let mut disabled = session.disabled_built_in_mcp_servers.clone();
+                for name in ["browser", "chrome", "computer-use", "crossagents"] {
+                    if settings["disabledBuiltInMcpServers"][name] == true {
+                        disabled.push(name.to_owned());
+                    }
+                }
+                if let Some(access) = &session.crossagent_access {
+                    if unsupported
+                        || access.is_revoked()
+                        || disabled.iter().any(|id| id == "crossagents")
+                        || config["crossagentMcp"] != true
+                    {
+                        session.crossagent_access = None;
+                    } else {
+                        mcp.builtins.push(access.server());
+                    }
+                }
+                if let Some(access) = &session.app_controls_access {
+                    if unsupported
+                        || access.is_revoked()
+                        || disabled.iter().any(|id| id == "app-controls")
+                    {
+                        session.app_controls_access = None;
+                    } else {
+                        mcp.builtins.push(access.server());
+                    }
+                }
+                session.browser_access.retain(|(_, access)| {
+                    !unsupported && matches!(&access.server, McpServer::Http {name, ..} if !disabled.contains(name))
+                });
+                mcp.builtins.extend(
+                    session
+                        .browser_access
+                        .iter()
+                        .map(|(_, access)| access.server.clone()),
+                );
+                if let Some(access) = &session.computer_use_access {
+                    if scope != McpScope::Local
+                        || access.is_revoked()
+                        || disabled.iter().any(|id| id == "computer-use")
+                    {
+                        session.computer_use_access = None;
+                    } else {
+                        mcp.builtins.push(computer_use_server(access));
+                    }
+                }
+                (
+                    scope,
+                    session.mcp_title.clone(),
+                    (disabled, session.disabled_built_in_mcp_tools.clone()),
+                )
+            };
+            let mut servers = self.resolve_mcp_servers(&settings, thread_id, config, scope)?;
+            if scope == McpScope::Local {
+                super::user_mcp::prepare_relays(&mut servers, handle.lane())?;
+            }
+            if scope != McpScope::WslUnsupported {
+                self.add_missing_builtins(
+                    &mut mcp,
+                    thread_id,
+                    title.as_deref(),
+                    config,
+                    &policies,
+                    scope == McpScope::WslRelay,
+                )?;
+            }
+            {
+                let mut state = lock_unpoisoned(&self.state);
+                let session = state
+                    .sessions
+                    .get_mut(thread_id)
+                    .filter(current)
+                    .ok_or_else(stale)?;
+                if mcp.crossagent_access.is_some() {
+                    session.crossagent_access = mcp.crossagent_access;
+                }
+                if mcp.app_controls_access.is_some() {
+                    session.app_controls_access = mcp.app_controls_access;
+                }
+                session.browser_access.extend(mcp.browser_access);
+                if mcp.access.is_some() {
+                    session.computer_use_access = mcp.access;
+                }
+            }
+            return handle.start_mcp_turn(turn_id, prompt, config, &servers, &mcp.builtins);
+        }
+        handle.start_segmented_turn(turn_id, prompt, Some(config), segments)
+    }
+
+    fn runtime_persistence_failed(owner: Weak<Self>, thread_id: &str) {
+        let Some(inner) = owner.upgrade() else {
+            return;
+        };
+        let generation = {
+            let mut state = lock_unpoisoned(&inner.state);
+            let Some(session) = state.sessions.get_mut(thread_id) else {
+                return;
+            };
+            if session.persistence_failed {
+                return;
+            }
+            session.persistence_failed = true;
+            session.status = ThreadStatus::Error;
+            session.attention = ThreadAttention::Error;
+            session.error_message = Some(RUNTIME_PERSISTENCE_ERROR.to_owned());
+            session.generation
+        };
+        let thread_id = thread_id.to_owned();
+        // Provider close can wait for its own event reader. Never run it on
+        // the publishing thread or while holding the routing/state locks.
+        let _ = std::thread::Builder::new()
+            .name("runtime-persistence-stop".into())
+            .spawn(move || {
+                let (event, handle) = {
+                    let _routing = lock_unpoisoned(&inner.runtime_routing);
+                    let mut state = lock_unpoisoned(&inner.state);
+                    if !state
+                        .sessions
+                        .get(&thread_id)
+                        .is_some_and(|s| s.generation == generation)
+                    {
+                        return;
+                    }
+                    let Some(mut session) = state.sessions.remove(&thread_id) else {
+                        return;
+                    };
+                    if let Some(sid) = session.provider_session_id().map(str::to_owned) {
+                        state.index_session_ref(&thread_id, Some(&sid), None);
+                    }
+                    session.active_turn_id = None;
+                    let event = session.thread_state_event(true);
+                    (event, session.structured_handle.take())
+                };
+                let _ = inner.sessions_registry.remove(&thread_id, generation);
+                inner.publish_thread_state(&event);
+                if let Some(handle) = handle {
+                    let _ = handle.close();
+                }
+            });
+    }
+
+    fn add_missing_builtins(
+        &self,
+        mcp: &mut LaunchMcp,
+        thread_id: &str,
+        title: Option<&str>,
+        config: &Value,
+        policies: &ExtractedMcpPolicies,
+        wsl: bool,
+    ) -> Result<(), String> {
+        if config["crossagentMcp"] == true
+            && !policies.0.iter().any(|id| id == "crossagents")
+            && !mcp
+                .builtins
+                .iter()
+                .any(|server| matches!(server,McpServer::Http{name,..} if name=="crossagents"))
+            && let Some(server) = { lock_unpoisoned(&self.app_controls).clone() }
+        {
+            let access = server.crossagent_session_access(
+                thread_id,
+                policies
+                    .1
+                    .get("crossagents")
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                super::subagent_runs::SubagentParentPolicy::allows_spawn(config),
+            )?;
+            mcp.builtins.push(access.server());
+            mcp.crossagent_access = Some(access);
+        }
+        if !policies.0.iter().any(|id| id == "app-controls")
+            && !mcp
+                .builtins
+                .iter()
+                .any(|server| matches!(server,McpServer::Http{name,..} if name=="poracode"))
+            && let Some(server) = { lock_unpoisoned(&self.app_controls).clone() }
+        {
+            let access = server.session_access(
+                thread_id,
+                title,
+                policies
+                    .1
+                    .get("app-controls")
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            )?;
+            mcp.builtins.push(access.server());
+            mcp.app_controls_access = Some(access);
+        }
+        for (name, flag, url_key, token_key) in [
+            (
+                "browser",
+                "browserMcp",
+                "PORACODE_BROWSER_MCP_URL",
+                "PORACODE_BROWSER_MCP_TOKEN",
+            ),
+            (
+                "chrome",
+                "chromeMcp",
+                "PORACODE_CHROME_MCP_URL",
+                "PORACODE_CHROME_MCP_TOKEN",
+            ),
+        ] {
+            if (wsl && name == "chrome")
+                || mcp
+                    .builtins
+                    .iter()
+                    .any(|server| matches!(server, McpServer::Http {name: id, ..} if id == name))
+                || config[flag] != true
+                || policies.0.iter().any(|id| id == name)
+            {
+                continue;
+            }
+            let endpoint = {
+                let env = lock_unpoisoned(&self.extra_env);
+                env.get(url_key).cloned().zip(env.get(token_key).cloned())
+            };
+            if let Some((url, token)) = endpoint {
+                let access = super::browser_mcp::acquire(
+                    name,
+                    &url,
+                    &token,
+                    thread_id,
+                    title,
+                    policies.1.get(name).map(Vec::as_slice).unwrap_or_default(),
+                )?;
+                mcp.builtins.push(access.server.clone());
+                mcp.browser_access.push((flag, access));
+            }
+        }
+
+        if !mcp
+            .builtins
+            .iter()
+            .any(|server| matches!(server, McpServer::Http { name, .. } if name == "computer_use"))
+            && !wsl
+            && computer_use_allowed(&Value::Null, config, &policies.0)
+            && let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
+        {
+            mcp.access = cu.session_access(
+                thread_id,
+                policies
+                    .1
+                    .get("computer-use")
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            )?;
+            if let Some(access) = &mcp.access {
+                mcp.builtins.push(computer_use_server(access));
+            }
+        }
+        Ok(())
+    }
+
     fn collect_mcp_env(&self) -> BTreeMap<String, String> {
         let mut env = lock_unpoisoned(&self.extra_env).clone();
-        if let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
-            && let Some(info) = cu.mcp_info()
-        {
-            env.insert("PORACODE_COMPUTER_USE_MCP_URL".to_owned(), info.url);
-            env.insert("PORACODE_COMPUTER_USE_MCP_TOKEN".to_owned(), info.token);
-        }
+        env.retain(|key, _| !super::host_only_env(key));
         env
     }
 
     fn publish_thread_state(&self, event: &Value) {
+        if let Some(thread_id) = event.get("threadId").and_then(Value::as_str) {
+            self.runtime.flush(thread_id);
+        }
         if let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
             && let Some(thread_id) = event
                 .get("threadId")
@@ -4418,96 +5276,90 @@ impl ThreadSessionInner {
             }
             cu.set_thread_turn_active(thread_id, active);
         }
-        let _ = self.db.persist_thread_state_event(event);
+        if self.db.persist_thread_state_event(event).is_err() {
+            eprintln!("thread state persistence failed; durable state may be stale");
+        }
         self.events.publish(event.clone());
     }
 
     fn emit_runtime_event(&self, thread_id: &str, event: Value) {
-        if let Err(err) = self.event_buffer.append(thread_id, event.clone()) {
-            if matches!(
-                err,
-                poracode_supervisor::EventBufferError::Backpressure { .. }
-            ) {
-                if let Some(batch) = self.event_buffer.drain_thread(thread_id) {
-                    let drained: Vec<Value> = batch
-                        .into_events()
-                        .into_iter()
-                        .map(|q| q.event().clone())
-                        .collect();
-                    self.publish_runtime_events(thread_id, drained);
-                }
-                let _ = self.event_buffer.append(thread_id, event);
-            } else {
-                self.publish_runtime_events(thread_id, vec![event]);
-                return;
-            }
-        }
-        if let Some(batch) = self.event_buffer.drain_thread(thread_id) {
-            let drained: Vec<Value> = batch
-                .into_events()
-                .into_iter()
-                .map(|q| q.event().clone())
-                .collect();
-            self.publish_runtime_events(thread_id, drained);
-        }
+        let defer = event["type"] == "content.delta" && !self.disposed.load(Ordering::Acquire);
+        self.runtime.submit(thread_id, [event], defer);
     }
 
     fn emit_runtime_events_batch(&self, thread_id: &str, events: Vec<Value>) {
-        if events.is_empty() {
-            return;
-        }
-        let mut fallback = Vec::new();
-        for ev in events {
-            match self.event_buffer.append(thread_id, ev.clone()) {
-                Ok(_) => {}
-                Err(poracode_supervisor::EventBufferError::Backpressure { .. }) => {
-                    if let Some(batch) = self.event_buffer.drain_thread(thread_id) {
-                        let drained: Vec<Value> = batch
-                            .into_events()
-                            .into_iter()
-                            .map(|q| q.event().clone())
-                            .collect();
-                        self.publish_runtime_events(thread_id, drained);
-                    }
-                    let _ = self.event_buffer.append(thread_id, ev);
-                }
-                Err(_) => fallback.push(ev),
-            }
-        }
-        if let Some(batch) = self.event_buffer.drain_thread(thread_id) {
-            let drained: Vec<Value> = batch
-                .into_events()
-                .into_iter()
-                .map(|q| q.event().clone())
-                .collect();
-            self.publish_runtime_events(thread_id, drained);
-        }
-        if !fallback.is_empty() {
-            self.publish_runtime_events(thread_id, fallback);
-        }
+        self.runtime.submit(thread_id, events, false);
     }
 
-    fn publish_runtime_events(&self, thread_id: &str, events: Vec<Value>) {
-        if events.is_empty() {
-            return;
+    #[allow(clippy::too_many_arguments)]
+    fn try_codex_command(
+        &self,
+        thread_id: &str,
+        generation: ExecutionGeneration,
+        handle: &Arc<dyn ProviderSessionHandle>,
+        prompt: &str,
+        segments: Option<&Value>,
+        user_item_id: Option<&str>,
+        config: &Value,
+        active: bool,
+    ) -> Option<bool> {
+        if handle.lane() != RuntimeLane::CodexJsonRpc {
+            return None;
         }
-        match self
-            .db
-            .apply_thread_runtime_events(thread_id, &events, &self.events)
+        let (action, objective) = codex_slash_command(prompt)?;
+        if lock_unpoisoned(&self.state)
+            .sessions
+            .get(thread_id)
+            .is_none_or(|session| session.generation != generation)
         {
-            Ok(Some(_)) => {}
-            _ => {
-                self.events.publish(json!({
-                    "type": "thread-runtime-events",
-                    "kind": "thread-runtime-events",
-                    "threadId": thread_id,
-                    "events": events,
-                }));
-            }
+            return Some(false);
         }
+        let item_id = user_item_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
+        let mut payload = json!({"content": build_user_message_blocks(prompt, segments)});
+        if let Some(model) = config.get("model").and_then(Value::as_str)
+            && !model.is_empty()
+        {
+            payload["model"] = json!(model);
+        }
+        self.emit_runtime_event(
+            thread_id,
+            json!({
+                "type": "item.started", "threadId": thread_id, "itemId": item_id,
+                "itemType": "user_message", "payload": payload,
+            }),
+        );
+        self.emit_runtime_event(thread_id, json!({
+            "type": "item.completed", "threadId": thread_id, "itemId": item_id, "payload": payload,
+        }));
+        let error = if action == "compact" && active {
+            Some("Codex can't compact the conversation while a turn is running. Send /compact again once it finishes.".to_owned())
+        } else if action == "view" {
+            None
+        } else {
+            handle.control_goal(action, objective).and_then(Result::err)
+        };
+        let wait_for_turn = error.is_none()
+            && (action == "compact"
+                || (matches!(action, "replace" | "resume") && config["mode"] != "plan"));
+        if let Some(error) = error
+            && lock_unpoisoned(&self.state)
+                .sessions
+                .get(thread_id)
+                .is_some_and(|session| session.generation == generation)
+        {
+            self.emit_runtime_event(
+                thread_id,
+                json!({
+                    "type": "error", "threadId": thread_id, "message": error,
+                }),
+            );
+        }
+        Some(wait_for_turn)
     }
 
-    fn maybe_drain_pending_steer(&self, thread_id: &str) {
+    fn maybe_drain_pending_steer(self: &Arc<Self>, thread_id: &str) {
         let candidate = {
             let mut guard = lock_unpoisoned(&self.state);
             let Some(session) = guard.sessions.get_mut(thread_id) else {
@@ -4527,18 +5379,22 @@ impl ThreadSessionInner {
             };
             let turn_id = Uuid::new_v4().to_string();
             let generation = session.generation;
-            session.config = slot.config.clone();
-            session.active_turn_id = Some(turn_id.clone());
-            session.status = ThreadStatus::Working;
-            session.attention = ThreadAttention::Working;
-            session.error_message = None;
-            let _ = self.sessions_registry.update_state(
-                thread_id,
-                generation,
-                ThreadStatus::Working,
-                ThreadAttention::Working,
-                now_ms(),
-            );
+            session.update_config(&slot.config);
+            if handle.lane() != RuntimeLane::CodexJsonRpc
+                || codex_slash_command(&slot.prompt).is_none()
+            {
+                session.active_turn_id = Some(turn_id.clone());
+                session.status = ThreadStatus::Working;
+                session.attention = ThreadAttention::Working;
+                session.error_message = None;
+                let _ = self.sessions_registry.update_state(
+                    thread_id,
+                    generation,
+                    ThreadStatus::Working,
+                    ThreadAttention::Working,
+                    now_ms(),
+                );
+            }
             let state_event = session.thread_state_event(false);
             (slot, handle, turn_id, generation, state_event)
         };
@@ -4549,6 +5405,34 @@ impl ThreadSessionInner {
             "threadId": thread_id,
             "pending": Value::Null,
         }));
+
+        if handle.lane() == RuntimeLane::CodexJsonRpc && codex_slash_command(&slot.prompt).is_some()
+        {
+            let inner = Arc::clone(self);
+            let thread_id = thread_id.to_owned();
+            std::thread::spawn(move || {
+                let wait = inner.try_codex_command(
+                    &thread_id,
+                    generation,
+                    &handle,
+                    &slot.prompt,
+                    slot.segments.as_ref(),
+                    Some(&slot.user_message_item_id),
+                    &slot.config,
+                    false,
+                );
+                if wait == Some(false)
+                    && lock_unpoisoned(&inner.state)
+                        .sessions
+                        .get(&thread_id)
+                        .is_some_and(|session| session.generation == generation)
+                {
+                    inner.maybe_drain_pending_steer(&thread_id);
+                    inner.maybe_drain_follow_up_queue(&thread_id);
+                }
+            });
+            return;
+        }
 
         let content_blocks = build_user_message_blocks(&slot.prompt, slot.segments.as_ref());
         let mut msg_payload = Map::new();
@@ -4580,12 +5464,19 @@ impl ThreadSessionInner {
         );
         self.publish_thread_state(&state_event);
 
-        if let Err(err) = handle.start_turn(&turn_id, &slot.prompt, Some(&slot.config)) {
+        if let Err(err) = self.start_structured_turn(
+            &handle,
+            thread_id,
+            &turn_id,
+            &slot.prompt,
+            &slot.config,
+            slot.segments.as_ref(),
+        ) {
             self.mark_turn_dispatch_failed(thread_id, generation, &turn_id, &err);
         }
     }
 
-    fn maybe_drain_follow_up_queue(&self, thread_id: &str) {
+    fn maybe_drain_follow_up_queue(self: &Arc<Self>, thread_id: &str) {
         let candidate = {
             let mut guard = lock_unpoisoned(&self.state);
             let can_drain = guard.sessions.get(thread_id).is_some_and(|s| {
@@ -4631,18 +5522,22 @@ impl ThreadSessionInner {
             };
             let turn_id = Uuid::new_v4().to_string();
             let generation = session.generation;
-            session.config = item.config.clone();
-            session.active_turn_id = Some(turn_id.clone());
-            session.status = ThreadStatus::Working;
-            session.attention = ThreadAttention::Working;
-            session.error_message = None;
-            let _ = self.sessions_registry.update_state(
-                thread_id,
-                generation,
-                ThreadStatus::Working,
-                ThreadAttention::Working,
-                now_ms(),
-            );
+            session.update_config(&item.config);
+            if handle.lane() != RuntimeLane::CodexJsonRpc
+                || codex_slash_command(&item.prompt).is_none()
+            {
+                session.active_turn_id = Some(turn_id.clone());
+                session.status = ThreadStatus::Working;
+                session.attention = ThreadAttention::Working;
+                session.error_message = None;
+                let _ = self.sessions_registry.update_state(
+                    thread_id,
+                    generation,
+                    ThreadStatus::Working,
+                    ThreadAttention::Working,
+                    now_ms(),
+                );
+            }
             let state_event = session.thread_state_event(false);
             (item, queue_event, handle, turn_id, generation, state_event)
         };
@@ -4650,7 +5545,37 @@ impl ThreadSessionInner {
         let (item, queue_event, handle, turn_id, generation, state_event) = candidate;
         self.events.publish(queue_event);
 
-        let formatted = format_prompt_from_segments(item.segments.as_ref(), &item.prompt);
+        let formatted = if handle.lane() == RuntimeLane::CodexJsonRpc {
+            item.prompt.clone()
+        } else {
+            format_prompt_from_segments(item.segments.as_ref(), &item.prompt)
+        };
+        if handle.lane() == RuntimeLane::CodexJsonRpc && codex_slash_command(&formatted).is_some() {
+            let inner = Arc::clone(self);
+            let thread_id = thread_id.to_owned();
+            std::thread::spawn(move || {
+                let wait = inner.try_codex_command(
+                    &thread_id,
+                    generation,
+                    &handle,
+                    &formatted,
+                    item.segments.as_ref(),
+                    Some(&item.user_message_item_id),
+                    &item.config,
+                    false,
+                );
+                if wait == Some(false)
+                    && lock_unpoisoned(&inner.state)
+                        .sessions
+                        .get(&thread_id)
+                        .is_some_and(|session| session.generation == generation)
+                {
+                    inner.maybe_drain_pending_steer(&thread_id);
+                    inner.maybe_drain_follow_up_queue(&thread_id);
+                }
+            });
+            return;
+        }
         let content_blocks = build_user_message_blocks(&formatted, item.segments.as_ref());
         let mut msg_payload = Map::new();
         msg_payload.insert("content".to_owned(), Value::Array(content_blocks));
@@ -4681,7 +5606,14 @@ impl ThreadSessionInner {
         );
         self.publish_thread_state(&state_event);
 
-        if let Err(err) = handle.start_turn(&turn_id, &formatted, Some(&item.config)) {
+        if let Err(err) = self.start_structured_turn(
+            &handle,
+            thread_id,
+            &turn_id,
+            &formatted,
+            &item.config,
+            item.segments.as_ref(),
+        ) {
             self.mark_turn_dispatch_failed(thread_id, generation, &turn_id, &err);
         }
     }
@@ -4728,7 +5660,43 @@ struct SessionProviderSink {
     generation: ExecutionGeneration,
 }
 
+struct VoiceConnection {
+    client_id: String,
+    provider_id: String,
+}
+
 impl ProviderEventSink for SessionProviderSink {
+    fn on_voice_event(&self, mut event: Value) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let Some(id) = event["connectionId"].as_str() else {
+            return;
+        };
+        let _routing = lock_unpoisoned(&inner.runtime_routing);
+        let mut guard = lock_unpoisoned(&inner.state);
+        let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
+            return;
+        };
+        let Some(connection) = &session.voice_connection else {
+            return;
+        };
+        if inner.disposed.load(Ordering::Acquire)
+            || session.generation != self.generation
+            || connection.provider_id != id
+        {
+            return;
+        }
+        event["connectionId"] = json!(connection.client_id);
+        if matches!(event["type"].as_str(), Some("closed" | "error")) {
+            session.voice_connection = None;
+        }
+        drop(guard);
+        inner
+            .events
+            .publish(json!({ "type": "thread-voice", "threadId": self.thread_id, "event": event }));
+    }
+
     fn on_runtime_event(&self, mut event: Value) {
         let Some(inner) = self.inner.upgrade() else {
             return;
@@ -4738,18 +5706,38 @@ impl ProviderEventSink for SessionProviderSink {
                 .or_insert_with(|| json!(self.thread_id));
         }
 
+        let _routing = lock_unpoisoned(&inner.runtime_routing);
+        if inner.disposed.load(Ordering::Acquire) {
+            return;
+        }
         let mut turn_completed_state_event: Option<Value> = None;
         let decision = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
                 return;
             };
-            if session.generation != self.generation {
+            if session.generation != self.generation || session.persistence_failed {
                 return;
             }
 
             let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
             match event_type {
+                "turn.started" if session.active_turn_id.is_none() => {
+                    if let Some(turn_id) = event.get("turnId").and_then(Value::as_str) {
+                        session.active_turn_id = Some(turn_id.to_owned());
+                        session.status = ThreadStatus::Working;
+                        session.attention = ThreadAttention::Working;
+                        session.error_message = None;
+                        let _ = inner.sessions_registry.update_state(
+                            &self.thread_id,
+                            self.generation,
+                            ThreadStatus::Working,
+                            ThreadAttention::Working,
+                            now_ms(),
+                        );
+                        turn_completed_state_event = Some(session.thread_state_event(false));
+                    }
+                }
                 "request.opened" => {
                     if let Ok(req_id) = extract_request_id(event.get("requestId")) {
                         let req_type = event
@@ -4776,6 +5764,13 @@ impl ProviderEventSink for SessionProviderSink {
                     }
                 }
                 "turn.completed" => {
+                    if event
+                        .get("turnId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| session.active_turn_id.as_deref() != Some(id))
+                    {
+                        return;
+                    }
                     session.pending_requests.clear();
                     if let Some(tid) = event.get("turnId").and_then(Value::as_str) {
                         session.last_completed_event_turn_id = Some(tid.to_owned());
@@ -4833,6 +5828,12 @@ impl ProviderEventSink for SessionProviderSink {
                 if session.generation != self.generation {
                     return;
                 }
+                if session.persistence_failed
+                    || (session.can_resume_with_config
+                        && session.provider_session_id() == Some(session_ref))
+                {
+                    return;
+                }
                 let prev = session.provider_session_id().map(str::to_owned);
                 session.session_ref = Some(json!({
                     "providerSessionId": session_ref,
@@ -4856,7 +5857,7 @@ impl ProviderEventSink for SessionProviderSink {
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
                 return;
             };
-            if session.generation != self.generation {
+            if session.generation != self.generation || session.persistence_failed {
                 return;
             }
             if inner
@@ -4900,18 +5901,17 @@ impl ProviderEventSink for SessionProviderSink {
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
                 return;
             };
-            if session.generation != self.generation {
+            if session.generation != self.generation || session.persistence_failed {
                 return;
             }
             if session.last_completed_event_turn_id.as_deref() == Some(turn_id) {
                 session.last_completed_event_turn_id = None;
                 None
             } else {
-                if session.active_turn_id.as_deref() == Some(turn_id)
-                    || session.active_turn_id.is_some()
-                {
-                    session.active_turn_id = None;
+                if session.active_turn_id.as_deref() != Some(turn_id) {
+                    return;
                 }
+                session.active_turn_id = None;
                 session.pending_requests.clear();
                 if session.status == ThreadStatus::Working {
                     session.status = ThreadStatus::Idle;
@@ -4941,7 +5941,7 @@ impl ProviderEventSink for SessionProviderSink {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        let state_event = {
+        let (state_event, retired) = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(existing) = guard.sessions.get(&self.thread_id) else {
                 return;
@@ -4956,9 +5956,12 @@ impl ProviderEventSink for SessionProviderSink {
                 guard.index_session_ref(&self.thread_id, Some(&sid), None);
             }
             session.active_turn_id = None;
-            session.structured_handle = None;
+            let retired = session.structured_handle.take();
             let failed = code.is_some_and(|c| c != 0) || message.is_some();
-            if failed {
+            if session.persistence_failed {
+                session.status = ThreadStatus::Error;
+                session.attention = ThreadAttention::Error;
+            } else if failed {
                 session.status = ThreadStatus::Error;
                 session.attention = ThreadAttention::Error;
                 session.error_message = message
@@ -4968,12 +5971,13 @@ impl ProviderEventSink for SessionProviderSink {
                 session.status = ThreadStatus::Inactive;
                 session.attention = ThreadAttention::None;
             }
-            session.thread_state_event(true)
+            (session.thread_state_event(true), retired)
         };
         let _ = inner
             .sessions_registry
             .remove(&self.thread_id, self.generation);
         inner.publish_thread_state(&state_event);
+        drop(retired);
         inner.events.publish(json!({
             "type": "thread-exited",
             "threadId": self.thread_id,
@@ -5056,6 +6060,15 @@ fn resolve_project_cwd(payload: &Value) -> Result<String, String> {
     }
 }
 
+fn goal_control_prompt(provider: &str, action: &str) -> Option<&'static str> {
+    match (provider, action) {
+        ("devin" | "grok", "resume") => Some("/goal resume"),
+        ("devin" | "grok", "clear") => Some("/goal clear"),
+        ("grok", "pause") => Some("/goal pause"),
+        _ => None,
+    }
+}
+
 fn split_provider_instance_parts(agent_kind: &str) -> (&str, Option<&str>) {
     match agent_kind.split_once(':') {
         Some((base, inst)) if !base.is_empty() && !inst.is_empty() => (base, Some(inst)),
@@ -5063,62 +6076,67 @@ fn split_provider_instance_parts(agent_kind: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn profile_context_size(length: u64) -> String {
+    if length >= 1_000_000 && length.is_multiple_of(10_000) {
+        format!("{}m", length as f64 / 1_000_000.0)
+    } else if length.is_multiple_of(1_000) {
+        format!("{}k", length / 1_000)
+    } else {
+        length.to_string()
+    }
+}
+
+struct CodexProfileLaunch {
+    env: BTreeMap<String, String>,
+    args: Vec<String>,
+    model: Option<String>,
+}
+
 struct AgentInstanceLaunch {
     binary: Option<String>,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    claude_config: Value,
+    claude: Option<super::claude_profile::ClaudeProfileLaunch>,
+    codex: Option<CodexProfileLaunch>,
+    codex_home: Option<String>,
+    codex_local: Option<Value>,
 }
 
 impl ThreadSessionService {
     fn resolve_agent_instance_launch(
         &self,
+        provider: &str,
         instance_id: &str,
+        settings: &Value,
     ) -> Result<Option<AgentInstanceLaunch>, String> {
-        fn find_instance<'a>(root: &'a Value, instance_id: &str) -> Option<&'a Value> {
-            root.get("agentInstances")
-                .and_then(Value::as_object)
-                .and_then(|map| map.get(instance_id))
-                .or_else(|| {
-                    root.pointer("/settings/shared-settings/agentInstances")
-                        .and_then(Value::as_object)
-                        .and_then(|map| map.get(instance_id))
-                })
-                .or_else(|| {
-                    root.pointer("/shared-settings/agentInstances")
-                        .and_then(Value::as_object)
-                        .and_then(|map| map.get(instance_id))
-                })
-        }
-
-        let auth_doc = self
-            .inner
-            .settings
-            .as_deref()
-            .filter(|auth| auth.sequence() > 0 || auth.persisted_contents().is_some())
-            .and_then(|auth| {
-                crate::settings_authority::read_compat_settings_doc(Some(auth), None).ok()
-            });
-        let file_doc = std::fs::read_to_string(self.inner.base_dir.join("settings.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-        let db_doc = self.inner.db.settings().ok();
-
-        let Some(instance) = auth_doc
-            .as_ref()
-            .and_then(|root| find_instance(root, instance_id))
-            .or_else(|| {
-                file_doc
-                    .as_ref()
-                    .and_then(|root| find_instance(root, instance_id))
-            })
-            .or_else(|| {
-                db_doc
-                    .as_ref()
-                    .and_then(|root| find_instance(root, instance_id))
-            })
-        else {
+        let legacy = if settings.get("agentInstances").is_none()
+            && !self
+                .inner
+                .settings
+                .as_deref()
+                .is_some_and(|auth| auth.sequence() > 0 || auth.persisted_contents().is_some())
+        {
+            std::fs::read_to_string(self.inner.base_dir.join("settings.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        } else {
+            None
+        };
+        let root = legacy.as_ref().unwrap_or(settings);
+        let instances = root
+            .get("agentInstances")
+            .or_else(|| root.pointer("/settings/shared-settings/agentInstances"))
+            .or_else(|| root.pointer("/shared-settings/agentInstances"));
+        let Some(instance) = instances.and_then(|map| map.get(instance_id)) else {
+            if matches!(provider, "codex" | "claude") {
+                return Err(format!("The selected {provider} profile is unavailable."));
+            }
             return Ok(None);
         };
+        if matches!(provider, "codex" | "claude") && instance["driver"] != provider {
+            return Err("The selected profile belongs to another provider.".into());
+        }
 
         if instance.get("enabled").and_then(Value::as_bool) == Some(false) {
             return Err(format!("agent instance '{instance_id}' is disabled"));
@@ -5148,8 +6166,281 @@ impl ThreadSessionService {
             .map(str::to_owned);
         let args = parse_string_array(instance.pointer("/config/args"));
 
-        Ok(Some(AgentInstanceLaunch { binary, args, env }))
+        let codex_home = instance
+            .pointer("/config/homeDir")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let codex_local = instance
+            .pointer("/config/local")
+            .filter(|v| !v.is_null())
+            .cloned();
+        Ok(Some(AgentInstanceLaunch {
+            claude_config: if provider == "claude" {
+                instance["config"].clone()
+            } else {
+                Value::Null
+            },
+            claude: None,
+            codex: None,
+            binary,
+            args,
+            env,
+            codex_home,
+            codex_local,
+        }))
     }
+
+    fn prepare_codex_profile(
+        &self,
+        id: &str,
+        instance: &AgentInstanceLaunch,
+        location: &Value,
+        config: &Value,
+    ) -> Result<CodexProfileLaunch, String> {
+        let local = instance.codex_local.as_ref();
+        let home = codex_profile_home(
+            &self.inner.base_dir,
+            id,
+            local.is_some(),
+            instance.codex_home.as_deref(),
+        )?;
+        let mut distro: Option<&str> = None;
+        for value in [location, &config["executionEnvironment"]] {
+            if value["kind"] != "wsl" {
+                continue;
+            }
+            let selected =
+                super::wsl::validate_distro_name(value["distro"].as_str().unwrap_or_default())?;
+            if distro.is_some_and(|prior| !prior.eq_ignore_ascii_case(selected)) {
+                return Err("Codex project and execution distributions disagree".into());
+            }
+            distro = Some(selected);
+        }
+        codex_profile_launch(local, resolve_codex_profile_home(&home, distro)?)
+    }
+}
+
+fn codex_profile_launch(local: Option<&Value>, home: String) -> Result<CodexProfileLaunch, String> {
+    let mut env = BTreeMap::new();
+    for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
+        env.insert(key.into(), String::new());
+    }
+    let (args, model) = if let Some(local) = local {
+        env.insert("CODEX_OAUTH_TOKEN".into(), String::new());
+        codex_local_profile_args(local)?
+    } else {
+        (Vec::new(), None)
+    };
+    env.insert("CODEX_HOME".into(), home);
+    Ok(CodexProfileLaunch { env, args, model })
+}
+
+pub(super) fn codex_profile_home(
+    data_root: &std::path::Path,
+    id: &str,
+    local: bool,
+    home: Option<&str>,
+) -> Result<String, String> {
+    if !local {
+        return home
+            .map(str::to_owned)
+            .ok_or_else(|| "Codex profile home is required".into());
+    }
+    if matches!(id, "" | "." | "..") {
+        return Err("Invalid Codex profile ID".into());
+    }
+    managed_profile_home(data_root, "codex", id)
+}
+
+pub(super) fn managed_profile_home(
+    data_root: &std::path::Path,
+    family: &str,
+    id: &str,
+) -> Result<String, String> {
+    let namespace = managed_profile_namespace(data_root)?;
+    let encoded: String = id
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    Ok(format!(
+        "~/.poracode/{family}-profiles/{}/{encoded}",
+        namespace
+    ))
+}
+
+fn managed_profile_namespace(data_root: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let root = std::path::absolute(data_root).map_err(|e| e.to_string())?;
+    let namespace: String = Sha256::digest(root.to_string_lossy().as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(namespace[..16].to_owned())
+}
+
+pub(super) fn native_profile_home(home: &str) -> Result<PathBuf, String> {
+    let home = home.trim();
+    if home.is_empty() || home.contains('\0') {
+        return Err("Invalid Codex profile home".into());
+    }
+    let resolved = if home == "~" || home.starts_with("~/") {
+        let base = super::binary_exec::user_home_dir().ok_or("Cannot resolve user home")?;
+        base.join(home.strip_prefix("~/").unwrap_or(""))
+    } else {
+        PathBuf::from(home)
+    };
+    if !resolved.is_absolute() {
+        return Err("Codex profile home must be absolute".into());
+    }
+    Ok(resolved)
+}
+
+fn validate_codex_wsl_overrides(env: &BTreeMap<String, String>) -> Result<(), String> {
+    if env
+        .keys()
+        .any(|key| !matches!(key.as_str(), "LANG" | "LC_ALL" | "TERM"))
+    {
+        return Err("Codex WSL launch does not support custom environment variables".into());
+    }
+    Ok(())
+}
+
+fn codex_wsl_profile_path(home: &str, distro_home: Option<&str>) -> Result<String, String> {
+    let home = home.trim();
+    let resolved = if home == "~" || home.starts_with("~/") {
+        let base = distro_home.ok_or("Unable to resolve Codex profile home in WSL")?;
+        if !base.starts_with('/') || base.ends_with('/') {
+            return Err("Invalid WSL home".into());
+        }
+        format!("{base}{}", &home[1..])
+    } else {
+        home.to_owned()
+    };
+    if !resolved.starts_with('/')
+        || resolved == "/"
+        || resolved == "/mnt"
+        || resolved.starts_with("/mnt/")
+        || resolved
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\\' | ':'))
+        || resolved
+            .split('/')
+            .skip(1)
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err("Codex profile home must be an absolute WSL path".into());
+    }
+    Ok(resolved)
+}
+
+fn resolve_codex_profile_home(home: &str, distro: Option<&str>) -> Result<String, String> {
+    let home = home.trim();
+    if home.is_empty() || home.contains('\0') {
+        return Err("Invalid Codex profile home".into());
+    }
+    if let Some(distro) = distro {
+        let distro = super::wsl::validate_distro_name(distro)?;
+        let run = |args: &[&str]| {
+            let system = super::binary_exec::wsl_system_directory()?;
+            let root = system.parent().ok_or("Missing Windows system root")?;
+            let mut command = std::process::Command::new(system.join("wsl.exe"));
+            command
+                .env_clear()
+                .env("SystemRoot", root)
+                .env("WINDIR", root)
+                .current_dir(&system);
+            command.args(["-d", distro, "--exec"]).args(args);
+            super::binary_exec::run_command_with_output_limit(
+                command,
+                std::time::Duration::from_secs(10),
+                4096,
+            )
+            .map_err(|_| "Unable to resolve Codex profile home in WSL".to_owned())
+            .and_then(|output| {
+                if output.status.success() {
+                    String::from_utf8(output.stdout)
+                        .map(|value| value.trim_end_matches(['\r', '\n']).to_owned())
+                        .map_err(|_| "Unable to resolve Codex profile home in WSL".to_owned())
+                } else {
+                    Err("Unable to resolve Codex profile home in WSL".to_owned())
+                }
+            })
+        };
+        let base = if home == "~" || home.starts_with("~/") {
+            Some(run(&["/usr/bin/printenv", "HOME"])?)
+        } else {
+            None
+        };
+        let resolved = codex_wsl_profile_path(home, base.as_deref())?;
+        run(&["/bin/mkdir", "-p", "--", &resolved])?;
+        return Ok(resolved);
+    }
+    let resolved = native_profile_home(home)?;
+    std::fs::create_dir_all(&resolved)
+        .map_err(|e| format!("Cannot create Codex profile home: {e}"))?;
+    resolved
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "Invalid Codex profile home".into())
+}
+
+fn codex_local_profile_args(route: &Value) -> Result<(Vec<String>, Option<String>), String> {
+    let endpoint = route["endpoint"]
+        .as_str()
+        .ok_or("Invalid local Codex endpoint")?
+        .trim();
+    let url = url::Url::parse(endpoint).map_err(|_| "Invalid local Codex endpoint")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || endpoint.len() > 2048
+    {
+        return Err("Invalid local Codex endpoint".into());
+    }
+    let model = route["model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
+        .ok_or("Invalid local Codex model")?;
+    let quoted = serde_json::to_string(endpoint).map_err(|e| e.to_string())?;
+    let mut args: Vec<String> = [
+        "model_provider=\"poracode_local\"".into(),
+        "model_providers.poracode_local.name=\"Local\"".into(),
+        format!("model_providers.poracode_local.base_url={quoted}"),
+        "model_providers.poracode_local.wire_api=\"responses\"".into(),
+        "model_providers.poracode_local.requires_openai_auth=false".into(),
+    ]
+    .into_iter()
+    .flat_map(|arg| ["-c".to_owned(), arg])
+    .collect();
+    match (route.get("contextLength"), route.get("baseModel")) {
+        (None, None) => {}
+        (Some(length), Some(base)) => {
+            let length = length
+                .as_u64()
+                .filter(|n| (1000..=10_000_000).contains(n))
+                .ok_or("Invalid local Codex context length")?;
+            if base.as_str().is_none_or(|s| s.trim().is_empty()) {
+                return Err("Invalid local Codex base model".into());
+            }
+            args.extend([
+                "-c".into(),
+                format!("model_context_window={length}"),
+                "-c".into(),
+                format!("model_auto_compact_token_limit={}", length * 95 / 100),
+            ]);
+        }
+        _ => return Err("Invalid local Codex context configuration".into()),
+    }
+    Ok((args, Some(model.to_owned())))
 }
 
 fn parse_string_array(val: Option<&Value>) -> Vec<String> {
@@ -5175,40 +6466,54 @@ fn parse_env_map(val: Option<&Value>) -> BTreeMap<String, String> {
     out
 }
 
-type ExtractedMcpPolicies = (
-    Vec<String>,
-    HashMap<String, Vec<String>>,
-    HashMap<String, bool>,
-);
+type ExtractedMcpPolicies = (Vec<String>, HashMap<String, Vec<String>>);
 
-fn extract_mcp_policies(payload: &Value, config: &Value) -> ExtractedMcpPolicies {
+fn computer_use_server(access: &ComputerUseSessionAccess) -> McpServer {
+    McpServer::Http {
+        name: "computer_use".to_owned(),
+        url: access.url.clone(),
+        headers: vec![HttpHeader {
+            name: "Authorization".to_owned(),
+            value: format!("Bearer {}", access.token),
+        }],
+    }
+}
+
+fn computer_use_allowed(payload: &Value, config: &Value, disabled_servers: &[String]) -> bool {
+    config["computerUse"] == true
+        && payload["projectLocation"]["kind"] != "wsl"
+        && config["executionEnvironment"]["kind"] != "wsl"
+        && !disabled_servers.iter().any(|id| id == "computer-use")
+}
+
+fn extract_mcp_policies(payload: &Value, settings: &Value) -> ExtractedMcpPolicies {
     let mut disabled_servers = parse_string_array(payload.get("disabledBuiltInMcpServerIds"));
+    if let Some(disabled) = settings["disabledBuiltInMcpServers"].as_object() {
+        for (id, value) in disabled {
+            if id != "app-controls" && value == true && !disabled_servers.contains(id) {
+                disabled_servers.push(id.clone());
+            }
+        }
+    }
     for invariant in parse_string_array(payload.get("invariantDisabledBuiltInMcpServerIds")) {
         if !disabled_servers.contains(&invariant) {
             disabled_servers.push(invariant);
         }
     }
-    let mut disabled_tools = HashMap::new();
-    if let Some(obj) = payload
-        .get("disabledBuiltInMcpTools")
-        .and_then(Value::as_object)
-    {
-        for (server_id, list) in obj {
-            let names = parse_string_array(Some(list));
-            if !names.is_empty() {
-                disabled_tools.insert(server_id.clone(), names);
+    let mut disabled_tools = HashMap::<String, Vec<String>>::new();
+    for source in [settings, payload] {
+        if let Some(obj) = source["disabledBuiltInMcpTools"].as_object() {
+            for (id, list) in obj {
+                for name in parse_string_array(Some(list)) {
+                    let tools = disabled_tools.entry(id.clone()).or_default();
+                    if !tools.contains(&name) {
+                        tools.push(name);
+                    }
+                }
             }
         }
     }
-    let mut mcp_overrides = HashMap::new();
-    if let Some(obj) = config.get("mcpServerOverrides").and_then(Value::as_object) {
-        for (k, v) in obj {
-            if let Some(b) = v.as_bool() {
-                mcp_overrides.insert(k.clone(), b);
-            }
-        }
-    }
-    (disabled_servers, disabled_tools, mcp_overrides)
+    (disabled_servers, disabled_tools)
 }
 
 fn build_provider_extra(payload: &Value, config: &Value) -> Value {
@@ -5217,6 +6522,7 @@ fn build_provider_extra(payload: &Value, config: &Value) -> Value {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    extra.remove("codexLocalProfile");
     extra.insert("config".to_owned(), config.clone());
     for key in [
         "projectLocation",
@@ -5260,7 +6566,10 @@ fn validate_sendable_input(prompt: &str, segments: Option<&Value>) -> Result<(),
     Err("prompt or an attachment is required".to_owned())
 }
 
-fn format_prompt_from_segments(segments: Option<&Value>, fallback_prompt: &str) -> String {
+pub(super) fn format_prompt_from_segments(
+    segments: Option<&Value>,
+    fallback_prompt: &str,
+) -> String {
     let Some(arr) = segments.and_then(Value::as_array) else {
         return fallback_prompt.to_owned();
     };
@@ -5595,6 +6904,332 @@ fn publish_terminal_output_chunk(
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossagent_grant_is_revoked_when_leaving_wsl_execution() {
+        use std::sync::atomic::Ordering;
+
+        let h = Harness::new(Vec::new());
+        let native = Arc::new(super::super::NativeSupervisor::new_direct(
+            h._dir.path().to_path_buf(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::clone(&h.scrollback),
+            Arc::clone(&h.registry),
+        ));
+        let server = Arc::new(
+            AppControlsMcpServer::new(
+                "fixture".into(),
+                "test".into(),
+                Arc::clone(&h.db),
+                Arc::clone(&h.events),
+                Arc::new(
+                    crate::settings_authority::SettingsAuthority::open(h._dir.path()).unwrap(),
+                ),
+                None,
+            )
+            .with_native_supervisor(Arc::clone(&native)),
+        );
+        h.service
+            .dispatch("startThread", &gui_start_payload("t", "codex", "hello"))
+            .expect("start mock session");
+        let wsl =
+            json!({"crossagentMcp":true,"executionEnvironment":{"kind":"wsl","distro":"Ubuntu"}});
+        let project_only = json!({"crossagentMcp":true});
+        for (prior, next, revoked) in [
+            (&wsl, &wsl, false),
+            (&wsl, &json!({"crossagentMcp":true}), true),
+            (
+                &wsl,
+                &json!({"crossagentMcp":true,"executionEnvironment":{"kind":"windows"}}),
+                true,
+            ),
+            (
+                &wsl,
+                &json!({"crossagentMcp":true,"executionEnvironment":{"kind":"wsl","distro":"Debian"}}),
+                true,
+            ),
+            (&project_only, &project_only, false),
+        ] {
+            let grant = server
+                .crossagent_session_access("t", &[], true)
+                .expect("grant");
+            let revocation = grant.revocation();
+            let controls = server.session_access("t", None, &[]).expect("controls");
+            let mut state = lock_unpoisoned(&h.service.inner.state);
+            let session = state.sessions.get_mut("t").expect("session");
+            session.wsl_launch = true;
+            session.wsl_distro = Some("Ubuntu".into());
+            session.config = prior.clone();
+            session.crossagent_access = Some(grant);
+            session.app_controls_access = Some(controls);
+            session.update_config(next);
+            assert_eq!(session.app_controls_access.is_none(), revoked);
+            assert_eq!(session.crossagent_access.is_none(), revoked);
+            assert_eq!(revocation.load(Ordering::SeqCst), revoked);
+            session.crossagent_access = None;
+        }
+        server.stop();
+    }
+
+    #[test]
+    fn app_controls_grants_are_scoped_to_their_session_lifetime() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let h = Harness::new(Vec::new());
+        let server = Arc::new(AppControlsMcpServer::new(
+            "global-test-token".into(),
+            "test".into(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::new(crate::settings_authority::SettingsAuthority::open(h._dir.path()).unwrap()),
+            None,
+        ));
+        h.service.set_app_controls(Arc::clone(&server));
+        assert!(server.listen_addr().is_none());
+        for id in ["first", "second"] {
+            h.service
+                .dispatch("startThread", &gui_start_payload(id, "codex", "hello"))
+                .expect("start mock session");
+        }
+        let configs = h.backend.opened_configs();
+        let grant = |index: usize| {
+            configs[index]
+                .mcp_servers
+                .iter()
+                .find_map(|server| match server {
+                    McpServer::Http { name, url, headers } if name == "poracode" => {
+                        Some((url.clone(), headers[0].value.clone()))
+                    }
+                    _ => None,
+                })
+                .expect("scoped app-controls grant")
+        };
+        let first = grant(0);
+        let second = grant(1);
+        assert_ne!(first.1, second.1);
+        let ping = |grant: &(String, String)| {
+            let addr = server.listen_addr().expect("loopback listener");
+            assert!(grant.0.starts_with(&format!("http://{addr}/mcp")));
+            assert!(addr.ip().is_loopback());
+            let mut socket = TcpStream::connect(addr).expect("connect");
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+            write!(socket, "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", grant.1, body.len()).expect("request");
+            let mut response = String::new();
+            socket.read_to_string(&mut response).expect("response");
+            response.lines().next().unwrap_or_default().to_owned()
+        };
+        assert!(ping(&first).contains("200"));
+        assert!(ping(&second).contains("200"));
+        h.service
+            .dispatch("closeThread", &json!({"threadId":"first"}))
+            .expect("close first");
+        assert!(ping(&first).contains("401"));
+        assert!(ping(&second).contains("200"));
+        h.service
+            .dispatch("closeThread", &json!({"threadId":"second"}))
+            .expect("close second");
+        assert!(ping(&second).contains("401"));
+        server.stop();
+    }
+
+    #[test]
+    fn claude_profile_reaches_only_its_own_sidecar_session() {
+        let h = Harness::new(vec![]);
+        let home = h._dir.path().join("claude account");
+        std::fs::write(h._dir.path().join("settings.json"),json!({"agentInstances":{
+          "work":{"driver":"claude","config":{"configDir":home},"environment":{"PROFILE_KEY":{"value":"fixture"}}}
+        }}).to_string()).unwrap();
+        let mut payload = gui_start_payload("profile", "claude:work", "hello");
+        payload["env"] = json!({"CLAUDE_CONFIG_DIR":"wrong","UNRELATED":"ignored"});
+        h.service
+            .dispatch("startThread", &payload)
+            .expect("start profile");
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("other", "claude", "hello"),
+            )
+            .expect("start base");
+        let opened = h.backend.opened_configs();
+        let env = opened[0].sidecar_profile_env.as_ref().unwrap();
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], home.to_string_lossy());
+        assert_eq!(env["PROFILE_KEY"], "fixture");
+        assert_eq!(env.len(), 2);
+        assert!(opened[1].sidecar_profile_env.is_none());
+    }
+
+    #[test]
+    fn managed_profile_home_matches_node_owned_data_root() {
+        #[cfg(windows)]
+        let (root, namespace) = (r"C:\qa\profile.host-v1", "60834af856e283c1");
+        #[cfg(not(windows))]
+        let (root, namespace) = ("/tmp/profile.host-v1", "1e9a325c6ee469c6");
+        assert_eq!(
+            codex_profile_home(std::path::Path::new(root), "work:test/Ξ", true, None).unwrap(),
+            format!("~/.poracode/codex-profiles/{namespace}/work%3Atest%2F%CE%9E")
+        );
+    }
+
+    #[test]
+    fn codex_profile_launch_isolates_the_selected_account() {
+        let h = Harness::new(vec![]);
+        let home = h._dir.path().join("selected account");
+        std::fs::write(
+            h._dir.path().join("settings.json"),
+            json!({"agentInstances":{
+                "work":{"driver":"codex","config":{"homeDir":home}}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let mut payload = gui_start_payload("profile", "codex:work", "hello");
+        payload["env"] =
+            json!({"CODEX_HOME":"wrong","openai_api_key":"fixture","CODEX_ACCESS_TOKEN":"fixture"});
+        payload["extra"] = json!({"codexLocalProfile":{"model":"wrong"}});
+        h.service
+            .dispatch("startThread", &payload)
+            .expect("start profile");
+        let opened = h.backend.opened_configs();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].env["CODEX_HOME"], home.to_string_lossy());
+        assert!(opened[0].extra["codexLocalProfile"].is_null());
+        assert!(!opened[0].env.contains_key("openai_api_key"));
+        for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
+            assert_eq!(opened[0].env[key], "");
+        }
+        let mut missing = gui_start_payload("profile", "codex:missing", "hello");
+        for mode in ["gui", "terminal"] {
+            missing["presentationMode"] = json!(mode);
+            assert!(
+                h.service
+                    .dispatch("startThread", &missing)
+                    .unwrap_err()
+                    .contains("profile is unavailable")
+            );
+        }
+        assert_eq!(h.backend.opened_configs().len(), 1);
+        assert!(h.registry.get("profile").is_some());
+    }
+
+    #[test]
+    fn codex_missing_profiles_never_fall_back_to_the_default_account() {
+        let h = Harness::new(vec![]);
+        std::fs::write(
+            h._dir.path().join("settings.json"),
+            r#"{"agentInstances":{"old":{"driver":"codex","config":{"homeDir":"/old"}}}}"#,
+        )
+        .unwrap();
+        for settings in [
+            json!({"agentInstances":{}}),
+            json!({"agentInstances":{"old":{"driver":"claude"}}}),
+        ] {
+            assert!(
+                h.service
+                    .resolve_agent_instance_launch("codex", "old", &settings)
+                    .is_err()
+            );
+        }
+        assert!(
+            codex_local_profile_args(
+                &json!({"model":"alias","endpoint":"http://localhost/v1?token=fixture"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn codex_wsl_local_profile_uses_distro_home_and_scoped_credentials() {
+        let home = codex_wsl_profile_path("~/.poracode/codex-profiles/work", Some("/home/fixture"))
+            .expect("distro home");
+        assert_eq!(home, "/home/fixture/.poracode/codex-profiles/work");
+        let route = json!({"endpoint":"http://127.0.0.1:11434/v1", "model":"fixture"});
+        let profile = codex_profile_launch(Some(&route), home.clone()).expect("local profile");
+        assert_eq!(profile.model.as_deref(), Some("fixture"));
+        assert!(
+            profile
+                .args
+                .contains(&"model_provider=\"poracode_local\"".to_owned())
+        );
+        for key in [
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+            "CODEX_OAUTH_TOKEN",
+        ] {
+            assert_eq!(profile.env.get(key).map(String::as_str), Some(""));
+        }
+        let launch = super::super::wsl::build_codex_wsl_launch(
+            "Ubuntu",
+            "/home/fixture/repo",
+            "codex",
+            &profile.args,
+            &profile.env,
+        )
+        .expect("WSL command specification");
+        assert!(launch.args.contains(&format!("CODEX_HOME={home}")));
+        for key in [
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+            "CODEX_OAUTH_TOKEN",
+        ] {
+            assert!(launch.args.contains(&format!("{key}=")));
+        }
+        assert!(codex_wsl_profile_path("~/.codex", None).is_err());
+        for path in [
+            "C:\\profile",
+            "relative",
+            "/mnt/c/profile",
+            "/home/../profile",
+            "/home/user\nprofile",
+            "~/.codex",
+        ] {
+            assert!(codex_wsl_profile_path(path, None).is_err());
+        }
+        assert!(codex_wsl_profile_path("~/.codex", Some("/mnt/c/user")).is_err());
+        assert!(codex_wsl_profile_path("~/.codex", Some("/home/../other")).is_err());
+    }
+
+    #[test]
+    fn codex_profile_routes_and_overrides_are_isolated() {
+        let directory = tempfile::tempdir().expect("profile fixture");
+        let home = directory.path().join("account");
+        let resolved =
+            resolve_codex_profile_home(home.to_str().expect("path"), None).expect("home");
+        assert_eq!(PathBuf::from(resolved), home);
+        assert!(home.is_dir());
+        assert!(resolve_codex_profile_home("relative", None).is_err());
+        assert!(
+            validate_codex_wsl_overrides(&BTreeMap::from([(
+                "OPENAI_API_KEY".into(),
+                "fixture".into()
+            )]))
+            .is_err()
+        );
+        assert!(
+            validate_codex_wsl_overrides(&BTreeMap::from([("TERM".into(), "xterm".into())]))
+                .is_ok()
+        );
+        let (args, model) = codex_local_profile_args(&json!({
+            "endpoint": "http://127.0.0.1:11434/v1", "model": "fixture",
+            "baseModel": "base", "contextLength": 10000
+        }))
+        .expect("local route");
+        assert_eq!(model.as_deref(), Some("fixture"));
+        assert!(args.contains(&"model_provider=\"poracode_local\"".to_owned()));
+        assert!(args.contains(&"model_auto_compact_token_limit=9500".to_owned()));
+        assert!(
+            codex_local_profile_args(&json!({
+                "endpoint": "https://user:password@example.com", "model": "fixture"
+            }))
+            .is_err()
+        );
+    }
     use std::sync::mpsc::Receiver;
     #[cfg(unix)]
     use std::time::{Duration, Instant};
@@ -5632,6 +7267,10 @@ mod tests {
             turn_id: String,
             prompt: String,
         },
+        Goal {
+            action: String,
+            objective: Option<String>,
+        },
         Interrupt {
             turn_id: Option<String>,
         },
@@ -5649,7 +7288,7 @@ mod tests {
             num_turns: u64,
         },
         ReloadMcp {
-            servers: Vec<Value>,
+            servers: Vec<String>,
         },
         InvokeAction {
             action_id: String,
@@ -5659,6 +7298,7 @@ mod tests {
     }
 
     struct MockSessionState {
+        lane: RuntimeLane,
         calls: Vec<RecordedCall>,
         supports_native_steer: bool,
         revert_anchor: Option<Value>,
@@ -5672,6 +7312,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 calls: Vec::new(),
+                lane: RuntimeLane::CodexJsonRpc,
                 supports_native_steer: false,
                 revert_anchor: Some(json!({ "turn": 2 })),
                 actions: vec![
@@ -5705,7 +7346,11 @@ mod tests {
 
     impl ProviderSessionHandle for MockProviderHandle {
         fn provider_id(&self) -> &str {
-            "codex"
+            match self.lane() {
+                RuntimeLane::ClaudeStreamJson | RuntimeLane::NodeSidecar => "claude",
+                RuntimeLane::OpenCodeHttpSse => "opencode",
+                _ => "codex",
+            }
         }
 
         fn thread_id(&self) -> &str {
@@ -5717,7 +7362,7 @@ mod tests {
         }
 
         fn lane(&self) -> RuntimeLane {
-            RuntimeLane::CodexJsonRpc
+            lock_unpoisoned(&self.state).lane
         }
 
         fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
@@ -5746,7 +7391,12 @@ mod tests {
             Ok(())
         }
 
-        fn steer_turn(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
+        fn steer_turn(
+            &self,
+            turn_id: &str,
+            prompt: &str,
+            _config: Option<&Value>,
+        ) -> Result<(), String> {
             let mut st = lock_unpoisoned(&self.state);
             st.calls.push(RecordedCall::SteerTurn {
                 turn_id: turn_id.to_owned(),
@@ -5801,17 +7451,43 @@ mod tests {
             Ok(())
         }
 
-        fn reload_mcp(&self, servers: &[Value]) -> Result<(), String> {
+        fn start_mcp_turn(
+            &self,
+            turn_id: &str,
+            prompt: &str,
+            config: &Value,
+            servers: &[super::super::user_mcp::UserMcpServer],
+            builtins: &[McpServer],
+        ) -> Result<(), String> {
             lock_unpoisoned(&self.state)
                 .calls
                 .push(RecordedCall::ReloadMcp {
-                    servers: servers.to_vec(),
+                    servers: servers
+                        .iter()
+                        .map(|s| s.id.clone())
+                        .chain(builtins.iter().filter_map(|s| match s {
+                            McpServer::Http { name, .. } => Some(name.clone()),
+                            _ => None,
+                        }))
+                        .collect(),
                 });
-            Ok(())
+            self.start_turn(turn_id, prompt, Some(config))
         }
 
         fn session_actions(&self) -> Vec<Value> {
             lock_unpoisoned(&self.state).actions.clone()
+        }
+
+        fn control_goal(
+            &self,
+            action: &str,
+            objective: Option<&str>,
+        ) -> Option<Result<(), String>> {
+            lock_unpoisoned(&self.state).calls.push(RecordedCall::Goal {
+                action: action.to_owned(),
+                objective: objective.map(str::to_owned),
+            });
+            Some(Ok(()))
         }
 
         fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
@@ -5907,6 +7583,7 @@ mod tests {
                 let st = lock_unpoisoned(&self.next_state);
                 MockSessionState {
                     calls: Vec::new(),
+                    lane: st.lane,
                     supports_native_steer: st.supports_native_steer,
                     revert_anchor: st.revert_anchor.clone(),
                     actions: st.actions.clone(),
@@ -5931,6 +7608,48 @@ mod tests {
         backend: Arc<MockBackend>,
         service: ThreadSessionService,
         rx: Receiver<BusMessage>,
+    }
+
+    #[test]
+    fn close_cannot_confirm_while_start_is_pending() {
+        let harness = Harness::new(Vec::new());
+        let start = harness.service.admit_agent_start("pending").expect("start");
+        let close = || {
+            harness
+                .service
+                .close_thread_confirmed(&json!({"threadId":"pending"}))
+                .expect("close")
+        };
+        assert_eq!(close()["confirmed"], false);
+        drop(start);
+        assert_eq!(close()["confirmed"], true);
+    }
+
+    #[test]
+    fn concurrent_agent_admission_respects_limit_and_releases() {
+        let harness = Harness::new(Vec::new());
+        harness
+            .db
+            .update_shared_settings(
+                &json!({"hostResourceAdmission": {"maxActiveAgentSessions": 1}}),
+                None,
+                &harness.events,
+            )
+            .expect("settings");
+        std::thread::scope(|scope| {
+            let first = harness.service.admit_agent_start("first").expect("first");
+            let service = &harness.service;
+            scope
+                .spawn(move || {
+                    assert!(service.admit_agent_start("second").is_err());
+                    assert!(service.admit_agent_start("first").is_err());
+                    assert_eq!(service.agent_usage(), (0, 1));
+                })
+                .join()
+                .expect("join");
+            drop(first);
+            assert!(harness.service.admit_agent_start("second").is_ok());
+        });
     }
 
     impl Harness {
@@ -6026,6 +7745,327 @@ mod tests {
     }
 
     #[test]
+    fn chrome_mcp_is_not_granted_to_wsl() {
+        let h = Harness::new(Vec::new());
+        h.service.set_extra_env(&BTreeMap::from([
+            ("PORACODE_CHROME_MCP_URL".to_owned(), "invalid".to_owned()),
+            ("PORACODE_CHROME_MCP_TOKEN".to_owned(), "fixture".to_owned()),
+        ]));
+        let config = json!({"chromeMcp": true});
+        let policies = (Vec::new(), HashMap::new());
+        let mut mcp = LaunchMcp::default();
+        h.service
+            .inner
+            .add_missing_builtins(&mut mcp, "thread", None, &config, &policies, true)
+            .expect("WSL skips Chrome");
+        assert!(mcp.builtins.is_empty());
+        assert!(mcp.browser_access.is_empty());
+        assert!(
+            h.service
+                .inner
+                .add_missing_builtins(&mut mcp, "thread", None, &config, &policies, false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn plugin_mcp_launch_and_refresh_respect_project_and_thread_overrides() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+        let plugin = h._dir.path().join("plugins/demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.json"), r#"{"name":"demo"}"#).unwrap();
+        std::fs::write(plugin.join("mcp.json"), r#"{"mcpServers":{"docs":{"type":"streamable-http","url":"https://example.test/mcp"}}}"#).unwrap();
+        h.service.set_plugins(Arc::new(
+            super::super::skills_plugins::SkillsPluginsService::new(
+                h._dir.path().to_path_buf(),
+                Arc::clone(&h.events),
+            ),
+        ));
+        h.db.update_shared_settings(
+            &json!({"installedPlugins":{"demo":{"enabled":true,"disabledMcpServerNames":[]}}}),
+            None,
+            &h.events,
+        )
+        .unwrap();
+        h.db.upsert_project(
+            &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "pluginOverrides":{"demo":false}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+            0, &h.events,
+        ).expect("project");
+        h.db.upsert_thread(
+            &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"mock-acp", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+            0, &h.events,
+        ).expect("thread");
+        let mut payload = gui_start_payload("t", "mock-acp", "");
+        payload["config"]["pluginOverrides"] = json!({"demo":true});
+        h.service.dispatch("startThread", &payload).expect("start");
+        assert_eq!(
+            h.backend.opened_configs()[0].user_mcp_servers[0].id,
+            "plugin:demo:docs"
+        );
+        let handle = h.backend.latest_handle();
+        let current: Arc<dyn ProviderSessionHandle> = handle.clone();
+        {
+            let mut state = lock_unpoisoned(&h.service.inner.state);
+            let session = state.sessions.get_mut("t").expect("session");
+            session.update_config(&json!({}));
+            session.active_turn_id = Some("turn".to_owned());
+        }
+        h.service
+            .inner
+            .start_structured_turn(&current, "t", "turn", "hello", &json!({}), None)
+            .expect("refresh");
+        assert!(
+            handle.calls().iter().any(
+                |call| matches!(call, RecordedCall::ReloadMcp { servers } if servers.is_empty())
+            )
+        );
+    }
+
+    #[test]
+    fn wsl_mcp_resolves_saved_and_remote_plugin_servers_only_on_supported_lanes() {
+        assert!(supports_wsl_relay(RuntimeLane::CodexJsonRpc, "codex"));
+        assert!(supports_wsl_relay(RuntimeLane::NodeSidecar, "claude"));
+        assert!(!supports_wsl_relay(RuntimeLane::NodeSidecar, "cursor"));
+        assert!(!supports_wsl_relay(RuntimeLane::ClaudeStreamJson, "claude"));
+        let h = Harness::new(Vec::new());
+        let plugin = h._dir.path().join("plugins/demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.json"), r#"{"name":"demo"}"#).unwrap();
+        std::fs::write(
+            plugin.join("mcp.json"),
+            r#"{"mcpServers":{
+            "remote":{"type":"streamable-http","url":"https://example.test/mcp"},
+            "host":{"command":"node","args":["host.js"]}
+        }}"#,
+        )
+        .unwrap();
+        h.service.set_plugins(Arc::new(
+            super::super::skills_plugins::SkillsPluginsService::new(
+                h._dir.path().to_path_buf(),
+                Arc::clone(&h.events),
+            ),
+        ));
+        let settings = json!({
+            "installedPlugins":{"demo":{"enabled":true}},
+            "mcpServers":[{"id":"docs","name":"docs","enabled":true,
+                "transport":{"type":"http","url":"https://docs.test/mcp","headers":{}}}]
+        });
+        h.db.upsert_project(
+            &json!({"id":"p","name":"Project","location":{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/fixture","uncPath":r"\\wsl.localhost\Ubuntu\home\fixture"},"createdAt":"2026-01-01T00:00:00.000Z"}),
+            0, &h.events,
+        ).expect("project");
+        h.db.upsert_thread(
+            &json!({"id":"t","projectId":"p","title":"Thread","agentKind":"codex","config":{},"status":"idle","attention":"none","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}),
+            0, &h.events,
+        ).expect("thread");
+        let resolve = |scope, config: &Value| {
+            h.service
+                .inner
+                .resolve_mcp_servers(&settings, "t", config, scope)
+        };
+        let servers = resolve(McpScope::WslRelay, &json!({})).unwrap();
+        assert_eq!(
+            servers
+                .iter()
+                .map(|server| server.id.as_str())
+                .collect::<Vec<_>>(),
+            ["docs", "plugin:demo:remote"]
+        );
+        assert!(resolve(McpScope::WslUnsupported, &json!({})).is_err());
+        assert!(
+            resolve(
+                McpScope::WslRelay,
+                &json!({"mcpServerOverrides":{"docs":false},"pluginOverrides":{"demo":false}})
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn opencode_refresh_checks_launch_scope_and_current_handle() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+        h.db.upsert_project(
+            &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+            0, &h.events,
+        ).expect("project");
+        h.db.upsert_thread(
+            &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"mock-acp", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+            0, &h.events,
+        ).expect("thread");
+        let mut payload = gui_start_payload("t", "mock-acp", "");
+        payload["projectLocation"] = json!({"kind":"wsl","linuxPath":"/tmp","distro":"fixture"});
+        h.service.dispatch("startThread", &payload).expect("start");
+        let old: Arc<dyn ProviderSessionHandle> = h.backend.latest_handle();
+        h.db.update_shared_settings(
+            &json!({"mcpServers":[{"id":"docs","name":"docs","enabled":true,
+                "transport":{"type":"stdio","command":"docs-server","args":[]}}]}),
+            None,
+            &h.events,
+        )
+        .expect("settings");
+        let refresh = |handle: &Arc<dyn ProviderSessionHandle>, config: &Value| {
+            {
+                let mut state = lock_unpoisoned(&h.service.inner.state);
+                let session = state.sessions.get_mut("t").expect("session");
+                session.update_config(config);
+                session.active_turn_id = Some("turn".to_owned());
+            }
+            h.service
+                .inner
+                .start_structured_turn(handle, "t", "turn", "hello", config, None)
+        };
+        assert!(refresh(&old, &json!({})).unwrap_err().contains("WSL"));
+        let local = gui_start_payload("t", "mock-acp", "");
+        h.service.dispatch("startThread", &local).expect("replace");
+        assert!(
+            refresh(&old, &json!({}))
+                .unwrap_err()
+                .contains("Session changed")
+        );
+        let handle = h.backend.latest_handle();
+        let current: Arc<dyn ProviderSessionHandle> = handle.clone();
+        assert!(
+            refresh(&current, &json!({"executionEnvironment":{"kind":"wsl"}}))
+                .unwrap_err()
+                .contains("WSL")
+        );
+        refresh(&current, &json!({"mcpServerOverrides":{"docs":false}})).expect("override");
+        refresh(&current, &json!({})).expect("enabled");
+        let reloads: Vec<_> = handle
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                RecordedCall::ReloadMcp { servers } => Some(servers),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reloads, [vec![], vec!["docs".to_owned()]]);
+    }
+
+    #[test]
+    fn gui_launch_resolves_saved_mcp_before_retiring_the_incumbent() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        h.db.upsert_project(
+            &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+            0,
+            &h.events,
+        ).expect("project");
+        h.db.upsert_thread(
+            &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"mock-acp", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+            0,
+            &h.events,
+        ).expect("thread");
+        h.db.update_shared_settings(
+            &json!({"mcpServers":[{
+                "id":"docs", "name":"docs", "enabled":true,
+                "transport":{"type":"stdio", "command":"docs-server", "args":[]}
+            }]}),
+            None,
+            &h.events,
+        )
+        .expect("settings");
+        let payload = gui_start_payload("t", "mock-acp", "hello");
+        h.service.dispatch("startThread", &payload).expect("start");
+        assert_eq!(h.backend.opened_configs()[0].user_mcp_servers[0].id, "docs");
+        let handle = h.backend.latest_handle();
+        h.db.update_shared_settings(
+            &json!({"mcpServers":[{
+                "id":"docs", "name":"docs", "enabled":true,
+                "transport":{"type":"stdio", "command":"", "args":[]}
+            }]}),
+            None,
+            &h.events,
+        )
+        .expect("invalid settings");
+        assert!(h.service.dispatch("startThread", &payload).is_err());
+        assert!(
+            !handle
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::Close))
+        );
+        assert_eq!(h.backend.opened_configs().len(), 1);
+    }
+
+    #[test]
+    fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
+        const FIXTURE: &str = "PORACODE_TEST_TERMINAL_MCP";
+        if std::env::var_os(FIXTURE).is_none() {
+            let exe = std::env::current_exe().expect("test executable");
+            let test = std::thread::current().name().expect("test name").to_owned();
+            let status = std::process::Command::new(&exe)
+                .args(["--exact", &test, "--nocapture"])
+                .env(FIXTURE, "1")
+                .env("PORACODE_MCP_RELAY_BIN", &exe)
+                .status()
+                .expect("test private launch with a fixture path");
+            assert!(status.success());
+            return;
+        }
+        let h = Harness::new(Vec::new());
+        let builtin = McpServer::Http {
+            name: "computer_use".to_owned(),
+            url: "http://127.0.0.1:1234/mcp".to_owned(),
+            headers: vec![HttpHeader {
+                name: "Authorization".to_owned(),
+                value: "Bearer fixture-private".to_owned(),
+            }],
+        };
+        let prepare = |provider| {
+            TerminalMcpLaunch::prepare(
+                provider,
+                LaunchMcp {
+                    builtins: vec![builtin.clone()],
+                    ..LaunchMcp::default()
+                },
+            )
+            .expect("terminal MCP")
+        };
+        let codex = prepare("codex");
+        let codex_path = codex
+            .files
+            .first()
+            .expect("Codex private config")
+            .path()
+            .to_owned();
+        assert!(codex_path.exists());
+        assert!(codex.args.iter().any(|arg| arg.contains("--launch-file")));
+        assert!(!codex.args.join(" ").contains("fixture-private"));
+        assert!(codex.env.is_empty());
+        let callbacks = h.service.build_terminal_callbacks(
+            "codex".to_owned(),
+            new_generation(),
+            "codex-instance".to_owned(),
+            codex.files,
+        );
+        (callbacks.on_exit)(Some(0));
+        assert!(!codex_path.exists());
+        let other = prepare("unregistered");
+        assert!(other.args.is_empty() && other.env.is_empty());
+        let claude = prepare("claude");
+        let path = claude
+            .files
+            .first()
+            .expect("private file")
+            .path()
+            .to_path_buf();
+        assert_eq!(claude.args, ["--mcp-config", path.to_str().expect("path")]);
+        assert!(path.exists());
+        let callbacks = h.service.build_terminal_callbacks(
+            "old".to_owned(),
+            new_generation(),
+            "old-instance".to_owned(),
+            claude.files,
+        );
+        (callbacks.on_exit)(Some(0));
+        assert!(!path.exists());
+        (callbacks.on_exit)(None);
+    }
+
+    #[test]
     fn handles_all_35_methods_and_const_matches() {
         let h = Harness::new(vec![fake_manifest("mock-acp")]);
         assert_eq!(THREAD_SESSION_METHODS.len(), 35);
@@ -6036,6 +8076,277 @@ mod tests {
         }
         assert!(!h.service.handles_method("unknownMethod"));
         assert!(!h.service.handles_method("startShell"));
+    }
+
+    #[test]
+    fn codex_slash_commands_use_controls_and_server_turn_lifecycle() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("t-slash", "mock-acp", "/goal"),
+            )
+            .expect("start");
+        let handle = h.backend.latest_handle();
+        assert!(handle.calls().is_empty());
+        assert_eq!(
+            h.registry.get("t-slash").expect("idle").status(),
+            ThreadStatus::Idle
+        );
+
+        h.service
+            .dispatch(
+                "sendThreadInput",
+                &json!({
+                    "threadId": "t-slash", "prompt": "/goal finish the work", "config": {},
+                }),
+            )
+            .expect("set goal");
+        assert!(matches!(handle.calls().as_slice(),
+            [RecordedCall::Goal { action, objective: Some(objective) }]
+                if action == "replace" && objective == "finish the work"));
+        handle
+            .sink
+            .on_runtime_event(json!({"type": "turn.started", "turnId": "auto-turn"}));
+        assert_eq!(
+            h.registry.get("t-slash").expect("working").status(),
+            ThreadStatus::Working
+        );
+
+        h.service
+            .dispatch(
+                "sendThreadInput",
+                &json!({
+                    "threadId": "t-slash", "prompt": "/compact", "config": {},
+                }),
+            )
+            .expect("refuse compact");
+        assert_eq!(handle.calls().len(), 1);
+        assert!(h.drain_events().iter().any(|e| {
+            e["type"] == "thread-runtime-events"
+                && e["events"].as_array().is_some_and(|events| {
+                    events.iter().any(|event| {
+                        event["type"] == "error"
+                            && event["message"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("can't compact"))
+                    })
+                })
+        }));
+
+        h.service
+            .dispatch(
+                "setPendingSteer",
+                &json!({
+                    "threadId": "t-slash", "prompt": "/goal pause", "config": {},
+                }),
+            )
+            .expect("pause goal");
+        assert!(
+            matches!(handle.calls().last(), Some(RecordedCall::Goal { action, objective: None })
+            if action == "pause")
+        );
+        handle.sink.on_runtime_event(
+            json!({"type": "turn.completed", "turnId": "auto-turn", "state": "completed"}),
+        );
+        handle
+            .sink
+            .on_turn_completed("auto-turn", Some("completed"));
+        assert_eq!(
+            h.registry.get("t-slash").expect("idle").status(),
+            ThreadStatus::Idle
+        );
+        h.service.clean_shutdown();
+    }
+
+    #[test]
+    fn goal_control_only_uses_supported_provider_commands() {
+        assert_eq!(goal_control_prompt("devin", "resume"), Some("/goal resume"));
+        assert_eq!(goal_control_prompt("devin", "clear"), Some("/goal clear"));
+        assert_eq!(goal_control_prompt("grok", "pause"), Some("/goal pause"));
+        assert_eq!(goal_control_prompt("grok", "resume"), Some("/goal resume"));
+        assert_eq!(goal_control_prompt("grok", "clear"), Some("/goal clear"));
+        assert_eq!(goal_control_prompt("devin", "pause"), None);
+        for provider in ["claude", "codex", "devin", "grok", "unknown"] {
+            assert_eq!(goal_control_prompt(provider, "edit"), None);
+        }
+        for action in ["pause", "resume", "clear"] {
+            assert_eq!(goal_control_prompt("claude", action), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_goal_submission_respects_intervening_input() {
+        let h = Harness::new(vec![]);
+        h.service
+            .dispatch(
+                "startThread",
+                &json!({
+                    "threadId": "goal-terminal", "projectLocation": {"kind":"posix","path":"/tmp"},
+                    "agentKind":"devin", "presentationMode":"terminal", "commandOverride":"/bin/sh",
+                    "argsOverride":["-c", "read line; printf 'received:%s\\n' \"$line\"; sleep 30"],
+                    "config":{"model":"auto"}, "prompt":"", "initialSize":{"cols":90,"rows":25}
+                }),
+            )
+            .expect("start terminal");
+        std::thread::scope(|scope| {
+            let goal = scope.spawn(|| {
+                h.service.dispatch(
+                    "controlThreadGoal",
+                    &json!({
+                        "threadId":"goal-terminal", "action":"clear"
+                    }),
+                )
+            });
+            assert!(
+                h.wait_for_event(Duration::from_secs(3), |event| {
+                    event["type"] == "thread-output"
+                        && event["threadId"] == "goal-terminal"
+                        && event["data"]
+                            .as_str()
+                            .is_some_and(|data| data.contains("/goal clear"))
+                })
+                .is_some()
+            );
+            h.service
+                .write_terminal(&json!({"threadId":"goal-terminal", "data":"X"}))
+                .expect("write intervening input");
+            assert!(goal.join().expect("goal thread").is_err());
+        });
+        h.service
+            .write_terminal(&json!({"threadId":"goal-terminal", "data":"\r"}))
+            .expect("submit user input");
+        assert!(
+            h.wait_for_event(Duration::from_secs(3), |event| {
+                event["type"] == "thread-output"
+                    && event["threadId"] == "goal-terminal"
+                    && event["data"]
+                        .as_str()
+                        .is_some_and(|data| data.contains("received:") && data.contains('X'))
+            })
+            .is_some()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_goal_rejects_a_second_pending_submission() {
+        let h = Harness::new(vec![]);
+        h.service
+            .dispatch(
+                "startThread",
+                &json!({
+                    "threadId": "goal-terminal", "projectLocation": {"kind":"posix","path":"/tmp"},
+                    "agentKind":"devin", "presentationMode":"terminal", "commandOverride":"/bin/sh",
+                    "argsOverride":["-c", "read line; sleep 30"],
+                    "config":{"model":"auto"}, "prompt":"", "initialSize":{"cols":90,"rows":25}
+                }),
+            )
+            .expect("start terminal");
+        std::thread::scope(|scope| {
+            let goal = scope.spawn(|| {
+                h.service.dispatch(
+                    "controlThreadGoal",
+                    &json!({
+                        "threadId":"goal-terminal", "action":"clear"
+                    }),
+                )
+            });
+            assert!(
+                h.wait_for_event(Duration::from_secs(3), |event| {
+                    event["type"] == "thread-output"
+                        && event["threadId"] == "goal-terminal"
+                        && event["data"]
+                            .as_str()
+                            .is_some_and(|data| data.contains("/goal clear"))
+                })
+                .is_some()
+            );
+            assert!(
+                h.service
+                    .dispatch(
+                        "controlThreadGoal",
+                        &json!({
+                            "threadId":"goal-terminal", "action":"resume"
+                        })
+                    )
+                    .is_err()
+            );
+            goal.join().expect("goal thread").expect("first goal");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_goal_submission_sends_delayed_enter() {
+        let h = Harness::new(vec![]);
+        h.service
+            .dispatch(
+                "startThread",
+                &json!({
+                    "threadId": "goal-terminal", "projectLocation": {"kind":"posix","path":"/tmp"},
+                    "agentKind":"grok", "presentationMode":"terminal", "commandOverride":"/bin/sh",
+                    "argsOverride":["-c", "read line; printf 'received:%s\\n' \"$line\"; sleep 30"],
+                    "config":{"model":"auto"}, "prompt":"", "initialSize":{"cols":90,"rows":25}
+                }),
+            )
+            .expect("start terminal");
+        h.service
+            .dispatch(
+                "controlThreadGoal",
+                &json!({
+                    "threadId":"goal-terminal", "action":"clear"
+                }),
+            )
+            .expect("submit goal");
+        assert!(
+            h.wait_for_event(Duration::from_secs(3), |event| {
+                event["type"] == "thread-output"
+                    && event["threadId"] == "goal-terminal"
+                    && event["data"]
+                        .as_str()
+                        .is_some_and(|data| data.contains("received:/goal clear"))
+            })
+            .is_some()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_claude_goal_control_refuses_without_writing_input() {
+        let h = Harness::new(vec![]);
+        h.service.dispatch("startThread", &json!({
+            "threadId": "goal-terminal", "projectLocation": {"kind":"posix","path":"/tmp"},
+            "agentKind":"claude", "presentationMode":"terminal", "commandOverride":"/bin/sh",
+            "argsOverride":["-c", "read line; printf 'received:%s\\n' \"$line\"; sleep 30"],
+            "config":{"model":"auto"}, "prompt":"", "initialSize":{"cols":90,"rows":25}
+        })).expect("start terminal");
+        for action in ["pause", "resume", "clear", "edit"] {
+            let result = h.service.dispatch(
+                "controlThreadGoal",
+                &json!({
+                    "threadId":"goal-terminal", "action":action, "objective":"arbitrary input"
+                }),
+            );
+            assert!(result.is_err());
+        }
+        h.service
+            .dispatch(
+                "sendThreadInput",
+                &json!({
+                    "threadId":"goal-terminal", "prompt":"sentinel", "config":{"model":"auto"}
+                }),
+            )
+            .expect("send sentinel");
+        let output = h.wait_for_event(Duration::from_secs(3), |event| {
+            event["type"] == "thread-output"
+                && event["threadId"] == "goal-terminal"
+                && event["data"]
+                    .as_str()
+                    .is_some_and(|data| data.contains("received:sentinel"))
+        });
+        assert!(output.is_some());
     }
 
     #[cfg(unix)]
@@ -6258,6 +8569,13 @@ mod tests {
 
         // on_session_ref & resolveMcpSessionIdentity
         handle.sink.on_session_ref("provider-sess-42");
+        h.drain_events();
+        handle.sink.on_session_ref("provider-sess-42");
+        assert!(
+            !h.drain_events()
+                .iter()
+                .any(|event| event["type"] == "thread-state" && event["threadId"] == "gui-1")
+        );
         let identity = h
             .service
             .dispatch(
@@ -6278,6 +8596,7 @@ mod tests {
             "stream": "assistant_text",
             "delta": "hi there"
         }));
+        h.service.flush_runtime_events("gui-1");
         let events = h.drain_events();
         assert!(events.iter().any(|ev| {
             ev.get("type") == Some(&json!("thread-runtime-events"))
@@ -6327,6 +8646,48 @@ mod tests {
         assert_eq!(current.status(), ThreadStatus::Idle);
     }
 
+    #[test]
+    fn reconnect_reads_live_background_tasks_and_follow_up_queue() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("reconnect", "mock-acp", "working"),
+            )
+            .unwrap();
+        h.service
+            .dispatch(
+                "queueThreadFollowUp",
+                &json!({
+                    "threadId": "reconnect",
+                    "prompt": "next",
+                    "config": { "model": "test-model" }
+                }),
+            )
+            .unwrap();
+        let tasks = vec![json!({"id": "task-1", "status": "running"})];
+        lock_unpoisoned(&h.service.inner.state)
+            .sessions
+            .get_mut("reconnect")
+            .unwrap()
+            .background_tasks = tasks.clone();
+        assert_eq!(h.service.read_thread_background_tasks("reconnect"), tasks);
+        let queue = h
+            .service
+            .dispatch("getThreadFollowUpQueue", &json!({"threadId": "reconnect"}))
+            .unwrap();
+        assert_eq!(queue["items"][0]["prompt"], "next");
+        assert_eq!(
+            h.service.read_thread_background_tasks("missing"),
+            Vec::<Value>::new()
+        );
+        assert!(
+            h.service
+                .dispatch("getThreadFollowUpQueue", &json!({"threadId": "missing"}))
+                .unwrap()
+                .is_null()
+        );
+    }
     #[test]
     fn follow_up_queue_fifo_reorder_edit_pause_resume_and_drain_on_turn_completed() {
         let h = Harness::new(vec![fake_manifest("mock-acp")]);
@@ -6411,7 +8772,14 @@ mod tests {
             .expect("remove id1");
 
         // Completing turn while paused does NOT drain
-        handle.sink.on_turn_completed("turn-1", Some("end_turn"));
+        let turn_id = lock_unpoisoned(&h.service.inner.state)
+            .sessions
+            .get("t-q")
+            .expect("session")
+            .active_turn_id
+            .clone()
+            .expect("turn");
+        handle.sink.on_turn_completed(&turn_id, Some("end_turn"));
         let q_paused = h
             .service
             .dispatch("getThreadFollowUpQueue", &json!({ "threadId": "t-q" }))
@@ -6476,7 +8844,14 @@ mod tests {
         );
 
         // Completing turn drains only steer-2
-        handle.sink.on_turn_completed("t1", Some("cancelled"));
+        let turn_id = lock_unpoisoned(&h.service.inner.state)
+            .sessions
+            .get("t-steer")
+            .expect("session")
+            .active_turn_id
+            .clone()
+            .expect("turn");
+        handle.sink.on_turn_completed(&turn_id, Some("cancelled"));
         let starts: Vec<String> = handle
             .calls()
             .into_iter()
@@ -6501,7 +8876,14 @@ mod tests {
         h.service
             .dispatch("clearPendingSteer", &json!({ "threadId": "t-steer" }))
             .expect("clearPendingSteer");
-        handle.sink.on_turn_completed("t2", Some("cancelled"));
+        let turn_id = lock_unpoisoned(&h.service.inner.state)
+            .sessions
+            .get("t-steer")
+            .expect("session")
+            .active_turn_id
+            .clone()
+            .expect("turn");
+        handle.sink.on_turn_completed(&turn_id, Some("cancelled"));
         let starts_after: Vec<String> = handle
             .calls()
             .into_iter()
@@ -6752,6 +9134,232 @@ mod tests {
     }
 
     #[test]
+    fn browser_grant_follows_thread_policy_and_is_released_on_opt_out() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        h.service.set_extra_env(&BTreeMap::from([
+            (
+                "PORACODE_BROWSER_MCP_URL".into(),
+                format!("http://{}", listener.local_addr().expect("address")),
+            ),
+            ("PORACODE_BROWSER_MCP_TOKEN".into(), "fixture-global".into()),
+            ("PORACODE_CHROME_MCP_URL".into(), "invalid-disabled".into()),
+            ("PORACODE_CHROME_MCP_TOKEN".into(), "fixture-global".into()),
+        ]));
+        let grant = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("timeout");
+            let mut reader = BufReader::new(&mut socket);
+            let mut length = 0;
+            for line in reader.by_ref().lines() {
+                let line = line.expect("request");
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(size) = line.strip_prefix("Content-Length: ") {
+                    length = size.parse().expect("size");
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("body");
+            let value: Value = serde_json::from_slice(&body).expect("scope");
+            socket.write_all(b"HTTP/1.1 200 OK\r\nX-Poracode-Session-Grant: 1\r\nTransfer-Encoding: chunked\r\n\r\n").expect("grant");
+            assert_eq!(socket.read(&mut [0]).expect("revoke"), 0);
+            value
+        });
+        let mut start = gui_start_payload("one", "mock-acp", "Task\nprivate continuation");
+        start["invariantDisabledBuiltInMcpServerIds"] = json!(["chrome"]);
+        start["disabledBuiltInMcpTools"] = json!({"browser": ["click"]});
+        h.service.dispatch("startThread", &start).expect("start");
+        let configs = h.backend.opened_configs();
+        let [McpServer::Http { name, headers, .. }] = configs[0].mcp_servers.as_slice() else {
+            panic!("expected only browser");
+        };
+        assert_eq!(name, "browser");
+        assert!(
+            configs[0]
+                .env
+                .values()
+                .all(|value| value != "fixture-global")
+        );
+        assert_ne!(headers[0].value, "Bearer fixture-global");
+        assert_eq!(
+            lock_unpoisoned(&h.service.inner.state).sessions["one"]
+                .browser_access
+                .len(),
+            1
+        );
+        h.service.dispatch("sendThreadInput", &json!({
+            "threadId":"one","config":{"model":"test-model","browserMcp":false},"prompt":"next"
+        })).expect("opt out");
+        let scope = grant.join().expect("server");
+        assert_eq!(scope["threadId"], "one");
+        assert_eq!(scope["title"], "Task");
+        assert_eq!(scope["disabledTools"], json!(["click"]));
+        assert_eq!(
+            headers[0].value,
+            format!("Bearer {}", scope["token"].as_str().expect("token"))
+        );
+    }
+
+    #[test]
+    fn gui_computer_use_is_session_scoped_and_excluded_from_launch_environment() {
+        use crate::computer_use::{
+            ComputerUseConfig, dispatch::test_support::MockComputerUseDriver,
+        };
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        let cu = Arc::new(ComputerUseService::new());
+        let info = cu
+            .start_with_driver(
+                Arc::new(MockComputerUseDriver::default()),
+                &ComputerUseConfig {
+                    helper_root_dir: h._dir.path().to_path_buf(),
+                    state_dir: h._dir.path().join("cu"),
+                    locked_use_resources_dir: None,
+                    observation_settle_ms: Some(0),
+                },
+                false,
+                false,
+            )
+            .expect("start local ingress");
+        h.service.set_computer_use(Some(Arc::clone(&cu)));
+        h.service.set_extra_env(&BTreeMap::from([
+            (
+                "poracode_browser_mcp_token".into(),
+                "fixture-browser".into(),
+            ),
+            ("PORACODE_CHROME_MCP_TOKEN".into(), "fixture-chrome".into()),
+            (
+                "PORACODE_SECRET_STORAGE_KEY".into(),
+                "fixture-storage".into(),
+            ),
+            ("SYNTHETIC_KEEP".into(), "ok".into()),
+        ]));
+        lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::ClaudeStreamJson;
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("one", "mock-acp", "hello"),
+            )
+            .expect("enabled");
+        lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+        let mut disabled = gui_start_payload("two", "mock-acp", "hello");
+        disabled["config"]["computerUse"] = json!(false);
+        h.service
+            .dispatch("startThread", &disabled)
+            .expect("disabled");
+        lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::NodeSidecar;
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("three", "mock-acp", "hello"),
+            )
+            .expect("Claude sidecar");
+        let configs = h.backend.opened_configs();
+        assert!(configs.iter().all(
+            |c| c.env.keys().all(|key| !super::super::host_only_env(key))
+                && c.env.get("SYNTHETIC_KEEP").map(String::as_str) == Some("ok")
+        ));
+        assert!(
+            matches!(configs[0].mcp_servers.as_slice(), [McpServer::Http {name, headers, ..}]
+            if name == "computer_use" && headers.len() == 1 && headers[0].name == "Authorization"
+            && headers[0].value != format!("Bearer {}",info.token))
+        );
+        assert!(configs[1].mcp_servers.is_empty());
+        for (index, thread_id) in ["one", "two", "three"].into_iter().enumerate() {
+            let handle = h.backend.handle_at(index);
+            let token = || {
+                lock_unpoisoned(&h.service.inner.state).sessions[thread_id]
+                    .computer_use_access
+                    .as_ref()
+                    .map(|grant| grant.token.clone())
+            };
+            let mut last = token();
+            let mut retired = None;
+            for enabled in [true, true, false, true] {
+                let turn_id = lock_unpoisoned(&h.service.inner.state).sessions[thread_id]
+                    .active_turn_id
+                    .clone()
+                    .expect("active");
+                handle.sink.on_turn_completed(&turn_id, Some("end_turn"));
+                h.service.dispatch("sendThreadInput", &json!({
+                    "threadId":thread_id,"config":{"model":"test-model","computerUse":enabled},"prompt":"next"
+                })).expect("refresh");
+                let current = token();
+                assert_eq!(current.is_some(), enabled);
+                if enabled && last.is_some() {
+                    assert!(current == last);
+                }
+                if !enabled {
+                    retired = last;
+                } else if retired.is_some() {
+                    assert!(current != retired);
+                }
+                last = current;
+                let calls = handle.calls();
+                let expected = if enabled {
+                    vec!["computer_use"]
+                } else {
+                    vec![]
+                };
+                assert!(matches!(&calls[calls.len()-2..],
+                    [RecordedCall::ReloadMcp {servers}, RecordedCall::StartTurn {..}]
+                    if servers == &expected));
+            }
+        }
+        h.service.clean_shutdown();
+        cu.dispose();
+    }
+
+    #[test]
+    fn host_mcp_disables_survive_a_client_launch_snapshot() {
+        let config = json!({"computerUse":true});
+        let payload = json!({"disabledBuiltInMcpServerIds":[],
+            "invariantDisabledBuiltInMcpServerIds":["browser"],
+            "disabledBuiltInMcpTools":{"computer-use":["click","type"]}});
+        let settings = json!({"disabledBuiltInMcpServers":{"computer-use":true,"app-controls":true},
+            "disabledBuiltInMcpTools":{"computer-use":["click","scroll"]}});
+        let (servers, tools) = extract_mcp_policies(&payload, &settings);
+        assert!(servers.contains(&"browser".to_owned()));
+        assert!(!servers.contains(&"app-controls".to_owned()));
+        assert!(!computer_use_allowed(&payload, &config, &servers));
+        assert_eq!(tools["computer-use"], ["click", "scroll", "type"]);
+    }
+
+    #[test]
+    fn computer_use_credentials_require_an_enabled_native_thread() {
+        let native = json!({"projectLocation":{"kind":"posix"}});
+        let enabled = json!({"computerUse":true});
+        assert!(computer_use_allowed(&native, &enabled, &[]));
+        assert!(!computer_use_allowed(&native, &json!({}), &[]));
+        assert!(!computer_use_allowed(
+            &native,
+            &json!({"computerUse":false}),
+            &[]
+        ));
+        assert!(!computer_use_allowed(
+            &native,
+            &enabled,
+            &["computer-use".into()]
+        ));
+        assert!(!computer_use_allowed(
+            &json!({"projectLocation":{"kind":"wsl"}}),
+            &enabled,
+            &[]
+        ));
+        assert!(!computer_use_allowed(
+            &native,
+            &json!({"computerUse":true,"executionEnvironment":{"kind":"wsl"}}),
+            &[]
+        ));
+    }
+
+    #[test]
     fn session_actions_voice_and_mcp_reload() {
         let h = Harness::new(vec![fake_manifest("mock-acp")]);
         h.service
@@ -6779,6 +9387,19 @@ mod tests {
         assert_eq!(invoked["ok"], true);
 
         let conn_id = Uuid::new_v4().to_string();
+        assert!(
+            h.service
+                .dispatch(
+                    "connectThreadVoice",
+                    &json!({
+                        "threadId": "t-act",
+                        "connectionId": conn_id,
+                        "offerSdp": "v=0",
+                        "config": { "executionEnvironment": {"kind":"other"} }
+                    })
+                )
+                .is_err()
+        );
         let voice = h
             .service
             .dispatch(
@@ -6792,6 +9413,44 @@ mod tests {
             )
             .expect("connect voice");
         assert!(voice["answerSdp"].as_str().unwrap().contains("mock-answer"));
+        assert!(
+            h.service
+                .dispatch(
+                    "invokeThreadSessionAction",
+                    &json!({
+                        "threadId": "t-act", "actionId": "connect_voice", "payload": {}
+                    })
+                )
+                .is_err()
+        );
+        let provider_id = handle
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                RecordedCall::InvokeAction { action_id, payload }
+                    if action_id == "connect_voice" =>
+                {
+                    Some(payload["connectionId"].clone())
+                }
+                _ => None,
+            })
+            .expect("voice provider id");
+        assert_ne!(provider_id, conn_id);
+        let mut transcript = json!({"connectionId":provider_id, "type":"transcript", "role":"user", "text":"hello", "final":true});
+        handle.sink.on_voice_event(transcript.clone());
+        handle
+            .sink
+            .on_voice_event(json!({"connectionId":provider_id, "type":"closed"}));
+        handle.sink.on_voice_event(transcript.clone());
+        let events: Vec<_> = h
+            .drain_events()
+            .into_iter()
+            .filter(|e| e["type"] == "thread-voice")
+            .collect();
+        assert_eq!(events.len(), 2);
+        transcript["connectionId"] = json!(conn_id);
+        assert_eq!(events[0]["event"], transcript);
+        assert_eq!(events[1]["event"]["type"], "closed");
 
         h.service
             .dispatch(
@@ -6799,16 +9458,13 @@ mod tests {
                 &json!({ "threadId": "t-act", "connectionId": conn_id }),
             )
             .expect("disconnect voice");
+        assert!(!handle.calls().iter().any(|c| matches!(c, RecordedCall::InvokeAction { action_id, .. } if action_id == "disconnect_voice")));
 
+        let before = handle.calls().len();
         h.service
             .dispatch("reloadAgentMcpServers", &json!({ "agentKind": "mock-acp" }))
             .expect("reload mcp");
-        assert!(
-            handle
-                .calls()
-                .iter()
-                .any(|c| matches!(c, RecordedCall::ReloadMcp { .. }))
-        );
+        assert_eq!(handle.calls().len(), before);
     }
 
     #[test]
@@ -7090,11 +9746,29 @@ mod tests {
             ThreadStatus::Working
         );
 
+        let turn_id = lock_unpoisoned(&h.service.inner.state)
+            .sessions
+            .get("t-settle")
+            .expect("session")
+            .active_turn_id
+            .clone()
+            .expect("turn");
+        handle.sink.on_runtime_event(json!({
+            "type": "turn.completed", "turnId": "stale-turn", "state": "completed",
+        }));
+        handle
+            .sink
+            .on_turn_completed("stale-turn", Some("completed"));
+        assert_eq!(
+            h.registry.get("t-settle").expect("working").status(),
+            ThreadStatus::Working
+        );
+
         // Runtime emits `turn.completed` before calling `sink.on_turn_completed`.
         handle.sink.on_runtime_event(json!({
             "type": "turn.completed",
             "threadId": "t-settle",
-            "turnId": "turn-1",
+            "turnId": turn_id,
             "state": "completed",
         }));
         assert_eq!(
@@ -7125,13 +9799,85 @@ mod tests {
             ThreadStatus::Working
         );
 
-        handle.sink.on_turn_completed("turn-1", Some("completed"));
+        handle.sink.on_turn_completed(&turn_id, Some("completed"));
         assert_eq!(
             h.registry.get("t-settle").expect("still working").status(),
             ThreadStatus::Working
         );
 
         h.service.clean_shutdown();
+    }
+
+    #[test]
+    fn persistence_failure_retires_provider_without_blocking_routing() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("t-failed", "mock-acp", "turn"),
+            )
+            .expect("start");
+        let handle = h.backend.latest_handle();
+        let routing = lock_unpoisoned(&h.service.inner.runtime_routing);
+        ThreadSessionInner::runtime_persistence_failed(
+            Arc::downgrade(&h.service.inner),
+            "t-failed",
+        );
+        handle
+            .sink
+            .on_status_change(ThreadStatus::Idle, ThreadAttention::None);
+        assert_eq!(
+            lock_unpoisoned(&h.service.inner.state).sessions["t-failed"].status,
+            ThreadStatus::Error
+        );
+        drop(routing);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Close))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "provider was not closed"
+            );
+            std::thread::yield_now();
+        }
+        assert!(h.registry.get("t-failed").is_none());
+        h.service.clean_shutdown();
+    }
+
+    #[test]
+    fn shutdown_waits_for_runtime_routing_and_ignores_late_provider_events() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("t-close", "mock-acp", "turn"),
+            )
+            .expect("start");
+        let handle = h.backend.latest_handle();
+        let inner = &h.service.inner;
+        std::thread::scope(|scope| {
+            let routing = lock_unpoisoned(&inner.runtime_routing);
+            let service = &h.service;
+            let shutdown = scope.spawn(move || service.clean_shutdown());
+            while !inner.disposed.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            assert!(
+                lock_unpoisoned(&inner.state)
+                    .sessions
+                    .contains_key("t-close")
+            );
+            drop(routing);
+            shutdown.join().expect("shutdown");
+        });
+        let seq = inner.events.current_seq();
+        handle
+            .sink
+            .on_runtime_event(json!({"type":"turn.completed"}));
+        assert_eq!(inner.events.current_seq(), seq);
     }
 
     #[test]

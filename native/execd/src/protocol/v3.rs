@@ -1,14 +1,15 @@
 //! Closed v3 provisioning, handshake and control messages.
 use super::{
-    Action, Authority, BTreeMap, Execution, Map, STANDARD, Start, StartMode, StartRules, Unique,
-    Value, cursor, dimension, positive, take_number, take_start_rules, take_string, text_valid,
-    uuid,
+    Action, Authority, BTreeMap, Execution, INVENTORY_PROTOCOL_VERSION, Map, STANDARD, Start,
+    StartMode, StartRules, Unique, Value, cursor, dimension, migration_id, positive,
+    protocol_version, take_number, take_start_rules, take_string, text_valid, uuid,
 };
 use base64::Engine as _;
 
 pub const VERSION: u64 = super::PROTOCOL_VERSION;
+pub const INVENTORY_CAPABILITY: &str = "executor-inventory-pages-v1";
 #[cfg(windows)]
-pub const CAPABILITIES: [&str; 9] = [
+pub const CAPABILITIES: [&str; 10] = [
     "windows-conpty-v2",
     "executor-inventory-v2",
     "epoch-barrier-v1",
@@ -18,6 +19,7 @@ pub const CAPABILITIES: [&str; 9] = [
     "lease-renewal-v1",
     "execution-readoption-v1",
     "stream-writeback-v1",
+    "pipe-custody-v1",
 ];
 #[cfg(unix)]
 pub const CAPABILITIES: [&str; 10] = [
@@ -44,6 +46,14 @@ pub const CAPABILITIES: [&str; 9] = [
     "execution-readoption-v1",
     "stream-writeback-v1",
 ];
+
+pub fn capabilities(version: u64) -> Vec<&'static str> {
+    let mut capabilities = CAPABILITIES.to_vec();
+    if version == INVENTORY_PROTOCOL_VERSION {
+        capabilities.push(INVENTORY_CAPABILITY);
+    }
+    capabilities
+}
 
 fn object(bytes: &[u8]) -> Result<Map<String, Value>, ()> {
     match serde_json::from_slice(bytes).map_err(|_| ())? {
@@ -78,6 +88,16 @@ pub struct Provisioning {
     pub endpoint: String,
     pub control_key: [u8; 32],
     pub create: bool,
+    pub protocol_version: u64,
+    pub migration_id: Option<String>,
+}
+
+fn canonical_uuid(fields: &mut Map<String, Value>, key: &str) -> Result<String, ()> {
+    let value = uuid(fields, key)?;
+    if value.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(());
+    }
+    Ok(value)
 }
 
 impl Provisioning {
@@ -88,6 +108,11 @@ impl Provisioning {
         let endpoint = take_string(&mut f, "pipeEndpoint")?;
         let key = hex(&mut f, "controlKey", 64)?;
         let version = take_number(&mut f, "protocolVersion")?;
+        let migration_id = match version {
+            VERSION => None,
+            INVENTORY_PROTOCOL_VERSION => Some(canonical_uuid(&mut f, "migrationId")?),
+            _ => return Err(()),
+        };
         let create = match take_string(&mut f, "storeMode")?.as_str() {
             "create" => true,
             "open" => false,
@@ -103,7 +128,7 @@ impl Provisioning {
             && !endpoint.contains('\0');
         #[cfg(not(any(windows, unix)))]
         let endpoint_valid = false;
-        if !f.is_empty() || version != VERSION || !endpoint_valid {
+        if !f.is_empty() || !endpoint_valid {
             return Err(());
         }
         Ok(Self {
@@ -112,6 +137,8 @@ impl Provisioning {
             endpoint,
             control_key: decode_key(&key)?,
             create,
+            protocol_version: version,
+            migration_id,
         })
     }
 }
@@ -123,16 +150,36 @@ pub struct Connect {
     pub incarnation: u64,
     pub client_nonce: String,
     pub client_proof: [u8; 32],
+    pub migration_id: Option<String>,
 }
 
 impl Connect {
     pub fn parse(bytes: &[u8]) -> Result<Self, ()> {
+        Self::parse_version(bytes, protocol_version(), migration_id())
+    }
+
+    fn parse_version(
+        bytes: &[u8],
+        version: u64,
+        expected_migration: Option<&str>,
+    ) -> Result<Self, ()> {
         let mut f = object(bytes)?;
         if take_string(&mut f, "type")? != "connect"
-            || take_number(&mut f, "protocolVersion")? != VERSION
+            || take_number(&mut f, "protocolVersion")? != version
         {
             return Err(());
         }
+        let migration_id = match version {
+            VERSION if expected_migration.is_none() => None,
+            INVENTORY_PROTOCOL_VERSION => {
+                let id = canonical_uuid(&mut f, "migrationId")?;
+                if Some(id.as_str()) != expected_migration {
+                    return Err(());
+                }
+                Some(id)
+            }
+            _ => return Err(()),
+        };
         let root_id = uuid(&mut f, "rootId")?;
         let executor_instance_id = uuid(&mut f, "executorInstanceId")?;
         let client_nonce = hex(&mut f, "clientNonce", 48)?;
@@ -152,13 +199,20 @@ impl Connect {
             incarnation,
             client_nonce,
             client_proof,
+            migration_id,
         })
     }
 
     pub fn transcript(&self, challenge: &[u8], endpoint: &str) -> Vec<u8> {
         let mut transcript = Vec::new();
+        if let Some(id) = &self.migration_id {
+            transcript.extend_from_slice(b"execd-v6\0");
+            transcript.extend_from_slice(id.as_bytes());
+            transcript.push(0);
+        } else {
+            transcript.extend_from_slice(b"execd-v3\0");
+        }
         for field in [
-            b"execd-v3".as_slice(),
             challenge,
             endpoint.as_bytes(),
             self.root_id.as_bytes(),
@@ -207,6 +261,9 @@ fn start_mode(fields: &mut Map<String, Value>) -> Result<StartMode, ()> {
 pub enum Request {
     Open(Authority),
     Inventory(Authority),
+    InventoryNext(Authority, Value),
+    InventoryCommit(Authority, Value),
+    RecoveryOpen(Authority, Value),
     Shutdown(Authority),
     Start {
         authority: Authority,
@@ -243,14 +300,46 @@ pub enum Request {
 }
 
 pub fn parse(bytes: &[u8], root_id: &str) -> Result<Request, ()> {
+    parse_version(bytes, root_id, protocol_version())
+}
+
+fn parse_version(bytes: &[u8], root_id: &str, version: u64) -> Result<Request, ()> {
     let mut f = object(bytes)?;
-    if take_number(&mut f, "v")? != VERSION || take_string(&mut f, "rootId")? != root_id {
+    if take_number(&mut f, "v")? != version || take_string(&mut f, "rootId")? != root_id {
         return Err(());
     }
     let kind = take_string(&mut f, "type")?;
     let request = match kind.as_str() {
+        "open" if version == INVENTORY_PROTOCOL_VERSION => {
+            let authority = authority(&mut f)?;
+            let snapshot_id = canonical_uuid(&mut f, "snapshotId")?;
+            let receipt_id = canonical_uuid(&mut f, "receiptId")?;
+            Request::RecoveryOpen(
+                authority,
+                serde_json::json!({"snapshotId":snapshot_id,"receiptId":receipt_id}),
+            )
+        }
         "open" => Request::Open(authority(&mut f)?),
         "inventory" => Request::Inventory(authority(&mut f)?),
+        "inventory-next" if version == INVENTORY_PROTOCOL_VERSION => {
+            let authority = authority(&mut f)?;
+            let snapshot_id = canonical_uuid(&mut f, "snapshotId")?;
+            let ordinal = cursor(&mut f, "ordinal")?;
+            let after_seq = cursor(&mut f, "afterSeq")?;
+            Request::InventoryNext(
+                authority,
+                serde_json::json!({"snapshotId":snapshot_id,"ordinal":ordinal,"afterSeq":after_seq}),
+            )
+        }
+        "inventory-commit" if version == INVENTORY_PROTOCOL_VERSION => {
+            let authority = authority(&mut f)?;
+            let snapshot_id = canonical_uuid(&mut f, "snapshotId")?;
+            let receipt_id = canonical_uuid(&mut f, "receiptId")?;
+            Request::InventoryCommit(
+                authority,
+                serde_json::json!({"snapshotId":snapshot_id,"receiptId":receipt_id}),
+            )
+        }
         "shutdown" => Request::Shutdown(authority(&mut f)?),
         "start" => {
             let authority = authority(&mut f)?;
@@ -416,6 +505,78 @@ mod tests {
     }
 
     #[test]
+    fn v6_provisioning_requires_a_canonical_migration_id() {
+        #[cfg(windows)]
+        let endpoint = format!(r"\\.\pipe\poracode-execd-{ROOT}-{INSTANCE}");
+        #[cfg(not(windows))]
+        let endpoint = "/tmp/poracode-execd-test.sock".to_owned();
+        let mut frame = json!({"rootId": ROOT, "executorInstanceId": INSTANCE,
+            "pipeEndpoint": endpoint, "controlKey": "ab".repeat(32),
+            "protocolVersion": 6, "storeMode": "open"});
+        assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
+        frame["migrationId"] = json!(ROOT);
+        let provision = Provisioning::parse(frame.to_string().as_bytes()).unwrap();
+        assert_eq!(provision.protocol_version, 6);
+        assert_eq!(provision.migration_id.as_deref(), Some(ROOT));
+        frame["migrationId"] = json!(ROOT.to_uppercase());
+        assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
+        frame["migrationId"] = json!(ROOT);
+        frame["protocolVersion"] = json!(5);
+        assert!(Provisioning::parse(frame.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn v6_connect_binds_migration_and_transcript_to_provisioning() {
+        let mut frame = json!({"type":"connect","protocolVersion":6,"rootId":ROOT,
+            "executorInstanceId":INSTANCE,"migrationId":ROOT,"clientNonce":"ab".repeat(24),
+            "rootEpoch":11,"authorityInstanceId":INSTANCE,"incarnation":12,"clientProof":"cd".repeat(32)});
+        let connect = Connect::parse_version(frame.to_string().as_bytes(), 6, Some(ROOT)).unwrap();
+        let transcript = connect.transcript(b"challenge", "endpoint");
+        assert!(
+            transcript.starts_with(format!("execd-v6\0{ROOT}\0challenge\0endpoint\0").as_bytes())
+        );
+        assert!(Connect::parse_version(frame.to_string().as_bytes(), 6, Some(INSTANCE)).is_err());
+        assert!(Connect::parse_version(frame.to_string().as_bytes(), 5, None).is_err());
+        frame.as_object_mut().unwrap().remove("migrationId");
+        assert!(Connect::parse_version(frame.to_string().as_bytes(), 6, Some(ROOT)).is_err());
+    }
+
+    #[test]
+    fn recovery_requests_are_closed_and_version_bound() {
+        let mut frame = json!({"v":6,"rootId":ROOT,"type":"inventory-next","rootEpoch":11,
+            "authorityInstanceId":INSTANCE,"snapshotId":ROOT,"ordinal":1,"afterSeq":0});
+        let parse_v =
+            |frame: &Value, version| parse_version(frame.to_string().as_bytes(), ROOT, version);
+        assert!(matches!(
+            parse_v(&frame, 6),
+            Ok(Request::InventoryNext(_, _))
+        ));
+        assert!(parse_v(&frame, 5).is_err());
+        frame["ordinal"] = json!(0);
+        assert!(parse_v(&frame, 6).is_ok());
+        frame["ordinal"] = json!(-1);
+        assert!(parse_v(&frame, 6).is_err());
+        frame["ordinal"] = json!(9_007_199_254_740_992u64);
+        assert!(parse_v(&frame, 6).is_err());
+        frame = json!({"v":6,"rootId":ROOT,"type":"inventory-commit","rootEpoch":11,
+            "authorityInstanceId":INSTANCE,"snapshotId":ROOT,"receiptId":INSTANCE});
+        assert!(matches!(
+            parse_v(&frame, 6),
+            Ok(Request::InventoryCommit(_, _))
+        ));
+        frame["type"] = json!("open");
+        assert!(matches!(
+            parse_v(&frame, 6),
+            Ok(Request::RecoveryOpen(_, _))
+        ));
+        frame.as_object_mut().unwrap().remove("receiptId");
+        assert!(parse_v(&frame, 6).is_err());
+        frame.as_object_mut().unwrap().remove("snapshotId");
+        frame["v"] = json!(5);
+        assert!(matches!(parse_v(&frame, 5), Ok(Request::Open(_))));
+    }
+
+    #[test]
     fn transcript_preserves_exact_challenge_bytes_and_delimits_every_scalar() {
         let connect = Connect {
             root_id: ROOT.into(),
@@ -427,6 +588,7 @@ mod tests {
             incarnation: 12,
             client_nonce: "ef".repeat(24),
             client_proof: [0; 32],
+            migration_id: None,
         };
         let challenge = br#"{ "type":"server-challenge", "pid":123 }"#;
         #[cfg(windows)]

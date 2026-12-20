@@ -157,6 +157,7 @@ function hello(run, executable, arch, platform = "win32") {
             "lease-renewal-v1",
             "execution-readoption-v1",
             "stream-writeback-v1",
+            "pipe-custody-v1",
           ]
         : [
             "posix-pty-v1",
@@ -171,6 +172,35 @@ function hello(run, executable, arch, platform = "win32") {
             "stream-writeback-v1",
           ],
   };
+  let recovery;
+  try {
+    recovery = JSON.parse(
+      String(
+        run(executable, ["--hello-v6"], { windowsHide: true, encoding: "utf8", timeout: 5_000 }),
+      ),
+    );
+  } catch (error) {
+    throw new Error("Execd --hello-v6 failed or returned invalid JSON.", { cause: error });
+  }
+  const expectedRecovery = {
+    ...expected,
+    protocolVersion: 6,
+    capabilities: [...expected.capabilities, "executor-inventory-pages-v1"],
+  };
+  if (
+    !recovery ||
+    typeof recovery !== "object" ||
+    Array.isArray(recovery) ||
+    Object.keys(recovery).length !== Object.keys(expectedRecovery).length ||
+    Object.entries(expectedRecovery).some(([key, item]) =>
+      Array.isArray(item)
+        ? !Array.isArray(recovery[key]) ||
+          recovery[key].length !== item.length ||
+          item.some((capability, index) => recovery[key][index] !== capability)
+        : recovery[key] !== item,
+    )
+  )
+    throw new Error("Execd --hello-v6 differs from the exact declared contract.");
   if (
     !value ||
     typeof value !== "object" ||

@@ -2215,14 +2215,21 @@ dependencies = [
 name = "poracode-cli"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "libc",
+ "notify",
  "poracode-custody",
  "poracode-hello",
  "poracode-winres",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2308,7 +2315,7 @@ version = "0.1.0"
 
 [[package]]
 name = "poracode-git-helper"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "git2",
  "gix-config",
@@ -2328,6 +2335,10 @@ dependencies = [
 [[package]]
 name = "poracode-hello"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "poracode-hook"
@@ -2372,6 +2383,7 @@ dependencies = [
  "poracode-hostdb-writer",
  "poracode-paths",
  "poracode-supervisor",
+ "poracode-terminal",
  "poracode-winres",
  "rusqlite",
  "rustls",
@@ -2386,11 +2398,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "toml_edit",
+ "unicode-normalization",
  "ureq",
  "url",
  "uuid",
  "webpki-roots",
  "windows 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2417,7 +2432,7 @@ dependencies = [
 
 [[package]]
 name = "poracode-mcp-relay"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64",
  "libc",
@@ -2446,15 +2461,20 @@ dependencies = [
 name = "poracode-relay"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "poracode-winres",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "poracode-service-launcher"
 version = "1.0.0"
 dependencies = [
+ "hex",
  "poracode-winres",
+ "sha2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2475,6 +2495,7 @@ dependencies = [
 name = "poracode-terminal"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "proptest",
  "regex",
 ]
@@ -2483,6 +2504,7 @@ dependencies = [
 name = "poracode-usage-scanner"
 version = "0.1.0"
 dependencies = [
+ "mimalloc",
  "poracode-winres",
  "serde",
  "serde_json",

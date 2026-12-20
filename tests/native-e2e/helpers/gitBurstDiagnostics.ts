@@ -20,8 +20,8 @@ import type {
  *    than the poll interval reads as a measured zero with coverage noted; the
  *    cumulative counters (`admitted`, `queueWaitMs`, `executionMs`, class
  *    high-water `maxActive`) are the exact evidence and are diffed instead.
- *  - Environments the reference host cannot execute (windows/wsl) are reported
- *    as not-exercised, never as qualification evidence.
+ *  - Environment gauges are recorded as observed. A native run does not
+ *    qualify other execution environments.
  */
 
 export interface GitBurstAdmissionUsage {
@@ -392,9 +392,8 @@ export function gitBurstUnsupportedMeasurements(): Record<string, unknown> {
     nonPosixEnvironments: {
       supported: false,
       reason:
-        "windows/wsl execution environments are not configured on this reference " +
-        "host; their gauges are recorded as not-exercised and carry no qualification " +
-        "weight. Required Windows/WSL evidence stays a platform gate per plan B7.",
+        "This run exercises the native environment only. Environment gauges are recorded " +
+        "as observed; separate Windows/WSL coverage remains a platform gate per plan B7.",
     },
   };
 }

@@ -1316,13 +1316,18 @@ pub fn ensure_conversation_search_generation(conn: &Connection) -> Result<(), St
         drop(tx);
         return assert_conversation_search_ready(conn);
     }
-    install_key_move_triggers(&tx)?;
+    rebuild_conversation_search(&tx)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+pub(super) fn rebuild_conversation_search(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    install_key_move_triggers(tx)?;
     exec(
-        &tx,
+        tx,
         "DELETE FROM conversation_search_documents; DELETE FROM conversation_search_pending;",
     )?;
     exec(
-        &tx,
+        tx,
         "INSERT INTO conversation_search_pending(thread_id, item_id)
       SELECT thread_id, item_id FROM thread_runtime_items
       WHERE parent_item_id IS NULL AND type IN ('user_message', 'assistant_message') ORDER BY rowid ASC",
@@ -1332,7 +1337,7 @@ pub fn ensure_conversation_search_generation(conn: &Connection) -> Result<(), St
         [CONVERSATION_SEARCH_GENERATION],
     )
     .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
+    Ok(())
 }
 
 pub fn create_runtime_inline_image_schema(conn: &Connection) -> Result<(), String> {

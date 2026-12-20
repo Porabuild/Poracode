@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   back,
   clearCookies,
@@ -40,6 +41,7 @@ import { clampInteger, resolveSelectorArg } from "./helpers";
 import type { CdpSession } from "../../cdp/session";
 
 export interface PageToolContext {
+  signal?: AbortSignal | undefined;
   cdp: CdpSession;
   webContents: PageJavaScriptExecutor;
   allowEval: boolean;
@@ -88,6 +90,7 @@ export async function dispatchPageTool(
   payload: Record<string, unknown>,
   ctx: PageToolContext,
 ): Promise<unknown> {
+  ctx.signal?.throwIfAborted();
   const tab = ctx;
 
   switch (name) {
@@ -115,22 +118,28 @@ export async function dispatchPageTool(
     }
     case "click": {
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await clickSelector(tab.webContents, selector);
       return { ok: true };
     }
     case "dblclick": {
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await doubleClickSelector(tab.webContents, selector);
       return { ok: true };
     }
     case "focus": {
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await focusSelector(tab.webContents, selector);
       return { ok: true };
     }
@@ -138,8 +147,10 @@ export async function dispatchPageTool(
       const text = String(payload.text ?? "");
       const submit = payload.submit === true;
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await typeIntoSelector(tab.webContents, selector, text, submit);
       return { ok: true };
     }
@@ -147,22 +158,28 @@ export async function dispatchPageTool(
       const text = String(payload.text ?? "");
       const submit = payload.submit === true;
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await fillSelector(tab.webContents, selector, text, submit);
       return { ok: true };
     }
     case "check": {
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await setCheckedSelector(tab.webContents, selector, true);
       return { ok: true };
     }
     case "uncheck": {
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await setCheckedSelector(tab.webContents, selector, false);
       return { ok: true };
     }
@@ -170,8 +187,10 @@ export async function dispatchPageTool(
       const value = String(payload.value ?? "");
       if (!value) throw new Error("value required");
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await selectOption(tab.webContents, selector, value);
       return { ok: true };
     }
@@ -214,6 +233,7 @@ export async function dispatchPageTool(
     }
     case "get": {
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       const fieldsRaw = Array.isArray(payload.fields) ? (payload.fields as string[]) : ["text"];
       const fields = fieldsRaw.filter(
@@ -226,6 +246,7 @@ export async function dispatchPageTool(
     }
     case "is": {
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       return await getElementState(tab.cdp, selector);
     }
@@ -248,8 +269,10 @@ export async function dispatchPageTool(
     }
     case "hover": {
       const selector = await resolveSelectorArg(tab, payload);
+      ctx.signal?.throwIfAborted();
       if (!selector) throw new Error("selector or ref required");
       await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       await hoverSelector(tab.webContents, selector);
       return { ok: true };
     }
@@ -258,13 +281,16 @@ export async function dispatchPageTool(
       if (!key) throw new Error("key required");
       const hasTarget = typeof payload.selector === "string" || typeof payload.ref === "string";
       const selector = hasTarget ? await resolveSelectorArg(tab, payload) : undefined;
+      ctx.signal?.throwIfAborted();
       if (hasTarget && !selector) throw new Error("selector or ref required");
       const shift = payload.shift === true;
       // Glide to a concrete target (like the other element-acting cases); an
       // untargeted page-level press has nowhere to move the cursor.
       if (selector) await glideCursorToSelector(tab.cdp, selector, ctx.animateCursor);
+      ctx.signal?.throwIfAborted();
       if (ctx.pressKey) {
         if (selector) await focusSelector(tab.webContents, selector);
+        ctx.signal?.throwIfAborted();
         await ctx.pressKey(key, shift);
       } else {
         await pressKey(tab.webContents, key, selector ?? undefined, { shift });
@@ -274,9 +300,7 @@ export async function dispatchPageTool(
     case "wait": {
       const timeoutMs = typeof payload.timeoutMs === "number" ? payload.timeoutMs : 5000;
       if (typeof payload.ms === "number") {
-        await new Promise((resolve) =>
-          setTimeout(resolve, Math.max(0, Math.min(60_000, payload.ms as number))),
-        );
+        await delay(Math.max(0, Math.min(60_000, payload.ms)), undefined, { signal: ctx.signal });
         return { ok: true };
       }
       if (typeof payload.selector === "string" && payload.selector.length > 0) {
@@ -305,6 +329,7 @@ export async function dispatchPageTool(
         typeof payload.selector === "string" || typeof payload.ref === "string"
           ? await resolveSelectorArg(tab, payload)
           : undefined;
+      ctx.signal?.throwIfAborted();
       await scrollPage(tab.webContents, {
         ...(selector ? { selector } : {}),
         ...(typeof payload.x === "number" ? { x: payload.x } : {}),

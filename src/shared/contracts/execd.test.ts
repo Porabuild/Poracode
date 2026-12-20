@@ -5,6 +5,8 @@ import {
   EXECD_SERVICE_HELPER_VERSION,
   EXECD_SERVICE_PROTOCOL_VERSION,
   execdExecutionIdentitySchema,
+  execdRecoveryRequestSchema,
+  execdRecoveryReplySchema,
   execdProvisioningSchema,
   execdServiceReplySchema,
   execdServiceRequestSchema,
@@ -629,5 +631,71 @@ describe("executor service v4 contracts", () => {
     expect(() => parseExecdServiceReply(new Uint8Array(EXECD_FRAME_MAX_BYTES))).toThrow(
       /too large/u,
     );
+  });
+});
+
+describe("version 6 recovery", () => {
+  const common = { v: 6, rootId, ...authority };
+  const snapshotId = randomUUID();
+  const receiptId = randomUUID();
+  it("accepts bounded pages and rejects unexpected fields and version 5", () => {
+    const next = { ...common, type: "inventory-next", snapshotId, ordinal: 0, afterSeq: 0 };
+    expect(execdRecoveryRequestSchema.safeParse(next).success).toBe(true);
+    expect(execdRecoveryRequestSchema.safeParse({ ...next, v: 5 }).success).toBe(false);
+    expect(execdRecoveryRequestSchema.safeParse({ ...next, extra: true }).success).toBe(false);
+    expect(
+      execdRecoveryReplySchema.safeParse({
+        ...common,
+        type: "inventory-page",
+        snapshotId,
+        ordinal: 0,
+        afterSeq: 0,
+        items: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      execdRecoveryReplySchema.safeParse({
+        ...common,
+        type: "inventory-page",
+        snapshotId,
+        ordinal: 0,
+        afterSeq: 0,
+        items: Array(129).fill({}),
+      }).success,
+    ).toBe(false);
+  });
+  it("requires consistent output disposition on v6 inventory items", () => {
+    const page = { ...common, type: "inventory-page", snapshotId, ordinal: 0, afterSeq: 0 };
+    expect(execdRecoveryReplySchema.safeParse({ ...page, items: [item] }).success).toBe(false);
+    expect(
+      execdRecoveryReplySchema.safeParse({
+        ...page,
+        items: [{ ...item, outputDisposition: "unknown" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      execdRecoveryReplySchema.safeParse({
+        ...page,
+        items: [{ ...item, outputDisposition: "pending" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      execdServiceReplySchema.safeParse({
+        ...service,
+        ...authority,
+        ...inventory,
+        type: "barrier",
+        items: [{ ...item, outputDisposition: "unknown" }],
+      }).success,
+    ).toBe(false);
+  });
+  it("requires a receipt for opening", () => {
+    expect(
+      execdRecoveryRequestSchema.safeParse({ ...common, type: "open", snapshotId }).success,
+    ).toBe(false);
+    expect(
+      execdRecoveryRequestSchema.safeParse({ ...common, type: "open", snapshotId, receiptId })
+        .success,
+    ).toBe(true);
   });
 });

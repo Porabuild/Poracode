@@ -19,6 +19,7 @@ const { bridgeMock, gitRefreshMocks } = vi.hoisted(() => ({
   },
   gitRefreshMocks: {
     cleanupGitRefreshProjects: vi.fn<(activeProjectIds: ReadonlySet<string>) => void>(),
+    getProjectActiveWorktreePaths: vi.fn<() => string[]>(() => []),
     getWatcherRefreshMode: vi.fn<(projectId: string) => "status" | "full">(() => "full"),
     ownsGitProjectWatches: vi.fn<() => boolean>(() => true),
     prefetchBranchPrData: vi.fn<(project: Pick<Project, "id" | "location">) => Promise<void>>(),
@@ -72,6 +73,78 @@ describe("useGitRefresh remote reachability", () => {
       ],
       runtime: {},
     });
+  });
+
+  it("uses WSL status polling until native watch readiness and after watch failure", async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { projects, view, threads } = useAppStore.getState();
+    gitRefreshMocks.getProjectActiveWorktreePaths.mockReturnValue(["/external"]);
+    const project: Project = {
+      ...localProject,
+      location: {
+        kind: "wsl",
+        distro: "Ubuntu",
+        linuxPath: "/repo",
+        uncPath: "\\\\wsl.localhost\\Ubuntu\\repo",
+      },
+    };
+    useAppStore.setState({
+      projects: [project],
+      view: { kind: "draft", projectId: project.id },
+      threads: [makeThread()],
+    });
+    const { unmount } = renderHook(() => useGitRefresh(true));
+    try {
+      await act(async () => {});
+      const listener = bridgeMock.onSupervisorEvent.mock.calls[0]![0];
+      const polls = () =>
+        gitRefreshMocks.refreshGitProject.mock.calls.filter((call) => call[1] === "poll").length;
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(polls()).toBe(1);
+      act(() =>
+        listener({ type: "project-tree-changed", projectId: project.id, wslWatch: "native-v1" }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(polls()).toBe(2);
+      act(() =>
+        listener({
+          type: "project-tree-changed",
+          projectId: project.id,
+          worktreePath: "/external",
+          wslWatch: "native-v1",
+        }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(polls()).toBe(2);
+      act(() =>
+        listener({
+          type: "project-tree-changed",
+          projectId: project.id,
+          worktreePath: "/external",
+          wslWatch: "unavailable",
+        }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(polls()).toBe(3);
+      gitRefreshMocks.getProjectActiveWorktreePaths.mockReturnValue([]);
+      act(() => {
+        useAppStore.setState({ view: { kind: "draft", projectId: project.id } });
+      });
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(polls()).toBe(3);
+      act(() =>
+        listener({ type: "project-tree-changed", projectId: project.id, wslWatch: "unavailable" }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(polls()).toBe(4);
+    } finally {
+      unmount();
+      useAppStore.setState({ projects, view, threads });
+      gitRefreshMocks.getProjectActiveWorktreePaths.mockReset();
+      focus.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("skips Git work while the remote transport is connecting", () => {

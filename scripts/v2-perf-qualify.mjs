@@ -38,8 +38,8 @@
  *                             full copy to run helpers from frozen bytes.
  *   --dry-run                 Validate everything and print the resolved plan
  *                             as JSON; do not create the run or launch vitest.
- *   --prod                    Launch the managed session with the production
- *                             renderer build and performance-optimized helpers.
+ *   --prod                    Reserved for production renderer qualification.
+ *                             Currently rejected because the cell needs the DEV bridge.
  *   --no-retention-scenarios  Disable the sustained cell's R1/R2/R3 workloads.
  *   -h, --help
  *
@@ -643,6 +643,11 @@ export async function runQualification(options, deps = {}) {
 
   const durationMs = resolveModeDuration(mode, options.durationMs);
   const prod = options.prod === true;
+  const prodWarning =
+    "production renderer qualification is unavailable because the cell requires the DEV bridge";
+  if (prod && options.dryRun !== true) {
+    throw new Error(prodWarning);
+  }
   const spec = buildCellSpec(mode, durationMs, {
     retentionScenarios: options.retentionScenarios !== false,
   });
@@ -672,6 +677,7 @@ export async function runQualification(options, deps = {}) {
       mode,
       durationMs,
       prod,
+      ...(prod ? { warning: prodWarning } : {}),
       arm: { root: arm.armRoot, head: arm.gitHead, srcClean: arm.srcClean },
       ack: {
         generated: ackGenerated,
@@ -778,8 +784,7 @@ Options:
   --acknowledged-by <text>  Acknowledgment attribution
   --repo <dir>              Checkout that runs vitest (default: this repo)
   --dry-run                 Validate and print the resolved plan only
-  --prod                    Managed session uses the production renderer build
-                            and performance-optimized Rust helpers
+  --prod                    Currently unsupported because the cell requires the DEV bridge
   --no-retention-scenarios  Disable the sustained cell's R1/R2/R3 workloads
   -h, --help
 

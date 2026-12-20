@@ -90,8 +90,9 @@ fn current_user_sid_string() -> io::Result<String> {
     sid_to_string(user.User.Sid)
 }
 
-fn owner_only_descriptor() -> io::Result<PSECURITY_DESCRIPTOR> {
-    let sddl: Vec<u16> = format!("D:P(A;;FA;;;{})", current_user_sid_string()?)
+fn owner_only_descriptor(inherit: bool) -> io::Result<PSECURITY_DESCRIPTOR> {
+    let flags = if inherit { "OICI" } else { "" };
+    let sddl: Vec<u16> = format!("D:P(A;{flags};FA;;;{})", current_user_sid_string()?)
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -109,6 +110,85 @@ fn owner_only_descriptor() -> io::Result<PSECURITY_DESCRIPTOR> {
     Ok(descriptor)
 }
 
+/// Create a directory with a protected, inheritable owner-only DACL.
+pub(crate) fn create_owner_only_directory(path: &Path) -> io::Result<()> {
+    use windows::Win32::{Security::SECURITY_ATTRIBUTES, Storage::FileSystem::CreateDirectoryW};
+    let descriptor = owner_only_descriptor(true)?;
+    let _guard = LocalDescriptor(descriptor);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let wide = windows_path_wide(path)?;
+    unsafe { CreateDirectoryW(PCWSTR(wide.as_ptr()), Some(&attributes)) }.map_err(io::Error::other)
+}
+
+/// Create a new owner-only file without replacing an existing path.
+pub(crate) fn create_owner_only_file(path: &Path) -> io::Result<()> {
+    use windows::Win32::{
+        Foundation::GENERIC_WRITE,
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL},
+    };
+    let descriptor = owner_only_descriptor(false)?;
+    let _guard = LocalDescriptor(descriptor);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let wide = windows_path_wide(path)?;
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            GENERIC_WRITE.0,
+            Default::default(),
+            Some(&attributes),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .map_err(io::Error::other)?;
+    unsafe { CloseHandle(handle) }.map_err(io::Error::other)
+}
+
+/// Create an owner-only file that is deleted when its last handle closes.
+pub(crate) fn create_owner_only_delete_on_close_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::io::FromRawHandle;
+    use windows::Win32::{
+        Foundation::GENERIC_WRITE,
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_DELETE_ON_CLOSE,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        },
+    };
+
+    let descriptor = owner_only_descriptor(false)?;
+    let _guard = LocalDescriptor(descriptor);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let wide = windows_path_wide(path)?;
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            GENERIC_WRITE.0 | DELETE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Some(&attributes),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE,
+            None,
+        )
+    }
+    .map_err(io::Error::other)?;
+    Ok(unsafe { File::from_raw_handle(handle.0.cast()) })
+}
+
 /// Create a same-directory temporary file with a protected owner-only DACL
 /// applied atomically at creation, before any caller can write private bytes.
 pub(crate) fn create_owner_only_temp(parent: &Path) -> io::Result<PrivateTempFile> {
@@ -122,7 +202,7 @@ pub(crate) fn create_owner_only_temp(parent: &Path) -> io::Result<PrivateTempFil
         },
     };
 
-    let descriptor = owner_only_descriptor()?;
+    let descriptor = owner_only_descriptor(false)?;
     let _descriptor_guard = LocalDescriptor(descriptor);
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -199,22 +279,49 @@ impl Drop for PrivateTempFile {
         if self.committed {
             return;
         }
-        use windows::Win32::Storage::FileSystem::{
-            FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
-        };
-        let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-        // SAFETY: handle was opened with DELETE access and remains live here.
-        unsafe {
-            let _ = SetFileInformationByHandle(
-                HANDLE(self.file.as_raw_handle()),
-                FileDispositionInfo,
-                (&disposition as *const FILE_DISPOSITION_INFO).cast(),
-                size_of::<FILE_DISPOSITION_INFO>() as u32,
-            );
-        }
+        delete_on_close(&self.file);
     }
 }
 
+fn delete_on_close(file: &File) {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: handle was opened with DELETE access and remains live here.
+    unsafe {
+        let _ = SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        );
+    }
+}
+
+pub(crate) fn remove_snapshot_file(path: &Path, expected: FileIdentity) -> io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    };
+    let file = OpenOptions::new()
+        .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    if from_file(&file)? == expected {
+        let mut permissions = file.metadata()?.permissions();
+        if permissions.readonly() {
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows only clears FILE_ATTRIBUTE_READONLY and retains the private ACL"
+            )]
+            permissions.set_readonly(false);
+            file.set_permissions(permissions)?;
+        }
+        delete_on_close(&file);
+    }
+    Ok(())
+}
 /// Rename by the already-open handle so replacing an existing destination
 /// never reopens a potentially swapped temporary path.
 fn replace_private_temp(file: &File, destination: &Path) -> io::Result<()> {

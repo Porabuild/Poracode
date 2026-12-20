@@ -16,7 +16,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
 use rusqlite::Connection;
-use rusqlite::ffi;
+use rusqlite::{OptionalExtension, ffi};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
@@ -276,16 +276,50 @@ fn write_schema_version(conn: &Connection, version: i64) -> Result<(), String> {
 }
 
 pub fn read_stored_schema_version(conn: &Connection) -> i64 {
-    let value: Option<String> = conn
+    checked_schema_version(conn).unwrap_or(0)
+}
+
+fn checked_schema_version(conn: &Connection) -> Result<i64, String> {
+    stored_schema_version(conn)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Invalid database schema version.".to_string())
+}
+
+/// Return None for invalid markers. An original unversioned database may
+/// lack the row, but cannot contain the runtime epoch table added in v48.
+pub fn stored_schema_version(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    let value = conn
         .query_row(
             "SELECT value FROM app_state WHERE key = 'schema_version'",
             [],
-            |row| row.get(0),
+            |row| row.get::<_, rusqlite::types::Value>(0),
         )
-        .ok();
-    value
-        .and_then(|raw| raw.trim().parse::<i64>().ok())
-        .unwrap_or(0)
+        .optional()?;
+    let version = match value {
+        None => 0,
+        Some(rusqlite::types::Value::Integer(n)) => n,
+        Some(rusqlite::types::Value::Text(raw)) => match raw.trim().parse::<i64>() {
+            Ok(version) => version,
+            Err(_) => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    if version < 0 || (version < 48 && conn.table_exists(None, "runtime_persistence_epoch")?) {
+        return Ok(None);
+    }
+    Ok(Some(version))
+}
+
+fn assert_supported_schema_version(stored: i64) -> Result<(), String> {
+    if stored < 0 {
+        return Err("Invalid database schema version.".to_string());
+    }
+    if stored > LATEST_SCHEMA_VERSION {
+        return Err(format!(
+            "Database schema {stored} is newer than supported schema {LATEST_SCHEMA_VERSION}."
+        ));
+    }
+    Ok(())
 }
 
 fn apply_one(conn: &Connection, version: i64) -> Result<(), String> {
@@ -305,11 +339,7 @@ fn apply_one(conn: &Connection, version: i64) -> Result<(), String> {
 /// Mirror of `runDatabaseMigrations`: each migration in its own transaction,
 /// writing `app_state.schema_version` at the end of each.
 pub fn run_database_migrations(conn: &Connection, stored_version: i64) -> Result<(), String> {
-    if stored_version > LATEST_SCHEMA_VERSION {
-        return Err(format!(
-            "Database schema {stored_version} is newer than supported schema {LATEST_SCHEMA_VERSION}."
-        ));
-    }
+    assert_supported_schema_version(stored_version)?;
     for (version, _name, _rollback) in REGISTRY_MIGRATIONS {
         if *version <= stored_version {
             continue;
@@ -493,13 +523,13 @@ pub fn migrate_database(db_path: &Path) -> Result<i64, String> {
     let original_mode: String = conn
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .unwrap_or_else(|_| "delete".to_string());
-    let result = migrate_on_connection(&conn);
+    let version = migrate_on_connection(&conn)?;
     // Clean close: TRUNCATE checkpoint, restore original journal mode, drop.
     // Never sweep sidecars here: another host connection may still be open.
     let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
     let _ = conn.pragma_update(None, "journal_mode", &original_mode);
     drop(conn);
-    result
+    Ok(version)
 }
 
 pub fn migrate_on_connection(conn: &Connection) -> Result<i64, String> {
@@ -508,6 +538,16 @@ pub fn migrate_on_connection(conn: &Connection) -> Result<i64, String> {
 
 fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, String> {
     configure_connection(conn, false)?;
+    let has_state: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='app_state' COLLATE NOCASE)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if has_state {
+        assert_supported_schema_version(checked_schema_version(conn)?)?;
+    }
     let page_count: i64 = conn
         .query_row("PRAGMA page_count", [], |row| row.get(0))
         .unwrap_or(0);
@@ -518,32 +558,52 @@ fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, S
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         let _ = conn.pragma_update(None, "synchronous", "NORMAL");
     }
+    // A new database has no intermediate version to preserve. Recheck
+    // emptiness inside the transaction in case another opener initialized it.
+    let bootstrap = if !has_state && page_count == 0 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let empty: bool = tx
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        empty.then_some(tx)
+    } else {
+        None
+    };
     conn.execute_batch(BASE_SCHEMA_DDL)
         .map_err(|e| e.to_string())?;
-    let stored = read_stored_schema_version(conn);
-    if stored > LATEST_SCHEMA_VERSION {
-        return Err(format!(
-            "Database schema {stored} is newer than supported schema {LATEST_SCHEMA_VERSION}."
-        ));
-    }
+    let stored = checked_schema_version(conn)?;
+    assert_supported_schema_version(stored)?;
     sql::workspace_grants_preflight(conn)?;
-    run_database_migrations(conn, stored)?;
-    {
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        repair_safe_schema_drift(&tx)?;
-        tx.commit().map_err(|e| e.to_string())?;
-    }
-    sql::ensure_conversation_search_generation(conn)?;
-    let _ = conn.execute_batch(
-        "
+    const STARTUP_INDEXES: &str = "
         CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON usage_events (ts);
         CREATE INDEX IF NOT EXISTS idx_runtime_items_tool_calls
           ON thread_runtime_items (thread_id) WHERE type = 'tool_call';
         CREATE INDEX IF NOT EXISTS idx_runtime_inline_image_blob_hash
           ON runtime_inline_image_blobs (blob_hash);
-      ",
-    );
-    Ok(read_stored_schema_version(conn))
+    ";
+    if let Some(tx) = bootstrap {
+        for &(version, _, _) in REGISTRY_MIGRATIONS {
+            apply_one(&tx, version)?;
+            write_schema_version(&tx, version)?;
+        }
+        repair_safe_schema_drift(&tx)?;
+        sql::rebuild_conversation_search(&tx)?;
+        tx.execute_batch(STARTUP_INDEXES)
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    } else {
+        run_database_migrations(conn, stored)?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        repair_safe_schema_drift(&tx)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        sql::ensure_conversation_search_generation(conn)?;
+        let _ = conn.execute_batch(STARTUP_INDEXES);
+    }
+    checked_schema_version(conn)
 }
 
 pub fn open_and_migrate(db_path: &Path) -> Result<Connection, String> {
@@ -619,6 +679,129 @@ mod tests {
                 )
                 .map_err(|e| e.to_string())?;
             assert_eq!(count, 1, "missing table {table}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_invalid_or_newer_schema_before_writing() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        for (index, version) in ["invalid", "-1", "9223372036854775808", "9999"]
+            .iter()
+            .enumerate()
+        {
+            let path = dir.path().join(format!("{index}.sqlite"));
+            let db = Connection::open(&path)?;
+            db.execute_batch("CREATE TABLE app_state(key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+            db.execute(
+                "INSERT INTO app_state VALUES ('schema_version', ?)",
+                [version],
+            )?;
+            drop(db);
+            let before = std::fs::read(&path)?;
+            assert!(super::migrate_database(&path).is_err(), "{version}");
+            assert_eq!(std::fs::read(&path)?, before);
+            assert!(open_and_migrate(&path).is_err(), "{version}");
+            assert_eq!(std::fs::read(&path)?, before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_marker_on_migrated_profile_cannot_replay_migrations()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite");
+        super::migrate_database(&path)?;
+        let db = Connection::open(&path)?;
+        db.execute("DELETE FROM app_state WHERE key='schema_version'", [])?;
+        drop(db);
+        let before = std::fs::read(&path)?;
+        assert!(super::migrate_database(&path).is_err());
+        assert_eq!(std::fs::read(&path)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_schema_rolls_back_as_a_unit_on_storage_exhaustion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite");
+        let db = Connection::open(&path)?;
+        db.execute_batch("PRAGMA max_page_count=32")?;
+        let result = super::migrate_on_connection(&db);
+        assert!(
+            matches!(&result, Err(error) if error.contains("full")),
+            "{result:?}"
+        );
+        assert!(db.is_autocommit());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row
+                .get::<_, i64>(0))?,
+            0
+        );
+        drop(db);
+        assert_eq!(
+            super::migrate_database(&path)?,
+            super::LATEST_SCHEMA_VERSION
+        );
+        let db = Connection::open(&path)?;
+        super::sql::assert_conversation_search_ready(&db)?;
+        assert_eq!(db.query_row("SELECT count(*) FROM sqlite_schema WHERE type='index'
+            AND name IN ('idx_usage_events_ts','idx_runtime_items_tool_calls','idx_runtime_inline_image_blob_hash')", [], |row| row.get::<_, i64>(0))?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_schema_changes_roll_back_and_resume() -> Result<(), Box<dyn std::error::Error>> {
+        for stored in [80, 83] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("state.sqlite");
+            let db = Connection::open(&path)?;
+            configure_connection(&db, false)?;
+            db.execute_batch(BASE_SCHEMA_DDL)?;
+            for &(version, _, _) in REGISTRY_MIGRATIONS {
+                if version > stored {
+                    break;
+                }
+                super::apply_one(&db, version)?;
+                super::write_schema_version(&db, version)?;
+            }
+            db.execute_batch(
+                "INSERT INTO projects(id,name,location_kind,created_at) VALUES ('p','test','local','t');
+                 INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                   VALUES ('t','p','keep','cursor','{}','idle','none','t','t');
+                 CREATE TEMP TRIGGER fail_version BEFORE UPDATE OF value ON app_state
+                   WHEN NEW.key = 'schema_version' BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+            )?;
+            let result = run_database_migrations(&db, stored);
+            assert!(
+                matches!(&result, Err(err) if err.contains("interrupted")),
+                "{result:?}"
+            );
+            assert_eq!(read_stored_schema_version(&db), stored);
+            let thread = |db: &Connection| {
+                db.query_row(
+                    "SELECT agent_kind FROM threads WHERE id='t' AND title='keep'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+            };
+            assert_eq!(thread(&db)?, "cursor");
+            assert!(!db.table_exists(None, "thread_terminal_stream_ledger")?);
+            drop(db);
+
+            let reopened = open_and_migrate(&path)?;
+            assert_eq!(
+                read_stored_schema_version(&reopened),
+                super::LATEST_SCHEMA_VERSION
+            );
+            assert_eq!(
+                thread(&reopened)?,
+                if stored == 80 { "grok" } else { "cursor" }
+            );
+            assert!(reopened.table_exists(None, "thread_terminal_stream_ledger")?);
+            super::validate_managed_profile(&reopened)?;
         }
         Ok(())
     }

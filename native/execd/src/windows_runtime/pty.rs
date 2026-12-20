@@ -1,15 +1,16 @@
 //! Kernel handles, atomic job membership, ConPTY creation, and process identity.
 use super::execution::LaunchGate;
-use crate::protocol::Start;
+use super::job_capture::Capture;
+use crate::protocol::{Start, StartMode};
 use std::ffi::c_void;
 use std::fs::File;
 use std::mem::{ManuallyDrop, size_of};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
 use windows::Win32::Foundation::{
     CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS,
-    ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, GetLastError, HANDLE, SetLastError,
-    WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+    ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+    SetHandleInformation, SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Globalization::{
     CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
@@ -27,12 +28,13 @@ use windows::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSFreeMemory, WTSINFOW, WTSQuerySessionInformationW, WTSSessionInfo,
 };
 use windows::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -66,6 +68,7 @@ impl Drop for Pseudo {
 struct Attributes {
     _buffer: Vec<usize>,
     job_handles: Box<[HANDLE; 1]>,
+    stdio: Option<Box<[HANDLE; 3]>>,
     list: LPPROC_THREAD_ATTRIBUTE_LIST,
 }
 impl Drop for Attributes {
@@ -76,7 +79,7 @@ impl Drop for Attributes {
     }
 }
 impl Attributes {
-    fn new(job: HANDLE, pseudo: HPCON) -> Result<Self, ()> {
+    fn new(job: HANDLE, pseudo: Option<HPCON>, stdio: Option<[HANDLE; 3]>) -> Result<Self, ()> {
         let mut size = 0;
         // The first call intentionally queries the size and returns an error.
         unsafe {
@@ -94,6 +97,7 @@ impl Attributes {
         let attributes = Self {
             _buffer: buffer,
             job_handles,
+            stdio: stdio.map(Box::new),
             list,
         };
         // JOB_LIST points to an array of HANDLEs. PSEUDOCONSOLE takes the
@@ -109,16 +113,34 @@ impl Attributes {
                 None,
             )
             .map_err(|_| ())?;
-            UpdateProcThreadAttribute(
-                list,
-                0,
-                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-                Some(pseudo.0 as *const c_void),
-                size_of::<HPCON>(),
-                None,
-                None,
-            )
-            .map_err(|_| ())?;
+            if let Some(pseudo) = pseudo {
+                UpdateProcThreadAttribute(
+                    list,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                    Some(pseudo.0 as *const c_void),
+                    size_of::<HPCON>(),
+                    None,
+                    None,
+                )
+                .map_err(|_| ())?;
+            } else {
+                let handles = attributes.stdio.as_ref().ok_or(())?;
+                for handle in handles.iter() {
+                    SetHandleInformation(*handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                        .map_err(|_| ())?;
+                }
+                UpdateProcThreadAttribute(
+                    list,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                    Some(handles.as_ptr().cast()),
+                    size_of::<[HANDLE; 3]>(),
+                    None,
+                    None,
+                )
+                .map_err(|_| ())?;
+            }
         }
         Ok(attributes)
     }
@@ -134,6 +156,19 @@ fn pipe() -> Result<(Owned, Owned), ()> {
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
+fn pipe_console_flags(command: &str) -> PROCESS_CREATION_FLAGS {
+    // Detached wsl.exe can start the Linux process without forwarding stdin.
+    // Other pipe jobs avoid an extra console host during retirement.
+    if std::path::Path::new(command)
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("wsl.exe"))
+    {
+        CREATE_NO_WINDOW
+    } else {
+        DETACHED_PROCESS
+    }
+}
+
 fn command_line(command: &str, args: &[String]) -> Vec<u16> {
     fn quote(value: &str, out: &mut String) {
         if !value.is_empty() && !value.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
@@ -330,8 +365,26 @@ pub(super) fn process_identity_live(pid: u32, creation: &str) -> Result<bool, ()
     }
     Ok(process_exit(process.0)?.is_none())
 }
+pub(crate) struct Job {
+    handle: Owned,
+    capture: Option<Capture>,
+}
+
+impl std::ops::Deref for Job {
+    type Target = Owned;
+    fn deref(&self) -> &Owned {
+        &self.handle
+    }
+}
+
+impl Job {
+    pub(crate) fn terminate(&self, known: Option<(u32, HANDLE)>) -> Result<Termination, ()> {
+        terminate_job_with_capture(self.handle.0, known, self.capture.as_ref())
+    }
+}
+
 pub(crate) struct Running {
-    pub(crate) job: Owned,
+    pub(crate) job: Job,
     pub(crate) pseudo: Pseudo,
     pub(crate) process: Owned,
     pub(crate) pid: u32,
@@ -347,7 +400,7 @@ pub(crate) enum LaunchFailure {
 }
 
 /// A durable starting record may only be committed after this succeeds.
-pub(crate) fn create_job(job_name: &str) -> Result<Owned, ()> {
+pub(crate) fn create_job(job_name: &str) -> Result<Job, ()> {
     let name = wide(job_name);
     unsafe {
         SetLastError(WIN32_ERROR(0));
@@ -357,14 +410,14 @@ pub(crate) fn create_job(job_name: &str) -> Result<Owned, ()> {
         // This is a foreign object: never apply limits or terminate it.
         return Err(());
     }
-    Ok(job)
+    let capture = Capture::attach(job.0).ok();
+    Ok(Job {
+        handle: job,
+        capture,
+    })
 }
 
-pub(crate) fn launch(
-    start: Start,
-    job: Owned,
-    gate: &LaunchGate,
-) -> Result<Running, LaunchFailure> {
+pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Running, LaunchFailure> {
     let env = environment(&start);
     let mut terminated = None;
     let created = gate
@@ -382,20 +435,42 @@ pub(crate) fn launch(
             }
             let (pty_input, our_input) = pipe()?;
             let (our_output, pty_output) = pipe()?;
-            let pseudo = Pseudo(Some(unsafe {
-                CreatePseudoConsole(coord(start.cols, start.rows), pty_input.0, pty_output.0, 0)
-                    .map_err(|_| ())?
-            }));
-            drop(pty_input);
-            drop(pty_output);
-            let hpc = pseudo.0.ok_or(())?;
-            let attributes = Attributes::new(job.0, hpc)?;
             let mut startup = STARTUPINFOEXW::default();
             startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-            // Without this flag Windows silently duplicates the executor's redirected
-            // stdio into console children even when bInheritHandles is false. Null
-            // standard handles let ConPTY establish its own terminal streams.
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            let mut flags =
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
+            let mut pseudo = Pseudo(None);
+            let stderr;
+            let stdio = match start.mode {
+                StartMode::Pty => {
+                    // Null standard handles let ConPTY establish its own streams.
+                    pseudo.0 = Some(unsafe {
+                        CreatePseudoConsole(
+                            coord(start.cols, start.rows),
+                            pty_input.0,
+                            pty_output.0,
+                            0,
+                        )
+                        .map_err(|_| ())?
+                    });
+                    drop(pty_input);
+                    drop(pty_output);
+                    None
+                }
+                StartMode::Pipe => {
+                    // Structured protocols require raw bytes. Do not mix provider
+                    // diagnostics into stdout or inherit the executor control pipe.
+                    flags |= pipe_console_flags(&start.command);
+                    stderr = File::create("NUL").map_err(|_| ())?;
+                    let error = HANDLE(stderr.as_raw_handle());
+                    startup.StartupInfo.hStdInput = pty_input.0;
+                    startup.StartupInfo.hStdOutput = pty_output.0;
+                    startup.StartupInfo.hStdError = error;
+                    Some([pty_input.0, pty_output.0, error])
+                }
+            };
+            let attributes = Attributes::new(job.0, pseudo.0, stdio)?;
             startup.lpAttributeList = attributes.list;
             let mut process = PROCESS_INFORMATION::default();
             let mut command = command_line(&start.command, &start.args);
@@ -403,16 +478,16 @@ pub(crate) fn launch(
             if !gate.can_create() {
                 return Err(());
             }
-            // bInheritHandles=false and atomic JOB_LIST prevent both handle leaks and
-            // a child escaping custody, even if the executor dies during startup.
+            // Pipe children inherit only the three explicit handles. Both modes
+            // join the job atomically, even if the executor dies during startup.
             unsafe {
                 CreateProcessW(
                     PCWSTR::null(),
                     Some(PWSTR(command.as_mut_ptr())),
                     None,
                     None,
-                    false,
-                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                    stdio.is_some(),
+                    flags,
                     Some(env.as_ptr().cast()),
                     PCWSTR(cwd.as_ptr()),
                     &startup.StartupInfo,
@@ -429,7 +504,7 @@ pub(crate) fn launch(
             {
                 // ClosePseudoConsole can wait on a suspended child. Terminate
                 // it while its identity-bound handle and the job are held.
-                terminated = Some(terminate_job(job.0, Some((process.dwProcessId, child.0))));
+                terminated = Some(job.terminate(Some((process.dwProcessId, child.0))));
                 return Err(());
             }
             Ok((
@@ -457,7 +532,7 @@ pub(crate) fn launch(
         Err(()) => {
             // Capture member handles before termination removes them from the job list.
             let termination = terminated
-                .unwrap_or_else(|| terminate_job(job.0, None))
+                .unwrap_or_else(|| job.terminate(None))
                 .map_err(|()| LaunchFailure::Unconfirmed)?;
             let deadline = std::time::Instant::now() + super::DRAIN_LIMIT;
             loop {
@@ -569,21 +644,27 @@ fn job_empty(job: HANDLE) -> Result<bool, ()> {
 }
 
 fn job_process_ids(job: HANDLE) -> Result<Vec<u32>, ()> {
+    query_process_ids(|buffer| unsafe {
+        QueryInformationJobObject(
+            Some(job),
+            JobObjectBasicProcessIdList,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(buffer) as u32,
+            None,
+        )
+    })
+}
+
+fn query_process_ids(
+    mut query: impl FnMut(&mut [usize]) -> windows::core::Result<()>,
+) -> Result<Vec<u32>, ()> {
+    let mut retries = 3;
     let offset = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
     let mut capacity = 64usize;
     loop {
         let bytes = offset + capacity * size_of::<usize>();
         let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
-        let result = unsafe {
-            QueryInformationJobObject(
-                Some(job),
-                JobObjectBasicProcessIdList,
-                buffer.as_mut_ptr().cast(),
-                bytes as u32,
-                None,
-            )
-        };
-        if let Err(error) = result {
+        if let Err(error) = query(&mut buffer) {
             if error.code() != ERROR_MORE_DATA.to_hresult() || capacity >= 65_536 {
                 return Err(());
             }
@@ -593,8 +674,19 @@ fn job_process_ids(job: HANDLE) -> Result<Vec<u32>, ()> {
         // The aligned buffer contains the header followed by the returned PID array.
         let header = unsafe { &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
         let count = header.NumberOfProcessIdsInList as usize;
-        if count > capacity || header.NumberOfAssignedProcesses as usize != count {
+        let assigned = header.NumberOfAssignedProcesses as usize;
+        if count > assigned || assigned > capacity {
             return Err(());
+        }
+        // During exit Windows can still count a process whose PID has just
+        // disappeared. Never use a partial snapshot as retirement evidence.
+        if count < assigned {
+            if retries == 0 {
+                return Err(());
+            }
+            retries -= 1;
+            std::thread::sleep(super::POLL);
+            continue;
         }
         let ids = unsafe {
             std::slice::from_raw_parts(
@@ -635,10 +727,23 @@ impl Termination {
 }
 
 pub(crate) fn terminate_job(job: HANDLE, known: Option<(u32, HANDLE)>) -> Result<Termination, ()> {
+    terminate_job_with_capture(job, known, None)
+}
+
+fn terminate_job_with_capture(
+    job: HANDLE,
+    known: Option<(u32, HANDLE)>,
+    capture: Option<&Capture>,
+) -> Result<Termination, ()> {
     let capture = (|| {
         let ids = job_process_ids(job)?;
-        let mut processes = Vec::with_capacity(ids.len() + usize::from(known.is_some()));
-        if let Some((_, process)) = known {
+        let mut processes = match capture {
+            Some(capture) => capture.processes()?,
+            None => std::collections::HashMap::new(),
+        };
+        if let Some((pid, process)) = known
+            && !processes.contains_key(&pid)
+        {
             let current = unsafe { GetCurrentProcess() };
             let mut duplicate = HANDLE::default();
             unsafe {
@@ -653,10 +758,10 @@ pub(crate) fn terminate_job(job: HANDLE, known: Option<(u32, HANDLE)>) -> Result
                 )
                 .map_err(|_| ())?;
             }
-            processes.push(Owned(duplicate));
+            processes.insert(pid, Owned(duplicate));
         }
         for pid in ids {
-            if known.is_some_and(|(known_pid, _)| known_pid == pid) {
+            if processes.contains_key(&pid) {
                 continue;
             }
             let process = Owned(unsafe {
@@ -672,9 +777,11 @@ pub(crate) fn terminate_job(job: HANDLE, known: Option<(u32, HANDLE)>) -> Result
             if !member.as_bool() {
                 return Err(());
             }
-            processes.push(process);
+            processes.insert(pid, process);
         }
-        Ok(Termination { processes })
+        Ok(Termination {
+            processes: processes.into_values().collect(),
+        })
     })();
     // Even when capture fails, still request cleanup; never claim proof without it.
     unsafe { TerminateJobObject(job, 1).map_err(|_| ())? };
@@ -695,6 +802,17 @@ pub(crate) fn process_exit(process: HANDLE) -> Result<Option<u32>, ()> {
 #[cfg(test)]
 mod environment_tests {
     use super::*;
+
+    #[test]
+    fn only_wsl_pipe_launches_require_a_hidden_console() {
+        assert_eq!(pipe_console_flags("wsl.exe"), CREATE_NO_WINDOW);
+        assert_eq!(
+            pipe_console_flags(r"C:\Windows\System32\WSL.EXE"),
+            CREATE_NO_WINDOW
+        );
+        assert_eq!(pipe_console_flags("other-wsl.exe"), DETACHED_PROCESS);
+        assert_eq!(pipe_console_flags("codex.exe"), DETACHED_PROCESS);
+    }
 
     #[test]
     fn windows_ordinal_aliases_choose_the_first_utf16_spelling() {
@@ -949,6 +1067,191 @@ mod reconciliation_tests {
         child.0.wait().unwrap();
         // The extra handle was never a member, so it cannot produce proof.
         assert_eq!(termination.complete(job.0), Err(()));
+    }
+
+    #[test]
+    fn inconsistent_job_snapshot_requires_a_complete_requery() {
+        for (incomplete, expected) in [(1, Ok(vec![42])), (4, Err(()))] {
+            let mut calls = 0;
+            let ids = query_process_ids(|buffer| {
+                calls += 1;
+                let header = unsafe {
+                    &mut *buffer
+                        .as_mut_ptr()
+                        .cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()
+                };
+                header.NumberOfAssignedProcesses = 1;
+                header.NumberOfProcessIdsInList = u32::from(calls > incomplete);
+                header.ProcessIdList[0] = 42;
+                Ok(())
+            });
+            assert_eq!(ids, expected);
+            assert_eq!(calls, (incomplete + 1).min(4));
+        }
+    }
+
+    #[test]
+    fn job_capture_child_fixture() {
+        if std::env::var_os("PORACODE_JOB_CAPTURE_CHILD").is_some() {
+            let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0u8]);
+        }
+    }
+
+    #[test]
+    fn job_limit_child_fixture() {
+        if std::env::var_os("PORACODE_JOB_LIMIT_CHILD").is_none() {
+            return;
+        }
+        std::io::Read::read_exact(&mut std::io::stdin(), &mut [0u8]).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
+            ])
+            .env_remove("PORACODE_JOB_CAPTURE_CHILD")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Ok(child) = &mut child {
+            let _ = child.wait();
+        }
+        assert!(
+            child.is_err(),
+            "the job's active process limit did not reject the child"
+        );
+    }
+
+    #[test]
+    fn job_capture_retains_exited_member_for_retirement_proof() {
+        let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
+                ])
+                .env("PORACODE_JOB_CAPTURE_CHILD", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.0.as_raw_handle())).unwrap() };
+        assert!(job.capture.as_ref().unwrap().wait_for_process(child.0.id()));
+        drop(child.0.stdin.take());
+        child.0.wait().unwrap();
+        drop(child);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job_process_ids(job.0).unwrap().is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let termination = job.terminate(None).unwrap();
+        assert_eq!(termination.complete(job.0), Ok(true));
+    }
+
+    #[test]
+    fn lost_job_notifications_cannot_produce_retirement_proof() {
+        use windows::Win32::System::JobObjects::{
+            JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JobObjectAssociateCompletionPortInformation,
+        };
+
+        let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
+        let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT::default();
+        // Remove the association before assigning the child to simulate a lost
+        // notification without changing the production capture path.
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectAssociateCompletionPortInformation,
+                (&association as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(),
+                size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+            )
+            .unwrap();
+        }
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
+                ])
+                .env("PORACODE_JOB_CAPTURE_CHILD", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.0.as_raw_handle())).unwrap() };
+        let pid = child.0.id();
+        drop(child.0.stdin.take());
+        child.0.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job_process_ids(job.0).unwrap().is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(
+            !job.capture
+                .as_ref()
+                .unwrap()
+                .processes()
+                .unwrap()
+                .contains_key(&pid)
+        );
+        let termination = job.terminate(None).unwrap();
+        assert_eq!(termination.complete(job.0), Err(()));
+    }
+
+    #[test]
+    fn rejected_job_child_cannot_replace_a_missing_retirement_handle() {
+        let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .unwrap();
+        }
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "windows_runtime::pty::reconciliation_tests::job_limit_child_fixture",
+                ])
+                .env("PORACODE_JOB_LIMIT_CHILD", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.0.as_raw_handle())).unwrap() };
+        assert!(job.capture.as_ref().unwrap().wait_for_process(child.0.id()));
+        std::io::Write::write_all(child.0.stdin.as_mut().unwrap(), &[1]).unwrap();
+        assert!(child.0.wait().unwrap().success());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job_process_ids(job.0).unwrap().is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let accounting = job_accounting(job.0).unwrap();
+        let termination = job
+            .terminate(Some((child.0.id(), HANDLE(child.0.as_raw_handle()))))
+            .unwrap();
+        if accounting.TotalProcesses as usize != termination.processes.len() {
+            assert_eq!(termination.complete(job.0), Err(()));
+        } else {
+            assert_eq!(termination.complete(job.0), Ok(true));
+        }
     }
 
     #[test]

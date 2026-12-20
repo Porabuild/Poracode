@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -6,6 +7,15 @@ import {
   PORACODE_REMOTE_PROTOCOL_VERSION,
   REMOTE_PROTOCOL_VERSION_HEADER,
 } from "../../src/shared/remote/protocol.ts";
+
+import { RemoteDesktopClient } from "@/shared/remote/client";
+import {
+  exchangePairingCredential,
+  requireRuntimeHistoryNoticesV1,
+  readDeclaredHistoryItems,
+} from "./helpers/androidCapableHistoryHost.ts";
+import { runCapableHistorySeedFixture } from "./helpers/androidCapableHistoryProcess.ts";
+import { defaultCapableHistorySeedParams } from "./helpers/androidCapableHistorySeed.ts";
 import { LOOPBACK_HOST } from "./harness/constants.ts";
 import { currentClientProtocolHeaders } from "./harness/httpIo.ts";
 import { detectHeadlessServerEntrypoint, findRepoRoot } from "./harness/paths.ts";
@@ -48,10 +58,13 @@ describe("real production host smoke", () => {
   });
 
   afterEach(async () => {
-    await stop?.();
-    stop = undefined;
-    await cleanup?.shutdown("test-end");
-    cleanup = undefined;
+    try {
+      await stop?.();
+    } finally {
+      stop = undefined;
+      await cleanup?.shutdown("test-end");
+      cleanup = undefined;
+    }
   });
 
   it.skipIf(!realHostEntrypoint)(
@@ -109,7 +122,7 @@ describe("real production host smoke", () => {
       expect(host.blockers.some((blocker) => blocker.code === "real-host-no-fault-injection")).toBe(
         true,
       );
-      expect(host.entrypoint.endsWith("dist/main/server.cjs")).toBe(true);
+      expect(host.entrypoint.replaceAll("\\", "/").endsWith("dist/main/server.cjs")).toBe(true);
 
       await host.restart();
       const afterRestart = await fetch(
@@ -120,6 +133,90 @@ describe("real production host smoke", () => {
       const credentialAgain = pairingTokenFromUrl(pairingAgain.pairingUrl);
       const tokenAgain = await exchangeToken(host.httpBaseUrl, credentialAgain, ["session:read"]);
       expect(tokenAgain.status).toBe(200);
+    },
+    90_000,
+  );
+
+  it.skipIf(!realHostEntrypoint)(
+    "fences incomplete mobile history and preserves one acknowledgement across restart",
+    async () => {
+      cleanup = new ProcessCleanup();
+      const host = await startRealHost({ port: await allocateLoopbackPort(), cleanup });
+      stop = () => host.stop();
+      await host.stop();
+      const params = defaultCapableHistorySeedParams({ projectPath: host.baseDir });
+      const { threadId } = params;
+      await runCapableHistorySeedFixture({
+        repoRoot: repoRootForSmoke,
+        fixturePath: join(
+          repoRootForSmoke,
+          "tests/native-e2e/fixtures/android-capable-history-seed.ts",
+        ),
+        dbPath: join(host.baseDir, "state.sqlite"),
+        params,
+      });
+
+      const reopen = async () => {
+        await host.restart();
+        const { pairingUrl } = await host.pair();
+        const { httpBaseUrl } = host;
+        const accessToken = await exchangePairingCredential({
+          httpBaseUrl,
+          pairingUrl,
+          label: "history-fixture",
+          scopes: ["session:read", "session:operate"],
+        });
+        return {
+          httpBaseUrl,
+          accessToken,
+          threadId,
+          api: new RemoteDesktopClient(httpBaseUrl, accessToken),
+        };
+      };
+      const client = await reopen();
+      requireRuntimeHistoryNoticesV1(await client.api.environment());
+
+      expect(await readDeclaredHistoryItems(client)).toMatchObject({
+        status: 503,
+        errorCode: "persistence_contaminated",
+        items: [],
+      });
+      await expect(
+        client.api.threadRuntimeItemsPage(
+          { threadId, limit: 50, beforePosition: 3 },
+          { noticesCapable: true },
+        ),
+      ).rejects.toMatchObject({ code: "persistence_contaminated" });
+      const { gap } = await client.api.runtimeHistoryGap(threadId);
+      if (!gap) throw new Error("Missing seeded runtime gap");
+      expect(gap).toMatchObject({ source: "exact", reason: "oversize", refusedEvents: 1 });
+      const command = { commandId: randomUUID(), episodeToken: gap.token };
+      const applied = await client.api.acknowledgeRuntimeHistoryGap(threadId, command);
+      if (applied.outcome !== "applied") throw new Error("Expected first acknowledgement to apply");
+      expect(applied.notice.acknowledgedCount).toBe(1);
+      expect(await client.api.acknowledgeRuntimeHistoryGap(threadId, command)).toEqual(applied);
+      const restarted = await reopen();
+      expect(
+        await restarted.api.acknowledgeRuntimeHistoryGap(threadId, {
+          episodeToken: gap.token,
+          commandId: randomUUID(),
+        }),
+      ).toEqual({ outcome: "already", notice: applied.notice });
+      expect(await restarted.api.runtimeHistoryGap(threadId)).toEqual({
+        gap: null,
+        notice: applied.notice,
+      });
+      await expect(
+        restarted.api.threadRuntimeItemsPage({ threadId, limit: 50 }),
+      ).rejects.toMatchObject({ code: "runtime_history_notice_unsupported" });
+
+      const page = await readDeclaredHistoryItems(restarted);
+      expect(page.status).toBe(200);
+      expect(page.notice).toEqual(applied.notice);
+      expect(page.items.map((item) => item.id)).toEqual([
+        params.userItemId,
+        params.assistantItemId,
+      ]);
     },
     90_000,
   );

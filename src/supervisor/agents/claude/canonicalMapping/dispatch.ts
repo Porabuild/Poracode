@@ -684,6 +684,26 @@ function mapClaudeSdkMessageInner(
     return events;
   }
 
+  if (message.type === "system" && message.subtype === "session_writes_lost") {
+    const transcript = message.lost.includes("transcript");
+    const globalConfig = message.lost.includes("global_config");
+    if (transcript || globalConfig) {
+      const data =
+        transcript && globalConfig
+          ? "session transcript and global configuration"
+          : transcript
+            ? "session transcript"
+            : "global configuration";
+      events.push({
+        type: "warning",
+        threadId: state.threadId,
+        message: `Claude could not save its ${data} because the disk or disk quota is full. Free space before resuming.`,
+        presentation: "notice",
+      });
+    }
+    return events;
+  }
+
   if (message.type === "system" && message.subtype === "task_started") {
     if (message.ambient === true) return [];
     events.push(...registerSubAgentTaskIfNeeded(message, state));

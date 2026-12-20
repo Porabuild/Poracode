@@ -1,5 +1,6 @@
-import { cpus, loadavg } from "node:os";
+import { cpus, loadavg, platform } from "node:os";
 import { AsyncSamplingLoop, readProcessOutput, type SamplingTiming } from "./asyncSampling.ts";
+import { windowsProcessProbe } from "./windowsProcessSampler.ts";
 
 /**
  * Periodically samples host CPU/memory contention while an experiment runs, so
@@ -12,11 +13,14 @@ import { AsyncSamplingLoop, readProcessOutput, type SamplingTiming } from "./asy
 const BUILD_ACTIVITY_PATTERN =
   /(?:^|[/\\\s(])(?:xcodebuild|swift-?frontend|SwiftCompile|swiftc|clang(?:\+\+)?|llvm-[\w-]+|gradlew?|javac|kotlinc|cargo|rustc|vitest|jest|playwright|esbuild|tsc)(?=$|[\s/\\).])/i;
 
-function countForeignTools(output: string): number | null {
-  const rows = output.split("\n").flatMap((line) => {
+function parseProcessTable(output: string) {
+  return output.split("\n").flatMap((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
     return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[3]! }] : [];
   });
+}
+
+function countForeignTools(rows: { pid: number; ppid: number; command: string }[]): number | null {
   if (!rows.some((row) => row.pid === process.pid)) return null;
   const byPid = new Map(rows.map((row) => [row.pid, row]));
   const owned = new Set([process.pid]);
@@ -47,9 +51,11 @@ export interface HostLoadSample {
   readonly atMs: number;
   /** Completion time of the asynchronous process probe started at atMs. */
   readonly probeCompletedAtMs: number;
-  readonly load1: number;
-  readonly load5: number;
-  /** Count of foreign build/test processes; null when the probe failed. */
+  readonly load1: number | null;
+  readonly load5: number | null;
+  /** Windows system-wide busy time since the previous sample, independent of process attribution. */
+  readonly systemCpuPercent?: number | null;
+  /** Count of foreign build/test processes, null when unavailable. */
   readonly foreignBuildProcesses: number | null;
   readonly contaminated: boolean;
 }
@@ -57,12 +63,12 @@ export interface HostLoadSample {
 export interface HostLoadWindow {
   readonly samples: number;
   readonly contaminatedSamples: number;
-  readonly peakLoad1: number;
+  readonly peakLoad1: number | null;
   readonly maxForeignBuildProcesses: number | null;
 }
 
 export interface HostLoadSummary extends HostLoadWindow {
-  readonly samplerVersion: 2;
+  readonly samplerVersion: 3;
   readonly sampling: SamplingTiming;
   readonly cpuCount: number;
   readonly probeFailures: number;
@@ -73,13 +79,24 @@ export class HostLoadSampler {
   private readonly loop = new AsyncSamplingLoop(() => this.sample());
   private probeFailures = 0;
   private readonly cpuCount = cpus().length;
+  private previousCpu: { busy: number; idle: number } | undefined;
+  private acquired = false;
 
   start(intervalMs = 2_000): void {
+    if (platform() === "win32" && !this.acquired) {
+      windowsProcessProbe.acquire();
+      this.acquired = true;
+    }
     this.loop.start(intervalMs);
   }
 
-  stop(): Promise<void> {
-    return this.loop.stop();
+  async stop(): Promise<void> {
+    await this.loop.stop();
+    if (this.acquired) {
+      this.acquired = false;
+      await windowsProcessProbe.release();
+    }
+    this.previousCpu = undefined;
   }
 
   allSamples(): readonly HostLoadSample[] {
@@ -91,14 +108,14 @@ export class HostLoadSampler {
   async window(fromMs: number, toMs: number): Promise<HostLoadWindow> {
     await this.loop.joinPending();
     const inWindow = this.samples.filter((sample) => sample.atMs >= fromMs && sample.atMs <= toMs);
-    const loads = inWindow.map((sample) => sample.load1);
+    const loads = inWindow.map((sample) => sample.load1).filter((value) => value !== null);
     const procs = inWindow
       .map((sample) => sample.foreignBuildProcesses)
       .filter((value): value is number => value !== null);
     return {
       samples: inWindow.length,
       contaminatedSamples: inWindow.filter((sample) => sample.contaminated).length,
-      peakLoad1: loads.length > 0 ? Math.round(Math.max(...loads) * 100) / 100 : 0,
+      peakLoad1: loads.length > 0 ? Math.round(Math.max(...loads) * 100) / 100 : null,
       maxForeignBuildProcesses: procs.length > 0 ? Math.max(...procs) : null,
     };
   }
@@ -106,7 +123,7 @@ export class HostLoadSampler {
   async summary(): Promise<HostLoadSummary> {
     return {
       ...(await this.window(0, Date.now())),
-      samplerVersion: 2,
+      samplerVersion: 3,
       sampling: this.loop.timing(),
       cpuCount: this.cpuCount,
       probeFailures: this.probeFailures + this.loop.timing().unexpectedFailures,
@@ -115,6 +132,42 @@ export class HostLoadSampler {
 
   private async sample(): Promise<void> {
     const atMs = Date.now();
+    if (platform() === "win32") {
+      // Windows has neither a POSIX load average nor the ps command-line probe.
+      const current = cpus();
+      let busy = 0;
+      let idle = 0;
+      for (const { times } of current) {
+        busy += times.user + times.nice + times.sys + times.irq;
+        idle += times.idle;
+      }
+      const previous = this.previousCpu;
+      this.previousCpu = current.length === this.cpuCount ? { busy, idle } : undefined;
+      let systemCpuPercent = null;
+      if (previous && this.previousCpu && busy >= previous.busy && idle >= previous.idle) {
+        const used = busy - previous.busy;
+        const total = used + (idle - previous.idle);
+        if (total > 0) systemCpuPercent = Math.round((used / total) * 10000) / 100;
+      }
+      const rows = await windowsProcessProbe.read();
+      const foreign =
+        rows &&
+        countForeignTools(
+          rows.map(({ pid, ppid, imageName }) => ({ pid, ppid, command: imageName })),
+        );
+      if (foreign === null) this.probeFailures += 1;
+      this.samples.push({
+        atMs,
+        probeCompletedAtMs: Date.now(),
+        load1: null,
+        load5: null,
+        systemCpuPercent,
+        foreignBuildProcesses: foreign,
+        contaminated:
+          foreign === null || foreign > 0 || systemCpuPercent === null || systemCpuPercent > 90,
+      });
+      return;
+    }
     const loads = loadavg();
     const load1 = loads[0] ?? 0;
     const load5 = loads[1] ?? 0;
@@ -136,7 +189,7 @@ export class HostLoadSampler {
       this.probeFailures += 1;
       return null;
     }
-    const foreign = countForeignTools(output);
+    const foreign = countForeignTools(parseProcessTable(output));
     if (foreign === null) this.probeFailures += 1;
     return foreign;
   }

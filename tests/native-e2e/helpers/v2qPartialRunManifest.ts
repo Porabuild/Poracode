@@ -66,7 +66,17 @@ export function buildContaminationRecord(
     maxForeignBuildProcesses: summary.maxForeignBuildProcesses,
     probeFailures: summary.probeFailures,
     capacityClaimAllowed:
-      summary.contaminatedSamples === 0 && summary.peakLoad1 <= summary.cpuCount,
+      Number.isSafeInteger(summary.samples) &&
+      summary.samples > 0 &&
+      summary.probeFailures === 0 &&
+      summary.contaminatedSamples === 0 &&
+      summary.maxForeignBuildProcesses === 0 &&
+      summary.peakLoad1 !== null &&
+      Number.isFinite(summary.peakLoad1) &&
+      summary.peakLoad1 >= 0 &&
+      Number.isSafeInteger(summary.cpuCount) &&
+      summary.cpuCount > 0 &&
+      summary.peakLoad1 <= summary.cpuCount,
     policy:
       "no capacity claim is made from a contaminated window; timing figures are functional evidence only",
   };

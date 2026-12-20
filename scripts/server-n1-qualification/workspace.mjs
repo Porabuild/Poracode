@@ -6,22 +6,58 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+function resolveExistingAncestors(path) {
+  const resolved = resolve(path);
+  try {
+    lstatSync(resolved);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    const parent = dirname(resolved);
+    if (parent === resolved) throw error;
+    return join(resolveExistingAncestors(parent), basename(resolved));
+  }
+  return realpathSync(resolved);
+}
+
 export function assertPrefixOutsideCheckout(prefix, repoRoot) {
-  const resolvedPrefix = resolve(prefix);
-  const resolvedRoot = resolve(repoRoot);
+  const resolvedPrefix = resolveExistingAncestors(prefix);
+  const resolvedRoot = resolveExistingAncestors(repoRoot);
   const rel = relative(resolvedRoot, resolvedPrefix);
-  if (!isAbsolute(resolvedPrefix) || rel === "" || !rel.startsWith(`..${sep}`)) {
+  // Windows returns an absolute path when the roots are on different drives.
+  if (!isAbsolute(rel) && !rel.startsWith(`..${sep}`)) {
     throw new Error(
       `install prefix must live outside the checkout: ${resolvedPrefix} is inside ${resolvedRoot}`,
     );
   }
+}
+
+export function createQualificationDirectory(parent) {
+  mkdirSync(parent, { recursive: true });
+  const directory = mkdtempSync(join(realpathSync(parent), "poracode-n1-run-"));
+  return {
+    directory,
+    remove() {
+      if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) {
+        throw new Error("qualification directory changed before cleanup");
+      }
+      rmSync(directory, { recursive: true, force: true });
+    },
+  };
 }
 
 export function gitInit(dir) {

@@ -67,6 +67,8 @@ pub const DEFAULT_NATIVE_REQUEST_TIMEOUT_MS: u64 = 60_000;
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
 const IO_THREAD_STACK_BYTES: usize = 512 * 1024;
 const READ_POLL: Duration = Duration::from_millis(50);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PROFILE_NAMESPACE_BYTES: usize = 4096;
 const HOST_V1_SUFFIX: &str = ".host-v1";
 const DATA_FENCE_SUFFIX: &str = ".host-data.sqlite";
@@ -1432,18 +1434,104 @@ impl DesktopIpcSender {
     /// Close the writer half and invoke any underlying transport closer.
     pub fn close(&self) {
         self.connected.store(false, Ordering::SeqCst);
-        let mut guard = lock_unpoisoned(&self.writer);
-        *guard = None;
-        drop(guard);
         if let Some(closer) = &self.closer {
             closer();
         }
+        let mut guard = lock_unpoisoned(&self.writer);
+        *guard = None;
+    }
+}
+
+// Winsock shutdown does not reliably interrupt an outstanding recv. Leave the
+// datagram queued so every waiter, including one starting after close, wakes.
+#[cfg(windows)]
+pub(crate) struct ReadWake {
+    receiver: std::net::UdpSocket,
+    sender: std::net::UdpSocket,
+}
+
+#[cfg(windows)]
+impl ReadWake {
+    pub(crate) fn new() -> io::Result<Self> {
+        let receiver = std::net::UdpSocket::bind(("127.0.0.1", 0))?;
+        let sender = std::net::UdpSocket::bind(("127.0.0.1", 0))?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.connect(sender.local_addr()?)?;
+        Ok(Self { receiver, sender })
+    }
+
+    pub(crate) fn wake(&self) {
+        let _ = self.sender.send(&[1]);
+    }
+
+    pub(crate) fn wait(&self, stream: &TcpStream) -> io::Result<bool> {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
+        let mut fds = [stream.as_raw_socket(), self.receiver.as_raw_socket()].map(|fd| WSAPOLLFD {
+            fd: fd as usize,
+            events: POLLRDNORM,
+            revents: 0,
+        });
+        // SAFETY: both borrowed sockets remain live for the entire wait.
+        #[allow(unsafe_code)]
+        let result = unsafe { WSAPoll(fds.as_mut_ptr(), 2, -1) };
+        if result < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(fds[1].revents == 0)
+    }
+}
+
+struct ReadControl {
+    stream: TcpStream,
+    #[cfg(windows)]
+    authenticated: AtomicBool,
+    #[cfg(windows)]
+    wake: ReadWake,
+}
+
+impl ReadControl {
+    fn new(stream: TcpStream) -> io::Result<Arc<Self>> {
+        stream.set_read_timeout(Some(READ_POLL))?;
+        Ok(Arc::new(Self {
+            stream,
+            #[cfg(windows)]
+            authenticated: AtomicBool::new(false),
+            #[cfg(windows)]
+            wake: ReadWake::new()?,
+        }))
+    }
+
+    fn authenticated(&self) -> io::Result<()> {
+        self.stream.set_read_timeout(None)?;
+        #[cfg(windows)]
+        self.authenticated.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn close(&self) {
+        #[cfg(windows)]
+        self.wake.wake();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+struct TcpReader(Arc<ReadControl>);
+
+impl Read for TcpReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(windows)]
+        if self.0.authenticated.load(Ordering::Acquire) && !self.0.wake.wait(&self.0.stream)? {
+            return Ok(0);
+        }
+        (&self.0.stream).read(buf)
     }
 }
 
 /// Duplex transport abstraction supporting loopback TCP and FD/pipe pairs.
 pub struct DesktopIpcChannel {
     reader: Box<dyn Read + Send>,
+    tcp_read_control: Option<Arc<ReadControl>>,
     sender: DesktopIpcSender,
 }
 
@@ -1451,19 +1539,18 @@ impl DesktopIpcChannel {
     /// Wrap a connected `TcpStream` (configures `nodelay` and blocking read mode).
     pub fn from_tcp_stream(stream: TcpStream) -> io::Result<Self> {
         let _ = stream.set_nodelay(true);
-        #[cfg(unix)]
-        let _ = stream.set_read_timeout(None);
-        #[cfg(not(unix))]
-        stream.set_read_timeout(Some(READ_POLL))?;
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let writer = stream.try_clone()?;
-        let closer_stream = stream.try_clone()?;
+        let tcp_read_control = ReadControl::new(stream)?;
+        let closer_stream = Arc::clone(&tcp_read_control);
         Ok(Self {
-            reader: Box::new(stream),
+            reader: Box::new(TcpReader(Arc::clone(&tcp_read_control))),
+            tcp_read_control: Some(tcp_read_control),
             sender: DesktopIpcSender {
                 writer: Arc::new(Mutex::new(Some(Box::new(writer)))),
                 connected: Arc::new(AtomicBool::new(true)),
                 closer: Some(Arc::new(move || {
-                    let _ = closer_stream.shutdown(Shutdown::Both);
+                    closer_stream.close();
                 })),
             },
         })
@@ -1477,6 +1564,7 @@ impl DesktopIpcChannel {
     {
         Self {
             reader: Box::new(reader),
+            tcp_read_control: None,
             sender: DesktopIpcSender {
                 writer: Arc::new(Mutex::new(Some(Box::new(writer)))),
                 connected: Arc::new(AtomicBool::new(true)),
@@ -1494,6 +1582,7 @@ impl DesktopIpcChannel {
     {
         Self {
             reader: Box::new(reader),
+            tcp_read_control: None,
             sender: DesktopIpcSender {
                 writer: Arc::new(Mutex::new(Some(Box::new(writer)))),
                 connected: Arc::new(AtomicBool::new(true)),
@@ -1561,19 +1650,26 @@ fn serve_connection_inner(
 
     let mut decoder = FrameDecoder::new(FRAME_LIMIT);
     let mut handshake_complete = false;
+    let hello_deadline = Instant::now() + HELLO_TIMEOUT;
     let mut buffer = vec![0u8; 64 * 1024];
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
     let active_workers = Arc::new(AtomicUsize::new(0));
 
-    let result = loop {
+    let result = 'connection: loop {
         if shutdown.load(Ordering::SeqCst) {
             break Ok(());
+        }
+        if !handshake_complete
+            && channel.tcp_read_control.is_some()
+            && Instant::now() >= hello_deadline
+        {
+            break Err(DesktopIpcError::Handshake("hello timed out".to_owned()));
         }
         workers.retain(|handle| !handle.is_finished());
 
         while let Some(frame) = match decoder.next() {
             Ok(frame) => frame,
-            Err(error) => break_err(DesktopIpcError::Frame(error))?,
+            Err(error) => break 'connection Err(DesktopIpcError::Frame(error)),
         } {
             match frame {
                 Frame::Json(payload) => {
@@ -1601,6 +1697,18 @@ fn serve_connection_inner(
                                 &native_requests,
                                 workers,
                                 Err(error),
+                                false,
+                            );
+                        }
+                        if let Some(stream) = &channel.tcp_read_control
+                            && let Err(error) = stream.authenticated()
+                        {
+                            return finish_connection(
+                                handler.as_ref(),
+                                &sender,
+                                &native_requests,
+                                workers,
+                                Err(DesktopIpcError::Io(error)),
                                 false,
                             );
                         }
@@ -1659,11 +1767,11 @@ fn serve_connection_inner(
                                 flag.store(true, Ordering::SeqCst);
                             }
                             handler.begin_dispose();
+                            native_requests.cancel_all("Backend host is disposing.");
                             for worker in workers.drain(..) {
                                 let _ = worker.join();
                             }
                             let dispose_res = handler.handle_dispose();
-                            native_requests.cancel_all("Backend host is disposing.");
                             match dispose_res {
                                 Ok(()) => {
                                     let _ = sender.send(&BackendHostOutboundMessage::reply_ok(
@@ -1752,10 +1860,6 @@ fn serve_connection_inner(
         result,
         handshake_complete,
     )
-}
-
-fn break_err<T>(err: DesktopIpcError) -> Result<T, DesktopIpcError> {
-    Err(err)
 }
 
 fn finish_connection(
@@ -1958,26 +2062,20 @@ impl DesktopIpcClient {
     ) -> Result<Self, DesktopIpcError> {
         let stream = TcpStream::connect(addr)?;
         let _ = stream.set_nodelay(true);
-        stream.set_read_timeout(Some(READ_POLL))?;
         let writer = stream.try_clone()?;
-        let closer_stream = stream.try_clone()?;
-        #[cfg(unix)]
-        let on_handshake: Option<Box<dyn FnOnce()>> = {
-            let reader_stream = stream.try_clone()?;
-            Some(Box::new(move || {
-                let _ = reader_stream.set_read_timeout(None);
-            }))
-        };
-        #[cfg(not(unix))]
-        let on_handshake: Option<Box<dyn FnOnce()>> = None;
+        let reader_stream = ReadControl::new(stream)?;
+        let closer_stream = Arc::clone(&reader_stream);
+        let reader = TcpReader(Arc::clone(&reader_stream));
+        let on_handshake: Option<Box<dyn FnOnce() -> io::Result<()>>> =
+            Some(Box::new(move || reader_stream.authenticated()));
         Self::from_duplex_with_closer_and_ready(
-            stream,
+            reader,
             writer,
             role,
             expected_server_role,
             token,
             Some(Box::new(move || {
-                let _ = closer_stream.shutdown(Shutdown::Both);
+                closer_stream.close();
             })),
             on_handshake,
         )
@@ -2013,7 +2111,7 @@ impl DesktopIpcClient {
         expected_server_role: &str,
         token: Option<&str>,
         closer: Option<Box<dyn Fn() + Send + Sync>>,
-        on_handshake: Option<Box<dyn FnOnce()>>,
+        on_handshake: Option<Box<dyn FnOnce() -> io::Result<()>>>,
     ) -> Result<Self, DesktopIpcError>
     where
         R: Read + Send + 'static,
@@ -2025,7 +2123,7 @@ impl DesktopIpcClient {
         writer.flush()?;
 
         let mut decoder = FrameDecoder::new(FRAME_LIMIT);
-        let server_hello = read_one_json_frame(&mut reader, &mut decoder, Duration::from_secs(5))?;
+        let server_hello = read_one_json_frame(&mut reader, &mut decoder, HELLO_TIMEOUT)?;
         let peer_hello: DesktopIpcHello = serde_json::from_value(server_hello)
             .map_err(|_| DesktopIpcError::Handshake("malformed server hello".to_owned()))?;
         if peer_hello.kind != "hello"
@@ -2038,7 +2136,7 @@ impl DesktopIpcClient {
             )));
         }
         if let Some(on_handshake) = on_handshake {
-            on_handshake();
+            on_handshake()?;
         }
 
         let (tx, rx) = mpsc::channel();
@@ -2190,6 +2288,125 @@ fn read_one_json_frame<R: Read>(
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_interrupts_a_blocked_writer_before_taking_its_lock() {
+        struct BlockingWriter {
+            entered: Option<Sender<()>>,
+            gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        }
+
+        impl Write for BlockingWriter {
+            fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                let (lock, wake) = &*self.gate;
+                let _guard = wake
+                    .wait_while(lock_unpoisoned(lock), |closed| !*closed)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let close_gate = Arc::clone(&gate);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let channel = DesktopIpcChannel::from_duplex_with_closer(
+            io::Cursor::new(Vec::<u8>::new()),
+            BlockingWriter {
+                entered: Some(entered_tx),
+                gate: Arc::clone(&gate),
+            },
+            move || {
+                *lock_unpoisoned(&close_gate.0) = true;
+                close_gate.1.notify_all();
+            },
+        );
+        let sender = channel.sender();
+        let writing = sender.clone();
+        let writer = thread::spawn(move || writing.send_raw_value(&json!({})));
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("writer entered");
+        let (done_tx, done_rx) = mpsc::channel();
+        let closer = thread::spawn(move || {
+            sender.close();
+            let _ = done_tx.send(());
+        });
+        let closed = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        *lock_unpoisoned(&gate.0) = true;
+        gate.1.notify_all();
+        writer
+            .join()
+            .expect("writer joins")
+            .expect_err("writer interrupted");
+        closer.join().expect("closer joins");
+        assert!(closed, "close waited for the blocked writer");
+    }
+
+    #[test]
+    fn dispose_cancels_native_requests_before_joining_workers() {
+        let native_requests = Arc::new(NativeRequestManager::with_timeout_override(
+            Duration::from_secs(5),
+        ));
+        let disposed = Arc::new(AtomicBool::new(false));
+        let handler = Arc::new(TestHandler {
+            native_requests: Arc::clone(&native_requests),
+            disposed: Arc::clone(&disposed),
+            browser_events: Arc::new(Mutex::new(Vec::new())),
+        });
+        let mut listener = DesktopIpcListener::bind(
+            handler,
+            Arc::clone(&native_requests),
+            DesktopHandshakeConfig::tcp_server("dispose-pending"),
+        )
+        .expect("bind listener");
+        let mut client = DesktopIpcClient::connect_tcp(
+            listener.local_addr(),
+            "host",
+            "supervisor",
+            Some("dispose-pending"),
+        )
+        .expect("connect client");
+        client
+            .send_request(&BackendHostRequest::CallService {
+                id: "service".into(),
+                call: BackendServiceCall {
+                    name: "checkPrWatch".into(),
+                    payload: json!({}),
+                },
+            })
+            .expect("send service");
+        assert!(matches!(
+            client.recv_timeout(Duration::from_secs(2)),
+            Ok(BackendHostOutboundMessage::NativeRequest { .. })
+        ));
+        client
+            .send_request(&BackendHostRequest::Dispose {
+                id: "dispose".into(),
+            })
+            .expect("send dispose");
+        let mut replied = false;
+        for _ in 0..2 {
+            if matches!(
+                client.recv_timeout(Duration::from_secs(2)),
+                Ok(BackendHostOutboundMessage::Reply { reply_to, .. }) if reply_to == "dispose"
+            ) {
+                replied = true;
+                break;
+            }
+        }
+        assert!(replied, "dispose did not cancel the pending native request");
+        assert!(disposed.load(Ordering::SeqCst));
+        assert_eq!(native_requests.pending_count(), 0);
+        client.close();
+        listener.shutdown();
+    }
 
     struct TestHandler {
         native_requests: Arc<NativeRequestManager>,
@@ -2687,6 +2904,83 @@ mod tests {
         let result = manager.request(&sender, req);
         assert!(matches!(result, Err(DesktopIpcError::Handler(msg)) if msg.contains("timed out")));
         assert_eq!(manager.pending_count(), 0);
+    }
+
+    #[test]
+    fn authenticated_tcp_connection_uses_blocking_reads_until_shutdown() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let mut client =
+            TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (stream, _) = listener.accept().expect("accept");
+        struct CountingReader {
+            inner: Box<dyn Read + Send>,
+            reads: Arc<AtomicUsize>,
+        }
+        impl Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                self.inner.read(buf)
+            }
+        }
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut channel = DesktopIpcChannel::from_tcp_stream(stream).expect("channel");
+        channel.reader = Box::new(CountingReader {
+            inner: std::mem::replace(&mut channel.reader, Box::new(io::empty())),
+            reads: Arc::clone(&reads),
+        });
+        let native_requests = Arc::new(NativeRequestManager::new());
+        let handler = Arc::new(TestHandler {
+            native_requests: Arc::clone(&native_requests),
+            disposed: Arc::new(AtomicBool::new(false)),
+            browser_events: Arc::new(Mutex::new(Vec::new())),
+        });
+        let server = thread::spawn(move || {
+            serve_connection(
+                channel,
+                &DesktopHandshakeConfig::tcp_server("secret-token-idle"),
+                handler,
+                native_requests,
+                Arc::new(AtomicBool::new(false)),
+            )
+        });
+        let hello = DesktopIpcHello::new("host", Some("secret-token-idle".to_owned()));
+        client
+            .write_all(
+                &encode_json_frame(FRAME_LIMIT, &serde_json::to_vec(&hello).expect("hello"))
+                    .expect("frame"),
+            )
+            .expect("send hello");
+        let request = BackendHostRequest::CallDatabase {
+            id: "db-1".into(),
+            call: BackendDatabaseCall {
+                name: "dbGetProjects".into(),
+                payload: json!({}),
+            },
+        };
+        client
+            .write_all(
+                &encode_json_frame(
+                    FRAME_LIMIT,
+                    &serde_json::to_vec(&request.to_value()).expect("request"),
+                )
+                .expect("frame"),
+            )
+            .expect("send request");
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("client timeout");
+        let mut decoder = FrameDecoder::new(FRAME_LIMIT);
+        let _ = read_one_json_frame(&mut client, &mut decoder, Duration::from_secs(3))
+            .expect("server hello");
+        let _ =
+            read_one_json_frame(&mut client, &mut decoder, Duration::from_secs(3)).expect("reply");
+        thread::sleep(Duration::from_millis(150));
+        let idle_reads = reads.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(250));
+        let later_reads = reads.load(Ordering::SeqCst);
+        client.shutdown(Shutdown::Both).expect("shutdown");
+        assert!(server.join().expect("server thread").is_ok());
+        assert_eq!(idle_reads, later_reads);
     }
 
     #[test]

@@ -10,7 +10,13 @@
  * strictly faster. Historical baseline (RESULTS.md, 13,300 tracked files):
  * 1,695 ms in 8 processes, dominated by `add -A` (1,329 ms).
  */
-import { execFile, execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
+import {
+  execFile,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type ChildProcessByStdio,
+} from "node:child_process";
 import {
   copyFileSync as copyFile,
   existsSync,
@@ -85,6 +91,36 @@ const helperPending = new Map<
   { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }
 >();
 let helperStdoutBuffer = "";
+let stopping = false;
+const children = new Map<ChildProcess, Promise<void>>();
+
+function trackChild(child: ChildProcess): void {
+  const closed = new Promise<void>((resolve) => {
+    child.once("close", () => {
+      children.delete(child);
+      resolve();
+    });
+  });
+  children.set(child, closed);
+}
+
+function ensureRunning(): void {
+  if (stopping) throw new Error("Checkpoint benchmark is stopping");
+}
+
+async function waitForClose(closed: Promise<void>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      closed.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function queryNativeCheckpoint(args: {
   rootPath: string;
@@ -92,6 +128,7 @@ async function queryNativeCheckpoint(args: {
   message: string;
   timeoutMs: number;
 }): Promise<{ commit: string; tree: string } | null> {
+  ensureRunning();
   const target = nativeGitHelperTargetId();
   const exe = process.platform === "win32" ? "poracode-git-helper.exe" : "poracode-git-helper";
   const bin =
@@ -105,6 +142,7 @@ async function queryNativeCheckpoint(args: {
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
     });
+    trackChild(child);
     helperProc = child;
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
@@ -185,12 +223,15 @@ if (stagedTarget) {
 }
 
 async function git(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
-  const { stdout } = await execFileAsync("git", withQuotePathDisabled(args), {
+  ensureRunning();
+  const operation = execFileAsync("git", withQuotePathDisabled(args), {
     cwd,
     ...(env ? { env: { ...process.env, ...env } } : {}),
     maxBuffer: 64 * 1024 * 1024,
     windowsHide: true,
   });
+  trackChild(operation.child);
+  const { stdout } = await operation;
   return stdout;
 }
 
@@ -267,7 +308,7 @@ async function checkpointSequence(
     );
     return { commit: commit.trim(), tree };
   } finally {
-    rmSync(tempIndex, { force: true });
+    if (!stopping) rmSync(tempIndex, { force: true });
   }
 }
 
@@ -298,6 +339,7 @@ function commitTree(
   input: string,
   extraEnv: Record<string, string> = {},
 ): Promise<string> {
+  ensureRunning();
   return new Promise<string>((resolve, reject) => {
     const child = execFile(
       "git",
@@ -314,20 +356,37 @@ function commitTree(
       },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
+    trackChild(child);
     child.stdin?.end(input);
   });
 }
 
-afterAll(() => {
-  try {
-    execFileSync("git", ["update-ref", "-d", CHECKPOINT_REF], {
-      cwd: repoRoot,
-      stdio: "ignore",
-    });
-  } catch {
-    // The repository is removed below anyway.
-  }
-  helperProc?.kill();
+afterAll(async () => {
+  stopping = true;
+  const active = [...children];
+  await Promise.all(
+    active.map(async ([child, closed]) => {
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        if (process.platform === "win32" && child !== helperProc && !child.killed) {
+          // Keep the child process handle open while taskkill uses its PID.
+          spawnSync(
+            join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"),
+            ["/PID", String(child.pid), "/T", "/F"],
+            { stdio: "ignore", windowsHide: true, timeout: 3_000 },
+          );
+        }
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+      }
+      if (!(await waitForClose(closed, 5_000))) {
+        child.stdin?.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        if (!(await waitForClose(closed, 1_000))) {
+          throw new Error("Checkpoint child did not close");
+        }
+      }
+    }),
+  );
   helperProc = null;
   rmSync(repoRoot, { recursive: true, force: true });
 });

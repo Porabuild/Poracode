@@ -38,6 +38,14 @@ pub(super) fn admit(tx: &Transaction<'_>, input: &Value) -> OpResult<Value> {
         .get("executorInstanceId")
         .map(|v| normalized_uuid(v.as_str().unwrap_or_default()))
         .transpose()?;
+    if kind.is_none() {
+        super::inventory_v6::require_open(
+            tx,
+            authority,
+            executor.as_deref().unwrap_or_default(),
+            input["openedIncarnation"].as_i64(),
+        )?;
+    }
     if let Some(instance) = executor.as_deref() {
         if kind.is_some() {
             return Err(failed("Execution operation identity conflict"));
@@ -55,9 +63,10 @@ pub(super) fn admit(tx: &Transaction<'_>, input: &Value) -> OpResult<Value> {
             .ok_or_else(|| failed("Executor has not accepted the current authority"))?;
         let highest: i64 = tx
             .query_row(
-                "SELECT COALESCE(MAX(o.operation_seq),0) FROM execution_operations o
-            JOIN execution_claims c ON c.execution_generation_id=o.execution_generation_id
-            WHERE c.executor_instance_id IS NOT NULL AND o.kind='launch' AND o.state<>'rejected'",
+                "SELECT COALESCE((SELECT o.operation_seq FROM execution_operations o
+                 JOIN execution_claims c ON c.execution_generation_id=o.execution_generation_id
+                 WHERE c.executor_instance_id IS NOT NULL AND o.kind='launch' AND o.state<>'rejected'
+                 ORDER BY o.operation_seq DESC LIMIT 1),0)",
                 [],
                 |row| row.get(0),
             )
@@ -91,7 +100,7 @@ pub(super) fn admit(tx: &Transaction<'_>, input: &Value) -> OpResult<Value> {
         }
         normalized_uuid(lease.as_deref().unwrap_or_default())?
     } else {
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM execution_claims WHERE scope_key=?1 AND state<>'retired')",[scope],|row|row.get::<_,bool>(0)).map_err(sql_failed)?{
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM execution_claims INDEXED BY execution_claims_live_scope WHERE scope_key=?1 AND state<>'retired')",[scope],|row|row.get::<_,bool>(0)).map_err(sql_failed)?{
             return Err(failed("Execution scope is already claimed"));
         }
         let lease = uuid::Uuid::new_v4().to_string();

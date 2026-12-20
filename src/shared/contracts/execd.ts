@@ -816,3 +816,67 @@ export function parseExecdServiceReply(bytes: Uint8Array): ExecdServiceReply {
   }
   return execdServiceReplySchema.parse(value);
 }
+
+/** Opt-in version 6 inventory recovery. Version 5 remains the default. */
+const recoveryCommon = { v: z.literal(6), rootId: z.uuid(), ...authority };
+const recoveryBinding = z.strictObject({
+  snapshotId: z.uuid(),
+  rootId: z.uuid(),
+  executorStoreId: z.uuid(),
+  migrationId: z.uuid(),
+  ...authority,
+  executorInstanceId: z.uuid(),
+  incarnation: cursor,
+  revision: cursor,
+  recordCount: cursor,
+  highestAdmittedOperationSeq: cursor,
+  highestAcceptedEpoch: cursor,
+});
+const recoveryInventoryItem = inventoryItem
+  .safeExtend({
+    outputDisposition: z.enum(["unknown", "pending", "acknowledged", "gap"]),
+  })
+  .refine(
+    (item) =>
+      (item.outputDisposition === "pending") ===
+      (item.finalFromByte !== null && item.finalToByte !== null),
+    "Pending output requires a final range.",
+  );
+const recoveryReceipt = { snapshotId: z.uuid(), receiptId: z.uuid() };
+export const execdRecoveryRequestSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...recoveryCommon,
+    type: z.literal("inventory-next"),
+    snapshotId: z.uuid(),
+    ordinal: cursor,
+    afterSeq: cursor,
+  }),
+  z.strictObject({ ...recoveryCommon, type: z.literal("inventory-commit"), ...recoveryReceipt }),
+  z.strictObject({ ...recoveryCommon, type: z.literal("open"), ...recoveryReceipt }),
+]);
+export const execdRecoveryReplySchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...recoveryCommon,
+    type: z.literal("inventory-begin"),
+    binding: recoveryBinding,
+  }),
+  z.strictObject({
+    ...recoveryCommon,
+    type: z.literal("inventory-page"),
+    snapshotId: z.uuid(),
+    ordinal: cursor,
+    afterSeq: cursor,
+    items: z.array(recoveryInventoryItem).max(128),
+  }),
+  z.strictObject({
+    ...recoveryCommon,
+    type: z.literal("inventory-end"),
+    snapshotId: z.uuid(),
+    pageCount: cursor,
+    lastSeq: cursor,
+  }),
+  z.strictObject({ ...recoveryCommon, type: z.literal("inventory-fenced"), ...recoveryReceipt }),
+  z.strictObject({ ...recoveryCommon, type: z.literal("opened"), ...recoveryReceipt }),
+]);
+export type ExecdRecoveryRequest = z.infer<typeof execdRecoveryRequestSchema>;
+export type ExecdRecoveryReply = z.infer<typeof execdRecoveryReplySchema>;

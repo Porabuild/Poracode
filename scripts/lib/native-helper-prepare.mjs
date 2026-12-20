@@ -19,6 +19,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -151,17 +152,30 @@ export function nativeSourceFingerprint(
   return digest.digest("hex");
 }
 
+export function hostdScriptInputs(repoRoot) {
+  return [
+    join(repoRoot, "src/shared/sshRemoteShell.ts"),
+    join(repoRoot, "src/shared/sshRemoteScripts.ts"),
+    join(repoRoot, "src/shared/remote/protocol/core.ts"),
+  ];
+}
+
 function helperSourceFingerprint(ctx, targetDirectory, env = process.env) {
   return nativeSourceFingerprint(
     join(ctx.repoRoot, "native"),
-    [fileURLToPath(import.meta.url), join(ctx.repoRoot, "scripts", `${ctx.scriptName}.mjs`)],
+    [
+      fileURLToPath(import.meta.url),
+      join(ctx.repoRoot, "scripts", `${ctx.scriptName}.mjs`),
+      ...(ctx.scriptName === "prepare-hostd" ? hostdScriptInputs(ctx.repoRoot) : []),
+    ],
     targetDirectory,
     env,
   );
 }
 
 export function withTemporaryCargoTarget(repoRoot, prefix, build) {
-  const scratch = join(repoRoot, "tmp");
+  // MSVC writes linker arguments below this directory and rejects deep runtime paths.
+  const scratch = process.platform === "win32" ? tmpdir() : join(repoRoot, "tmp");
   mkdirSync(scratch, { recursive: true });
   const targetDirectory = mkdtempSync(join(scratch, prefix));
   let failed = false;

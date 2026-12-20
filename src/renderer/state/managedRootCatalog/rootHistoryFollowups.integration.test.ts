@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { cachedThreadHistorySchema } from "@/shared/remote/historyReadSchemas";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
+import { exchangePairingCredential } from "@/renderer/state/remoteServers/desktopLoopbackAuth";
 import { cacheRecentHistory, readRecentHistory } from "@/renderer/browser/recentHistoryCache";
 import { getManagedParentAuthorityState } from "../remoteServers/managedLoopbackOwner";
 import {
@@ -281,6 +282,78 @@ it("replays missed output once and returns a useful bounded tail after a durable
   expect(rebuilt.kind).toBe("snapshot");
   if (rebuilt.kind !== "snapshot") throw new Error("Expected a bounded fallback");
   expect(rebuilt.snapshot.runtimeItems).toHaveLength(40);
+}, 60_000);
+
+it("returns runtime replay batches as JSON on HTTP and falls back when either byte budget is exceeded", async () => {
+  const id = "wire-replay-history";
+  seedThread(id);
+  seedRuntimeItems(id, 2);
+  const server = await activate();
+  await hydrateThreadRuntimeItems(id);
+  const activation = readManagedLoopbackActivation()!;
+  const captured = readHistoryResume(id, activation.authority)!;
+  const pairing = new URL(await server.issuePairingUrl("history-wire-test"));
+  const token = new URLSearchParams(pairing.hash.slice(1)).get("token");
+  if (!token) throw new Error("Missing fixture pairing token");
+  const endpoint = server.getInfo().localHttpBaseUrl;
+  const credentials = await exchangePairingCredential(
+    { fetchImpl: fetch, base: endpoint, timeoutMs: 10_000 },
+    token,
+  );
+  const read = async (budgets: Record<string, string> = {}) => {
+    const query = new URLSearchParams({
+      reads: "bounded-v1",
+      notices: "v1",
+      cursor: captured.cursor,
+      afterSeq: String(captured.appliedSeq),
+      ...budgets,
+    });
+    const response = await fetch(
+      `${endpoint}/api/threads/${encodeURIComponent(id)}/history/changes?${query}`,
+      { headers: { authorization: `Bearer ${credentials.accessToken}` } },
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    return {
+      text,
+      body: JSON.parse(text) as {
+        kind: string;
+        batches?: { seq: number; events: RuntimeEvent[] }[];
+      },
+    };
+  };
+  const first: RuntimeEvent[] = [
+    { type: "item.started", threadId: id, itemId: "wire-reply", itemType: "assistant_message" },
+    {
+      type: "content.delta",
+      threadId: id,
+      itemId: "wire-reply",
+      stream: "assistant_text",
+      delta: "é漢🚀\n".repeat(4_000),
+    },
+  ];
+  const second: RuntimeEvent[] = [
+    {
+      type: "content.delta",
+      threadId: id,
+      itemId: "wire-reply",
+      stream: "assistant_text",
+      delta: "終わり",
+    },
+    { type: "item.completed", threadId: id, itemId: "wire-reply" },
+  ];
+  server.publishSupervisorEvent({ type: "thread-runtime-events", threadId: id, events: first });
+  server.publishSupervisorEvent({ type: "thread-runtime-events", threadId: id, events: second });
+  const wire = await vi.waitFor(async () => {
+    const result = await read();
+    expect(result.body.kind).toBe("events");
+    expect(result.body.batches?.map((batch) => batch.events)).toEqual([first, second]);
+    return result;
+  });
+  expect(wire.body.batches![0]!.seq).toBeLessThan(wire.body.batches![1]!.seq);
+  expect(Buffer.byteLength(wire.text, "utf8")).toBeGreaterThan(wire.text.length);
+  expect((await read({ maxBytes: "12000" })).body.kind).toBe("snapshot");
+  expect((await read({ maxDecodeBytes: "12000" })).body.kind).toBe("snapshot");
 }, 60_000);
 
 it("never paints a cached window while HTTP is pending and installs the authoritative window first", async () => {

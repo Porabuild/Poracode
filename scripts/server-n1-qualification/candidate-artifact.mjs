@@ -4,32 +4,78 @@
  * the GitHub `owner/name` repository to qualify against.
  */
 
-import { spawnSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveTar, tarCommand } from "../server-host-tools.mjs";
+import {
+  ARCHIVE_LISTING_MAX_BUFFER,
+  assertSafeTarballEntries,
+} from "../server-release-install.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-/** Read package.json out of the candidate tarball without extracting it. */
-export function readCandidateVersionFromTarball(tarball) {
-  for (const member of ["package.json", "./package.json"]) {
-    const [tarCmd, tarArgs] = tarCommand(resolveTar(), ["-xzOf", tarball, member]);
-    const run = spawnSync(tarCmd, tarArgs, {
-      encoding: "utf8",
+async function hashFile(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+/** Read the expected identity from the archive itself, before installing it. */
+export async function readCandidateArtifact(tarball, scratchRoot) {
+  const tar = (args, options = {}) =>
+    execFileSync(...tarCommand(resolveTar(), args), {
       timeout: 120_000,
-      maxBuffer: 16 * 1024 * 1024,
+      ...options,
     });
-    if (run.status === 0 && run.stdout) {
-      const parsed = JSON.parse(run.stdout);
-      if (typeof parsed.version === "string" && parsed.version.length > 0) return parsed.version;
-    }
+  const listingOptions = { encoding: "utf8", maxBuffer: ARCHIVE_LISTING_MAX_BUFFER };
+  const names = tar(["-tzf", tarball], listingOptions).split(/\r?\n/u).filter(Boolean);
+  const verbose = tar(["-tvzf", tarball], listingOptions).split(/\r?\n/u).filter(Boolean);
+  assertSafeTarballEntries(names, verbose);
+  if (verbose.some((line) => !["-", "d"].includes(line.trimStart()[0]))) {
+    throw new Error("candidate archive contains a non-file entry");
   }
-  const failure = new Error(
-    `candidate tarball ${tarball} carries no readable package.json version`,
-  );
-  failure.code = "CANDIDATE_INVALID";
-  throw failure;
+  const members = ["package.json", "lib/server.cjs"].map((required) => {
+    const matches = names.filter(
+      (name) => posix.normalize(name.replaceAll("\\", "/")).toLowerCase() === required,
+    );
+    if (matches.length !== 1 || ![required, `./${required}`].includes(matches[0])) {
+      throw new Error(`candidate archive must contain exactly one ${required}`);
+    }
+    return matches[0];
+  });
+  const directory = mkdtempSync(join(scratchRoot, "candidate-identity-"));
+  try {
+    tar(["-xzf", tarball, "-C", directory, "--", ...members], { stdio: "pipe" });
+    const packagePath = join(directory, "package.json");
+    const entryPath = join(directory, "lib", "server.cjs");
+    const packageInfo = lstatSync(packagePath);
+    const entryInfo = lstatSync(entryPath);
+    if (
+      !packageInfo.isFile() ||
+      packageInfo.size > 1024 * 1024 ||
+      !entryInfo.isFile() ||
+      entryInfo.size === 0
+    ) {
+      throw new Error("candidate archive has an invalid package or server entry");
+    }
+    const { name, version } = JSON.parse(readFileSync(packagePath, "utf8"));
+    if (name !== "poracode-server" || typeof version !== "string" || !version) {
+      throw new Error("candidate package identity is invalid");
+    }
+    return {
+      version,
+      entrypointSha256: await hashFile(entryPath),
+      sha256: await hashFile(tarball),
+    };
+  } catch (error) {
+    error.code ??= "CANDIDATE_INVALID";
+    throw error;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 export function resolveRepo(options) {

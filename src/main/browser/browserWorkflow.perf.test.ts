@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { build } from "esbuild";
 import { WebSocket } from "ws";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { CdpSession } from "@/main/browser-host/cdp/session";
@@ -11,25 +12,6 @@ import type { ToolContext } from "./mcp/tools/types";
 import type { ChromeToolContext } from "@/main/browser-host/external/chromeTools";
 import { dispatchTool } from "./mcp/tools/dispatch";
 import { dispatchChromeTool } from "@/main/browser-host/external/chromeTools";
-
-/** The shared CDP tooling moved from `src/main/browser` to `src/main/browser-host`;
- *  a baseline archive may predate or postdate the move. Try the browser-host
- *  layout first, then the historical main layout. */
-async function loadBaselineChromeTools(
-  candidates: string[],
-): Promise<{ dispatchChromeTool: typeof dispatchChromeTool }> {
-  let lastError: unknown;
-  for (const candidate of candidates) {
-    try {
-      return (await import(/* @vite-ignore */ candidate)) as {
-        dispatchChromeTool: typeof dispatchChromeTool;
-      };
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError;
-}
 
 // Opt-in real Chromium benchmark; PORACODE_BROWSER_BASELINE_REF selects the
 // comparison commit (HEAD by default). Both versions use identical fixtures.
@@ -146,29 +128,48 @@ describe.skipIf(!enabled)("real browser before/after workflows", () => {
       { encoding: "utf8", windowsHide: true },
     ).trim();
     const archive = resolve(baselineDir, "source.tar");
-    const baselinePaths = ["src/main/browser", "src/main/browser-host"].filter((path) => {
-      try {
-        execFileSync("git", ["cat-file", "-e", `${baselineCommit}:${path}`], { windowsHide: true });
-        return true;
-      } catch {
-        return false;
-      }
-    });
+    const browserRoots = ["src/main/browser-host", "src/host/browser", "src/main/browser"];
+    const available = execFileSync(
+      "git",
+      ["ls-tree", "--name-only", baselineCommit, ...browserRoots],
+      { encoding: "utf8", windowsHide: true },
+    ).split(/\r?\n/u);
+    const paths = browserRoots.filter((path) => available.includes(path));
     execFileSync(
       "git",
-      ["archive", "--format=tar", `--output=${archive}`, baselineCommit, ...baselinePaths],
+      [
+        "archive",
+        "--format=tar",
+        `--output=${archive}`,
+        baselineCommit,
+        ...paths,
+        "src/shared",
+        "resources/plugins",
+      ],
       { windowsHide: true },
     );
     execFileSync("tar", ["-xf", archive, "-C", baselineDir], { windowsHide: true });
-    const baseline = resolve(baselineDir, "src/main/browser");
-    baselineBrowser = (await import(/* @vite-ignore */ `${baseline}/mcp/tools/dispatch.ts`))
+    // Resolve baseline aliases inside the archive so the old dispatcher cannot
+    // silently benchmark the candidate's browser implementation.
+    await build({
+      absWorkingDir: baselineDir,
+      entryPoints: {
+        browser: "src/main/browser/mcp/tools/dispatch.ts",
+        chrome: `${paths[0]}/external/chromeTools.ts`,
+      },
+      bundle: true,
+      alias: { "@": resolve(baselineDir, "src") },
+      packages: "external",
+      platform: "node",
+      format: "esm",
+      outExtension: { ".js": ".mjs" },
+      outdir: "compiled",
+    });
+    baselineBrowser = (await import(/* @vite-ignore */ `${baselineDir}/compiled/browser.mjs`))
       .dispatchTool;
-    baselineChrome = (
-      await loadBaselineChromeTools([
-        resolve(baselineDir, "src/main/browser-host/external/chromeTools.ts"),
-        resolve(baselineDir, "src/main/browser/external/chromeTools.ts"),
-      ])
-    ).dispatchChromeTool;
+    baselineChrome = (await import(/* @vite-ignore */ `${baselineDir}/compiled/chrome.mjs`))
+      .dispatchChromeTool;
+
     await mkdir("tmp/browser-benchmark", { recursive: true });
     const profile = await mkdtemp(resolve("tmp/browser-benchmark/profile-"));
     await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));

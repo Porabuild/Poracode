@@ -1,7 +1,7 @@
 // Gate 2.2 / S2.3 zero-client continuity drill at the native seam (Gates 2-3
 // Batch 1 freeze evidence, Lane 1C). Boots a REAL headless owner in a REAL
 // child process (real lease, owned key initialization, control server,
-// settings authority, ScheduleService tick) and drives a REAL SIGTERM through
+// settings authority, ScheduleService tick) and requests shutdown through
 // the CLI shutdown chain.
 //
 // New invariants (each fails against pre-batch expectations or a regression):
@@ -10,10 +10,10 @@
 // - a scheduled effect fires and commits through the settings authority while
 //   zero clients are attached (the pre-batch G2.2 contradiction would tie
 //   effects to a mounted client);
-// - SIGTERM drains and exits 0 through the real installShutdown chain
+// - explicit shutdown drains and exits 0 through the real shutdown chain
 //   (S2.3), after which the lease is released (a fresh owner can acquire)
 //   and the control discovery is gone.
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch } from "node:fs";
 import { fork } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,7 @@ import { acquireHostDataFenceWithWait } from "@/shared/hostOwnership/hostDataFen
 import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
 import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { REAL_HOST_FIXTURE_KEY } from "./harness/realHostRoot";
+import { launchWindowsHost } from "./harness/windowsHostJob";
 
 const CHILD_ENTRY = fileURLToPath(new URL("./harness/zeroClientOwnerChild.ts", import.meta.url));
 const TS_REGISTER = new URL("../../scripts/remote-v3-ts-register.mjs", import.meta.url).href;
@@ -43,22 +44,34 @@ interface ChildFixture {
   readonly paths: ReturnType<typeof resolveHostRootPaths>;
   readonly effectMarker: string;
   readonly root: string;
+  readonly retire?: () => Promise<void>;
   stderr: string;
 }
 
-function forkOwner(): ChildFixture {
+async function forkOwner(): Promise<ChildFixture> {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-zero-client-")));
   const namespace = join(root, "profile");
   const paths = resolveHostRootPaths(namespace);
   const effectMarker = join(root, "effect-marker.log");
-  const child = fork(CHILD_ENTRY, [namespace, effectMarker], {
-    execArgv: ["--disable-warning=ExperimentalWarning", "--import", TS_REGISTER],
-    env: {
-      ...process.env,
-      PORACODE_SECRET_STORAGE_KEY: REAL_HOST_FIXTURE_KEY,
-    },
-    stdio: ["ignore", "pipe", "pipe", "ipc"],
-  });
+  const execArgv = ["--disable-warning=ExperimentalWarning", "--import", TS_REGISTER];
+  const env = { ...process.env, PORACODE_SECRET_STORAGE_KEY: REAL_HOST_FIXTURE_KEY };
+  const owned =
+    process.platform === "win32"
+      ? await launchWindowsHost(CHILD_ENTRY, process.cwd(), env, undefined, execArgv, [
+          namespace,
+          effectMarker,
+        ]).catch((error: unknown) => {
+          rmSync(root, { recursive: true, force: true });
+          throw error;
+        })
+      : undefined;
+  const child =
+    owned?.child ??
+    fork(CHILD_ENTRY, [namespace, effectMarker], {
+      execArgv,
+      env,
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    });
   const stderrChunks: Buffer[] = [];
   child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
   const ready = new Promise<ReadyMessage>((resolve, reject) => {
@@ -96,31 +109,55 @@ function forkOwner(): ChildFixture {
     paths,
     effectMarker,
     root,
+    ...(owned ? { retire: owned.retire } : {}),
     get stderr() {
       return Buffer.concat(stderrChunks).toString();
     },
   };
 }
 
-function exitOf(child: ChildFixture["child"]): Promise<number | null> {
-  return new Promise((resolve) => child.once("exit", (code) => resolve(code)));
+async function stopOwner(fixture: ChildFixture): Promise<number | null> {
+  const { child } = fixture;
+  try {
+    if (child.exitCode !== null || child.signalCode !== null) return child.exitCode;
+    const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
+    const deadline = setTimeout(() => child.kill("SIGKILL"), 5_000);
+    try {
+      if (process.platform === "win32" && child.connected) child.send({ type: "shutdown" });
+      else child.kill("SIGTERM");
+      return await exited;
+    } finally {
+      clearTimeout(deadline);
+    }
+  } finally {
+    await fixture.retire?.();
+  }
 }
 
-async function waitFor(
-  probe: () => boolean,
-  description: string,
-  timeoutMs = 5_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!probe()) {
-    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${description}.`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+async function waitForEffect(fixture: ChildFixture): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const watcher = watch(fixture.root, check);
+    const timer = setTimeout(
+      () => finish(new Error("Timed out waiting for the scheduled effect marker.")),
+      5_000,
+    );
+    function finish(error?: Error) {
+      watcher.close();
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    }
+    function check() {
+      if (existsSync(fixture.effectMarker)) finish();
+    }
+    watcher.once("error", finish);
+    check();
+  });
 }
 
 describe("zero-client continuity drill (Gate 2.2 freeze matrix, native seam)", () => {
   it("keeps the owner ready on one generation with no clients, fires the scheduled effect, and drains to exit 0 with the lease released", async () => {
-    const fixture = forkOwner();
+    const fixture = await forkOwner();
     try {
       const ready = await fixture.ready;
       expect(ready.profileNamespace).toBe(fixture.paths.profileNamespace);
@@ -133,7 +170,7 @@ describe("zero-client continuity drill (Gate 2.2 freeze matrix, native seam)", (
 
       // The scheduled effect fires with zero clients and commits through the
       // settings authority.
-      await waitFor(() => existsSync(fixture.effectMarker), "the scheduled effect marker");
+      await waitForEffect(fixture);
       const settingsPath = join(fixture.paths.dataRoot, "settings.json");
       expect(existsSync(settingsPath)).toBe(true);
       const committed = JSON.parse(readFileSync(settingsPath, "utf8")) as {
@@ -151,14 +188,11 @@ describe("zero-client continuity drill (Gate 2.2 freeze matrix, native seam)", (
       expect(secondDescribe.ownerGeneration).toBe(ready.ownerGeneration);
       expect(secondDescribe.result).toMatchObject({ state: "ready" });
 
-      // Explicit stop: real SIGTERM through the real CLI shutdown chain.
-      const stopping = exitOf(fixture.child);
-      fixture.child.kill("SIGTERM");
-      await expect(stopping).resolves.toBe(0);
+      await expect(stopOwner(fixture)).resolves.toBe(0);
 
       // The lease is released: a fresh owner acquires immediately.
       const lease = HostOwnerLease.acquire(fixture.paths, "headless");
-      lease.release();
+      await lease.close();
 
       // No orphaned data custody on the root.
       const fence = await acquireHostDataFenceWithWait(fixture.paths.dataFencePath, 1, 10);
@@ -167,7 +201,7 @@ describe("zero-client continuity drill (Gate 2.2 freeze matrix, native seam)", (
       // The control discovery is gone with the owner.
       expect(() => readHostControlDiscovery(fixture.paths)).toThrow(/host control is unavailable/);
     } catch (error) {
-      if (!fixture.child.exitCode && !fixture.child.killed) fixture.child.kill("SIGKILL");
+      await stopOwner(fixture);
       throw new Error(
         `${error instanceof Error ? error.message : String(error)}\nchild stderr: ${fixture.stderr}`,
         { cause: error },

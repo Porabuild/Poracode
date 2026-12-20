@@ -25,6 +25,8 @@ export const MCP_HELPER_CONFIG_ENVS = [
   MCP_FILTER_CONFIG_V3_ENV,
   MCP_STDIO_CONFIG_ENV,
   MCP_HTTP_RELAY_CONFIG_ENV,
+  "PORACODE_PI_MCP",
+  "PORACODE_PI_MCP_FILE",
 ] as const;
 
 /** Stdio relay to a Poracode-served HTTP endpoint that applies its own tool policy. */

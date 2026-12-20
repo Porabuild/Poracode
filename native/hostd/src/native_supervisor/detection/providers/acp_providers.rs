@@ -843,114 +843,6 @@ pub fn probe_qoder(
 
 // ── 5. Grok Build ───────────────────────────────────────────────────────────
 
-fn is_grok_fast_id(id: &str) -> bool {
-    id.ends_with("-build-fast")
-}
-
-fn grok_standard_id(id: &str) -> &str {
-    id.strip_suffix("-build-fast").unwrap_or(id)
-}
-
-fn fold_grok_fast_models(caps: &mut ProbedCapabilities) {
-    let ids: HashSet<String> = caps
-        .models
-        .iter()
-        .filter_map(|m| m["id"].as_str().map(str::to_owned))
-        .collect();
-    let mut fast_models = BTreeSet::new();
-    let mut kept = Vec::new();
-    for m in &caps.models {
-        let Some(id) = m["id"].as_str() else {
-            continue;
-        };
-        if is_grok_fast_id(id) {
-            let std_id = grok_standard_id(id);
-            if ids.contains(std_id) {
-                fast_models.insert(std_id.to_owned());
-                continue;
-            }
-        }
-        kept.push(m.clone());
-    }
-    caps.models = kept;
-    let fast_removed: Vec<String> = ids
-        .iter()
-        .filter(|id| is_grok_fast_id(id) && ids.contains(grok_standard_id(id)))
-        .cloned()
-        .collect();
-    for removed in &fast_removed {
-        if let Some(ref mut map) = caps.model_efforts {
-            map.remove(removed);
-        }
-        if let Some(ref mut map) = caps.model_default_efforts {
-            map.remove(removed);
-        }
-        if let Some(ref mut map) = caps.model_context_sizes {
-            map.remove(removed);
-        }
-    }
-    if !fast_models.is_empty() {
-        let mut combined: BTreeSet<String> = caps
-            .fast_models
-            .take()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        combined.extend(fast_models);
-        caps.fast_models = Some(combined.into_iter().collect());
-    }
-}
-
-struct GrokEffortCaps {
-    efforts: Option<Vec<String>>,
-    default_effort: Option<String>,
-    model_efforts: Option<Map<String, Value>>,
-    model_default_efforts: Option<Map<String, Value>>,
-}
-
-fn map_grok_effort_capabilities(meta_map: &BTreeMap<String, Value>) -> GrokEffortCaps {
-    let mut model_efforts = Map::new();
-    let mut model_defaults = Map::new();
-    let mut longest: Vec<String> = Vec::new();
-
-    for (model_id, meta) in meta_map {
-        let tiers: Vec<String> = meta["reasoningEfforts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|t| t["id"].as_str().or_else(|| t.as_str()).map(str::to_owned))
-            .collect();
-        let sorted = sort_efforts_canonical(&tiers);
-        if sorted.len() > longest.len() {
-            longest = sorted.clone();
-        }
-        model_efforts.insert(
-            model_id.clone(),
-            Value::Array(sorted.iter().cloned().map(Value::String).collect()),
-        );
-        if let Some(def) = meta["reasoningEffort"].as_str().filter(|s| !s.is_empty()) {
-            model_defaults.insert(model_id.clone(), Value::String(def.to_owned()));
-        } else if let Some(def) = meta["reasoningEfforts"].as_array().and_then(|arr| {
-            arr.iter()
-                .find(|t| t["default"].as_bool() == Some(true))
-                .and_then(|t| t["id"].as_str())
-        }) {
-            model_defaults.insert(model_id.clone(), Value::String(def.to_owned()));
-        }
-    }
-    let default_effort = longest
-        .iter()
-        .find(|e| e.as_str() == "medium")
-        .or_else(|| longest.first())
-        .cloned();
-    GrokEffortCaps {
-        efforts: (!longest.is_empty()).then_some(longest),
-        default_effort,
-        model_efforts: (!model_efforts.is_empty()).then_some(model_efforts),
-        model_default_efforts: (!model_defaults.is_empty()).then_some(model_defaults),
-    }
-}
-
 fn build_grok_provider_metadata(meta: Option<&Value>) -> Option<Value> {
     let m = meta?.as_object()?;
     let mut out = Map::new();
@@ -990,25 +882,95 @@ fn build_grok_provider_metadata(meta: Option<&Value>) -> Option<Value> {
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
+fn read_grok_local_auth(path: &Path) -> (String, Option<Value>) {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ("missing".to_owned(), None);
+        }
+        Err(_) => return ("unknown".to_owned(), None),
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return ("unknown".to_owned(), None);
+    };
+    let Some(root) = value.as_object() else {
+        return ("unknown".to_owned(), None);
+    };
+    let has_token = |obj: &Map<String, Value>| {
+        [
+            "access_token",
+            "accessToken",
+            "token",
+            "api_key",
+            "apiKey",
+            "session_token",
+            "jwt",
+            "key",
+        ]
+        .iter()
+        .any(|key| {
+            obj.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+    };
+    if has_token(root) {
+        return (
+            "authenticated".to_owned(),
+            build_grok_provider_metadata(Some(&value)),
+        );
+    }
+    let mut accounts = root
+        .values()
+        .filter_map(Value::as_object)
+        .filter(|obj| has_token(obj));
+    let Some(account) = accounts.next() else {
+        return ("missing".to_owned(), None);
+    };
+    let metadata = if accounts.next().is_none() {
+        build_grok_provider_metadata(Some(&Value::Object(account.clone())))
+    } else {
+        None
+    };
+    ("authenticated".to_owned(), metadata)
+}
+
 pub fn probe_grok(
-    bin: Option<&Path>,
+    _bin: Option<&Path>,
     _version: Option<&str>,
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let env = instance_env.cloned().unwrap_or_default();
-    let grok_home = env
-        .get("GROK_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| user_home_dir().map(|h| h.join(".grok")));
-
-    let mut auth_state = if any_env_nonempty(&["GROK_API_KEY", "XAI_API_KEY"], &env)
-        || grok_home
-            .as_ref()
-            .is_some_and(|h| fs::metadata(h.join("auth.json")).is_ok_and(|m| m.len() > 2))
-    {
-        Some("authenticated".to_owned())
+    let scoped_home = env.get("GROK_HOME").is_some_and(|v| !v.trim().is_empty());
+    let env_value = |key: &str| {
+        env.get(key).cloned().or_else(|| {
+            if scoped_home {
+                None
+            } else {
+                env::var(key).ok()
+            }
+        })
+    };
+    let has_api_key = ["GROK_API_KEY", "XAI_API_KEY"]
+        .iter()
+        .any(|key| env_value(key).is_some_and(|v| !v.trim().is_empty()));
+    let (auth_state, provider_metadata) = if has_api_key {
+        ("authenticated".to_owned(), None)
     } else {
-        None
+        let path = env_value("GROK_AUTH_PATH")
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                env_value("GROK_HOME")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| user_home_dir().map(|h| h.join(".grok")))
+                    .map(|home| home.join("auth.json"))
+            });
+        path.map_or_else(
+            || ("unknown".to_owned(), None),
+            |path| read_grok_local_auth(&path),
+        )
     };
 
     let mut caps = ProbedCapabilities {
@@ -1024,98 +986,6 @@ pub fn probe_grok(
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
-
-    let mut provider_metadata = None;
-    let mut auth_methods = None;
-
-    if let Some(exe) = bin {
-        if auth_state.is_none() {
-            let whoami =
-                run_command_with_timeout(exe, &["whoami"], &env, None, Duration::from_secs(4));
-            let text = format!("{} {}", whoami.stdout, whoami.stderr).to_ascii_lowercase();
-            if text.contains("not logged in") || text.contains("not signed in") {
-                auth_state = Some("missing".to_owned());
-            } else if text.contains("logged in as") || text.contains("signed in as") {
-                auth_state = Some("authenticated".to_owned());
-            }
-        }
-
-        let opts = AcpProbeOptions {
-            args: &["--no-auto-update", "agent", "stdio"],
-            env,
-            timeout: Duration::from_secs(20),
-            authenticate_method_ids: &["cached_token"],
-            ..AcpProbeOptions::default()
-        };
-        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
-            if !acp.models.is_empty() {
-                caps.models = acp.models;
-            }
-            let grok_effs = map_grok_effort_capabilities(&acp.model_metadata);
-            if grok_effs.efforts.is_some() {
-                caps.efforts = grok_effs.efforts;
-                caps.model_efforts = grok_effs.model_efforts;
-            }
-            if grok_effs.default_effort.is_some() {
-                caps.default_effort = grok_effs.default_effort;
-            }
-            if grok_effs.model_default_efforts.is_some() {
-                caps.model_default_efforts = grok_effs.model_default_efforts;
-            }
-            if acp.efforts.is_some() {
-                caps.efforts = acp.efforts;
-            }
-            if acp.default_effort.is_some() {
-                caps.default_effort = acp.default_effort;
-            }
-            if acp.model_efforts.is_some() {
-                caps.model_efforts = acp.model_efforts;
-            }
-            if acp.model_default_efforts.is_some() {
-                caps.model_default_efforts = acp.model_default_efforts;
-            }
-            if acp.thinking_models.is_some() {
-                caps.thinking_models = acp.thinking_models;
-            }
-            if let Some((cs, mcs)) =
-                build_acp_context_capabilities(&acp.model_metadata, &["totalContextTokens"])
-            {
-                caps.context_sizes = Some(cs);
-                caps.model_context_sizes = Some(mcs);
-            }
-            if !acp.modes.is_empty() {
-                caps.modes = Some(acp.modes);
-            }
-            if !acp.approval_policies.is_empty() {
-                caps.approval_policies = Some(acp.approval_policies);
-            }
-            if !acp.slash_commands.is_empty() {
-                caps.slash_commands = Some(acp.slash_commands);
-            }
-            fold_grok_fast_models(&mut caps);
-            provider_metadata = build_grok_provider_metadata(acp.acp_meta.as_ref());
-            if !acp.auth_methods.is_empty() {
-                auth_methods = Some(
-                    acp.auth_methods
-                        .into_iter()
-                        .map(|mut m| {
-                            if m["id"].as_str() == Some("grok.com")
-                                && let Some(obj) = m.as_object_mut()
-                            {
-                                obj.insert("name".into(), json!("Grok Build"));
-                                obj.insert("description".into(), json!("Sign in to Grok Build"));
-                            }
-                            m
-                        })
-                        .collect(),
-                );
-            }
-            if auth_state.is_none() {
-                auth_state = acp.auth_state;
-            }
-        }
-    }
-
     let mut term_cat = base_cap_json(&caps);
     term_cat["runtimeLabel"] = json!("CLI");
     let mut gui_cat = base_cap_json(&caps);
@@ -1127,10 +997,14 @@ pub fn probe_grok(
 
     ProviderStatusOverlay {
         label: Some("Grok Build".to_owned()),
-        auth_state,
+        auth_state: Some(auth_state),
         login_command: Some("grok login".to_owned()),
         prefer_terminal_login: Some(true),
-        auth_methods,
+        auth_methods: Some(vec![json!({
+            "id": "grok-terminal-login",
+            "name": "Login",
+            "type": "terminal",
+        })]),
         auth_logout_supported: Some(true),
         provider_metadata,
         update: Some(json!({
@@ -1927,45 +1801,41 @@ mod tests {
     }
 
     #[test]
-    fn grok_folds_fast_models_and_prunes_stale_maps() {
-        let mut meta_map = BTreeMap::new();
-        meta_map.insert(
-            "grok-4".to_owned(),
-            json!({ "reasoningEfforts": [{ "id": "high" }, { "id": "low", "default": true }] }),
+    fn grok_local_auth_reads_only_public_metadata() {
+        let dir = tempfile::tempdir().expect("temporary home");
+        let path = dir.path().join("auth.json");
+        assert_eq!(read_grok_local_auth(&path).0, "missing");
+        let env = BTreeMap::from([(
+            "GROK_HOME".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        )]);
+        let status = probe_grok(None, None, Some(&env));
+        assert_eq!(status.auth_state.as_deref(), Some("missing"));
+        assert_eq!(status.login_command.as_deref(), Some("grok login"));
+        assert_eq!(
+            status.auth_methods.expect("manual login")[0]["type"],
+            "terminal"
         );
-        meta_map.insert(
-            "grok-4-build-fast".to_owned(),
-            json!({ "reasoningEfforts": [{ "id": "low" }] }),
-        );
-        let eff = map_grok_effort_capabilities(&meta_map);
-        let mut caps = ProbedCapabilities {
-            models: vec![
-                make_model_option("grok-4", "Grok 4", None, None),
-                make_model_option("grok-4-build-fast", "Grok 4 Build Fast", None, None),
-            ],
-            efforts: eff.efforts,
-            default_effort: eff.default_effort,
-            model_efforts: eff.model_efforts,
-            model_default_efforts: eff.model_default_efforts,
-            ..ProbedCapabilities::default()
-        };
-        fold_grok_fast_models(&mut caps);
-        assert_eq!(caps.models.len(), 1);
-        assert_eq!(caps.models[0]["id"], "grok-4");
-        assert_eq!(caps.fast_models, Some(vec!["grok-4".to_owned()]));
-        assert!(
-            !caps
-                .model_efforts
-                .as_ref()
-                .unwrap()
-                .contains_key("grok-4-build-fast")
+        fs::write(&path, "{}").expect("empty auth");
+        assert_eq!(read_grok_local_auth(&path).0, "missing");
+        fs::write(&path, "{").expect("invalid auth");
+        assert_eq!(read_grok_local_auth(&path).0, "unknown");
+        fs::write(
+            &path,
+            r#"{"issuer::client":{"access_token":"fixture-token","email":"user@example.test","auth_mode":"oidc"}}"#,
+        )
+        .expect("fixture auth");
+        let (state, metadata) = read_grok_local_auth(&path);
+        assert_eq!(state, "authenticated");
+        assert_eq!(
+            metadata,
+            Some(json!({"authenticatedAs":"user@example.test","authMethod":"OIDC"}))
         );
         assert!(
-            !caps
-                .model_default_efforts
-                .as_ref()
-                .unwrap()
-                .contains_key("grok-4-build-fast")
+            !metadata
+                .expect("metadata")
+                .to_string()
+                .contains("fixture-token")
         );
     }
 

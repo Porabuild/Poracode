@@ -9,7 +9,6 @@ use poracode_hostd::db::EmbeddedDb;
 use poracode_hostd::events::{BusMessage, EventBus};
 use poracode_hostd::native_supervisor::NativeSupervisor;
 use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
-#[cfg(unix)]
 use poracode_hostd::native_supervisor::providers::default_class1_acp_manifests;
 use poracode_hostd::native_supervisor::sidecar_host::SidecarHostConfig;
 use poracode_hostd::scrollback::TerminalScrollbackPersistence;
@@ -370,7 +369,9 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
 #[test]
 fn native_supervisor_handles_all_250_ipc_procedures_without_bridge() {
     let dir = TempDir::new().expect("tempdir");
-    let (sup, _, _) = make_supervisor_with(dir.path(), None, None);
+    let dispatcher = ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
+        .expect("manifests");
+    let (sup, _, _) = make_supervisor_with(dir.path(), Some(dispatcher), None);
 
     let unhandled: Vec<&str> = EXPECTED_SUPERVISOR_IPC_METHODS
         .into_iter()
@@ -380,6 +381,90 @@ fn native_supervisor_handles_all_250_ipc_procedures_without_bridge() {
         unhandled.is_empty(),
         "unhandled supervisor IPC procedures in NativeSupervisor: {unhandled:?}"
     );
+    sup.clean_shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_start_and_resume_persist_only_the_owned_provider_thread() {
+    let dir = TempDir::new().expect("tempdir");
+    let script = write_exec_script(
+        dir.path(),
+        "codex-history.sh",
+        r#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"fixture","codexHome":"/tmp","platformFamily":"unix","platformOs":"linux"}}'
+      ;;
+    *'"method":"thread/resume"'*)
+      if [ "$FIXTURE_MODE" = missing ]; then
+        printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"thread not found"}}'
+      else
+        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"foreign-thread"}}}'
+      fi
+      ;;
+    *'"method":"thread/start"'*)
+      if [ "$FIXTURE_MODE" = missing ]; then
+        printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"replacement-thread"}}}'
+      else
+        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"original-thread"}}}'
+      fi
+      ;;
+  esac
+done
+"#,
+    );
+    let db = EmbeddedDb::open(&dir.path().join("host.db")).expect("open fixture db");
+    let events = EventBus::new();
+    db.upsert_project(
+        &json!({"id":"project","name":"Project","location":{"kind":"posix","path":dir.path()},
+            "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0,
+        &events,
+    )
+    .expect("project");
+    db.upsert_thread(
+        &json!({"id":"thread","projectId":"project","title":"Thread","agentKind":"codex",
+            "config":{},"status":"idle","attention":"none",
+            "createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0,
+        &events,
+    )
+    .expect("thread");
+    let (sup, _, _) = make_supervisor_with(dir.path(), None, None);
+    let start = |mode: &str, session_ref: Option<&str>| {
+        sup.try_dispatch(
+            "startThread",
+            &json!({
+                "threadId":"thread", "projectLocation":{"kind":"posix","path":dir.path()},
+                "agentKind":"codex", "presentationMode":"gui", "config":{},
+                "commandOverride":script, "env":{"FIXTURE_MODE":mode}, "prompt":"",
+                "sessionRef":session_ref.map(|id| json!({"providerSessionId":id,
+                    "discoveredAt":"2026-01-01T00:00:00.000Z"}))
+            }),
+        )
+        .expect("handled")
+    };
+    let saved_id = || {
+        db.execute_op("read_thread", &json!({"id":"thread"}))
+            .expect("read thread")["sessionRef"]["providerSessionId"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    start("new", None).expect("start");
+    assert_eq!(saved_id().as_deref(), Some("original-thread"));
+    sup.try_dispatch("closeThreadConfirmed", &json!({"threadId":"thread"}))
+        .expect("handled")
+        .expect("close");
+    start("missing", Some("original-thread")).expect("fallback");
+    assert_eq!(saved_id().as_deref(), Some("replacement-thread"));
+    sup.try_dispatch("closeThreadConfirmed", &json!({"threadId":"thread"}))
+        .expect("handled")
+        .expect("close");
+    assert!(start("mismatch", Some("replacement-thread")).is_err());
+    assert_eq!(saved_id().as_deref(), Some("replacement-thread"));
     sup.clean_shutdown();
 }
 
@@ -420,9 +505,13 @@ while IFS= read -r line; do
       printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex-test","codexHome":"/tmp","platformFamily":"unix","platformOs":"macos"}}'
       ;;
     *'"method":"thread/start"'*)
+      case "$line" in *'"model_reasoning_effort":"low"'*) ;; *) exit 1 ;; esac
+      case "$line" in *'"sandbox":"read-only"'*) ;; *) exit 1 ;; esac
       printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"codex-th-e2e"}}}'
       ;;
     *'"method":"turn/start"'*)
+      case "$line" in *'"effort":"low"'*) ;; *) exit 1 ;; esac
+      case "$line" in *'"model":"gpt-5.6-terra"'*) ;; *) exit 1 ;; esac
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"t-1","status":"inProgress"}}}'
       printf '%s\n' '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"codex-th-e2e","turn":{"id":"t-1","status":"inProgress"}}}'
       printf '%s\n' '{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"codex-th-e2e","turnId":"t-1","itemId":"msg-1","delta":"codex-e2e-ok"}}'
@@ -532,7 +621,7 @@ done
             "projectLocation": { "kind": "posix", "path": dir.path().to_string_lossy() },
             "agentKind": "codex",
             "presentationMode": "gui",
-            "config": { "model": "gpt-5" },
+            "config": { "model": "gpt-5.6-terra", "effort": "low", "sandboxMode": "read-only" },
             "commandOverride": codex_script,
             "argsOverride": [],
             "prompt": "hello codex",
@@ -618,7 +707,7 @@ fn class3_on_demand_sidecar_spawns_lazily_and_reaps_back_to_stopped_when_idle() 
         "fake-sidecar.sh",
         r#"#!/bin/sh
 set -eu
-printf '%s\n' '{"type":"hello","protocolVersion":1,"sidecarVersion":"test"}'
+printf '%s\n' '{"type":"hello","protocolVersion":4,"sidecarVersion":"test"}'
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)
@@ -707,5 +796,154 @@ done
     }
     assert_eq!(sup.sidecar().state(), SidecarLifecycleState::Stopped);
 
+    sup.clean_shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_delayed_turn_start_can_be_interrupted_and_followed_by_another_turn() {
+    let dir = TempDir::new().expect("tempdir");
+    let script = write_exec_script(
+        dir.path(),
+        "delayed-codex.sh",
+        r#"#!/bin/sh
+set -eu
+turn=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> requests.jsonl
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\("[^"]*"\).*/\1/p; s/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"userAgent":"fixture","codexHome":"/tmp","platformFamily":"unix","platformOs":"linux"}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"thread":{"id":"fixture-thread"}}}\n' "$id"
+      ;;
+    *'"method":"turn/start"'*)
+      turn=$((turn + 1))
+      if [ "$turn" -eq 1 ]; then
+        : > start-received
+        count=0
+        while [ ! -f release-start ]; do
+          count=$((count + 1))
+          [ "$count" -lt 1000 ] || exit 1
+          sleep 0.01
+        done
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"turn":{"id":"remote-%s","status":"inProgress"}}}\n' "$id" "$turn"
+      printf '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"fixture-thread","turn":{"id":"remote-%s","status":"inProgress"}}}\n' "$turn"
+      if [ "$turn" -eq 2 ]; then
+        printf '%s\n' '{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"fixture-thread","turnId":"remote-2","itemId":"msg-2","delta":"resumed-ok"}}'
+        printf '%s\n' '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":"remote-2","status":"completed"}}}'
+      fi
+      ;;
+    *'"method":"turn/interrupt"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      printf '%s\n' '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":"remote-1","status":"interrupted"}}}'
+      : > interrupt-received
+      ;;
+  esac
+done
+"#,
+    );
+    let dispatcher = ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
+        .expect("manifests");
+    let (sup, _, rx) = make_supervisor_with(dir.path(), Some(dispatcher), None);
+    sup.try_dispatch(
+        "startThread",
+        &json!({
+            "threadId": "delayed-codex",
+            "projectLocation": { "kind": "posix", "path": dir.path().to_string_lossy() },
+            "agentKind": "codex", "presentationMode": "gui", "config": {},
+            "commandOverride": script, "argsOverride": [], "prompt": "first turn",
+            "initialSize": { "cols": 100, "rows": 30 }
+        }),
+    )
+    .expect("handled")
+    .expect("start Codex");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !dir.path().join("start-received").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(dir.path().join("start-received").exists());
+    let interrupt_sup = Arc::clone(&sup);
+    let (tx, result_rx) = mpsc::channel();
+    let interrupt = std::thread::spawn(move || {
+        let result =
+            interrupt_sup.try_dispatch("interruptThread", &json!({ "threadId": "delayed-codex" }));
+        let _ = tx.send(result);
+    });
+    let result = result_rx.recv_timeout(Duration::from_secs(2));
+    if result.is_err() {
+        std::fs::write(dir.path().join("release-start"), "").expect("release start");
+    }
+    interrupt.join().expect("interrupt thread");
+    result
+        .expect("interrupt should not wait for turn/start")
+        .expect("handled")
+        .expect("interrupt");
+    let resume_sup = Arc::clone(&sup);
+    let (tx, result_rx) = mpsc::channel();
+    let resume = std::thread::spawn(move || {
+        let result = resume_sup.try_dispatch(
+            "sendThreadInput",
+            &json!({ "threadId": "delayed-codex", "prompt": "second turn", "config": {} }),
+        );
+        let _ = tx.send(result);
+    });
+    let result = result_rx.recv_timeout(Duration::from_secs(2));
+    std::fs::write(dir.path().join("release-start"), "").expect("release start");
+    resume.join().expect("resume thread");
+    result
+        .expect("resume should not wait for turn/start")
+        .expect("handled")
+        .expect("resume Codex");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !dir.path().join("interrupt-received").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(dir.path().join("interrupt-received").exists());
+    let events = wait_for_bus_event(&rx, Duration::from_secs(5), |events| {
+        events.iter().any(|event| {
+            event["type"] == "thread-runtime-events"
+                && event["events"].as_array().is_some_and(|events| {
+                    events.iter().any(|event| {
+                        event["type"] == "content.delta" && event["delta"] == "resumed-ok"
+                    })
+                })
+        })
+    });
+    assert!(events.iter().any(|event| {
+        event["type"] == "thread-runtime-events"
+            && event["events"].as_array().is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|event| event["type"] == "content.delta" && event["delta"] == "resumed-ok")
+            })
+    }));
+    let requests = std::fs::read_to_string(dir.path().join("requests.jsonl")).expect("requests");
+    let requests: Vec<Value> = requests
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("request"))
+        .collect();
+    let interrupts: Vec<_> = requests
+        .iter()
+        .filter(|request| request["method"] == "turn/interrupt")
+        .collect();
+    assert_eq!(interrupts.len(), 1);
+    assert_eq!(interrupts[0]["params"]["turnId"], "remote-1");
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request["method"] == "turn/start")
+            .count(),
+        2
+    );
+    sup.try_dispatch(
+        "closeThreadConfirmed",
+        &json!({ "threadId": "delayed-codex" }),
+    )
+    .expect("handled")
+    .expect("close Codex");
     sup.clean_shutdown();
 }

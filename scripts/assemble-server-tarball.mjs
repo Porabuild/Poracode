@@ -11,7 +11,7 @@
  * `npm-shrinkwrap.json` (frozen transitive closure). It then emits immutable
  * `server-artifact.json` provenance next to the tarball.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -21,6 +21,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -402,7 +403,6 @@ export function assembleServerTarball(options = {}) {
     ptyJobOwner: join(stage, "resources/pty-job-owner"),
     execd: join(stage, "resources/execd"),
   });
-  copyResourceDir(resourceRoot, join(stage, "resources"), "device-hub", false);
 
   copyNativeOverlay(overlaySource, join(stage, "native-overlay"));
   mkdirSync(join(stage, "scripts"), { recursive: true });
@@ -460,11 +460,19 @@ export function assembleServerTarball(options = {}) {
   mkdirSync(outDir, { recursive: true });
   const tarballName = `poracode-server-${rootPackage.version}-${process.platform}-${process.arch}.tar.gz`;
   const tarballPath = join(outDir, tarballName);
-  execFileSync(...tarCommand(resolveTar(), ["-czf", tarballPath, "-C", stage, "."]), {
-    stdio: "pipe",
-  });
-  const tarballBytes = readFileSync(tarballPath);
-  const sha256 = createHash("sha256").update(tarballBytes).digest("hex");
+  const temporaryTarball = join(outDir, `.${tarballName}.${randomUUID()}.tmp`);
+  let tarballBytes;
+  let sha256;
+  try {
+    execFileSync(...tarCommand(resolveTar(), ["-czf", temporaryTarball, "-C", stage, "."]), {
+      stdio: "pipe",
+    });
+    tarballBytes = readFileSync(temporaryTarball);
+    sha256 = createHash("sha256").update(tarballBytes).digest("hex");
+    renameSync(temporaryTarball, tarballPath);
+  } finally {
+    rmSync(temporaryTarball, { force: true });
+  }
   writeFileSync(join(outDir, `${tarballName}.sha256`), `${sha256}  ${tarballName}\n`);
 
   const trackedFiles = [

@@ -12,6 +12,8 @@ import {
   type SidecarEvent,
   type SidecarLoopOptions,
   type SidecarLoopResult,
+  type SidecarPromptConfig,
+  type SidecarTurnContext,
 } from "./sidecarEntry";
 import { createProductionSidecarDriver } from "./productionDriver";
 
@@ -22,7 +24,7 @@ const cursorCreateGrokSdkSession = vi.fn<SessionFactoryFn>();
 
 vi.mock("@/supervisor/agents/claude/sdkSession", () => ({
   ClaudeSdkSession: {
-    create: claudeCreateStructuredSession,
+    createSidecar: claudeCreateStructuredSession,
   },
 }));
 
@@ -134,6 +136,397 @@ describe("createProductionSidecarDriver", () => {
     cursorCreateGrokSdkSession.mockReset();
   });
 
+  it("synchronizes scoped Claude WSL relay grants and rejects other launches", async () => {
+    const updateMcpServers = vi
+      .fn<NonNullable<StructuredSessionHandle["updateMcpServers"]>>()
+      .mockResolvedValue(undefined);
+    const fake = makeFakeHandle({
+      updateMcpServers,
+      startTurn: async () => ({ outcome: "completed-without-turn" }),
+    });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const driver = createProductionSidecarDriver();
+    const relayPath = "/mnt/c/Poracode/resources/poracode-mcp-relay.exe";
+    const server = {
+      id: "browser",
+      name: "browser",
+      description: "",
+      enabled: true,
+      timeoutMs: 30000,
+      transport: {
+        type: "stdio" as const,
+        command: relayPath,
+        args: [
+          "--launch-file",
+          "C:\\Temp\\poracode-mcp-12345678-1234-1234-1234-123456789abc\\mcp.json",
+        ],
+        env: {},
+      },
+    };
+    const start = {
+      type: "start_session" as const,
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      wslLocation: { distro: "Ubuntu", linuxPath: "/work", relayPath },
+    };
+    await expect(
+      driver.startSession({ ...start, providerId: "cursor", mcpServers: [server] }),
+    ).rejects.toThrow("WSL");
+    await expect(
+      driver.startSession({
+        ...start,
+        mcpServers: [{ ...server, transport: { ...server.transport, command: "/bin/sh" } }],
+      }),
+    ).rejects.toThrow("WSL");
+    await driver.startSession({ ...start, mcpServers: [server] });
+    expect(claudeCreateStructuredSession).toHaveBeenCalledWith(
+      expect.objectContaining({ mcpServers: [server] }),
+    );
+    const lazy = makeFakeHandle({
+      updateMcpServers,
+      startTurn: async () => ({ outcome: "completed-without-turn" }),
+    });
+    claudeCreateStructuredSession.mockResolvedValueOnce(lazy.handle);
+    await driver.startSession({
+      ...start,
+      sessionId: "lazy",
+      wslLocation: { distro: "Ubuntu", linuxPath: "/work" },
+    });
+    const prompt = {
+      type: "send_prompt" as const,
+      sessionId: "lazy",
+      turnId: "turn",
+      prompt: "hello",
+    };
+    const context: SidecarTurnContext = {
+      sessionId: "lazy",
+      turnId: "turn",
+      signal: new AbortController().signal,
+      emit: () => {},
+    };
+    await expect(driver.sendPrompt({ ...prompt, mcpServers: [server] }, context)).rejects.toThrow(
+      "WSL",
+    );
+    await driver.sendPrompt({ ...prompt, relayPath, mcpServers: [server] }, context);
+    expect(updateMcpServers).toHaveBeenLastCalledWith([server]);
+    await expect(
+      driver.sendPrompt({ ...prompt, relayPath: "/mnt/c/other.exe", mcpServers: [] }, context),
+    ).rejects.toThrow("identity");
+    await driver.sendPrompt({ ...prompt, mcpServers: [] }, context);
+    expect(updateMcpServers).toHaveBeenLastCalledWith([]);
+    await driver.shutdown?.();
+  });
+
+  it("routes Claude WSL sessions to the Linux location without host grants", async () => {
+    const fake = makeFakeHandle();
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const driver = createProductionSidecarDriver();
+    const request = {
+      type: "start_session" as const,
+      sessionId: "wsl",
+      threadId: "thread",
+      providerId: "claude",
+      cwd: "/home/user/repo",
+      wslLocation: { distro: "Ubuntu", linuxPath: "/home/user/repo" },
+    };
+    await driver.startSession(request);
+    expect(claudeCreateStructuredSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectLocation: {
+          kind: "wsl",
+          distro: "Ubuntu",
+          linuxPath: "/home/user/repo",
+          uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\user\\repo",
+        },
+      }),
+    );
+    await expect(
+      driver.startSession({ ...request, sessionId: "bad", profileEnv: {} }),
+    ).rejects.toThrow("WSL");
+    await expect(
+      driver.startSession({ ...request, sessionId: "bad", cwd: "/other" }),
+    ).rejects.toThrow("WSL");
+    const cursor = makeFakeHandle();
+    cursorCreateGrokSdkSession.mockResolvedValueOnce(cursor.handle);
+    await driver.startSession({ ...request, sessionId: "cursor-wsl", providerId: "cursor" });
+    expect(cursorCreateGrokSdkSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectLocation: {
+          kind: "wsl",
+          distro: "Ubuntu",
+          linuxPath: "/home/user/repo",
+          uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\user\\repo",
+        },
+      }),
+    );
+    await expect(
+      driver.startSession({ ...request, sessionId: "bad", providerId: "cursor", profileEnv: {} }),
+    ).rejects.toThrow("WSL");
+    await expect(
+      driver.startSession({
+        ...request,
+        sessionId: "bad",
+        providerId: "cursor",
+        mcpServers: [{} as never],
+      }),
+    ).rejects.toThrow("WSL");
+    await expect(
+      driver.startSession({ ...request, sessionId: "bad", mcpServers: [{} as never] }),
+    ).rejects.toThrow("WSL");
+    expect(claudeCreateStructuredSession).toHaveBeenCalledTimes(1);
+    await driver.shutdown?.();
+  });
+
+  it("passes profile environments only to the matching provider session", async () => {
+    const first = makeFakeHandle();
+    const second = makeFakeHandle();
+    const cursor = makeFakeHandle();
+    claudeCreateStructuredSession
+      .mockResolvedValueOnce(first.handle)
+      .mockResolvedValueOnce(second.handle);
+    cursorCreateGrokSdkSession.mockResolvedValueOnce(cursor.handle);
+    const driver = createProductionSidecarDriver();
+    const start = {
+      type: "start_session" as const,
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    };
+    await driver.startSession({
+      ...start,
+      sessionId: "one",
+      contextSize: "200k",
+      profileEnv: { TOKEN: "synthetic", EMPTY: "" },
+    });
+    await driver.startSession({ ...start, sessionId: "two" });
+    expect(claudeCreateStructuredSession).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        env: { TOKEN: "synthetic", EMPTY: "" },
+        config: { model: "auto", contextSize: "200k" },
+      }),
+    );
+    expect(claudeCreateStructuredSession.mock.calls[1]?.[0]).not.toHaveProperty("env");
+    await driver.startSession({
+      ...start,
+      sessionId: "three",
+      providerId: "cursor",
+      profileEnv: { TOKEN: "cursor fixture" },
+    });
+    expect(cursorCreateGrokSdkSession).toHaveBeenCalledWith(
+      expect.objectContaining({ env: { TOKEN: "cursor fixture" } }),
+    );
+    await driver.shutdown?.();
+  });
+
+  it("replaces prompt settings on each turn and passes steer settings", async () => {
+    const fake = makeFakeHandle();
+    const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(async () => {});
+    fake.handle.steerTurn = steerTurn;
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      model: "launch",
+    });
+    const submit = async (turnId: string, config?: SidecarPromptConfig) => {
+      const controller = new AbortController();
+      const turn = driver.sendPrompt(
+        {
+          type: "send_prompt",
+          sessionId: "s",
+          turnId,
+          prompt: "hello",
+          ...(config ? { config } : {}),
+        },
+        {
+          sessionId: "s",
+          turnId,
+          signal: controller.signal,
+          emit: () => {},
+        },
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      controller.abort();
+      await turn;
+    };
+    await submit("one", { model: "new", mode: "plan", fast: true });
+    await driver.steerTurn?.({
+      type: "steer_turn",
+      rpcId: "r",
+      sessionId: "s",
+      turnId: "steer",
+      prompt: "pivot",
+      config: { model: "other", effort: "high" },
+    });
+    expect(steerTurn).toHaveBeenCalledWith("pivot", { model: "other", effort: "high" }, undefined, {
+      userMessageItemId: "steer",
+    });
+    await submit("two");
+    expect(fake.startTurn).toHaveBeenNthCalledWith(1, "hello", {
+      model: "new",
+      mode: "plan",
+      fast: true,
+    });
+    expect(fake.startTurn).toHaveBeenNthCalledWith(2, "hello", { model: "launch" });
+    await driver.shutdown?.();
+  });
+
+  it("releases only the ended session and reuses its capacity", async () => {
+    const first = makeFakeHandle();
+    const second = makeFakeHandle();
+    const third = makeFakeHandle();
+    claudeCreateStructuredSession
+      .mockResolvedValueOnce(first.handle)
+      .mockResolvedValueOnce(second.handle)
+      .mockResolvedValueOnce(third.handle);
+    const driver = createProductionSidecarDriver({ maxConcurrentSessions: 2 });
+    const start = (sessionId: string) =>
+      driver.startSession({
+        type: "start_session",
+        sessionId,
+        threadId: sessionId,
+        providerId: "claude",
+        cwd: "/work",
+      });
+    await start("first");
+    await start("second");
+    await driver.endSession?.({ type: "end_session", sessionId: "first" });
+    expect(first.dispose).toHaveBeenCalledTimes(1);
+    expect(second.dispose).not.toHaveBeenCalled();
+    await start("third");
+    await driver.shutdown?.();
+    expect(first.dispose).toHaveBeenCalledTimes(1);
+    expect(second.dispose).toHaveBeenCalledTimes(1);
+    expect(third.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed release without interrupting another session", async () => {
+    const first = makeFakeHandle();
+    const second = makeFakeHandle();
+    const third = makeFakeHandle();
+    first.dispose.mockRejectedValueOnce(new Error("dispose failed"));
+    claudeCreateStructuredSession
+      .mockResolvedValueOnce(first.handle)
+      .mockResolvedValueOnce(second.handle)
+      .mockResolvedValueOnce(third.handle);
+    const driver = createProductionSidecarDriver({ maxConcurrentSessions: 2 });
+    const start = (sessionId: string) =>
+      driver.startSession({
+        type: "start_session",
+        sessionId,
+        threadId: sessionId,
+        providerId: "claude",
+        cwd: "/work",
+      });
+    await start("first");
+    await start("second");
+    await driver.endSession?.({ type: "end_session", sessionId: "first" });
+    expect(first.dispose).toHaveBeenCalledTimes(2);
+    expect(second.dispose).not.toHaveBeenCalled();
+    await start("third");
+    await driver.shutdown?.();
+    expect(first.dispose).toHaveBeenCalledTimes(2);
+    expect(second.dispose).toHaveBeenCalledTimes(1);
+    expect(third.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains failed releases within the session limit and retries them at shutdown", async () => {
+    const first = makeFakeHandle();
+    const second = makeFakeHandle();
+    first.dispose
+      .mockRejectedValueOnce(new Error("dispose failed"))
+      .mockRejectedValueOnce(new Error("dispose failed"));
+    claudeCreateStructuredSession
+      .mockResolvedValueOnce(first.handle)
+      .mockResolvedValueOnce(second.handle);
+    const driver = createProductionSidecarDriver({ maxConcurrentSessions: 2 });
+    const emit = vi.fn<(event: SidecarEvent) => void>();
+    driver.setEmitter?.(emit);
+    const start = (sessionId: string) =>
+      driver.startSession({
+        type: "start_session",
+        sessionId,
+        threadId: sessionId,
+        providerId: "claude",
+        cwd: "/work",
+      });
+    await start("first");
+    await start("second");
+    await expect(driver.endSession?.({ type: "end_session", sessionId: "first" })).rejects.toThrow(
+      "dispose failed",
+    );
+    await expect(start("third")).rejects.toThrow("session limit");
+    first.getListener()?.onRuntimeEvent?.({
+      type: "request.resolved",
+      threadId: "first",
+      requestId: "request-1",
+      outcome: "cancelled",
+    });
+    expect(emit).not.toHaveBeenCalled();
+    expect(second.dispose).not.toHaveBeenCalled();
+    await driver.shutdown?.();
+    expect(first.dispose).toHaveBeenCalledTimes(3);
+    expect(second.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a sanitized shutdown error after attempting every release", async () => {
+    const first = makeFakeHandle();
+    const second = makeFakeHandle();
+    first.dispose.mockRejectedValue(new Error("sensitive provider detail"));
+    claudeCreateStructuredSession
+      .mockResolvedValueOnce(first.handle)
+      .mockResolvedValueOnce(second.handle);
+    const driver = createProductionSidecarDriver();
+    for (const sessionId of ["first", "second"]) {
+      await driver.startSession({
+        type: "start_session",
+        sessionId,
+        threadId: sessionId,
+        providerId: "claude",
+        cwd: "/work",
+      });
+    }
+    await expect(driver.endSession?.({ type: "end_session", sessionId: "first" })).rejects.toThrow(
+      "sensitive provider detail",
+    );
+    await expect(driver.shutdown?.()).rejects.toEqual(
+      new Error("Sidecar provider session cleanup failed."),
+    );
+    expect(first.dispose).toHaveBeenCalledTimes(3);
+    expect(second.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("disposes a provider created after its session was ended", async () => {
+    const fake = makeFakeHandle();
+    let finishFactory!: (handle: StructuredSessionHandle) => void;
+    claudeCreateStructuredSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishFactory = resolve;
+      }),
+    );
+    const driver = createProductionSidecarDriver();
+    const start = driver.startSession({
+      type: "start_session",
+      sessionId: "first",
+      threadId: "first",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await driver.endSession?.({ type: "end_session", sessionId: "first" });
+    finishFactory(fake.handle);
+    await expect(start).rejects.toThrow("shut down before activation");
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+    expect(fake.activate).not.toHaveBeenCalled();
+    await driver.shutdown?.();
+  });
+
   it("lazily dispatches claude and cursor sessions and streams text and tool events", async () => {
     const claudeFake = makeFakeHandle();
     const cursorFake = makeFakeHandle();
@@ -154,10 +547,28 @@ describe("createProductionSidecarDriver", () => {
         delta: "hello ",
       });
       listener?.onRuntimeEvent?.({
+        type: "content.delta",
+        threadId: "t-claude",
+        itemId: "reason-1",
+        stream: "reasoning_text",
+        delta: "thinking",
+      });
+      listener?.onRuntimeEvent?.({
+        type: "usage.spent",
+        threadId: "t-claude",
+        usage: {
+          counterKind: "per-call",
+          counter: 12,
+          scopeId: "scope",
+          epoch: 0,
+          sampleId: "sample",
+        },
+      });
+      listener?.onRuntimeEvent?.({
         type: "item.completed",
         threadId: "t-claude",
         itemId: "tool-1",
-        payload: { name: "Read", status: "success" },
+        payload: { name: "Read", status: "success", result: { text: "contents" } },
       });
       listener?.onRuntimeEvent?.({
         type: "turn.completed",
@@ -190,6 +601,20 @@ describe("createProductionSidecarDriver", () => {
       providerId: "claude",
       cwd: "/tmp/project",
       model: "sonnet",
+      mcpServers: [
+        {
+          id: "docs",
+          name: "docs",
+          enabled: true,
+          timeoutMs: 30000,
+          description: "",
+          transport: {
+            type: "http",
+            url: "https://example.test/mcp",
+            headers: { Authorization: "Bearer example" },
+          },
+        },
+      ],
     });
 
     expect(await harness.nextEvent()).toEqual({
@@ -197,6 +622,19 @@ describe("createProductionSidecarDriver", () => {
       sessionId: "sess-claude",
     });
     expect(claudeCreateStructuredSession).toHaveBeenCalledTimes(1);
+    expect(claudeCreateStructuredSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mcpServers: [
+          expect.objectContaining({
+            name: "docs",
+            transport: expect.objectContaining({
+              type: "http",
+              headers: { Authorization: "Bearer example" },
+            }),
+          }),
+        ],
+      }),
+    );
     expect(cursorCreateGrokSdkSession).not.toHaveBeenCalled();
     expect(claudeFake.activate).toHaveBeenCalledTimes(1);
     expect(claudeFake.openThread).toHaveBeenCalledWith({ model: "sonnet" }, undefined);
@@ -224,12 +662,41 @@ describe("createProductionSidecarDriver", () => {
       delta: "hello ",
     });
     expect(await harness.nextEvent()).toEqual({
+      type: "runtime_event",
+      sessionId: "sess-claude",
+      turnId: "turn-1",
+      event: {
+        type: "content.delta",
+        threadId: "t-claude",
+        itemId: "reason-1",
+        stream: "reasoning_text",
+        delta: "thinking",
+      },
+    });
+    expect(await harness.nextEvent()).toEqual({
+      type: "runtime_event",
+      sessionId: "sess-claude",
+      turnId: "turn-1",
+      event: {
+        type: "usage.spent",
+        threadId: "t-claude",
+        usage: {
+          counterKind: "per-call",
+          counter: 12,
+          scopeId: "scope",
+          epoch: 0,
+          sampleId: "sample",
+        },
+      },
+    });
+    expect(await harness.nextEvent()).toEqual({
       type: "tool_call",
       sessionId: "sess-claude",
       turnId: "turn-1",
       toolCallId: "tool-1",
       name: "Read",
       status: "completed",
+      result: { text: "contents" },
     });
     expect(await harness.nextEvent()).toEqual({
       type: "turn_completed",
@@ -384,6 +851,36 @@ describe("createProductionSidecarDriver", () => {
     harness.send({ type: "shutdown" });
     expect(await harness.loop).toEqual({ reason: "shutdown" });
     expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards session notices after the turn has settled", async () => {
+    const fake = makeFakeHandle();
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const driver = createProductionSidecarDriver();
+    const harness = createHarness(driver);
+    expect(await harness.nextEvent()).toMatchObject({ type: "hello" });
+    harness.send({
+      type: "start_session",
+      sessionId: "s-notice",
+      threadId: "t-notice",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    expect(await harness.nextEvent()).toEqual({ type: "session_started", sessionId: "s-notice" });
+    fake.getListener()?.onRuntimeEvent?.({
+      type: "warning",
+      threadId: "t-notice",
+      message: "Claude could not save its session transcript.",
+      presentation: "notice",
+    });
+    expect(await harness.nextEvent()).toEqual({
+      type: "session_warning",
+      sessionId: "s-notice",
+      message: "Claude could not save its session transcript.",
+      presentation: "notice",
+    });
+    harness.close();
+    await harness.loop;
   });
 
   it("forwards request_opened/resolved, session_status, and interactive control RPCs", async () => {
@@ -543,5 +1040,175 @@ describe("createProductionSidecarDriver", () => {
 
     harness.send({ type: "shutdown" });
     expect(await harness.loop).toEqual({ reason: "shutdown" });
+  });
+
+  it.each([
+    { providerId: "claude", factory: claudeCreateStructuredSession },
+    { providerId: "cursor", factory: cursorCreateGrokSdkSession },
+  ])(
+    "resolves each $providerId turn's MCP set and rejects invalid updates before starting",
+    async ({ providerId, factory }) => {
+      const updateMcpServers = vi
+        .fn<NonNullable<StructuredSessionHandle["updateMcpServers"]>>()
+        .mockResolvedValue(undefined);
+      const fake = makeFakeHandle({ updateMcpServers });
+      factory.mockResolvedValue(fake.handle);
+      const driver = createProductionSidecarDriver();
+      const harness = createHarness(driver);
+      expect(await harness.nextEvent()).toMatchObject({ type: "hello" });
+      const server = {
+        id: "docs",
+        name: "docs",
+        description: "",
+        enabled: true,
+        timeoutMs: 30000,
+        transport: {
+          type: "http" as const,
+          url: "https://example.test/mcp",
+          headers: { Authorization: "Bearer example" },
+        },
+      };
+      harness.send({
+        type: "start_session",
+        sessionId: "s",
+        threadId: "t",
+        providerId,
+        cwd: "/tmp/project",
+        mcpServers: [server],
+      });
+      expect(await harness.nextEvent()).toMatchObject({ type: "session_started" });
+      expect(factory).toHaveBeenCalledWith(expect.objectContaining({ mcpServers: [server] }));
+
+      fake.startTurn.mockImplementation(async () => ({ outcome: "completed-without-turn" }));
+      harness.send({
+        type: "send_prompt",
+        sessionId: "s",
+        turnId: "one",
+        prompt: "one",
+        mcpServers: [],
+      });
+      expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "one" });
+      expect(updateMcpServers).toHaveBeenLastCalledWith([]);
+      expect(fake.startTurn).toHaveBeenCalledTimes(1);
+
+      harness.send({
+        type: "send_prompt",
+        sessionId: "s",
+        turnId: "bad",
+        prompt: "bad",
+        mcpServers: [{ ...server, disabledTools: ["read"] }],
+      });
+      expect(await harness.nextEvent()).toMatchObject({ type: "error", code: "turn_failed" });
+      expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "bad" });
+      expect(fake.startTurn).toHaveBeenCalledTimes(1);
+      expect(updateMcpServers).toHaveBeenLastCalledWith([]);
+
+      harness.send({
+        type: "send_prompt",
+        sessionId: "s",
+        turnId: "invalid",
+        prompt: "invalid",
+        mcpServers: [{ secret: "not a server" }],
+      });
+      expect(await harness.nextEvent()).toMatchObject({
+        type: "error",
+        code: "turn_failed",
+        message: "Invalid MCP configuration.",
+      });
+      expect(await harness.nextEvent()).toMatchObject({
+        type: "turn_completed",
+        turnId: "invalid",
+      });
+      expect(fake.startTurn).toHaveBeenCalledTimes(1);
+
+      harness.send({
+        type: "send_prompt",
+        sessionId: "s",
+        turnId: "two",
+        prompt: "two",
+        mcpServers: [server],
+      });
+      expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "two" });
+      expect(updateMcpServers).toHaveBeenLastCalledWith([server]);
+      harness.send({ type: "shutdown" });
+      await harness.loop;
+    },
+  );
+
+  it("preserves ordinary provider errors with an empty MCP set", async () => {
+    const fake = makeFakeHandle({
+      updateMcpServers: async () => {},
+      startTurn: async () => {
+        throw new Error("provider unavailable");
+      },
+    });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    expect(await harness.nextEvent()).toMatchObject({ type: "hello" });
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    expect(await harness.nextEvent()).toMatchObject({ type: "session_started" });
+    harness.send({
+      type: "send_prompt",
+      sessionId: "s",
+      turnId: "one",
+      prompt: "one",
+      mcpServers: [],
+    });
+    expect(await harness.nextEvent()).toMatchObject({
+      type: "error",
+      message: "provider unavailable",
+    });
+    expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "one" });
+    harness.send({ type: "shutdown" });
+    await harness.loop;
+  });
+
+  it("does not settle a newer turn when a cancelled MCP update rejects late", async () => {
+    const pending = Promise.withResolvers<void>();
+    const updateMcpServers = vi.fn<NonNullable<StructuredSessionHandle["updateMcpServers"]>>(
+      () => pending.promise,
+    );
+    const fake = makeFakeHandle({ updateMcpServers });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    expect(await harness.nextEvent()).toMatchObject({ type: "hello" });
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    expect(await harness.nextEvent()).toMatchObject({ type: "session_started" });
+    harness.send({
+      type: "send_prompt",
+      sessionId: "s",
+      turnId: "first",
+      prompt: "first",
+      mcpServers: [],
+    });
+    await vi.waitFor(() => expect(updateMcpServers).toHaveBeenCalledOnce());
+    harness.send({ type: "cancel", sessionId: "s", turnId: "first" });
+    expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "first" });
+    harness.send({ type: "send_prompt", sessionId: "s", turnId: "second", prompt: "second" });
+    await vi.waitFor(() =>
+      expect(fake.startTurn).toHaveBeenCalledWith("second", { model: "auto" }),
+    );
+    pending.reject(new Error("late update failure"));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    harness.send({ type: "cancel", sessionId: "s", turnId: "second" });
+    expect(await harness.nextEvent()).toMatchObject({
+      type: "turn_completed",
+      turnId: "second",
+      stopReason: SIDECAR_CANCELLED_STOP_REASON,
+    });
+    harness.send({ type: "shutdown" });
+    await harness.loop;
   });
 });

@@ -10,19 +10,18 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use poracode_hostdb_writer::migrations::LATEST_SCHEMA_VERSION;
+use poracode_hostdb_writer::migrations::{LATEST_SCHEMA_VERSION, stored_schema_version};
 use rusqlite::backup::{Backup, StepResult};
-use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 
 use crate::import_database::{
-    BACKUP_PAGES_PER_STEP, BACKUP_PAUSE, ensure_no_snapshot_sidecars, set_private_permissions,
+    BACKUP_PAGES_PER_STEP, BACKUP_PAUSE, create_private_destination, ensure_no_snapshot_sidecars,
+    independent_file_identity, set_private_permissions,
 };
 use crate::ownership::{is_busy_or_locked, lease_path};
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
-const MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_991.0;
 
 #[derive(Debug)]
 pub enum ReadSchemaError {
@@ -44,38 +43,6 @@ impl std::fmt::Display for ReadSchemaError {
     }
 }
 
-fn parse_app_schema_version(value: Option<SqlValue>) -> Option<u64> {
-    let Some(value) = value else {
-        return Some(0);
-    };
-    match value {
-        SqlValue::Integer(n) => u64::try_from(n).ok(),
-        SqlValue::Real(r) => {
-            if r.is_finite() && r.fract() == 0.0 && (0.0..=MAX_SAFE_INTEGER_F64).contains(&r) {
-                Some(r as u64)
-            } else {
-                None
-            }
-        }
-        SqlValue::Text(text) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return Some(0);
-            }
-            let parsed = trimmed.parse::<f64>().ok()?;
-            if parsed.is_finite()
-                && parsed.fract() == 0.0
-                && (0.0..=MAX_SAFE_INTEGER_F64).contains(&parsed)
-            {
-                Some(parsed as u64)
-            } else {
-                None
-            }
-        }
-        SqlValue::Null | SqlValue::Blob(_) => None,
-    }
-}
-
 /// Read `app_state['schema_version']` from `database` read-only with a 5s busy timeout.
 pub fn read_schema_version(database: &Path) -> Result<u64, ReadSchemaError> {
     let conn = Connection::open_with_flags(
@@ -85,47 +52,45 @@ pub fn read_schema_version(database: &Path) -> Result<u64, ReadSchemaError> {
     .map_err(|error| ReadSchemaError::Message(error.to_string()))?;
     conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|error| ReadSchemaError::Message(error.to_string()))?;
-    let raw: Option<SqlValue> = conn
-        .query_row(
-            "SELECT value FROM app_state WHERE key = 'schema_version'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| ReadSchemaError::Message(error.to_string()))?;
-    parse_app_schema_version(raw).ok_or(ReadSchemaError::InvalidVersion)
+    stored_schema_version(&conn)
+        .map_err(|error| ReadSchemaError::Message(error.to_string()))?
+        .map(|v| v as u64)
+        .ok_or(ReadSchemaError::InvalidVersion)
 }
 
-fn create_private_backup_file(path: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        match fs::symlink_metadata(path) {
-            Ok(_) => {
-                return Err(format!(
-                    "SQLite snapshot destination already exists: {}",
-                    path.display()
-                ));
+/// Classify the existing database against this candidate before retiring its owner.
+pub fn upgrade_plan(database: &Path) -> Result<Value, String> {
+    use poracode_hostdb_writer::migrations::REGISTRY_MIGRATIONS;
+    ensure_existing_regular_file(database, "State database")?;
+    let current = read_schema_version(database).map_err(|error| error.to_string())?;
+    if current > LATEST_SCHEMA_VERSION as u64 {
+        return Err("The profile database is newer than this release.".into());
+    }
+    let mut backup_required = false;
+    for &(version, _, policy) in REGISTRY_MIGRATIONS {
+        if version > current as i64 {
+            match policy {
+                "forward-only" => backup_required = true,
+                "rollback-compatible" => {}
+                _ => return Err("Unknown migration policy.".into()),
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string()),
         }
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let temp = crate::windows_file::create_owner_only_temp(parent)
-            .map_err(|error| error.to_string())?;
-        temp.replace(path).map_err(|error| error.to_string())?;
-        Ok(())
     }
-    #[cfg(not(windows))]
-    {
-        crate::import_database::create_private_destination(path)
-    }
+    Ok(json!({
+        "schemaVersion": current,
+        "latestSchemaVersion": LATEST_SCHEMA_VERSION,
+        "backupRequired": backup_required,
+    }))
 }
 
 struct CleanupOnError<'a> {
     path: &'a Path,
+    // Keep the new inode alive so replacement cannot reuse its identity.
+    file: fs::File,
+    #[cfg(windows)]
+    identity: crate::windows_file::FileIdentity,
+    #[cfg(not(windows))]
+    identity: crate::import_database::FileIdentity,
     armed: bool,
 }
 
@@ -134,14 +99,11 @@ impl Drop for CleanupOnError<'_> {
         if !self.armed {
             return;
         }
-        let _ = fs::remove_file(self.path);
-        if let (Some(parent), Some(name)) = (
-            self.path.parent(),
-            self.path.file_name().and_then(|value| value.to_str()),
-        ) {
-            for suffix in ["-wal", "-shm", "-journal"] {
-                let _ = fs::remove_file(parent.join(format!("{name}{suffix}")));
-            }
+        #[cfg(windows)]
+        let _ = crate::windows_file::remove_snapshot_file(self.path, self.identity);
+        #[cfg(not(windows))]
+        if independent_file_identity(self.path, false).is_ok_and(|id| id == self.identity) {
+            let _ = fs::remove_file(self.path);
         }
     }
 }
@@ -166,18 +128,35 @@ pub fn backup_database(database: &Path, destination: &Path, custody: bool) -> Re
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(|error| error.to_string())?;
 
-    create_private_backup_file(destination)?;
+    ensure_no_snapshot_sidecars(destination)?;
+    create_private_destination(destination)?;
     let mut cleanup = CleanupOnError {
         path: destination,
+        file: fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(destination)
+            .map_err(|error| error.to_string())?,
+        identity: independent_file_identity(destination, false)?,
         armed: true,
     };
 
     let mut dest_db = Connection::open_with_flags(
         destination,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|error| error.to_string())?;
 
+    // The destination is newly created and has no pages to roll back. Avoid
+    // stranding a disk journal on ENOSPC. The source remains read-only.
+    let mode: String = dest_db
+        .query_row("PRAGMA journal_mode = MEMORY", [], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    if !mode.eq_ignore_ascii_case("memory") {
+        return Err("Cannot initialize the private SQLite snapshot.".to_owned());
+    }
     {
         let backup = Backup::new(&source, &mut dest_db).map_err(|error| error.to_string())?;
         let mut last_progress = Instant::now();
@@ -209,16 +188,8 @@ pub fn backup_database(database: &Path, destination: &Path, custody: bool) -> Re
         }
         version
     } else {
-        let raw: Option<SqlValue> = dest_db
-            .query_row(
-                "SELECT value FROM app_state WHERE key = 'schema_version'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?;
-        parse_app_schema_version(raw)
-            .and_then(|v| i64::try_from(v).ok())
+        stored_schema_version(&dest_db)
+            .map_err(|error| error.to_string())?
             .filter(|&v| v <= LATEST_SCHEMA_VERSION)
             .ok_or_else(|| {
                 "The captured database snapshot uses an unsupported schema version.".to_owned()
@@ -235,11 +206,18 @@ pub fn backup_database(database: &Path, destination: &Path, custody: bool) -> Re
     drop(source);
 
     ensure_no_snapshot_sidecars(destination)?;
-    let metadata = fs::symlink_metadata(destination).map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.len() == 0 {
+    if independent_file_identity(destination, true)? != cleanup.identity
+        || cleanup
+            .file
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .len()
+            == 0
+    {
         return Err("The captured database snapshot is not a plausible SQLite file.".to_owned());
     }
     set_private_permissions(destination)?;
+    cleanup.file.sync_all().map_err(|error| error.to_string())?;
     cleanup.armed = false;
     Ok(schema_version)
 }
@@ -379,6 +357,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upgrade_plan_distinguishes_forward_only_compatible_and_newer_schemas() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.sqlite");
+        assert!(upgrade_plan(&db_path).is_err());
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT)")
+            .unwrap();
+        for (version, backup) in [(80, true), (81, false), (LATEST_SCHEMA_VERSION, false)] {
+            conn.execute(
+                "INSERT OR REPLACE INTO app_state VALUES ('schema_version', ?1)",
+                [version],
+            )
+            .unwrap();
+            let plan = upgrade_plan(&db_path).unwrap();
+            assert_eq!(plan["schemaVersion"], version);
+            assert_eq!(plan["backupRequired"], backup);
+        }
+        conn.execute(
+            "UPDATE app_state SET value = ?1",
+            [LATEST_SCHEMA_VERSION + 1],
+        )
+        .unwrap();
+        assert!(upgrade_plan(&db_path).is_err());
+    }
+
+    #[test]
     fn read_schema_version_handles_present_missing_and_invalid_values() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("state.sqlite");
@@ -387,6 +391,14 @@ mod tests {
             .unwrap();
         drop(conn);
         assert_eq!(read_schema_version(&db_path).unwrap(), 0);
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE runtime_persistence_epoch(id INTEGER)")
+            .unwrap();
+        drop(conn);
+        assert!(matches!(
+            read_schema_version(&db_path),
+            Err(ReadSchemaError::InvalidVersion)
+        ));
 
         let conn = Connection::open(&db_path).unwrap();
         conn.execute(
@@ -456,6 +468,47 @@ mod tests {
         assert_eq!(count, 2);
         drop(snapshot);
         drop(writer);
+    }
+
+    #[test]
+    fn failed_backup_preserves_a_replaced_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snapshot");
+        create_private_destination(&path).unwrap();
+        let cleanup = CleanupOnError {
+            path: &path,
+            file: fs::File::open(&path).unwrap(),
+            identity: independent_file_identity(&path, false).unwrap(),
+            armed: true,
+        };
+        fs::rename(&path, dir.path().join("original")).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        drop(cleanup);
+        assert_eq!(fs::read(path).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn backup_refuses_existing_destination_and_sidecars_without_mutating_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.sqlite");
+        Connection::open(&source)
+            .unwrap()
+            .execute_batch("CREATE TABLE unexpected (x)")
+            .unwrap();
+        let dest = dir.path().join("snapshot");
+        for name in [
+            "snapshot",
+            "snapshot-wal",
+            "snapshot-shm",
+            "snapshot-journal",
+        ] {
+            let existing = dir.path().join(name);
+            fs::write(&existing, b"preserve").unwrap();
+            assert!(backup_database(&source, &dest, true).is_err());
+            assert_eq!(fs::read(&existing).unwrap(), b"preserve");
+            fs::remove_file(existing).unwrap();
+            assert!(!dest.exists());
+        }
     }
 
     #[test]

@@ -33,9 +33,9 @@ export const DEVICE_HUB_NATIVE_MODULE_PATH =
 export const DEVICE_HUB_NATIVE_UPSTREAM_SHA256 =
   "7517679c3e0972c8d701f760382fd97d2f1ad01f7bd467f225cb511d94b36932";
 export const DEVICE_HUB_NATIVE_MODULE_SHA256 =
-  "9bb3c2845e164a01582266b8eb65037032648079dc420d56971389c69a76079c";
+  "e3bf920d99d900cd759cf311e13b857d8dc00b81b203b73a8e7cc3bffc59f4c1";
 export const DEVICE_HUB_NATIVE_PATCH_SHA256 =
-  "1ea96cf1bbd5ec2641579ce1a922abaf12ab987d6d09f2b3a9ed725cf5191935";
+  "26c3f00cf9a8cccd74bd5824662563d22fe0ed5e55245295cd3b89bd0019d8c1";
 export const DEVICE_HUB_NATIVE_RECEIPT_PATH = "poracode-native-patch-v1.json";
 export const DEVICE_HUB_NATIVE_PATCH_RECEIPT = {
   version: DEVICE_HUB_NATIVE_PATCH_VERSION,
@@ -54,6 +54,7 @@ export const DEVICE_HUB_QUALIFIED_TARGETS: readonly {
   platforms: readonly ("android" | "ios")[];
 }[] = [
   { platform: "win32", arch: "x64", runtimeAbi: "149", platforms: ["android"] },
+  { platform: "win32", arch: "x64", runtimeAbi: "150", platforms: ["android"] },
   // serve-sim from the pinned hub is verified on Apple-silicon macOS against
   // CoreSimulator, including the foldable hinge channel.
   { platform: "darwin", arch: "arm64", runtimeAbi: "149", platforms: ["ios"] },

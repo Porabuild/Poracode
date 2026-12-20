@@ -26,6 +26,8 @@ pub fn build_launcher_env(explicit: &[(String, String)]) -> Vec<(OsString, OsStr
         upsert_env(&mut entries, key, value);
     }
     remove_env(&mut entries, STDIO_CONFIG_ENV);
+    remove_env(&mut entries, "PORACODE_PI_MCP");
+    remove_env(&mut entries, "PORACODE_PI_MCP_FILE");
     entries
 }
 
@@ -166,6 +168,11 @@ mod tests {
         let explicit = vec![
             ("PORACODE_STDIO_UNIT_FIXTURE".to_string(), "ok".to_string()),
             (STDIO_CONFIG_ENV.to_string(), "must-be-removed".to_string()),
+            ("PORACODE_PI_MCP".to_string(), "must-be-removed".to_string()),
+            (
+                "PORACODE_PI_MCP_FILE".to_string(),
+                "must-be-removed".to_string(),
+            ),
         ];
         let env = build_launcher_env(&explicit);
         assert!(
@@ -173,5 +180,8 @@ mod tests {
                 .any(|(k, v)| k == "PORACODE_STDIO_UNIT_FIXTURE" && v == "ok")
         );
         assert!(!env.iter().any(|(k, _)| env_key_eq(k, STDIO_CONFIG_ENV)));
+        assert!(!env.iter().any(|(k, _)| {
+            env_key_eq(k, "PORACODE_PI_MCP") || env_key_eq(k, "PORACODE_PI_MCP_FILE")
+        }));
     }
 }

@@ -15,7 +15,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -701,23 +701,16 @@ impl HexDaemonClient {
         let mut cmd = command_for_hex(executable, &["service".to_owned(), "--embedded".to_owned()]);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed starting hex daemon: {e}"))?;
         let stdin = child.stdin.take();
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Missing hex stdout pipe".to_owned())?;
-        let stderr = child.stderr.take();
-        if let Some(err_pipe) = stderr {
-            thread::spawn(move || {
-                let reader = BufReader::new(err_pipe);
-                let mut sink = Vec::new();
-                let _ = reader.take(16 * 1024).read_to_end(&mut sink);
-            });
-        }
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Missing hex stdout pipe".to_owned());
+        };
 
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
@@ -729,16 +722,8 @@ impl HexDaemonClient {
                 .read_line(&mut line)
                 .map_err(|e| e.to_string())
                 .map(|_| line);
-            // Keep draining stdout so hex never blocks on SIGPIPE if it logs later.
-            let _ = thread::spawn(move || {
-                let mut discard = [0u8; 2048];
-                while let Ok(n) = reader.read(&mut discard) {
-                    if n == 0 {
-                        break;
-                    }
-                }
-            });
             let _ = tx.send(res);
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
         });
 
         let line = match rx.recv_timeout(STARTUP_TIMEOUT) {
@@ -755,10 +740,18 @@ impl HexDaemonClient {
             }
         };
 
-        let endpoint = parse_handshake_line(line.trim(), Some(child.id()))?;
+        let endpoint = match parse_handshake_line(line.trim(), Some(child.id())) {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
         let http_agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
+            .proxy(None)
             .max_idle_connections(0)
             .timeout_global(Some(HTTP_TIMEOUT))
             .build()
@@ -779,6 +772,7 @@ impl HexDaemonClient {
         let http_agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
+            .proxy(None)
             .max_idle_connections(0)
             .timeout_global(Some(HTTP_TIMEOUT))
             .build()
@@ -927,6 +921,7 @@ impl HexDaemonClient {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
+            .proxy(None)
             .max_idle_connections(0)
             .timeout_global(Some(INFERENCE_TIMEOUT))
             .build()
@@ -960,15 +955,8 @@ impl HexDaemonClient {
         if let Ok(mut guard) = self.child.lock()
             && let Some(mut child) = guard.take()
         {
-            let deadline = Instant::now() + Duration::from_millis(800);
-            while Instant::now() < deadline {
-                match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => return,
-                    Ok(None) => thread::sleep(Duration::from_millis(20)),
-                }
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ =
+                binary_exec::wait_child_with_timeout(&mut child, Duration::from_millis(800), false);
         }
     }
 }
@@ -1060,15 +1048,49 @@ fn parse_prepare_sse_data(payload: &str, on_progress: &mut dyn FnMut(u8)) -> Res
 pub(super) struct HexVoiceRuntime {
     installer: HexEngineInstaller,
     daemon: Mutex<Option<Arc<HexDaemonClient>>>,
-    job_cv: Arc<(Mutex<()>, Condvar)>,
+    job_cv: Arc<Condvar>,
+    cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+}
+
+struct CancellationRegistration {
+    id: String,
+    flag: Arc<AtomicBool>,
+    registrations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+}
+
+impl Drop for CancellationRegistration {
+    fn drop(&mut self) {
+        let mut registrations = self.registrations.lock().unwrap_or_else(|p| p.into_inner());
+        if registrations
+            .get(&self.id)
+            .is_some_and(|flag| Arc::ptr_eq(flag, &self.flag))
+        {
+            registrations.remove(&self.id);
+        }
+    }
 }
 
 impl HexVoiceRuntime {
+    fn register_cancellation(&self, id: &str) -> Option<CancellationRegistration> {
+        let mut registrations = self.cancellations.lock().unwrap_or_else(|p| p.into_inner());
+        if registrations.contains_key(id) {
+            return None;
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        registrations.insert(id.to_owned(), Arc::clone(&flag));
+        Some(CancellationRegistration {
+            id: id.to_owned(),
+            flag,
+            registrations: Arc::clone(&self.cancellations),
+        })
+    }
+
     pub(super) fn new(base_dir: &Path) -> Self {
         Self {
             installer: HexEngineInstaller::new(base_dir.join("hex-voice")),
             daemon: Mutex::new(None),
-            job_cv: Arc::new((Mutex::new(()), Condvar::new())),
+            job_cv: Arc::new(Condvar::new()),
+            cancellations: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -1165,10 +1187,21 @@ impl HexVoiceRuntime {
                 if model.trim().is_empty() {
                     return Ok(json!({ "kind": "error", "code": "invalid_request" }));
                 }
+                let Some(cancellation) = self.register_cancellation(id) else {
+                    return Ok(json!({ "kind": "error", "code": "busy" }));
+                };
                 let Ok(daemon) = self.ensure_daemon(search_path_override) else {
                     return Ok(json!({ "kind": "error", "code": "unavailable" }));
                 };
-                match daemon.prepare_model(model, Some(lang), |_| {}, None) {
+                if cancellation.flag.load(Ordering::Acquire) {
+                    return Ok(json!({ "kind": "cancelled" }));
+                }
+                let prepared =
+                    daemon.prepare_model(model, Some(lang), |_| {}, Some(&cancellation.flag));
+                if cancellation.flag.load(Ordering::Acquire) {
+                    return Ok(json!({ "kind": "cancelled" }));
+                }
+                match prepared {
                     Ok(()) => Ok(json!({
                         "kind": "job",
                         "job": { "id": id, "phase": "done", "progress": 100 }
@@ -1196,7 +1229,11 @@ impl HexVoiceRuntime {
                     cancelled: false,
                     updated_at_ms: now,
                 };
-                if let Ok(mut map) = jobs.lock() {
+                {
+                    let mut map = jobs.lock().unwrap_or_else(|p| p.into_inner());
+                    if map.contains_key(&id) {
+                        return Ok(json!({ "kind": "error", "code": "invalid_request" }));
+                    }
                     map.insert(id.clone(), job);
                     prune_hex_jobs(&mut map, now);
                 }
@@ -1250,6 +1287,9 @@ impl HexVoiceRuntime {
                         }
                         return Ok(json!({ "kind": "cancelled" }));
                     }
+                    if job.phase != "uploading" {
+                        return Ok(json!({ "kind": "error", "code": "invalid_request" }));
+                    }
                     if !is_valid_wav_16khz(&job.audio_bytes) {
                         job.phase = "error".to_owned();
                         job.error = Some("invalid_request".to_owned());
@@ -1294,22 +1334,54 @@ impl HexVoiceRuntime {
                     return Ok(json!({ "kind": "error", "code": "unavailable" }));
                 };
 
+                let Some(cancellation) = self.register_cancellation(&job_id) else {
+                    let mut map = jobs.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(job) = map.get_mut(&job_id)
+                        && !job.cancelled
+                    {
+                        job.phase = "error".to_owned();
+                        job.error = Some("busy".to_owned());
+                        job.updated_at_ms = now_ms();
+                    }
+                    self.job_cv.notify_all();
+                    return Ok(json!({ "kind": "error", "code": "busy" }));
+                };
+                // Cancellation can arrive between releasing the jobs lock and registration.
+                if jobs
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&job_id)
+                    .is_none_or(|job| job.cancelled)
+                {
+                    cancellation.flag.store(true, Ordering::Release);
+                }
                 let jobs_arc = Arc::clone(jobs);
                 let cv_arc = Arc::clone(&self.job_cv);
-                let job_id_thread = job_id.clone();
-                let _ = thread::Builder::new()
-                    .name(format!("poracode-hex-job-{job_id_thread}"))
+                let spawned = thread::Builder::new()
+                    .name(format!("poracode-hex-job-{job_id}"))
                     .spawn(move || {
                         run_transcription_job(
                             jobs_arc,
                             cv_arc,
-                            job_id_thread,
                             model,
                             language,
                             wav_bytes,
                             daemon,
+                            cancellation,
                         );
                     });
+                if spawned.is_err() {
+                    let mut map = jobs.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(job) = map.get_mut(&job_id)
+                        && !job.cancelled
+                    {
+                        job.phase = "error".to_owned();
+                        job.error = Some("unavailable".to_owned());
+                        job.updated_at_ms = now_ms();
+                    }
+                    self.job_cv.notify_all();
+                    return Ok(json!({ "kind": "error", "code": "unavailable" }));
+                }
 
                 Ok(json!({
                     "kind": "job",
@@ -1324,29 +1396,30 @@ impl HexVoiceRuntime {
             "status" => self.job_status_json(params["id"].as_str().unwrap_or(""), jobs),
             "wait" => {
                 let id = params["id"].as_str().unwrap_or("");
-                let (lock, cv) = &*self.job_cv;
-                let deadline = Instant::now() + Duration::from_secs(1);
-                loop {
-                    {
-                        let map = jobs.lock().unwrap_or_else(|p| p.into_inner());
-                        let Some(job) = map.get(id) else {
-                            return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                        };
-                        if job.phase == "uploading" || job.is_terminal() {
-                            return Ok(format_job_response(job));
-                        }
-                    }
-                    let now_inst = Instant::now();
-                    if now_inst >= deadline {
-                        break;
-                    }
-                    let g = lock.lock().unwrap_or_else(|p| p.into_inner());
-                    let _ = cv.wait_timeout(g, deadline.saturating_duration_since(now_inst));
+                let map = jobs.lock().unwrap_or_else(|p| p.into_inner());
+                let (map, _) = self
+                    .job_cv
+                    .wait_timeout_while(map, Duration::from_secs(1), |map| {
+                        map.get(id)
+                            .is_some_and(|job| job.phase != "uploading" && !job.is_terminal())
+                    })
+                    .unwrap_or_else(|p| p.into_inner());
+                match map.get(id) {
+                    Some(job) => Ok(format_job_response(job)),
+                    None => Ok(json!({ "kind": "error", "code": "invalid_request" })),
                 }
-                self.job_status_json(id, jobs)
             }
+
             "cancel" => {
                 let id = params["id"].as_str().unwrap_or("");
+                if let Some(flag) = self
+                    .cancellations
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(id)
+                {
+                    flag.store(true, Ordering::Release);
+                }
                 let now = now_ms();
                 let should_trim = if let Ok(mut map) = jobs.lock() {
                     let freed = if let Some(job) = map.get_mut(id) {
@@ -1362,7 +1435,7 @@ impl HexVoiceRuntime {
                 } else {
                     false
                 };
-                self.job_cv.1.notify_all();
+                self.job_cv.notify_all();
                 if should_trim {
                     crate::allocator::trim_memory();
                 }
@@ -1407,43 +1480,33 @@ fn format_job_response(job: &HexVoiceJob) -> Value {
 
 fn run_transcription_job(
     jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
-    cv_arc: Arc<(Mutex<()>, Condvar)>,
-    job_id: String,
+    cv_arc: Arc<Condvar>,
     model: String,
     language: String,
     wav_bytes: Vec<u8>,
     daemon: Arc<HexDaemonClient>,
+    cancellation: CancellationRegistration,
 ) {
-    let cancel_flag = AtomicBool::new(false);
-    let check_cancelled = || {
-        jobs.lock()
-            .ok()
-            .and_then(|m| m.get(&job_id).map(|j| j.cancelled))
-            .unwrap_or(true)
-    };
-
+    let job_id = cancellation.id.as_str();
     let prep_res = daemon.prepare_model(
         &model,
         Some(&language),
         |pct| {
             if let Ok(mut map) = jobs.lock()
-                && let Some(job) = map.get_mut(&job_id)
+                && let Some(job) = map.get_mut(job_id)
                 && !job.cancelled
             {
                 job.progress = Some(pct);
                 job.updated_at_ms = now_ms();
             }
-            if check_cancelled() {
-                cancel_flag.store(true, Ordering::Release);
-            }
         },
-        Some(&cancel_flag),
+        Some(&cancellation.flag),
     );
     if let Err(err) = prep_res {
         drop(wav_bytes);
         crate::allocator::trim_memory();
         if let Ok(mut map) = jobs.lock()
-            && let Some(job) = map.get_mut(&job_id)
+            && let Some(job) = map.get_mut(job_id)
             && !job.cancelled
         {
             job.phase = "error".to_owned();
@@ -1454,17 +1517,29 @@ fn run_transcription_job(
             });
             job.updated_at_ms = now_ms();
         }
-        cv_arc.1.notify_all();
+        cv_arc.notify_all();
         return;
     }
 
-    if let Ok(mut map) = jobs.lock()
-        && let Some(job) = map.get_mut(&job_id)
-        && !job.cancelled
-    {
-        job.phase = "transcribing".to_owned();
-        job.progress = None;
-        job.updated_at_ms = now_ms();
+    let should_transcribe = {
+        let mut map = jobs.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(job) = map.get_mut(job_id)
+            && !job.cancelled
+            && !cancellation.flag.load(Ordering::Acquire)
+        {
+            job.phase = "transcribing".to_owned();
+            job.progress = None;
+            job.updated_at_ms = now_ms();
+            true
+        } else {
+            false
+        }
+    };
+    if !should_transcribe || cancellation.flag.load(Ordering::Acquire) {
+        drop(wav_bytes);
+        crate::allocator::trim_memory();
+        cv_arc.notify_all();
+        return;
     }
 
     let trans_res = daemon.transcribe(&model, Some(&language), &wav_bytes);
@@ -1472,7 +1547,7 @@ fn run_transcription_job(
     crate::allocator::trim_memory();
 
     if let Ok(mut map) = jobs.lock()
-        && let Some(job) = map.get_mut(&job_id)
+        && let Some(job) = map.get_mut(job_id)
         && !job.cancelled
     {
         match trans_res {
@@ -1488,7 +1563,7 @@ fn run_transcription_job(
         }
         job.updated_at_ms = now_ms();
     }
-    cv_arc.1.notify_all();
+    cv_arc.notify_all();
 }
 
 #[cfg(test)]
@@ -1539,6 +1614,88 @@ mod tests {
         fs::write(&pe, pe_bytes).unwrap();
         assert!(verify_windows_pe(&pe, "x64").is_ok());
         assert!(verify_windows_pe(&pe, "arm64").is_err());
+    }
+
+    #[test]
+    fn cancelled_preparation_never_starts_transcription() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (requested_tx, requested_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains("/models/base/prepare"));
+            requested_tx.send(()).unwrap();
+            resume_rx.recv().unwrap();
+            let body = "data: {\"type\":\"ok\"}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            let (mut probe, _) = listener.accept().unwrap();
+            let mut first = [0; 1];
+            let submitted = probe.read(&mut first).unwrap() != 0;
+            if submitted {
+                let _ = probe.write_all(
+                    b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+            submitted
+        });
+        let runtime = HexVoiceRuntime::new(Path::new("unused"));
+        let cancellation = runtime.register_cancellation("job").unwrap();
+        let jobs = Arc::new(Mutex::new(HashMap::new()));
+        jobs.lock().unwrap().insert(
+            "job".to_owned(),
+            HexVoiceJob {
+                id: "job".to_owned(),
+                model: "base".to_owned(),
+                language: "en".to_owned(),
+                phase: "loading".to_owned(),
+                progress: None,
+                error: None,
+                audio_bytes: Vec::new(),
+                transcript: None,
+                cancelled: false,
+                updated_at_ms: now_ms(),
+            },
+        );
+        let daemon = Arc::new(HexDaemonClient::from_mock_endpoint(
+            format!("http://{addr}"),
+            "token".to_owned(),
+        ));
+        let worker_jobs = Arc::clone(&jobs);
+        let cv = Arc::clone(&runtime.job_cv);
+        let worker = thread::spawn(move || {
+            run_transcription_job(
+                worker_jobs,
+                cv,
+                "base".to_owned(),
+                "en".to_owned(),
+                b"RIFFdemo".to_vec(),
+                daemon,
+                cancellation,
+            );
+        });
+        requested_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let result = runtime
+            .handle(&json!({"action": "cancel", "id": "job"}), &jobs, None)
+            .unwrap();
+        assert_eq!(result["kind"], "cancelled");
+        resume_tx.send(()).unwrap();
+        worker.join().unwrap();
+        // An empty connection wakes the listener after a correctly cancelled job.
+        let _ = std::net::TcpStream::connect(addr);
+        assert!(
+            !server.join().unwrap(),
+            "transcription started after cancellation"
+        );
+
+        assert_eq!(jobs.lock().unwrap().get("job").unwrap().phase, "cancelled");
+        assert!(runtime.cancellations.lock().unwrap().is_empty());
     }
 
     #[test]

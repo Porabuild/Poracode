@@ -706,17 +706,12 @@ impl HttpPeer {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let text = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| e.to_string())?;
-        if text.trim().is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let raw_msgs = parse_messages(content_type.as_deref().unwrap_or(""), &text)
-            .map_err(|e| format!("Invalid MCP HTTP response body: {e:?}"))?;
-        Ok(raw_msgs.into_iter().map(|m| m.value).collect())
+        let reply_id = sse_request_id_key(message);
+        collect_http_messages(
+            resp.body_mut().as_reader(),
+            content_type.as_deref().unwrap_or(""),
+            reply_id.as_ref(),
+        )
     }
 
     pub fn close(&self) {
@@ -754,33 +749,167 @@ impl HttpPeer {
     }
 }
 
-/// Resolves a legacy-SSE `endpoint` event payload against the SSE base URL:
-/// absolute `http:`/`https:` URLs pass through, protocol-relative and
-/// absolute-path values suspend onto the base scheme/authority, and other
-/// relative values resolve against the base path's directory.
+// HTTP responses can contain tool results larger than the stdio input limit.
+// Bound individual JSON bodies and SSE events without limiting the lifetime
+// size of an event stream.
+const MAX_HTTP_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+fn collect_http_messages(
+    reader: impl Read,
+    content_type: &str,
+    reply_to: Option<&IdKey>,
+) -> Result<Vec<Value>, String> {
+    let mut messages = Vec::new();
+    let mut bytes = 0usize;
+    read_http_messages(reader, content_type, reply_to, |message| {
+        bytes = bytes.saturating_add(message.raw.len() + std::mem::size_of::<Value>());
+        if bytes > MAX_HTTP_MESSAGE_BYTES {
+            return Err("MCP HTTP response exceeded the buffer limit".to_owned());
+        }
+        messages.push(message.value);
+        Ok(())
+    })?;
+    Ok(messages)
+}
+
+/// Deliver complete events as they arrive, including a final event without a
+/// blank line at EOF. The caller can stop after a reply when it has no sink
+/// for later messages.
+pub(crate) fn read_http_messages(
+    reader: impl Read,
+    content_type: &str,
+    reply_to: Option<&IdKey>,
+    deliver: impl FnMut(crate::messages::RelayMessage) -> Result<(), String>,
+) -> Result<(), String> {
+    let matched = std::cell::Cell::new(false);
+    let mut deliver = deliver;
+    read_http_messages_from(
+        reader,
+        content_type,
+        |message| {
+            if reply_to.is_some()
+                && message.value.get("method").is_none()
+                && message.value.get("id").and_then(id_key).as_ref() == reply_to
+            {
+                matched.set(true);
+            }
+            deliver(message)
+        },
+        || matched.get(),
+    )
+}
+
+fn read_http_messages_from(
+    mut reader: impl Read,
+    content_type: &str,
+    mut deliver: impl FnMut(crate::messages::RelayMessage) -> Result<(), String>,
+    mut stop: impl FnMut() -> bool,
+) -> Result<(), String> {
+    if !content_type.contains("text/event-stream") {
+        let mut bytes = Vec::new();
+        reader
+            .take(MAX_HTTP_MESSAGE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > MAX_HTTP_MESSAGE_BYTES {
+            return Err("MCP HTTP response exceeded the buffer limit".to_owned());
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+        if !text.trim().is_empty() {
+            for message in parse_messages(content_type, text).map_err(|error| error.to_string())? {
+                deliver(message)?;
+            }
+        }
+        return Ok(());
+    }
+
+    let mut chunk = [0u8; 8192];
+    let mut event = Vec::new();
+    let mut line_start = 0;
+    loop {
+        let count = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut rest = &chunk[..count];
+        while !rest.is_empty() {
+            let end = rest
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(rest.len(), |index| index + 1);
+            if event.len() + end > MAX_HTTP_MESSAGE_BYTES {
+                return Err("MCP SSE event exceeded the buffer limit".to_owned());
+            }
+            event.extend_from_slice(&rest[..end]);
+            rest = &rest[end..];
+            if event.last() == Some(&b'\n') {
+                let line = &event[line_start..event.len() - 1];
+                if line.is_empty() || line == b"\r" {
+                    let text = std::str::from_utf8(&event).map_err(|error| error.to_string())?;
+                    for message in
+                        parse_messages(content_type, text).map_err(|error| error.to_string())?
+                    {
+                        deliver(message)?;
+                    }
+                    event.clear();
+                    line_start = 0;
+                } else {
+                    line_start = event.len();
+                }
+            }
+        }
+        if stop() {
+            return Ok(());
+        }
+    }
+    let text = std::str::from_utf8(&event).map_err(|error| error.to_string())?;
+    for message in parse_messages(content_type, text).map_err(|error| error.to_string())? {
+        deliver(message)?;
+    }
+    Ok(())
+}
+
+/// Resolves a legacy-SSE endpoint without forwarding configured credentials to
+/// an origin other than the one that supplied the event.
 pub fn resolve_endpoint_url(base_url: &str, endpoint: &str) -> Option<String> {
     let endpoint = endpoint.trim();
     if endpoint.is_empty() {
         return None;
     }
-    if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-        return Some(endpoint.to_string());
+    let base = base_url.parse::<ureq::http::Uri>().ok()?;
+    let scheme = base.scheme_str()?;
+    if !matches!(scheme, "http" | "https") {
+        return None;
     }
-    let uri = base_url.parse::<ureq::http::Uri>().ok()?;
-    let scheme = uri.scheme_str()?;
-    let authority = uri.authority()?.to_string();
-    if let Some(rest) = endpoint.strip_prefix("//") {
-        return Some(format!("{scheme}://{rest}"));
+    let authority = base.authority()?.as_str();
+    if authority.contains('@') {
+        return None;
     }
-    if let Some(path) = endpoint.strip_prefix('/') {
-        return Some(format!("{scheme}://{authority}/{path}"));
-    }
-    let path = uri.path();
-    let directory = match path.rfind('/') {
-        Some(index) => &path[..=index],
-        None => "/",
+    let resolved = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+        endpoint.to_string()
+    } else if let Some(rest) = endpoint.strip_prefix("//") {
+        format!("{scheme}://{rest}")
+    } else if let Some(path) = endpoint.strip_prefix('/') {
+        format!("{scheme}://{authority}/{path}")
+    } else {
+        let path = base.path();
+        let directory = match path.rfind('/') {
+            Some(index) => &path[..=index],
+            None => "/",
+        };
+        format!("{scheme}://{authority}{directory}{endpoint}")
     };
-    Some(format!("{scheme}://{authority}{directory}{endpoint}"))
+    let target = resolved.parse::<ureq::http::Uri>().ok()?;
+    let target_authority = target.authority()?.as_str();
+    if !target.scheme_str()?.eq_ignore_ascii_case(scheme)
+        || target_authority.contains('@')
+        || !target_authority.eq_ignore_ascii_case(authority)
+    {
+        return None;
+    }
+    Some(resolved)
 }
 
 /// Sink for server-initiated messages arriving on the SSE stream: anything
@@ -1221,6 +1350,94 @@ mod tests {
     }
 
     #[test]
+    fn http_body_and_sse_events_are_bounded_independently() {
+        let oversized = io::repeat(b'x').take(MAX_HTTP_MESSAGE_BYTES as u64 + 1);
+        assert!(collect_http_messages(oversized, "application/json", None).is_err());
+        let oversized = io::repeat(b'x').take(MAX_HTTP_MESSAGE_BYTES as u64 + 1);
+        assert!(collect_http_messages(oversized, "text/event-stream", None).is_err());
+    }
+
+    #[test]
+    fn streams_large_messages_and_trailing_partial_events() {
+        struct SmallReads<'a>(&'a [u8]);
+        impl Read for SmallReads<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let count = self.0.len().min(buf.len()).min(13);
+                buf[..count].copy_from_slice(&self.0[..count]);
+                self.0 = &self.0[count..];
+                Ok(count)
+            }
+        }
+
+        let events = b"data: {\x22id\x22:1,\x22result\x22:{}}\n\ndata: {\x22method\x22:\x22notifications/progress\x22}\r\n\r\ndata: {\x22method\x22:\x22last\x22}";
+        let mut messages = Vec::new();
+        read_http_messages_from(
+            SmallReads(events),
+            "text/event-stream",
+            |message| {
+                messages.push(message.value);
+                Ok(())
+            },
+            || false,
+        )
+        .unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["id"], 1);
+        assert_eq!(messages[1]["method"], "notifications/progress");
+        assert_eq!(messages[2]["method"], "last");
+
+        let payload = "x".repeat(STDIO_MAX_BUFFER_BYTES + 1);
+        let json = format!(r#"{{"id":1,"result":"{payload}"}}"#);
+        let sse = format!("data: {json}\n\n");
+        for (body, content_type) in [(&json, "application/json"), (&sse, "text/event-stream")] {
+            let mut size = 0;
+            read_http_messages_from(
+                body.as_bytes(),
+                content_type,
+                |message| {
+                    size = message.value["result"].as_str().map_or(0, str::len);
+                    Ok(())
+                },
+                || false,
+            )
+            .unwrap();
+            assert_eq!(size, payload.len());
+        }
+    }
+
+    #[test]
+    fn streamable_sse_stops_at_matching_reply_without_waiting_for_eof() {
+        struct OpenStream<'a> {
+            remaining: &'a [u8],
+        }
+
+        impl Read for OpenStream<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.remaining.is_empty() {
+                    return Err(io::Error::other("stream is still open"));
+                }
+                let count = self.remaining.len().min(buf.len()).min(13);
+                buf[..count].copy_from_slice(&self.remaining[..count]);
+                self.remaining = &self.remaining[count..];
+                Ok(count)
+            }
+        }
+
+        let events = b"data: {\"id\":2,\"result\":{}}\r\n\r\ndata: {\"method\":\"notifications/progress\"}\n\ndata: {\"id\":1,\ndata: \"result\":{\"ok\":true}}\n\n";
+        let key = id_key(&serde_json::json!(1));
+        let messages = collect_http_messages(
+            OpenStream { remaining: events },
+            "text/event-stream; charset=utf-8",
+            key.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["id"], 2);
+        assert_eq!(messages[1]["method"], "notifications/progress");
+        assert_eq!(messages[2]["result"]["ok"], true);
+    }
+
+    #[test]
     fn resolves_sse_endpoint_urls() {
         let base = "http://127.0.0.1:8123/sse";
         assert_eq!(
@@ -1228,12 +1445,25 @@ mod tests {
             Some("http://127.0.0.1:8123/messages?sessionId=123")
         );
         assert_eq!(
-            resolve_endpoint_url(base, "https://elsewhere.test/post").as_deref(),
-            Some("https://elsewhere.test/post")
+            resolve_endpoint_url(base, "https://elsewhere.test/post"),
+            None
+        );
+        assert_eq!(resolve_endpoint_url(base, "//other.test/post"), None);
+        assert_eq!(
+            resolve_endpoint_url(base, "https://127.0.0.1:8123/post"),
+            None
         );
         assert_eq!(
-            resolve_endpoint_url(base, "//other.test/post").as_deref(),
-            Some("http://other.test/post")
+            resolve_endpoint_url(base, "http://user@127.0.0.1:8123/post"),
+            None
+        );
+        assert_eq!(
+            resolve_endpoint_url("http://user@127.0.0.1:8123/sse", "/post"),
+            None
+        );
+        assert_eq!(
+            resolve_endpoint_url(base, "//127.0.0.1:8123/post").as_deref(),
+            Some("http://127.0.0.1:8123/post")
         );
         assert_eq!(
             resolve_endpoint_url("https://example.com/a/b/sse", "messages").as_deref(),

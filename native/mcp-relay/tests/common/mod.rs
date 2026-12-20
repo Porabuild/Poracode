@@ -290,16 +290,26 @@ pub struct RelayProcess {
 impl RelayProcess {
     pub fn spawn(config: Option<&str>, extra_env: &[(&str, &str)]) -> Self {
         let mut command = Command::new(RELAY_BIN);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         for key in poracode_mcp_relay::config::MCP_HELPER_CONFIG_ENVS {
             command.env_remove(key);
         }
         if let Some(config) = config {
             command.env("PORACODE_MCP_HTTP_RELAY_CONFIG", config);
         }
+        Self::spawn_command(command, extra_env)
+    }
+
+    pub fn spawn_launch_file(path: &std::path::Path, extra_env: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(RELAY_BIN);
+        command.arg("--launch-file").arg(path);
+        Self::spawn_command(command, extra_env)
+    }
+
+    fn spawn_command(mut command: Command, extra_env: &[(&str, &str)]) -> Self {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         for (name, value) in extra_env {
             command.env(name, value);
         }

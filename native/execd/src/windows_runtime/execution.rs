@@ -1,7 +1,10 @@
 //! One in-process execution controller; only the service owns stdin/stdout and SQLite.
 use super::input::{InputBudget, InputChunk, InputPermit, PendingInput};
-use super::pty::{LaunchFailure, Owned, coord, launch, process_exit, terminate_job};
-use super::workers::{Output, cancel, input_thread, join_finished, output_thread};
+use super::pty::{Job, LaunchFailure, coord, launch, process_exit};
+use super::workers::{
+    Output, StopOutputOnDrop, Wake, cancel, input_thread, join_finished, notify_output_queue,
+    notify_output_workers, output_thread,
+};
 use super::{DRAIN_LIMIT, POLL};
 use crate::protocol::{Action, Execution, MAX_SAFE_INTEGER, Start};
 use std::collections::HashSet;
@@ -72,12 +75,18 @@ struct RuntimeState {
 pub(crate) struct LaunchGate {
     stopped: AtomicBool,
     connection: Option<(Arc<AtomicU64>, u64)>,
+    wake: Arc<Wake>,
 }
 impl LaunchGate {
     pub fn stop(&self) {
         // The dispatcher must not wait for a potentially blocked CreateProcess.
         // The controller is joined before any retirement proof is published.
         self.stopped.store(true, Ordering::Release);
+        self.wake();
+    }
+    pub fn wake(&self) {
+        self.wake.signal();
+        notify_output_workers();
     }
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
@@ -101,8 +110,8 @@ impl Controller {
     pub fn spawn(
         execution: Execution,
         launch: (Start, crate::protocol::StartRules),
-        job: Owned,
-        events: mpsc::SyncSender<Event>,
+        job: Job,
+        events: super::ControllerEvents,
         active_connection: Arc<AtomicU64>,
         owner_connection: u64,
         retention_sync: (
@@ -116,6 +125,7 @@ impl Controller {
         let gate = Arc::new(LaunchGate {
             stopped: AtomicBool::new(false),
             connection: Some((active_connection.clone(), owner_connection)),
+            wake: Arc::new(Wake::new()),
         });
         let worker_gate = gate.clone();
         let worker_id = execution.clone();
@@ -224,7 +234,8 @@ impl Controller {
             self.close_deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
         }
         match self.tx.try_send((action, permit, owner)) {
-            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => (),
+            Ok(()) => self.gate.wake(),
+            Err(mpsc::TrySendError::Disconnected(_)) => (),
             Err(mpsc::TrySendError::Full(_)) => {
                 self.stop_for_pressure("terminal action queue exhausted");
             }
@@ -247,13 +258,16 @@ impl Controller {
 // Control events remain strictly ordered and wait for dispatcher room. Output
 // never enters this path: its sender retains one unsent frame and retries
 // without blocking input handling.
-fn send(events: &mpsc::SyncSender<Event>, id: &Execution, kind: EventKind) -> bool {
-    events
+fn send(events: &super::ControllerEvents, id: &Execution, kind: EventKind) -> bool {
+    let sent = events
+        .queue
         .send(Event {
             execution: id.clone(),
             kind,
         })
-        .is_ok()
+        .is_ok();
+    events.notify();
+    sent
 }
 
 fn joined_completion(
@@ -275,9 +289,9 @@ fn joined_completion(
 fn run(
     id: Execution,
     start: Start,
-    job: Owned,
+    job: Job,
     actions: mpsc::Receiver<(Action, Option<InputPermit>, u64)>,
-    events: mpsc::SyncSender<Event>,
+    events: super::ControllerEvents,
     runtime: RuntimeState,
 ) {
     let RuntimeState {
@@ -340,6 +354,7 @@ fn run(
     }
     let input_stop = Arc::new(AtomicBool::new(false));
     let output_stop = Arc::new(AtomicBool::new(false));
+    let _stop_output_on_drop = StopOutputOnDrop(output_stop.clone());
     let input_failed = Arc::new(AtomicBool::new(false));
     let (input_tx, input_rx) = mpsc::sync_channel::<InputChunk>(64);
     let (output_tx, output_rx) = mpsc::sync_channel(4);
@@ -350,6 +365,7 @@ fn run(
             input_stop.clone(),
             input_failed.clone(),
             active_connection.clone(),
+            gate.wake.clone(),
         )
     });
     let mut output_worker = run.output.take().map(|file| {
@@ -366,6 +382,7 @@ fn run(
                 budget: retention_budget.clone(),
                 fence: output_fence,
             },
+            gate.wake.clone(),
         )
     });
     let mut input_tx = Some(input_tx);
@@ -385,6 +402,7 @@ fn run(
         if current_connection != last_connection {
             pending.clear();
             paused.store(false, Ordering::Release);
+            notify_output_workers();
             last_connection = current_connection;
         }
         if current_connection != owner_connection.load(Ordering::Acquire) {
@@ -422,8 +440,8 @@ fn run(
         if let Some(event) = blocked_output.take()
             && !stop.load(Ordering::Acquire)
         {
-            match events.try_send(event) {
-                Ok(()) => {}
+            match events.queue.try_send(event) {
+                Ok(()) => events.notify(),
                 Err(mpsc::TrySendError::Full(event)) => blocked_output = Some(event),
                 Err(mpsc::TrySendError::Disconnected(_)) => return,
             }
@@ -444,10 +462,12 @@ fn run(
                 }
             }
         }
+        let mut action_count = 0;
         for _ in 0..32 {
             let Ok((action, permit, connection)) = actions.try_recv() else {
                 break;
             };
+            action_count += 1;
             if connection != active_connection.load(Ordering::Acquire) {
                 continue;
             }
@@ -472,7 +492,7 @@ fn run(
                     }
                 }
                 Action::Resize { cols, rows } if deadline.is_none() => {
-                    if run.pseudo.0.is_none_or(|h| unsafe {
+                    if run.pseudo.0.is_some_and(|h| unsafe {
                         ResizePseudoConsole(h, coord(cols, rows)).is_err()
                     }) {
                         failed = true;
@@ -483,7 +503,10 @@ fn run(
                     }
                 }
                 Action::Pause if deadline.is_none() => paused.store(true, Ordering::Release),
-                Action::Resume if deadline.is_none() => paused.store(false, Ordering::Release),
+                Action::Resume if deadline.is_none() => {
+                    paused.store(false, Ordering::Release);
+                    notify_output_workers();
+                }
                 _ => (),
             }
         }
@@ -498,6 +521,7 @@ fn run(
         }
         if deadline.is_some() {
             paused.store(false, Ordering::Release);
+            notify_output_workers();
             input_stop.store(true, Ordering::Release);
             pending.clear();
             input_tx = None;
@@ -506,7 +530,7 @@ fn run(
             }
             if !terminated {
                 terminated = true;
-                match terminate_job(run.job.0, Some((run.pid, run.process.0))) {
+                match run.job.terminate(Some((run.pid, run.process.0))) {
                     Ok(result) => termination = Some(result),
                     Err(()) => failed = true,
                 }
@@ -517,10 +541,16 @@ fn run(
                 }
             }
         }
+        let mut output_count = 0;
         if !output_eof && blocked_output.is_none() {
             for _ in 0..4 {
-                match output_rx.try_recv() {
+                let item = output_rx.try_recv();
+                if item.is_ok() {
+                    notify_output_queue();
+                }
+                match item {
                     Ok(Output::Data { from, bytes: data }) => {
+                        output_count += 1;
                         let mut state = retention.lock().unwrap_or_else(|e| e.into_inner());
                         // v4: every byte is retained contiguously from byte
                         // zero, connected or orphaned. Bytes are released
@@ -560,8 +590,8 @@ fn run(
                         if stop.load(Ordering::Acquire) {
                             continue;
                         }
-                        match events.try_send(output) {
-                            Ok(()) => {}
+                        match events.queue.try_send(output) {
+                            Ok(()) => events.notify(),
                             Err(mpsc::TrySendError::Full(output)) => {
                                 blocked_output = Some(output);
                                 break;
@@ -614,7 +644,17 @@ fn run(
                 return;
             }
         }
-        thread::sleep(POLL);
+        if deadline.is_some()
+            || failed
+            || blocked_output.is_some()
+            || !pending.is_empty()
+            || action_count == 32
+            || output_count == 4
+        {
+            thread::sleep(POLL);
+        } else {
+            gate.wake.wait(Some(run.process.0));
+        }
     }
     output_stop.store(true, Ordering::Release);
     if let Some(t) = &output_worker {
@@ -709,6 +749,7 @@ mod tests {
             stop.clone(),
             failed.clone(),
             Arc::new(AtomicU64::new(1)),
+            Arc::new(Wake::new()),
         );
         let permit = InputBudget::default().reserve(1).unwrap();
         assert!(

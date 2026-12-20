@@ -204,6 +204,32 @@ const ROUTING_ARGS: Record<string, Record<string, unknown>> = {
 };
 
 describe("browser MCP tool registry", () => {
+  it("does not click after cursor motion loses its grant", async () => {
+    const controller = new AbortController();
+    const send = vi.fn<() => Promise<unknown>>(async () => {
+      controller.abort();
+      return { result: { type: "boolean", value: true } };
+    });
+    const ctx = createDispatchContext(send);
+    await expect(
+      dispatchTool("click", { selector: "button" }, { ...ctx, signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(ctx.manager.getActiveTab()?.webContents.executeJavaScript).not.toHaveBeenCalled();
+  });
+
+  it("does not capture after a screenshot loses its grant during attachment", async () => {
+    const controller = new AbortController();
+    const ctx = createDispatchContext(createRoutingSend());
+    const tab = ctx.manager.getActiveTab()!;
+    vi.mocked(tab.cdp.attach).mockImplementationOnce(async () => {
+      controller.abort();
+    });
+    await expect(
+      dispatchTool("screenshot", {}, { ...ctx, signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(tab.webContents.capturePage).not.toHaveBeenCalled();
+  });
+
   it("surfaces an API map as the first tool", async () => {
     expect(TOOLS[0]?.name).toBe("api");
     expect(isKnownToolName("api")).toBe(true);

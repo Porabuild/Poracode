@@ -480,6 +480,21 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     assert.equal(cache.with["restore-keys"], undefined);
   }
   for (const workflow of [build, await readWorkflow("_server-artifact.yml")]) {
+    for (const job of Object.values(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        const key = step.with?.key;
+        if (typeof key !== "string" || !/prebuilt-|linux-arm64-helpers/u.test(key)) {
+          continue;
+        }
+        for (const input of [
+          "src/shared/sshRemoteShell.ts",
+          "src/shared/sshRemoteScripts.ts",
+          "src/shared/remote/protocol/core.ts",
+        ]) {
+          assert.ok(key.includes(input), `${step.id} must include ${input}`);
+        }
+      }
+    }
     const rustCaches = workflow.jobs.build.steps.filter((step) =>
       step.uses?.startsWith("Swatinem/rust-cache@"),
     );
@@ -701,6 +716,10 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   assert.match(
     assemble.run,
     /if \[ "\$\{RUNNER_OS\}" = "Windows" \]; then\s+bun run prepare:service-launcher/u,
+  );
+  assert.match(
+    assemble.run,
+    /bun run prepare:service-launcher\s+node scripts\/prepare-wslfs\.mjs --require\s+node scripts\/prepare-wslexec\.mjs --require/u,
   );
   assert.match(assemble.run, /node --test scripts\/prepare-service-launcher\.test\.mjs/u);
   assert.ok(

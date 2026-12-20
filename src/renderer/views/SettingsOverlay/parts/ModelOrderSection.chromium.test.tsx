@@ -224,11 +224,11 @@ it("grows the Providers header to the compact tap target without jumping", () =>
 it("keeps a long update target inside the ledger at a constrained row width", () => {
   const [cli, sdk] = fixture.entry.runtimeUpdate.runtimes;
   if (!cli || !sdk) throw new Error("runtime fixture missing");
-  cli.installedVersion = "2026.11.13-eacade1";
+  cli.installedVersion = "2026.11.13-eacade1a12bf";
   cli.latestVersion = "2026.12.03-9ab2c41";
   cli.updateAvailable = true;
   sdk.label = "Grok Build SDK";
-  sdk.installedVersion = "2026.11.13-eacade1";
+  sdk.installedVersion = "2026.11.13-eacade1a12bf";
   sdk.latestVersion = "2026.12.03-9ab2c41";
   sdk.updateAvailable = true;
   fixture.entry.runtimeUpdate.updateAvailable = true;
@@ -237,10 +237,10 @@ it("keeps a long update target inside the ledger at a constrained row width", ()
   renderWithI18n(<Section width={520} />);
 
   const ledger = expectRuntimeLines(
-    "CLI v2026.11.13-eacade1 → v2026.12.03-9ab2c41 · Grok Build SDK v2026.11.13-eacade1 → v2026.12.03-9ab2c41",
+    "CLI v2026.11.13-eacade1a12bf → v2026.12.03-9ab2c41 · Grok Build SDK v2026.11.13-eacade1a12bf → v2026.12.03-9ab2c41",
     [
-      "CLI v2026.11.13-eacade1 → v2026.12.03-9ab2c41",
-      "Grok Build SDK v2026.11.13-eacade1 → v2026.12.03-9ab2c41",
+      "CLI v2026.11.13-eacade1a12bf → v2026.12.03-9ab2c41",
+      "Grok Build SDK v2026.11.13-eacade1a12bf → v2026.12.03-9ab2c41",
     ],
   );
   const row = screen

@@ -5,7 +5,7 @@ import {
   QUALIFICATION_STEER_EXEC_BOUND_MS,
   QUALIFICATION_TERMINAL_CLOSE_BOUND_MS,
 } from "./qualificationControlBounds.ts";
-import { expectOk, posixLocation, type WorkloadProject } from "./sharedHostWorkload.ts";
+import { expectOk, workloadLocation, type WorkloadProject } from "./sharedHostWorkload.ts";
 
 /**
  * Real supervisor PTY streaming, input (steer) probes and the bounded Stop
@@ -50,7 +50,7 @@ export async function startStreamingShell(input: {
     method: "POST",
     body: {
       shellId: input.shellId,
-      projectLocation: posixLocation(input.project),
+      projectLocation: workloadLocation(input.project),
     },
   });
   expectOk(started.status, `terminal start ${input.shellId}`, started.body);
@@ -63,7 +63,15 @@ export async function startStreamingShell(input: {
     const warmup = await input.client.fetchJson(
       "terminal-warmup",
       `/api/threads/${input.shellId}/terminal/write`,
-      { method: "POST", body: { data: `printf 'GITBURST-READY\\n'\r` } },
+      {
+        method: "POST",
+        body: {
+          data:
+            process.platform === "win32"
+              ? "Write-Output ('GITBURST-' + 'READY')\r"
+              : `printf 'GITBURST-READY\\n'\r`,
+        },
+      },
     );
     expectOk(warmup.status, `${input.shellId} warmup write`, warmup.body);
     warmed =
@@ -100,8 +108,10 @@ export async function startGenerator(input: {
   readonly lines: number;
 }): Promise<void> {
   const command =
-    `yes '${GENERATOR_PAD_LINE}' | head -n ${String(input.lines)}; ` +
-    `printf '%s\\n' 'GITBURST-GEN-DONE'\r`;
+    process.platform === "win32"
+      ? `for ($i=0; $i -lt ${String(input.lines)}; $i++) { [Console]::WriteLine('${GENERATOR_PAD_LINE}') }; [Console]::WriteLine(('GITBURST-' + 'GEN-DONE'))\r`
+      : `yes '${GENERATOR_PAD_LINE}' | head -n ${String(input.lines)}; ` +
+        `printf '%s\\n' 'GITBURST-GEN-DONE'\r`;
   const write = await input.handle.client.fetchJson(
     "terminal-generate",
     `/api/threads/${input.handle.shellId}/terminal/write`,
@@ -132,7 +142,12 @@ export async function steerStreamingShell(input: {
     `/api/threads/${input.handle.shellId}/terminal/write`,
     {
       method: "POST",
-      body: { data: `printf '${execMarker}\\n' # ${echoMarker}\r` },
+      body: {
+        data:
+          process.platform === "win32"
+            ? `[Console]::WriteLine(('STEEREXEC-{0}' -f '${input.probeId}')) # ${echoMarker}\r`
+            : `printf '${execMarker}\\n' # ${echoMarker}\r`,
+      },
     },
   );
   expectOk(write.status, `steer probe ${input.probeId} write`, write.body);

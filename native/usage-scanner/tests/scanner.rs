@@ -10,12 +10,16 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use poracode_usage_scanner::{
     FieldSpec, RecordTypeFilter, SCANNER_PROTOCOL_VERSION, ScanRequest, TokenFieldPaths,
-    TokenTotals, cache, run, scan,
+    TokenTotals, cache, run,
 };
 use serde_json::{Value, json};
 
 const NOW_MS: i64 = 1_796_951_100_000; // 2026-12-11T01:05:00Z
 const SINCE_MS: i64 = NOW_MS - 30 * 24 * 60 * 60 * 1000;
+
+fn scan(request: &ScanRequest) -> poracode_usage_scanner::ScanResponse {
+    poracode_usage_scanner::scan(request).expect("scan usage logs")
+}
 
 fn spec() -> FieldSpec {
     FieldSpec {
@@ -266,6 +270,26 @@ fn reports_a_stable_inventory_signature_and_detects_new_nested_logs() {
     assert!(!changed.unchanged);
     assert_eq!(totals(changed.per_model.get("model-sonnet")), 16);
     assert_eq!(totals(changed.per_model.get("model-opus")), 26);
+}
+
+#[test]
+fn invalidates_memo_and_cache_when_the_request_changes() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    write_file(&root.join("events.jsonl"), &[line("id", "r1", "model", 13)]);
+    let mut req = request(&[root], Some(&root.join("cache.json")));
+    let original = scan(&req);
+    req.previous_signature = Some(original.signature);
+    req.since_ms = ms("2026-12-10T01:00:00Z");
+    let narrowed = scan(&req);
+    assert!(!narrowed.unchanged);
+    assert!(narrowed.per_model.is_empty());
+    req.since_ms = SINCE_MS;
+    req.field_spec.token_fields.input = "message.usage.output_tokens".to_owned();
+    let remapped = scan(&req);
+    assert!(!remapped.unchanged);
+    assert_eq!(remapped.per_model["model"].input, 1);
+    assert_eq!(remapped.files_scanned, 1);
 }
 
 #[test]
@@ -591,6 +615,144 @@ fn counts_a_record_when_a_widened_window_fully_contains_a_cached_empty_file() {
     let response = scan(&widened);
     assert_eq!(totals(response.per_model.get("model-sonnet")), 106);
     assert_eq!(response.files_scanned + response.files_cached, 1);
+}
+
+#[test]
+fn appended_expired_key_does_not_hide_later_in_window_duplicate() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    let cache_path = root.join("cache.json");
+    let first = root.join("a.jsonl");
+    write_file(&first, &[line("seed", "r0", "model-sonnet", 1)]);
+    write_file(
+        &root.join("b.jsonl"),
+        &[line("shared", "r1", "model-sonnet", 30)],
+    );
+    let request = request(&[root], Some(&cache_path));
+    assert_eq!(scan(&request).per_model["model-sonnet"].input, 31);
+
+    append_line(
+        &first,
+        &line_at("shared", "r1", "model-sonnet", 900, "2026-10-01T00:00:00Z"),
+    );
+    append_line(&first, &line("shared", "r1", "model-sonnet", 10));
+    assert_eq!(scan(&request).per_model["model-sonnet"].input, 11);
+
+    fs::remove_file(&cache_path).expect("remove cache");
+    assert_eq!(scan(&request).per_model["model-sonnet"].input, 11);
+}
+
+#[test]
+fn oversized_append_streams_selected_fields_and_retries_incomplete_tail() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    let cache_path = root.join("cache.json");
+    let path = root.join("log.jsonl");
+    write_file(&path, &[line("m1", "r1", "model", 7)]);
+    let req = request(&[root], Some(&cache_path));
+    assert_eq!(scan(&req).per_model["model"].input, 7);
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open log");
+    write!(file, "{{\"unrelated\":\"").expect("write prefix");
+    let chunk = [b'x'; 8192];
+    for _ in 0..(17 * 1024 * 1024 / chunk.len()) {
+        file.write_all(&chunk).expect("write large value");
+    }
+    file.flush().expect("flush partial");
+    assert_eq!(scan(&req).per_model["model"].input, 7);
+    write!(file, "\",{}", &line("m2", "r2", "model", 13)[1..]).expect("finish record");
+    writeln!(file).expect("finish line");
+    file.flush().expect("flush record");
+    assert_eq!(scan(&req).per_model["model"].input, 20);
+    assert_eq!(scan(&req).per_model["model"].input, 20);
+}
+
+#[test]
+fn cache_publication_preserves_unrelated_files_and_existing_temporaries() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    let cache_path = root.join("cache.json");
+    let sidecars = root.join("cache.json.keyed");
+    fs::create_dir(&sidecars).expect("create sidecar directory");
+    let other = sidecars.join("notes.json");
+    fs::write(&other, "keep").expect("write unrelated file");
+    let log = root.join("session.jsonl");
+    write_file(&log, &[line("id", "r1", "model", 1)]);
+    let req = request(&[root], Some(&cache_path));
+    scan(&req);
+    assert_eq!(fs::read(&other).expect("unrelated file"), b"keep");
+    let previous = fs::read(&cache_path).expect("cache");
+    let temporary = root.join(format!("cache.json.tmp-{}", std::process::id()));
+    fs::write(&temporary, "busy").expect("reserve temporary");
+    append_line(&log, &line("id2", "r2", "model", 2));
+    assert_eq!(scan(&req).per_model["model"].input, 3);
+    assert_eq!(fs::read(&temporary).expect("temporary"), b"busy");
+    assert_eq!(fs::read(&cache_path).expect("previous cache"), previous);
+}
+
+#[test]
+fn interrupted_field_change_preserves_previous_dedup_contributions() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    let cache_path = root.join("cache.json");
+    write_file(&root.join("a.jsonl"), &[line("same", "id", "model", 7)]);
+    write_file(&root.join("b.jsonl"), &[line("same", "id", "model", 13)]);
+    let req = request(&[root], Some(&cache_path));
+    let original = scan(&req);
+    assert_eq!(original.per_model["model"].input, 7);
+    let temporary = root.join(format!("cache.json.tmp-{}", std::process::id()));
+    fs::write(&temporary, "busy").expect("block main cache publication");
+    let mut changed = req.clone();
+    changed.field_spec.token_fields.input = changed.field_spec.token_fields.output.clone();
+    assert_eq!(scan(&changed).per_model["model"].input, 1);
+    assert_eq!(
+        fs::read_dir(root.join("cache.json.keyed"))
+            .expect("sidecars")
+            .count(),
+        2
+    );
+    let recovered = scan(&req);
+    assert_eq!(recovered.files_cached, 2);
+    assert_eq!(recovered.per_model, original.per_model);
+}
+
+#[test]
+fn corrupt_sidecar_rolls_back_new_keys_before_rescan() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    let cache_path = root.join("cache.json");
+    let path = root.join("b.jsonl");
+    write_file(&root.join("a.jsonl"), &[line("z", "r", "model", 5)]);
+    write_file(
+        &path,
+        &[
+            line("a:猫\0", "x:y", "model", 7),
+            line("z", "r", "model", 41),
+        ],
+    );
+    let req = request(&[root], Some(&cache_path));
+    let original = scan(&req);
+    assert_eq!(original.per_model["model"].input, 12);
+    assert_eq!(scan(&req).per_model, original.per_model);
+    let id = cached_entry(&cache_path, &path)["sidecarId"]
+        .as_u64()
+        .expect("id");
+    fs::write(root.join(format!("cache.json.keyed/{id:016x}.json")), "{").expect("corrupt");
+    let recovered = scan(&req);
+    assert_eq!(recovered.files_scanned, 1);
+    assert_eq!(recovered.files_cached, 1);
+    assert_eq!(recovered.per_model, original.per_model);
+    append_line(&path, &line("a:猫\0", "x:y", "model", 42));
+    assert_eq!(scan(&req).per_model, original.per_model);
+}
+
+#[test]
+fn malformed_key_lengths_discard_cache() {
+    for invalid in ["1:猫", "9:x", "x:y", "999999999999999999999999:a", "123"] {
+        assert!(serde_json::from_value::<cache::SeenKeys>(json!(invalid)).is_err());
+    }
 }
 
 #[test]

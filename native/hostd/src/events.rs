@@ -45,7 +45,7 @@ impl std::io::Write for ByteCounter {
     }
 }
 
-fn serialized_json_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
+pub(crate) fn serialized_json_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
     let mut counter = ByteCounter::default();
     if serde_json::to_writer(&mut counter, value).is_ok() {
         counter.len
@@ -135,10 +135,10 @@ fn try_send_or_evict<T>(
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ThreadReplayBatch {
     pub seq: u64,
-    pub events: Vec<Value>,
+    pub events: Box<serde_json::value::RawValue>,
 }
 
 #[derive(Debug, Clone)]
@@ -148,16 +148,10 @@ pub struct ThreadReplayRead {
     pub batches: Vec<ThreadReplayBatch>,
 }
 
-struct StoredReplayBatch {
-    seq: u64,
-    events: Vec<Value>,
-    bytes: usize,
-}
-
 struct ReplayWindow {
     generation: String,
     floor: u64,
-    batches: VecDeque<StoredReplayBatch>,
+    batches: VecDeque<ThreadReplayBatch>,
     bytes: usize,
 }
 
@@ -205,7 +199,9 @@ struct Inner {
     log: BoundedEventLog,
     desktop_seq: u64,
     desktop_log: BoundedEventLog,
+    settings_wakes: Vec<std::sync::Weak<dyn Fn() + Send + Sync>>,
     subscribers: HashMap<String, SyncSender<(u64, String)>>,
+    thread_states: HashMap<String, tokio::sync::broadcast::Sender<Value>>,
     v3_subscribers: HashMap<String, (bool, SyncSender<BusMessage>)>,
     v3_sinks: HashMap<String, (bool, V3LiveSink)>,
     observed_ws_sessions: ObservedWsSessions,
@@ -242,7 +238,9 @@ impl EventBus {
                 log: BoundedEventLog::default(),
                 desktop_seq: 0,
                 desktop_log: BoundedEventLog::default(),
+                settings_wakes: Vec::new(),
                 subscribers: HashMap::new(),
+                thread_states: HashMap::new(),
                 v3_subscribers: HashMap::new(),
                 v3_sinks: HashMap::new(),
                 observed_ws_sessions: ObservedWsSessions::default(),
@@ -293,12 +291,46 @@ impl EventBus {
         self.lock().log.total_bytes
     }
 
+    pub(crate) fn watch_settings(&self, wake: &Arc<dyn Fn() + Send + Sync>) {
+        self.lock().settings_wakes.push(Arc::downgrade(wake));
+    }
+
     /// Publish one event: assign the next monotonic seq, retain it in the
     /// bounded ring, and fan the framed form out to live subscribers.
     /// Returns the assigned seq.
     pub fn publish(&self, event: Value) -> u64 {
+        if matches!(
+            event.get("type").and_then(Value::as_str),
+            Some("settings-changed" | "settings-updated")
+        ) {
+            let wakes: Vec<_> = {
+                let mut inner = self.lock();
+                inner.settings_wakes.retain(|wake| wake.strong_count() > 0);
+                inner
+                    .settings_wakes
+                    .iter()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .collect()
+            };
+            for wake in wakes {
+                wake();
+            }
+        }
         let mut inner = self.lock();
         let event_type = event.get("type").and_then(Value::as_str);
+        if event_type == Some("thread-state") {
+            inner.thread_states.retain(|_, sender| {
+                // A slow push gateway must neither block publication nor evict
+                // the worker for the rest of the host lifetime.
+                let state = serde_json::json!({
+                    "threadId": event["threadId"],
+                    "status": event["status"],
+                    "attention": event["attention"],
+                    "forceCloseActiveTurn": event["forceCloseActiveTurn"],
+                });
+                sender.send(state).is_ok()
+            });
+        }
         if event_type == Some("thread-reset")
             && let Some(thread_id) = event.get("threadId").and_then(Value::as_str)
         {
@@ -371,8 +403,7 @@ impl EventBus {
         inner.seq += 1;
         let seq = inner.seq;
         observe_thread_history(&mut inner, &event, seq);
-        let stored = event.clone();
-        inner.log.push(seq, stored.clone());
+        inner.log.push(seq, event.clone());
         let Inner {
             subscribers,
             v3_subscribers,
@@ -398,7 +429,7 @@ impl EventBus {
                 )
             });
         }
-        let msg = BusMessage::Shared(seq, stored);
+        let msg = BusMessage::Shared(seq, event);
         v3_subscribers.retain(|conn_id, (_, sender)| {
             try_send_or_evict(
                 conn_id,
@@ -542,6 +573,15 @@ impl EventBus {
         }
     }
 
+    pub(crate) fn subscribe_thread_states(
+        &self,
+    ) -> (String, tokio::sync::broadcast::Receiver<Value>) {
+        let (sender, receiver) = tokio::sync::broadcast::channel(SUBSCRIBER_CHANNEL_CAPACITY);
+        let id = uuid::Uuid::new_v4().to_string();
+        self.lock().thread_states.insert(id.clone(), sender);
+        (id, receiver)
+    }
+
     /// Subscribe a live connection. Returns its connection id and the
     /// receiver the WS handler polls between frames. The id keys the
     /// interest registry and must be passed to [`EventBus::unsubscribe`].
@@ -563,10 +603,20 @@ impl EventBus {
         (id, receiver)
     }
 
+    #[cfg(test)]
+    pub(crate) fn retain_v3_sink_for_test(&self) -> Option<V3LiveSink> {
+        self.lock()
+            .v3_sinks
+            .values()
+            .next()
+            .map(|(_, sink)| Arc::clone(sink))
+    }
+
     /// Drop a subscriber and its recorded interests.
     pub fn unsubscribe(&self, connection_id: &str) {
         let mut inner = self.lock();
         inner.subscribers.remove(connection_id);
+        inner.thread_states.remove(connection_id);
         inner.v3_subscribers.remove(connection_id);
         inner.v3_sinks.remove(connection_id);
         inner.thread_interests.remove(connection_id);
@@ -617,7 +667,10 @@ impl EventBus {
     /// Number of live subscribers (diagnostics/tests).
     pub fn subscriber_count(&self) -> usize {
         let inner = self.lock();
-        inner.subscribers.len() + inner.v3_subscribers.len() + inner.v3_sinks.len()
+        inner.subscribers.len()
+            + inner.thread_states.len()
+            + inner.v3_subscribers.len()
+            + inner.v3_sinks.len()
     }
 
     /// Encode a thread-bound `hr1.` history-resume cursor for `thread_id` at `seq`.
@@ -684,10 +737,7 @@ impl EventBus {
             .batches
             .iter()
             .filter(|b| b.seq > cutoff && b.seq <= through_seq)
-            .map(|b| ThreadReplayBatch {
-                seq: b.seq,
-                events: b.events.clone(),
-            })
+            .cloned()
             .collect();
         let next_cursor = encode_history_resume_cursor(
             &inner.replay_epoch,
@@ -804,14 +854,14 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
         _ => {}
     }
 
-    let mut extracted: Vec<(&str, Vec<Value>)> = Vec::new();
+    let mut extracted: Vec<(&str, &[Value])> = Vec::new();
     match event.get("type").and_then(Value::as_str) {
         Some("thread-runtime-event") => {
             if let (Some(tid), Some(rt)) = (
                 event.get("threadId").and_then(Value::as_str),
-                event.get("event").cloned(),
+                event.get("event"),
             ) {
-                extracted.push((tid, vec![rt]));
+                extracted.push((tid, std::slice::from_ref(rt)));
             }
         }
         Some("thread-runtime-events") => {
@@ -819,7 +869,7 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
                 event.get("threadId").and_then(Value::as_str),
                 event.get("events").and_then(Value::as_array),
             ) {
-                extracted.push((tid, evts.clone()));
+                extracted.push((tid, evts));
             }
         }
         Some("thread-runtime-events-multi") => {
@@ -829,7 +879,7 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
                         batch.get("threadId").and_then(Value::as_str),
                         batch.get("events").and_then(Value::as_array),
                     ) {
-                        extracted.push((tid, evts.clone()));
+                        extracted.push((tid, evts));
                     }
                 }
             }
@@ -850,19 +900,20 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
         if events.is_empty() {
             continue;
         }
-        let batch_bytes = serialized_json_len(&events);
+        // Reject oversized batches before allocating a serialized copy.
+        let batch_bytes = serialized_json_len(events);
         if batch_bytes > MAX_REPLAY_THREAD_BYTES {
             replay_invalidate(inner, tid);
             continue;
         }
+        let Ok(events) = serde_json::value::to_raw_value(events) else {
+            replay_invalidate(inner, tid);
+            continue;
+        };
         let mut evicted_bytes = 0usize;
         {
             let window = ensure_replay_window(inner, tid);
-            window.batches.push_back(StoredReplayBatch {
-                seq,
-                events,
-                bytes: batch_bytes,
-            });
+            window.batches.push_back(ThreadReplayBatch { seq, events });
             window.bytes = window.bytes.saturating_add(batch_bytes);
             while window.batches.len() > MAX_REPLAY_BATCHES
                 || window.bytes > MAX_REPLAY_THREAD_BYTES
@@ -871,8 +922,9 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
                     break;
                 };
                 window.floor = removed.seq;
-                window.bytes = window.bytes.saturating_sub(removed.bytes);
-                evicted_bytes = evicted_bytes.saturating_add(removed.bytes);
+                let bytes = removed.events.get().len();
+                window.bytes = window.bytes.saturating_sub(bytes);
+                evicted_bytes = evicted_bytes.saturating_add(bytes);
             }
         }
         inner.replay_total_bytes = inner
@@ -930,6 +982,31 @@ fn compute_log_replay_plan(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn thread_state_worker_skips_unrelated_payloads_and_survives_backpressure() {
+        let bus = EventBus::new();
+        let (id, mut rx) = bus.subscribe_thread_states();
+        bus.publish(serde_json::json!({"type":"thread-runtime-event"}));
+        assert!(rx.try_recv().is_err());
+        for _ in 0..SUBSCRIBER_CHANNEL_CAPACITY {
+            bus.publish(serde_json::json!({"type":"thread-state","threadId":"t","status":"working","config":{"key":"private"}}));
+        }
+        bus.publish(serde_json::json!({"type":"thread-state","threadId":"t","status":"finished"}));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(1))
+        ));
+        for _ in 1..SUBSCRIBER_CHANNEL_CAPACITY {
+            assert!(rx.try_recv().expect("working").get("config").is_none());
+        }
+        assert_eq!(rx.try_recv().expect("latest state")["status"], "finished");
+        bus.unsubscribe(&id);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed)
+        ));
+    }
 
     #[test]
     fn publish_assigns_monotonic_seq_and_fans_out_to_subscribers() {
@@ -1078,6 +1155,52 @@ mod tests {
     #[test]
     fn epochs_are_unique_per_bus() {
         assert_ne!(EventBus::new().epoch(), EventBus::new().epoch());
+    }
+
+    #[test]
+    fn replay_preserves_json_shapes_and_exact_byte_budget_across_eviction() {
+        let bus = EventBus::new();
+        let cursor = bus.thread_history_cursor("t", 0, "stamp");
+        let delta = json!({"type":"content.delta","delta":"\n雪🦀\"","replace":true});
+        bus.publish(json!({"type":"thread-runtime-event","threadId":"t","event":delta}));
+        bus.publish(json!({"type":"thread-runtime-events-multi","batches":[
+            {"threadId":"t","events":[delta,{"type":"item.completed","payload":null}]}
+        ]}));
+        let read = bus
+            .read_thread_history_replay("t", &cursor, 2, 0, "stamp")
+            .expect("replay");
+        let wire = serde_json::to_string(&read.batches).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<Value>(&wire).expect("decode"),
+            json!([
+                {"seq":1,"events":[delta]},
+                {"seq":2,"events":[delta,{"type":"item.completed","payload":null}]}
+            ])
+        );
+        let bytes = read
+            .batches
+            .iter()
+            .map(|b| b.events.get().len())
+            .sum::<usize>();
+        assert_eq!(bus.lock().replay_total_bytes, bytes);
+        let large = json!({"type":"content.delta","delta":"x".repeat(MAX_REPLAY_THREAD_BYTES/2)});
+        for _ in 0..2 {
+            bus.publish(json!({"type":"thread-runtime-events","threadId":"t","events":[large]}));
+        }
+        assert!(
+            bus.read_thread_history_replay("t", &cursor, 4, 0, "stamp")
+                .is_none()
+        );
+        assert_eq!(bus.lock().replay_total_bytes, serialized_json_len(&[large]));
+        let next = bus.thread_history_cursor("t", 4, "stamp");
+        let oversized =
+            json!({"type":"content.delta","delta":"\n".repeat(MAX_REPLAY_THREAD_BYTES/2)});
+        bus.publish(json!({"type":"thread-runtime-event","threadId":"t","event":oversized}));
+        assert_eq!(bus.lock().replay_total_bytes, 0);
+        assert!(
+            bus.read_thread_history_replay("t", &next, 5, 4, "stamp")
+                .is_none()
+        );
     }
 
     #[test]

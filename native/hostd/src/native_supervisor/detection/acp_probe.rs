@@ -1,4 +1,4 @@
-//! Generic ACP capability probe (`initialize` -> optional `authenticate` ->
+//! Generic ACP capability probe (`initialize` ->
 //! `session/new` -> bounded per-model `session/set_config_option` /
 //! `session/set_model` sweep -> `session/delete`/`close`).
 
@@ -34,7 +34,6 @@ pub struct AcpProbeOptions<'a> {
     pub env: BTreeMap<String, String>,
     pub cwd: Option<&'a Path>,
     pub timeout: Duration,
-    pub authenticate_method_ids: &'a [&'a str],
     pub client_capabilities_meta: Option<Value>,
     pub preserve_empty_model_efforts: bool,
     pub sweep_via_unstable_set_model: bool,
@@ -49,7 +48,6 @@ impl<'a> Default for AcpProbeOptions<'a> {
             env: BTreeMap::new(),
             cwd: None,
             timeout: Duration::from_secs(20),
-            authenticate_method_ids: &[],
             client_capabilities_meta: None,
             preserve_empty_model_efforts: false,
             sweep_via_unstable_set_model: false,
@@ -271,30 +269,6 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         && let Some(cmds) = init_res["commands"].as_array()
     {
         slash_commands = map_acp_slash_commands(cmds);
-    }
-
-    // Optional non-interactive authentication (e.g. Grok cached_token)
-    for method_id in opts.authenticate_method_ids {
-        let offered = auth_methods
-            .iter()
-            .any(|m| m["id"].as_str() == Some(*method_id));
-        if !offered {
-            continue;
-        }
-        if let Some(auth_id) = send_req("authenticate", json!({ "methodId": method_id }))
-            && let Some(auth_msg) = wait_resp(
-                auth_id,
-                deadline,
-                &mut slash_commands,
-                &mut latest_config_options,
-            )
-            && let Some(auth_meta) = auth_msg["result"].get("_meta").and_then(Value::as_object)
-        {
-            let target = merged_meta.get_or_insert_with(Map::new);
-            for (k, v) in auth_meta {
-                target.insert(k.clone(), v.clone());
-            }
-        }
     }
 
     // session/new

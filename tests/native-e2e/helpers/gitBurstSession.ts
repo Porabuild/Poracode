@@ -2,7 +2,7 @@ import type { RealHostHandle } from "../harness/realHost.ts";
 import { acquireDeviceCredential, createProfileClients } from "./profileClientFactory.ts";
 import { ProfileClient } from "./concurrencyProfileClient.ts";
 import { fetchGitAdmissionUsage, type GitBurstAdmissionUsage } from "./gitBurstDiagnostics.ts";
-import type { WorkloadProject } from "./sharedHostWorkload.ts";
+import { workloadLocation, type WorkloadProject } from "./sharedHostWorkload.ts";
 
 /**
  * One authenticated session of the §4 Git-burst cell against the real host.
@@ -63,7 +63,7 @@ export class GitBurstSession {
     return this.boundProject;
   }
 
-  fixtureProjectLocation(): { kind: "posix"; path: string } {
-    return { kind: "posix", path: this.fixtureProject().locationPath };
+  fixtureProjectLocation(): Record<string, string> {
+    return workloadLocation(this.fixtureProject());
   }
 }

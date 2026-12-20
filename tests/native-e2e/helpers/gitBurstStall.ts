@@ -9,7 +9,7 @@ import {
 import { GIT_BURST_BOUNDS, GIT_BURST_DRAIN_TIMEOUT_MS } from "./gitBurstConfig.ts";
 import { assertClassLimits } from "./gitBurstClassification.ts";
 import type { GitBurstSession } from "./gitBurstSession.ts";
-import { expectOk, posixLocation, type WorkloadProject } from "./sharedHostWorkload.ts";
+import { expectOk, workloadLocation, type WorkloadProject } from "./sharedHostWorkload.ts";
 
 /**
  * The deliberately stalled `long` permit of the §4 Git-burst cell.
@@ -47,6 +47,9 @@ export async function startBlackholeListener(): Promise<GitBurstBlackhole> {
   const blackhole: Server = createServer((socket) => {
     sockets.add(socket);
     resolveAccepted();
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ECONNRESET") throw error;
+    });
     socket.once("close", () => sockets.delete(socket));
     socket.resume();
   });
@@ -81,7 +84,7 @@ export async function pinStalledNetworkFetch(input: {
   readonly blackholeUrl: string;
 }): Promise<GitBurstPendingStalledFetch> {
   const added = await input.client.gitProcedure("git-add-remote", "gitAddRemote", {
-    projectLocation: posixLocation(input.project),
+    projectLocation: workloadLocation(input.project),
     remote: "blackhole",
     url: input.blackholeUrl,
   });
@@ -89,7 +92,7 @@ export async function pinStalledNetworkFetch(input: {
   const fetchStartedAt = performance.now();
   const settled = input.client
     .gitProcedure("git-fetch-stalled", "gitFetch", {
-      projectLocation: posixLocation(input.project),
+      projectLocation: workloadLocation(input.project),
       remote: "blackhole",
     })
     .then((response) => ({
@@ -143,19 +146,20 @@ export async function waitForAdmissionDrain(session: GitBurstSession): Promise<v
   const deadline = performance.now() + GIT_BURST_DRAIN_TIMEOUT_MS;
   for (;;) {
     const usage = (await session.gitDiagnostics()).gitProcesses;
-    const posix = environmentUsage(usage, "posix");
+    const environments = (["posix", "windows", "wsl"] as const).map((environment) =>
+      environmentUsage(usage, environment),
+    );
     const drained =
       usage.short.active === 0 &&
       usage.short.queued === 0 &&
       usage.long.active === 0 &&
       usage.long.queued === 0 &&
-      posix.active === 0 &&
-      posix.queued === 0;
+      environments.every((environment) => environment.active === 0 && environment.queued === 0);
     if (drained) return;
     if (performance.now() >= deadline) {
       throw new Error(
         `admission pools did not drain: short=${JSON.stringify(usage.short)} long=${JSON.stringify(usage.long)} ` +
-          `posix=${JSON.stringify(posix)}`,
+          `environments=${JSON.stringify(environments)}`,
       );
     }
     await new Promise((resolve) => setTimeout(resolve, 100));

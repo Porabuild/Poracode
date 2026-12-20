@@ -310,6 +310,14 @@ function copyDir(from, to) {
   cpSync(from, to, { recursive: true });
 }
 
+export function copyDesktopResources(resources, destination) {
+  const hub = join(resources, "device-hub");
+  cpSync(resources, destination, {
+    recursive: true,
+    filter: (source) => dirname(source) !== hub || basename(source) === "bootstrap.mjs",
+  });
+}
+
 function copyPackagedDist(stageRoot) {
   const stageDistRoot = join(stageRoot, "dist");
   mkdirSync(stageDistRoot, { recursive: true });
@@ -501,7 +509,7 @@ async function main() {
     // 3. Copy build artifacts.
     copyPackagedDist(stageRoot);
     copyDir(resolve(repoRoot, "build"), join(stageRoot, "build"));
-    copyDir(resolve(repoRoot, "resources"), join(stageRoot, "resources"));
+    copyDesktopResources(resolve(repoRoot, "resources"), join(stageRoot, "resources"));
     verifyRuntimeResources(runtimeClosure.resources, {
       agentPlugins: { path: join(stageRoot, "resources/agent-plugins"), layout: "staged" },
       bundledPlugins: join(stageRoot, "resources/plugins"),

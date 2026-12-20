@@ -190,7 +190,7 @@ impl ProcessCustody {
 }
 
 #[cfg(windows)]
-struct WindowsJob(windows::Win32::Foundation::HANDLE);
+pub struct WindowsJob(windows::Win32::Foundation::HANDLE);
 
 // SAFETY: a job handle is valid in any thread of its process. Only Drop
 // closes the handle, after the last shared owner and all borrows are gone.
@@ -201,6 +201,17 @@ unsafe impl Sync for WindowsJob {}
 
 #[cfg(windows)]
 impl WindowsJob {
+    pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+        let job = Self::new()?;
+        let mut child = command.spawn()?;
+        if let Err(error) = job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok((child, job))
+    }
+
     fn new() -> io::Result<Self> {
         use std::mem::size_of;
         use windows::Win32::System::JobObjects::{
@@ -1290,22 +1301,14 @@ fn spawn_provider(
         command.creation_flags(0x0000_0200 | 0x0800_0000);
     }
     #[cfg(windows)]
-    let windows_job = Arc::new(WindowsJob::new()?);
-    #[cfg(windows)]
-    let mut child = command.spawn()?;
+    let (child, windows_job) = WindowsJob::spawn(&mut command)?;
     #[cfg(not(windows))]
     let child = command.spawn()?;
-    #[cfg(windows)]
-    if let Err(error) = windows_job.assign(&child) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
     let pid = child.id();
     #[cfg(unix)]
     let custody = ProcessCustody::ProcessGroup(pid);
     #[cfg(windows)]
-    let custody = ProcessCustody::WindowsJob(windows_job);
+    let custody = ProcessCustody::WindowsJob(Arc::new(windows_job));
     #[cfg(not(any(unix, windows)))]
     let custody = ProcessCustody::Process(pid);
     let child = Arc::new(Mutex::new(child));

@@ -5,12 +5,15 @@
 //! remote execution remain OpenSSH's responsibility.
 
 mod bundle;
+pub(crate) mod custody;
 mod environment;
 mod remote_cli;
 
+pub(crate) use environment::EnvironmentConnectError;
 pub use environment::{ManagedSshService, serve_environment};
 pub use remote_cli::{
-    run_host_stop, run_ssh_owner_status, run_ssh_pair, run_ssh_pick_port, run_ssh_probe,
+    run_host_stop, run_host_stop_generation, run_ssh_owner_status, run_ssh_pair, run_ssh_pick_port,
+    run_ssh_probe, run_upgrade_control,
 };
 
 use aws_lc_rs::digest::{SHA256, digest};
@@ -118,6 +121,66 @@ fn script_command_result(
     command_result_with_input_mode(command, args, timeout_ms, Some(input), cancellation, true)
 }
 
+pub(super) struct SshWorker<T> {
+    handle: std::thread::JoinHandle<T>,
+    completed: std::sync::mpsc::Receiver<()>,
+}
+
+impl<T> SshWorker<T> {
+    pub(super) fn is_finished(&self) -> bool {
+        self.handle.is_finished()
+    }
+}
+
+fn signal_completion<T>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> (impl FnOnce() -> T + Send, std::sync::mpsc::Receiver<()>) {
+    let (sender, completed) = std::sync::mpsc::channel();
+    let work = move || {
+        // Dropping the sender also signals completion when work panics.
+        let _completion = sender;
+        work()
+    };
+    (work, completed)
+}
+
+pub(super) fn spawn_signaled<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> SshWorker<T> {
+    let (work, completed) = signal_completion(work);
+    SshWorker {
+        handle: std::thread::spawn(work),
+        completed,
+    }
+}
+
+pub(super) fn spawn_signaled_with<T: Send + 'static>(
+    builder: std::thread::Builder,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<SshWorker<T>> {
+    let (work, completed) = signal_completion(work);
+    Ok(SshWorker {
+        handle: builder.spawn(work)?,
+        completed,
+    })
+}
+
+pub(super) fn join_timeout<T>(worker: SshWorker<T>, timeout: Duration) -> Result<T, String> {
+    match worker.completed.recv_timeout(timeout) {
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => worker
+            .handle
+            .join()
+            .map_err(|_| "SSH worker failed.".to_owned()),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err("SSH worker did not finish during cleanup.".to_owned())
+        }
+    }
+}
+
+pub(super) fn join_bounded<T>(worker: SshWorker<T>) -> Result<T, String> {
+    join_timeout(worker, Duration::from_secs(5))
+}
+
 fn command_result_with_input_mode(
     command: &str,
     args: &[String],
@@ -151,14 +214,14 @@ fn command_result_with_input_mode(
         terminate_process_tree(&mut child);
         return Err("SSH stderr was not captured.".into());
     };
-    let stdout_reader = std::thread::spawn(move || {
+    let stdout_reader = spawn_signaled(move || {
         if keep_output_tail {
             drain_bounded_tail(stdout)
         } else {
             drain_bounded(stdout)
         }
     });
-    let stderr_reader = std::thread::spawn(move || {
+    let stderr_reader = spawn_signaled(move || {
         if keep_output_tail {
             drain_bounded_tail(stderr)
         } else {
@@ -167,7 +230,7 @@ fn command_result_with_input_mode(
     });
     let mut stdin_writer = input.map(|input| {
         let mut stdin = child.stdin.take();
-        std::thread::spawn(move || {
+        spawn_signaled(move || {
             let Some(mut stdin) = stdin.take() else {
                 return Err("SSH stdin was not captured.".to_owned());
             };
@@ -183,29 +246,29 @@ fn command_result_with_input_mode(
             Ok(None) => {}
             Err(error) => {
                 terminate_process_tree(&mut child);
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
+                let _ = join_bounded(stdout_reader);
+                let _ = join_bounded(stderr_reader);
                 if let Some(writer) = stdin_writer.take() {
-                    let _ = writer.join();
+                    let _ = join_bounded(writer);
                 }
                 return Err(error.to_string());
             }
         }
         if cancellation.is_cancelled() {
             terminate_process_tree(&mut child);
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
+            let _ = join_bounded(stdout_reader);
+            let _ = join_bounded(stderr_reader);
             if let Some(writer) = stdin_writer.take() {
-                let _ = writer.join();
+                let _ = join_bounded(writer);
             }
             return Err("SSH operation was cancelled.".into());
         }
         if started.elapsed() >= Duration::from_millis(timeout_ms.clamp(1, 3_600_000)) {
             terminate_process_tree(&mut child);
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
+            let _ = join_bounded(stdout_reader);
+            let _ = join_bounded(stderr_reader);
             if let Some(writer) = stdin_writer.take() {
-                let _ = writer.join();
+                let _ = join_bounded(writer);
             }
             return Err(format!(
                 "{command} timed out after {}ms.",
@@ -218,14 +281,10 @@ fn command_result_with_input_mode(
     // the operation's process group on Unix; remove any such remainder before
     // joining the pipe readers.
     terminate_exited_process_tree(child.id());
-    let (stdout, stdout_overflow) = stdout_reader
-        .join()
-        .map_err(|_| "SSH stdout reader failed.")??;
-    let (stderr, stderr_overflow) = stderr_reader
-        .join()
-        .map_err(|_| "SSH stderr reader failed.")??;
+    let (stdout, stdout_overflow) = join_bounded(stdout_reader)??;
+    let (stderr, stderr_overflow) = join_bounded(stderr_reader)??;
     let stdin_result = match stdin_writer.take() {
-        Some(writer) => writer.join().map_err(|_| "SSH stdin writer failed.")?,
+        Some(writer) => join_bounded(writer)?,
         None => Ok(()),
     };
     if !keep_output_tail && (stdout_overflow || stderr_overflow) {
@@ -590,6 +649,8 @@ pub(super) fn ssh_base_args(params: &Value, scp: bool) -> Result<Vec<String>, St
                 if cfg!(windows) { "NUL" } else { "/dev/null" }
             ),
             "-o".into(),
+            "KnownHostsCommand=none".into(),
+            "-o".into(),
             "UpdateHostKeys=no".into(),
         ]);
     } else if params
@@ -627,45 +688,6 @@ fn valid_upload_archive_path(value: &str, hash: &str) -> bool {
         && uuid::Uuid::parse_str(upload_id).is_ok_and(|parsed| parsed.to_string() == upload_id)
 }
 
-fn verified_upload_copy(
-    source_path: &Path,
-    expected_sha256: &str,
-) -> Result<tempfile::NamedTempFile, String> {
-    let metadata = fs::symlink_metadata(source_path).map_err(|error| error.to_string())?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.len() > 2 * 1024 * 1024 * 1024
-    {
-        return Err("SSH runtime archive is not a regular file within its size limit.".into());
-    }
-    let mut source_options = std::fs::OpenOptions::new();
-    source_options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        source_options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let source = source_options
-        .open(source_path)
-        .map_err(|error| error.to_string())?;
-    let opened_metadata = source.metadata().map_err(|error| error.to_string())?;
-    if !opened_metadata.is_file() || opened_metadata.len() != metadata.len() {
-        return Err("SSH runtime archive changed before upload.".into());
-    }
-    let mut copy = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
-    let mut bounded_source = source.take(2 * 1024 * 1024 * 1024 + 1);
-    let copied =
-        io::copy(&mut bounded_source, copy.as_file_mut()).map_err(|error| error.to_string())?;
-    if copied != opened_metadata.len() || copied > 2 * 1024 * 1024 * 1024 {
-        return Err("SSH runtime archive changed during upload staging.".into());
-    }
-    copy.as_file_mut()
-        .sync_all()
-        .map_err(|error| error.to_string())?;
-    bundle::verify_archive_sha256(copy.path(), expected_sha256)?;
-    Ok(copy)
-}
-
 fn posix_quote_remote_argument(value: &str) -> Result<String, String> {
     if value.contains('\0') {
         return Err("SSH script arguments cannot contain NUL.".into());
@@ -698,7 +720,8 @@ fn ssh_archive_upload(params: &Value, cancellation: &Cancellation) -> Result<Val
         return Err("Invalid SSH runtime upload path.".into());
     }
     let archive_sha256 = field(params, "archiveSha256")?;
-    let verified_archive = verified_upload_copy(archive_path, archive_sha256)?;
+    let verified_archive =
+        bundle::verified_upload_copy(archive_path, archive_sha256, cancellation)?;
 
     let command = params["scpCommand"]
         .as_str()
@@ -795,12 +818,13 @@ pub(super) fn ssh_runtime_install(
     }
     let archive_sha256 = field(params, "archiveSha256")?;
     if archive_path == cache_dir.join(format!("{hash}.tar.gz")) {
-        bundle::verify_cached_archive(cache_dir, hash, archive_path)?;
+        bundle::verify_cached_identity(cache_dir, hash, archive_path, archive_sha256)?;
     }
     // Stage once and pass the exact digest-verified bytes to scp. Otherwise a
     // cache/archive path could be replaced after validation but before scp
     // opens it (including while the remote prepare command is running).
-    let verified_archive = verified_upload_copy(archive_path, archive_sha256)?;
+    let verified_archive =
+        bundle::verified_upload_copy(archive_path, archive_sha256, cancellation)?;
     run_script(prepare_script, &[], command_timeout)?;
     let mut scp_args = ssh_base_args(params, true)?;
     scp_args.push(verified_archive.path().to_string_lossy().into_owned());
@@ -825,7 +849,7 @@ pub(super) fn run(
         .clamp(1, 60_000);
     match op {
         "host.ssh.bundle.build" => bundle::build(params, cancellation),
-        "host.ssh.archive.read" => bundle::read_archive(params),
+        "host.ssh.archive.read" => bundle::read_archive(params, cancellation),
         "host.ssh.archive.upload" => ssh_archive_upload(params, cancellation),
         "host.ssh.runtime.install" => ssh_runtime_install(params, cancellation),
         "host.ssh.execScript" => {
@@ -1080,6 +1104,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ssh_worker_completion_and_timeout_are_signaled() -> Result<(), String> {
+        assert_eq!(join_bounded(spawn_signaled(|| 42))?, 42);
+        let (release, wait) = std::sync::mpsc::channel();
+        let (finished, completion) = std::sync::mpsc::channel();
+        let worker = spawn_signaled(move || {
+            let _ = wait.recv();
+            let _ = finished.send(());
+        });
+        assert!(join_timeout(worker, Duration::from_millis(1)).is_err());
+        release.send(()).map_err(|error| error.to_string())?;
+        completion
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn parses_host_keys_and_orders_preferred_algorithms() {
         let rsa = STANDARD.encode(b"fixture rsa key");
         let ed = STANDARD.encode(b"fixture ed key");
@@ -1259,6 +1300,8 @@ mod tests {
             "UserKnownHostsFile=/tmp/known_hosts".to_owned(),
             "-o".to_owned(),
             "GlobalKnownHostsFile=/dev/null".to_owned(),
+            "-o".to_owned(),
+            "KnownHostsCommand=none".to_owned(),
             "-o".to_owned(),
             "UpdateHostKeys=no".to_owned(),
             "-P".to_owned(),

@@ -61,12 +61,19 @@ export interface StreamableHttpMcpIngressOptions<TContext> {
   /** Canonicalize aliases when applying per-tool restrictions and dispatching. */
   normalizeToolName?(name: string): string;
   onBeforeToolCall?(name: string, ctx: TContext): void;
+  onSessionReleased?(threadId: string): void;
   serverInfo: { name: string; version: string };
   tools: readonly StreamableHttpMcpToolSpec[];
 }
 
 const MAX_BODY = 1024 * 1024;
 const MCP_PROTOCOL_VERSION = "2025-03-26";
+
+interface SessionGrant {
+  identity: McpThreadIdentity;
+  abort: AbortController;
+  response: ServerResponse;
+}
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -100,6 +107,25 @@ export class StreamableHttpMcpIngress<TContext> {
   private stopping = false;
   private resolvePooledIdentity: PooledMcpIdentityResolver | undefined;
   private readonly publishedTools: readonly StreamableHttpMcpToolSpec[];
+  private readonly grants = new Map<string, SessionGrant>();
+  private permissions = new AbortController();
+  private disabled = false;
+  private disabledTools: readonly string[] = [];
+
+  setToolRestrictions(disabled: boolean, tools: readonly string[]): void {
+    const normalize = this.options.normalizeToolName ?? ((name: string) => name);
+    const next = [...new Set(tools.map(normalize))];
+    if ((!this.disabled && disabled) || next.some((tool) => !this.disabledTools.includes(tool))) {
+      this.cancelRequests();
+    }
+    this.disabled = disabled;
+    this.disabledTools = next;
+  }
+
+  cancelRequests(): void {
+    this.permissions.abort();
+    this.permissions = new AbortController();
+  }
 
   constructor(private readonly options: StreamableHttpMcpIngressOptions<TContext>) {
     this.listener = new ManagedListener(options.listenerScope, { kind: "mcp" });
@@ -155,6 +181,10 @@ export class StreamableHttpMcpIngress<TContext> {
   dispose(): Promise<void> {
     if (this.closing) return this.closing;
     this.stopping = true;
+    for (const [token, grant] of this.grants) {
+      this.releaseGrant(token, grant);
+      grant.response.destroy();
+    }
     this.closing = Promise.resolve().then(async () => {
       await this.starting?.catch(() => undefined);
       // Preserve prompt transport cancellation, but retain ownership of every
@@ -186,6 +216,38 @@ export class StreamableHttpMcpIngress<TContext> {
       // payload limits. Never truncate a credential to a matching prefix.
       const header = (value: unknown, limit: number) =>
         typeof value === "string" && value.length <= limit ? value : "";
+      const path = new URL(req.url, "http://x").pathname;
+      const supportsGrants =
+        this.options.serverId === "browser" || this.options.serverId === "chrome";
+      const scope = req.headers["x-poracode-session-scope"];
+      const authorization = req.headers.authorization;
+      const bearer =
+        typeof authorization === "string"
+          ? /^Bearer ([0-9a-f]{64})$/.exec(authorization)?.[1]
+          : undefined;
+      const grant = supportsGrants && bearer ? this.grants.get(bearer) : undefined;
+      const loopback =
+        req.socket.remoteAddress === "127.0.0.1" ||
+        req.socket.remoteAddress === "::1" ||
+        req.socket.remoteAddress === "::ffff:127.0.0.1";
+      const duplicateAuth =
+        req.rawHeaders.filter(
+          (name, index) => index % 2 === 0 && name.toLowerCase() === "authorization",
+        ).length > 1;
+      if (
+        duplicateAuth ||
+        (grant &&
+          (!loopback || scope !== undefined || req.headers["x-poracode-token"] !== undefined)) ||
+        (scope !== undefined &&
+          (!supportsGrants ||
+            !loopback ||
+            scope !== "1" ||
+            req.method !== "POST" ||
+            path !== "/mcp"))
+      ) {
+        this.sendJson(res, 403, { error: "Invalid MCP session scope." });
+        return;
+      }
       const decision = await this.listener.admit<{
         status: number;
         error?: string;
@@ -193,10 +255,10 @@ export class StreamableHttpMcpIngress<TContext> {
         cors?: string;
       }>("mcp", {
         method: req.method,
-        path: header(new URL(req.url, "http://x").pathname, 16),
+        path: header(path, 16),
         host: header(req.headers.host, 256),
         origin: header(req.headers.origin, 512),
-        authorization: header(req.headers.authorization, 512),
+        authorization: grant ? `Bearer ${this.listener.credential()}` : header(authorization, 512),
         token: header(req.headers["x-poracode-token"], 128),
       });
       if (this.stopping || res.destroyed) return;
@@ -213,7 +275,24 @@ export class StreamableHttpMcpIngress<TContext> {
       } else if (decision.status === 405 && decision.allow === "POST") {
         res.writeHead(405, { Allow: "POST" }).end();
       } else if (decision.status === 200) {
-        await this.handleMcp(req, res);
+        if (this.disabled) {
+          this.sendJson(res, 403, { error: "MCP server disabled by Poracode." });
+          return;
+        }
+        if (scope !== undefined) await this.registerGrant(req, res);
+        else if (grant) {
+          if (grant.abort.signal.aborted) {
+            this.sendJson(res, 403, { error: "MCP session grant unavailable." });
+            return;
+          }
+          const closeRequest = () => res.destroy();
+          grant.abort.signal.addEventListener("abort", closeRequest, { once: true });
+          try {
+            await this.handleMcp(req, res, grant);
+          } finally {
+            grant.abort.signal.removeEventListener("abort", closeRequest);
+          }
+        } else await this.handleMcp(req, res);
       } else {
         this.sendJson(res, decision.status, { error: decision.error });
       }
@@ -222,8 +301,75 @@ export class StreamableHttpMcpIngress<TContext> {
     }
   }
 
-  private async handleMcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const identity = decodeThreadIdentity(req.url);
+  private async registerGrant(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let value: unknown;
+    try {
+      value = JSON.parse(await this.readBody(req));
+    } catch {
+      this.sendJson(res, 400, { error: "Invalid MCP session grant." });
+      return;
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      this.sendJson(res, 400, { error: "Invalid MCP session grant." });
+      return;
+    }
+    const { token, threadId, title, disabledTools } = value as Record<string, unknown>;
+    if (
+      typeof token !== "string" ||
+      !/^[0-9a-f]{64}$/.test(token) ||
+      token === this.listener.credential() ||
+      typeof threadId !== "string" ||
+      !threadId ||
+      (title !== undefined && typeof title !== "string") ||
+      !Array.isArray(disabledTools) ||
+      !disabledTools.every((tool): tool is string => typeof tool === "string")
+    ) {
+      this.sendJson(res, 400, { error: "Invalid MCP session grant." });
+      return;
+    }
+    if (
+      this.stopping ||
+      this.disabled ||
+      res.destroyed ||
+      this.grants.has(token) ||
+      this.grants.size >= 1024
+    ) {
+      this.sendJson(res, 409, { error: "MCP session grant unavailable." });
+      return;
+    }
+    const grant: SessionGrant = {
+      identity: Object.freeze({
+        threadId,
+        ...(title !== undefined ? { title } : {}),
+        disabledTools: Object.freeze([...disabledTools]),
+      }),
+      abort: new AbortController(),
+      response: res,
+    };
+    this.grants.set(token, grant);
+    res.once("close", () => this.releaseGrant(token, grant));
+    res.writeHead(200, { "X-Poracode-Session-Grant": "1", "Cache-Control": "no-store" });
+    res.flushHeaders();
+  }
+
+  private releaseGrant(token: string, grant: SessionGrant): void {
+    if (this.grants.get(token) !== grant) return;
+    this.grants.delete(token);
+    grant.abort.abort();
+    const threadId = grant.identity.threadId;
+    if (!threadId) return;
+    for (const other of this.grants.values()) {
+      if (other.identity.threadId === threadId) return;
+    }
+    this.options.onSessionReleased?.(threadId);
+  }
+
+  private async handleMcp(
+    req: IncomingMessage,
+    res: ServerResponse,
+    grant?: SessionGrant,
+  ): Promise<void> {
+    const identity = grant?.identity ?? decodeThreadIdentity(req.url);
     const raw = await this.readBody(req);
     let body: unknown;
     try {
@@ -234,6 +380,10 @@ export class StreamableHttpMcpIngress<TContext> {
         id: null,
         error: { code: -32700, message: "Parse error" },
       });
+      return;
+    }
+    if (grant?.abort.signal.aborted) {
+      this.sendJson(res, 403, { error: "MCP session grant unavailable." });
       return;
     }
 
@@ -247,6 +397,11 @@ export class StreamableHttpMcpIngress<TContext> {
     res.setHeader("Mcp-Session-Id", sessionId);
 
     const requestAbort = new AbortController();
+    const signal = AbortSignal.any([
+      requestAbort.signal,
+      this.permissions.signal,
+      ...(grant ? [grant.abort.signal] : []),
+    ]);
     const onClose = () => {
       if (!res.writableEnded) requestAbort.abort();
     };
@@ -257,13 +412,14 @@ export class StreamableHttpMcpIngress<TContext> {
       if (Array.isArray(body)) {
         const out: JsonRpcResponse[] = [];
         for (const message of body) {
-          const reply = await this.handleSingle(message, identity, requestAbort.signal);
+          if (signal.aborted) break;
+          const reply = await this.handleSingle(message, identity, signal);
           if (reply) out.push(reply);
         }
         this.sendJson(res, 200, out);
         return;
       }
-      const reply = await this.handleSingle(body, identity, requestAbort.signal);
+      const reply = await this.handleSingle(body, identity, signal);
       if (!reply) {
         // notification — no response
         res.statusCode = 202;
@@ -283,6 +439,13 @@ export class StreamableHttpMcpIngress<TContext> {
   ): Promise<JsonRpcResponse | null> {
     if (!isJsonRpcRequest(message)) return null;
     const { id = null, method, params } = message;
+    if (this.disabled) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32000, message: "MCP server disabled by Poracode." },
+      };
+    }
     try {
       if (method === "initialize") {
         return {
@@ -304,7 +467,10 @@ export class StreamableHttpMcpIngress<TContext> {
       }
       if (method === "tools/list") {
         const normalize = this.options.normalizeToolName ?? ((name: string) => name);
-        const disabled = new Set((identity.disabledTools ?? []).map(normalize));
+        const disabled = new Set([
+          ...(identity.disabledTools ?? []).map(normalize),
+          ...this.disabledTools,
+        ]);
         return {
           jsonrpc: "2.0",
           id,
@@ -316,7 +482,7 @@ export class StreamableHttpMcpIngress<TContext> {
       if (method === "tools/call") {
         // A partially read body or later batch entry has not admitted a tool
         // yet. Shutdown must not let it start another operation.
-        if (this.stopping) throw new Error("MCP ingress is shutting down.");
+        if (this.stopping || signal.aborted) throw new Error("MCP request cancelled.");
         const p = (params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
         const normalize = this.options.normalizeToolName ?? ((name: string) => name);
         const name = normalize(String(p.name ?? ""));
@@ -351,7 +517,9 @@ export class StreamableHttpMcpIngress<TContext> {
             disabledTools: resolved.disabledTools ?? identity.disabledTools,
           };
         }
-        if (effectiveIdentity.disabledTools?.some((disabled) => normalize(disabled) === name)) {
+        const disabledTools = [...(effectiveIdentity.disabledTools ?? []), ...this.disabledTools];
+        effectiveIdentity = { ...effectiveIdentity, disabledTools };
+        if (disabledTools.some((disabled) => normalize(disabled) === name)) {
           return {
             jsonrpc: "2.0",
             id,
@@ -385,7 +553,7 @@ export class StreamableHttpMcpIngress<TContext> {
           };
         }
         this.options.onBeforeToolCall?.(name, ctx);
-        if (this.stopping) throw new Error("MCP ingress is shutting down.");
+        if (this.stopping || signal.aborted) throw new Error("MCP request cancelled.");
         let raw: unknown;
         try {
           raw = await this.options.dispatchTool(name, args, ctx);

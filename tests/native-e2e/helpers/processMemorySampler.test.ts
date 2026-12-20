@@ -8,6 +8,24 @@ vi.mock("./asyncSampling.ts", async (importOriginal) => ({
   readProcessOutput: async () => probe.tables.shift() ?? null,
 }));
 
+vi.mock("./windowsProcessSampler.ts", () => ({
+  windowsProcessProbe: {
+    acquire: () => {},
+    release: async () => {},
+    read: async () => {
+      const table = probe.tables.shift();
+      if (table == null) return null;
+      return table
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const [pid, ppid, rssKb, started, imageName] = line.split(" ");
+          return { pid: Number(pid), ppid: Number(ppid), rssKb: Number(rssKb), started, imageName };
+        });
+    },
+  },
+}));
+
 beforeEach(() => {
   probe.tables = [];
   vi.useFakeTimers();
@@ -47,6 +65,22 @@ describe("process memory evidence", () => {
       probeFailures: 1,
     });
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "counts only simultaneous backend descendants with valid creation times",
+    async () => {
+      probe.tables = [
+        "10 1 400 10 electron.exe\n20 10 100 11 poracode-hostd.exe\n30 20 60 12 poracode-supervisor.exe\n40 1 9000 15 poracode-hostd.exe\n50 10 9000 9 poracode-hostd.exe",
+        "10 1 400 10 electron.exe\n20 10 150 11 poracode-hostd.exe",
+        "10 1 400 20 electron.exe\n20 10 9000 21 poracode-hostd.exe",
+      ];
+      const sampler = new ProcessMemorySampler(10);
+      sampler.start(100);
+      await vi.advanceTimersByTimeAsync(200);
+      await sampler.stop();
+      expect(sampler.summary().peakBackendRssKb).toBe(160);
+    },
+  );
 
   it("reports unobserved memory as unknown rather than zero", async () => {
     probe.tables = [null, "20 1 900\n"];

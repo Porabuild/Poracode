@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 pub const DEVIN_PROTOCOL_VERSION: u32 = 1;
 
 /// Inputs for one `session/new`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DevinStartSession {
     /// Working directory the session runs in.
     pub cwd: String,
@@ -1064,6 +1064,38 @@ mod tests {
             messages[0]["params"]["_meta"],
             json!({ "cognition.ai/experimental": true })
         );
+    }
+
+    #[test]
+    fn mcp_servers_are_forwarded_on_new_load_and_resume() {
+        let mut client = scripted(&[
+            response(1, json!({"sessionId":"session-1"})),
+            response(2, json!({})),
+            response(3, json!({"sessionId":"session-1"})),
+        ]);
+        let mut request = DevinStartSession::new("/work");
+        request.mcp_servers = vec![
+            json!({"name":"local", "command":"fixture", "args":[], "env":[]}),
+            json!({"type":"http", "name":"remote", "url":"https://example.test/mcp",
+                "headers":[{"name":"Authorization", "value":"Bearer fixture"}]}),
+            json!({"type":"sse", "name":"stream", "url":"https://example.test/sse",
+                "headers":[]}),
+        ];
+        client.start_session(&request).expect("new");
+        client.load_session("session-1", &request).expect("load");
+        client
+            .resume_session("session-1", &request)
+            .expect("resume");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 3);
+        for (message, method) in
+            messages
+                .iter()
+                .zip(["session/new", "session/load", "session/resume"])
+        {
+            assert_eq!(message["method"], method);
+            assert_eq!(message["params"]["mcpServers"], json!(request.mcp_servers));
+        }
     }
 
     #[test]

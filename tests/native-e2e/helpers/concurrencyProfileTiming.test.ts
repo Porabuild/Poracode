@@ -111,7 +111,7 @@ describe("ProfileClient timing clocks", () => {
     const replay = collectReplayWindow(client);
     await vi.advanceTimersByTimeAsync(100);
     for (const seq of [39, 40, 41, 42]) await deliver(seq);
-    await vi.advanceTimersByTimeAsync(250);
+    // The final replay frame must wake the waiter without a timer tick.
     expect((await replay).map((event) => event.seq)).toEqual([38, 39, 40, 41]);
   });
 

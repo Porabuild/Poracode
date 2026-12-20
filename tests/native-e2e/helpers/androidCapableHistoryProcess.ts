@@ -8,7 +8,6 @@
 
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -50,48 +49,55 @@ function launchFixtureChild(input: {
   });
 }
 
-async function waitForFixtureOutput(
+function waitForFixtureOutput(
   child: ChildProcess,
   needle: string,
   timeoutMs = 60_000,
 ): Promise<string> {
-  let output = "";
-  let stderr = "";
-  child.stdout?.on("data", (chunk: Buffer) => {
-    output += chunk.toString("utf8");
+  return new Promise((resolveWait, reject) => {
+    let output = "";
+    let stderr = "";
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+      // The seeder waits for the parent to kill it after the complete marker line.
+      if (needle === CAPABLE_HISTORY_SEED_ARMED_MARKER && !child.killed) {
+        const marker = output.indexOf(needle);
+        if (marker >= 0 && output.includes("\n", marker)) child.kill("SIGKILL");
+      }
+    });
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (error) => {
+      clearTimeout(deadline);
+      reject(error);
+    });
+    // close follows the final stdout data, including a split verification record.
+    child.once("close", () => {
+      clearTimeout(deadline);
+      if (timedOut) {
+        reject(capableHistoryJourneyError("fixture-timeout", needle + ": " + output + stderr));
+      } else if (!output.includes(needle)) {
+        reject(
+          capableHistoryJourneyError(
+            "fixture-exited-early",
+            "fixture exited before " + needle + ": " + output + stderr,
+          ),
+        );
+      } else {
+        resolveWait(output);
+      }
+    });
   });
-  child.stderr?.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString("utf8");
-  });
-  const deadline = Date.now() + timeoutMs;
-  while (!output.includes(needle)) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw capableHistoryJourneyError(
-        "fixture-exited-early",
-        `fixture exited before ${needle}: ${output}${stderr}`,
-      );
-    }
-    if (Date.now() > deadline) {
-      throw capableHistoryJourneyError("fixture-timeout", `${needle}: ${output}${stderr}`);
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
-  }
-  return output;
 }
 
-/**
- * `once(child, "exit")` never resolves for an exit that already happened, so
- * check the recorded state first; a fast fixture can exit between the marker
- * read and the listener attachment.
- */
-async function waitForChildExit(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  await once(child, "exit");
-}
-
-/** Same already-finished guard as {@link waitForChildExit}, for stdio close. */
+// Subscribe at spawn. Exit alone does not mean the last output marker has drained.
 export async function waitForChildClose(child: ChildProcess): Promise<number | null> {
-  if (child.exitCode !== null || child.signalCode !== null) return child.exitCode;
   return await new Promise<number | null>((resolveWait) => {
     child.once("close", (code) => resolveWait(code));
     // A failed spawn emits `error` and may never emit `close`; resolving here
@@ -101,11 +107,7 @@ export async function waitForChildClose(child: ChildProcess): Promise<number | n
   });
 }
 
-/**
- * Seeds the crash evidence and SIGKILLs the seeder at the marker: the accepted
- * event queued after the flush is lost while the touch survives. Returns the
- * seeder's stdout (the exact accepted prefix ids plus the lost id).
- */
+/** Stop the owned seeder after it records the synthetic gap and retained prefix. */
 export async function runCapableHistorySeedFixture(input: {
   readonly repoRoot: string;
   readonly fixturePath: string;
@@ -114,18 +116,7 @@ export async function runCapableHistorySeedFixture(input: {
   readonly timeoutMs?: number;
 }): Promise<string> {
   const child = launchFixtureChild({ ...input, mode: "seed" });
-  try {
-    const output = await waitForFixtureOutput(
-      child,
-      CAPABLE_HISTORY_SEED_ARMED_MARKER,
-      input.timeoutMs ?? 60_000,
-    );
-    child.kill("SIGKILL");
-    await waitForChildExit(child);
-    return output;
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  }
+  return waitForFixtureOutput(child, CAPABLE_HISTORY_SEED_ARMED_MARKER, input.timeoutMs);
 }
 
 /** Read-only reopen: proves the durable evidence without disarming it. */
@@ -137,12 +128,7 @@ export async function runCapableHistoryVerifyFixture(input: {
   readonly timeoutMs?: number;
 }): Promise<CapableHistoryVerifyResult> {
   const child = launchFixtureChild({ ...input, mode: "verify" });
-  const output = await waitForFixtureOutput(
-    child,
-    CAPABLE_HISTORY_VERIFY_MARKER,
-    input.timeoutMs ?? 60_000,
-  );
-  await waitForChildExit(child);
+  const output = await waitForFixtureOutput(child, CAPABLE_HISTORY_VERIFY_MARKER, input.timeoutMs);
   const code = child.exitCode;
   if (code !== 0) {
     throw capableHistoryJourneyError("verify-exit", `verify fixture exited ${String(code)}`);

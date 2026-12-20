@@ -1,4 +1,8 @@
-import { FORWARD_RUNTIME_FILE, renderNativeHookWrapper } from "@/perf/legacyHookFixture";
+import {
+  FORWARD_RUNTIME_FILE,
+  renderNativeHookPowerShellWrapper,
+  renderNativeHookWrapper,
+} from "@/perf/legacyHookFixture";
 /**
  * P1 — hook forwarder end to end (PostToolUse, 2 KiB stdin, local 204 sink).
  *
@@ -77,9 +81,22 @@ function stagePlugin(name: string, wrapperBody: string): string {
     join(dir, "forward.mjs"),
   );
   copyFileSync(RUNTIME_SRC, join(dir, FORWARD_RUNTIME_FILE));
-  const wrapper = join(dir, "poracode-hook.sh");
+  const wrapper = join(
+    dir,
+    process.platform === "win32" ? "poracode-hook.cmd" : "poracode-hook.sh",
+  );
   writeFileSync(wrapper, wrapperBody, "utf8");
   chmodSync(wrapper, 0o755);
+  if (process.platform === "win32") {
+    writeFileSync(
+      join(dir, "poracode-hook.ps1"),
+      renderNativeHookPowerShellWrapper({
+        electronPath: process.execPath,
+        nodePath: process.execPath,
+      }),
+      "utf8",
+    );
+  }
   if (hookBinary) {
     const target = join(dir, getNativeHookBinaryFilename());
     copyFileSync(hookBinary, target);
@@ -127,10 +144,16 @@ function runOnce(
   args: string[],
   env: NodeJS.ProcessEnv,
   stdin: string,
+  cwd: string,
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     const start = performance.now();
-    const child = spawn(command, args, { env, stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      windowsHide: true,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
     const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
     child.on("error", (error) => {
       clearTimeout(timer);
@@ -191,9 +214,15 @@ describe("P1 hook forwarder", () => {
         budgetMs: 600,
       },
       {
-        name: "sh_wrapper_node",
-        command: join(nodeDir, "poracode-hook.sh"),
-        args: ["PostToolUse"],
+        name: process.platform === "win32" ? "cmd_wrapper_node" : "sh_wrapper_node",
+        command:
+          process.platform === "win32"
+            ? (process.env.ComSpec ?? "cmd.exe")
+            : join(nodeDir, "poracode-hook.sh"),
+        args:
+          process.platform === "win32"
+            ? ["/d", "/c", ".\\poracode-hook.cmd", "PostToolUse"]
+            : ["PostToolUse"],
         budgetMs: 600,
       },
       {
@@ -207,11 +236,11 @@ describe("P1 hook forwarder", () => {
     const output: Record<string, unknown> = {};
     try {
       for (const mode of modes) {
-        await runOnce(mode.command, mode.args, env, payload2k(-1)); // warm-up
+        await runOnce(mode.command, mode.args, env, payload2k(-1), nodeDir); // warm-up
         const receivedBefore = received.length;
         const samples: number[] = [];
         for (let index = 0; index < iterations; index += 1) {
-          samples.push(await runOnce(mode.command, mode.args, env, payload2k(index)));
+          samples.push(await runOnce(mode.command, mode.args, env, payload2k(index), nodeDir));
         }
         await new Promise((resolve) => setTimeout(resolve, 50));
         const measured = stats(samples);

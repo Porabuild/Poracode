@@ -217,6 +217,48 @@ pub fn probe_certificate_fingerprint(raw_url: &str, timeout_ms: u64) -> Option<S
     runtime.block_on(probe_certificate_fingerprint_async(raw_url, timeout_ms))
 }
 
+/// The relay bridge connects only to our own bound listener. Verify the
+/// presented leaf against the in-memory listener fingerprint before allowing
+/// any application bytes, including forwarded credentials, onto the stream.
+pub fn pinned_local_stream(
+    mut socket: std::net::TcpStream,
+    expected: &str,
+) -> io::Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>> {
+    let observed = Arc::new(Mutex::new(None));
+    let config = recording_client(Arc::clone(&observed)).map_err(io::Error::other)?;
+    let server = ServerName::IpAddress(socket.peer_addr()?.ip().into());
+    let mut session =
+        rustls::ClientConnection::new(Arc::new(config), server).map_err(io::Error::other)?;
+    while session.is_handshaking() {
+        session.complete_io(&mut socket)?;
+    }
+    if observed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_deref()
+        != Some(expected)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "local TLS certificate mismatch",
+        ));
+    }
+    Ok(rustls::StreamOwned::new(session, socket))
+}
+
+fn recording_client(observed: Arc<Mutex<Option<String>>>) -> Result<ClientConfig, TlsError> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = Arc::new(LeafCertRecorder {
+        leaf_fingerprint: observed,
+        provider: Arc::clone(&provider),
+    });
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth())
+}
+
 async fn probe_certificate_fingerprint_async(raw_url: &str, timeout_ms: u64) -> Option<String> {
     let url = Url::parse(raw_url).ok()?;
     if url.scheme() != "https" {
@@ -226,17 +268,7 @@ async fn probe_certificate_fingerprint_async(raw_url: &str, timeout_ms: u64) -> 
     let host = url.host()?;
 
     let observed = Arc::new(Mutex::new(None));
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let verifier = Arc::new(LeafCertRecorder {
-        leaf_fingerprint: Arc::clone(&observed),
-        provider: Arc::clone(&provider),
-    });
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-        .ok()?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
+    let config = recording_client(Arc::clone(&observed)).ok()?;
     let connector = TlsConnector::from(Arc::new(config));
 
     let server_name = match host {
@@ -583,6 +615,18 @@ mod tests {
                 }
             });
         });
+
+        let local = || -> io::Result<std::net::TcpStream> {
+            let socket = std::net::TcpStream::connect(("127.0.0.1", port))?;
+            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+            Ok(socket)
+        };
+        let _ = pinned_local_stream(local()?, &expected_fp)?;
+        assert!(
+            pinned_local_stream(local()?, &"0".repeat(64))
+                .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+        );
 
         let ip_url = format!("https://127.0.0.1:{port}/");
         let host_url = format!("https://localhost:{port}/");

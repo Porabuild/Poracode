@@ -4,7 +4,8 @@
 //! stdout carries replies, and SIGINT/SIGTERM close like stdin EOF.
 
 use poracode_mcp_relay::config::{
-    ConfigError, read_filter_config, read_relay_config, read_stdio_config,
+    ConfigError, LaunchConfig, RelayConfig, load_launch_file, read_filter_config,
+    read_relay_config, read_stdio_config,
 };
 use poracode_mcp_relay::filter_proxy::run_filter_proxy;
 use poracode_mcp_relay::relay::{MAX_LINE_UNITS, Relay};
@@ -44,6 +45,8 @@ fn hello_line() -> String {
         // Capability flag: the probe service requires it so stale staged
         // binaries without `--probe` fail closed instead of being invoked.
         "probe": true,
+        "scopedLaunch": true,
+        "httpRelay": true,
         "platform": platform_name(),
         "arch": arch_name(),
     })
@@ -250,18 +253,74 @@ fn has_non_empty_env(name: &str) -> bool {
     std::env::var(name).ok().is_some_and(|v| !v.is_empty())
 }
 
+fn run_http_relay(config: RelayConfig, #[cfg(unix)] signal_set: libc::sigset_t) -> ExitCode {
+    let relay = Relay::start(config);
+    #[cfg(unix)]
+    signals::watch(Arc::clone(&relay), signal_set);
+    run_stdin_loop(&relay);
+    relay.close();
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
-    if std::env::args().skip(1).any(|arg| arg == "--hello") {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let launch = if args
+        .iter()
+        .any(|arg| arg.to_string_lossy().starts_with("--launch-"))
+    {
+        let config = match args.as_slice() {
+            [flag, path] if flag == "--launch-file" => {
+                Some(load_launch_file(std::path::Path::new(path)))
+            }
+            _ => None,
+        };
+        match config {
+            Some(Ok(config)) => Some(config),
+            _ => {
+                eprintln!("Invalid MCP launch configuration");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
+
+    if launch.is_none() && std::env::args().skip(1).any(|arg| arg == "--hello") {
         println!("{}", hello_line());
         return ExitCode::SUCCESS;
     }
 
-    if std::env::args().skip(1).any(|arg| arg == "--probe") {
+    if launch.is_none() && std::env::args().skip(1).any(|arg| arg == "--probe") {
         return poracode_mcp_relay::probe::run_probe();
     }
 
     #[cfg(unix)]
     let signal_set = signals::block();
+
+    if let Some(launch) = launch {
+        return match launch {
+            LaunchConfig::HttpRelay(config) => run_http_relay(
+                config,
+                #[cfg(unix)]
+                signal_set,
+            ),
+            LaunchConfig::Filter(config) if config.schema_only => run_schema_proxy(
+                config,
+                #[cfg(unix)]
+                signal_set,
+            ),
+            LaunchConfig::Filter(config) => run_filter_proxy(
+                config,
+                #[cfg(unix)]
+                signal_set,
+            ),
+            LaunchConfig::Stdio(config) => run_stdio_launcher(
+                config,
+                #[cfg(unix)]
+                signal_set,
+            ),
+        };
+    }
 
     // Filter/schema envelopes take precedence over inner stdio/relay envelopes
     // so a schema-only wrapper around a nested helper runs the outer wrapper
@@ -301,16 +360,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let relay = Relay::start(config);
-
-        #[cfg(unix)]
-        signals::watch(Arc::clone(&relay), signal_set);
-
-        run_stdin_loop(&relay);
-        relay.close();
-        // The JS worker exits 0 once `closed` settles plus a 1s grace; close()
-        // already bounds the session DELETE at 1s.
-        std::process::exit(0);
+        return run_http_relay(
+            config,
+            #[cfg(unix)]
+            signal_set,
+        );
     }
 
     if has_non_empty_env("PORACODE_MCP_STDIO_CONFIG") {

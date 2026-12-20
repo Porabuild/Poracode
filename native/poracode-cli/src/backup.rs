@@ -320,7 +320,7 @@ fn copy_and_hash(source: &Path, destination: &Path) -> Result<BackupFile, String
     })
 }
 
-fn hex_digest(digest: impl AsRef<[u8]>) -> String {
+pub(crate) fn hex_digest(digest: impl AsRef<[u8]>) -> String {
     let mut hex = String::with_capacity(64);
     for &byte in digest.as_ref() {
         use std::fmt::Write;
@@ -329,7 +329,7 @@ fn hex_digest(digest: impl AsRef<[u8]>) -> String {
     hex
 }
 
-fn now_iso8601() -> String {
+pub(crate) fn now_iso8601() -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))

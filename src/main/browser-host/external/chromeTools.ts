@@ -31,6 +31,7 @@ import type {
  */
 
 export interface ChromeToolContext {
+  signal?: AbortSignal;
   connection: ExternalChromeConnection | null;
   allowEval: boolean;
   allowDataAccess: boolean;
@@ -87,6 +88,10 @@ export function normalizeChromeToolName(name: string): string {
   return name.replace(/^chrome_/, "");
 }
 
+function checkChromeRequest(ctx: ChromeToolContext): void {
+  if (ctx.signal?.aborted) throw new Error("MCP request cancelled.");
+}
+
 function isAttachmentTracked(conn: ExternalChromeConnection): boolean {
   return typeof conn.isAttachedFor === "function" || typeof conn.isAttached === "function";
 }
@@ -127,6 +132,7 @@ async function showAttachedCursor(
   groupOpts: OpenTabOptions,
   explicitTabId?: number,
 ): Promise<void> {
+  checkChromeRequest(ctx);
   if (!ctx.isSessionActive?.()) return;
   const targetTabId =
     explicitTabId ??
@@ -141,12 +147,15 @@ async function ensureAttachedWorkspace(
   ctx: ChromeToolContext,
   groupOpts: OpenTabOptions,
 ): Promise<number | undefined> {
+  checkChromeRequest(ctx);
   if (typeof conn.ensureWorkspace !== "function") return undefined;
   const wasAttachedForThread = hasThreadAttachment(conn, groupOpts);
   if (!wasAttachedForThread) {
     await hideAttachedCursor(conn);
+    checkChromeRequest(ctx);
   }
   const tabId = await conn.ensureWorkspace(groupOpts);
+  checkChromeRequest(ctx);
   if (!wasAttachedForThread) {
     await showAttachedCursor(conn, ctx, groupOpts, tabId);
   }
@@ -159,8 +168,10 @@ async function ensureSessionCdp(
   ctx: ChromeToolContext,
   groupOpts: OpenTabOptions,
 ): Promise<CdpSession> {
+  checkChromeRequest(ctx);
   if (isAttachmentTracked(conn) && !hasThreadAttachment(conn, groupOpts)) {
     await ensureAttachedWorkspace(conn, ctx, groupOpts);
+    checkChromeRequest(ctx);
   }
   return conn.cdpSession(undefined, groupOpts);
 }
@@ -170,6 +181,7 @@ export async function dispatchChromeTool(
   payload: Record<string, unknown>,
   ctx: ChromeToolContext,
 ): Promise<unknown> {
+  checkChromeRequest(ctx);
   name = normalizeChromeToolName(name);
   const conn = ctx.connection;
 
@@ -189,6 +201,7 @@ export async function dispatchChromeTool(
       typeof conn?.status === "function" ? (conn.status().attachedTabId ?? undefined) : undefined;
     if (shouldDetach && conn?.isAttached()) {
       await hideAttachedCursor(conn);
+      checkChromeRequest(ctx);
       if (!ctx.isAnySessionActive?.()) {
         await conn.detach(expectedTabId);
       }
@@ -211,13 +224,16 @@ export async function dispatchChromeTool(
     if (command === "perform") {
       readPerformSteps(payload, disabledTools);
       const pinnedTabId = await ensureAttachedWorkspace(conn, ctx, groupOpts);
+      checkChromeRequest(ctx);
       cdp = conn.cdpSession(pinnedTabId, groupOpts);
     } else {
       cdp = isBlockedPageTool(command, payload, ctx)
         ? conn.cdpSession(undefined, groupOpts)
         : await ensureSessionCdp(conn, ctx, groupOpts);
     }
+    checkChromeRequest(ctx);
     const page = {
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
       cdp,
       webContents: pageExecutor(cdp),
       allowEval: ctx.allowEval,
@@ -234,7 +250,9 @@ export async function dispatchChromeTool(
       const explicitTabId = typeof payload.tabId === "number" ? payload.tabId : undefined;
       if (explicitTabId !== undefined) {
         await hideAttachedCursor(conn);
+        checkChromeRequest(ctx);
         await conn.attach(explicitTabId, groupOpts);
+        checkChromeRequest(ctx);
       }
       ctx.setSessionActive?.(true);
       if (hasThreadAttachment(conn, groupOpts)) {
@@ -248,14 +266,18 @@ export async function dispatchChromeTool(
       const url = typeof payload.url === "string" ? payload.url : undefined;
       const reuse = payload.newTab !== true;
       await hideAttachedCursor(conn);
+      checkChromeRequest(ctx);
       const tab = await conn.openTab(url, { reuse, ...groupOpts });
+      checkChromeRequest(ctx);
       await showAttachedCursor(conn, ctx, groupOpts, tab.tabId);
       return { opened: tab };
     }
     case "attach": {
       const tabId = typeof payload.tabId === "number" ? payload.tabId : undefined;
       await hideAttachedCursor(conn);
+      checkChromeRequest(ctx);
       const tab = await conn.attach(tabId, groupOpts);
+      checkChromeRequest(ctx);
       await showAttachedCursor(conn, ctx, groupOpts, tab.tabId);
       return { attached: tab };
     }
@@ -265,51 +287,61 @@ export async function dispatchChromeTool(
       if (!isAttachmentTracked(conn)) {
         if (typeof conn.resolveSessionTab === "function") {
           await conn.resolveSessionTab(groupOpts);
+          checkChromeRequest(ctx);
         }
         await showAttachedCursor(conn, ctx, groupOpts);
+        checkChromeRequest(ctx);
         await navigate(conn.cdpSession(undefined, groupOpts), url);
         return { ok: true, url };
       }
       if (!hasThreadAttachment(conn, groupOpts)) {
         await hideAttachedCursor(conn);
+        checkChromeRequest(ctx);
         if (typeof conn.resolveSessionTab === "function") {
           await conn.resolveSessionTab(groupOpts);
+          checkChromeRequest(ctx);
         }
         if (!hasThreadAttachment(conn, groupOpts)) {
           const tab = await conn.openTab(url, { reuse: true, ...groupOpts });
+          checkChromeRequest(ctx);
           await showAttachedCursor(conn, ctx, groupOpts, tab.tabId);
           return { ok: true, url };
         }
       }
       await showAttachedCursor(conn, ctx, groupOpts);
+      checkChromeRequest(ctx);
       await navigate(conn.cdpSession(undefined, groupOpts), url);
       return { ok: true, url };
     }
     case "reload": {
-      await reload(await ensureSessionCdp(conn, ctx, groupOpts));
+      const cdp = await ensureSessionCdp(conn, ctx, groupOpts);
+      checkChromeRequest(ctx);
+      await reload(cdp);
       return { ok: true };
     }
     case "get_url": {
-      return {
-        url: await evalJs<string>(await ensureSessionCdp(conn, ctx, groupOpts), "location.href"),
-      };
+      const cdp = await ensureSessionCdp(conn, ctx, groupOpts);
+      checkChromeRequest(ctx);
+      return { url: await evalJs<string>(cdp, "location.href") };
     }
     case "get_title": {
-      return {
-        title: await evalJs<string>(await ensureSessionCdp(conn, ctx, groupOpts), "document.title"),
-      };
+      const cdp = await ensureSessionCdp(conn, ctx, groupOpts);
+      checkChromeRequest(ctx);
+      return { title: await evalJs<string>(cdp, "document.title") };
     }
     case "screenshot": {
       const activeCdp = await ensureSessionCdp(conn, ctx, groupOpts);
+      checkChromeRequest(ctx);
       const fullPage = payload.fullPage === true;
-      const buffer = await withCursorOverlayHidden(activeCdp, () =>
-        captureScreenshotPng(activeCdp, {
+      const buffer = await withCursorOverlayHidden(activeCdp, () => {
+        checkChromeRequest(ctx);
+        return captureScreenshotPng(activeCdp, {
           format: "jpeg",
           quality: 60,
           scale: 0.75,
           ...(fullPage ? { fullPage: true } : {}),
-        }),
-      );
+        });
+      });
       return { __image: buffer.toString("base64"), mimeType: "image/jpeg" };
     }
     default:

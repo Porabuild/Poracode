@@ -32,7 +32,6 @@ import {
   getSqlite,
   liveSockets,
   seedCompletedTurns,
-  seedGap,
   seedRuntimeItems,
   seedThread,
   setupManagedRootFixture,
@@ -386,9 +385,16 @@ it("cancels an older page on release without losing its retry cursor", async () 
   const initialTail = readBoundedHistoryTail(threadId);
   const activation = readManagedLoopbackActivation()!;
   const client = activation.client;
-  // The buffered page carries an older open-gap notice; a later review marker
+  // The buffered page carries an older acknowledged notice; a later review marker
   // belongs to the current reader and must not be replaced by that page.
-  seedGap(threadId);
+  getSqlite()
+    .prepare(
+      `INSERT INTO thread_runtime_gap_notices
+       (thread_id, acknowledged_token, source, reason, refused_events, refused_bytes,
+        acknowledged_count, first_acknowledged_at, last_acknowledged_at)
+       VALUES (?, 'gap2:s5', 'suspect', 'unclean-epoch', 3, 4096, 1, 50, 50)`,
+    )
+    .run(threadId);
   const originalRead = client.boundedThreadHistoryItems.bind(client);
   const held = Promise.withResolvers<void>();
   const captured: { signal?: AbortSignal; ready: boolean } = { ready: false };
@@ -399,6 +405,10 @@ it("cancels an older page on release without losing its retry cursor", async () 
       if (!signal) throw new Error("Missing older-history cancellation signal");
       captured.signal = signal;
       const result = await originalRead(...args);
+      expect(result).toMatchObject({
+        negotiation: "bounded",
+        page: { runtimeNotice: { kind: "history-incomplete", refusedEvents: 3 } },
+      });
       captured.ready = true;
       // Buffered older responses also must not update a canceled reader.
       await held.promise;

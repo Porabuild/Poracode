@@ -1,18 +1,21 @@
 //! Loopback-only Streamable HTTP `/mcp` server for Computer Use.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::shutdown::{AcceptBackoff, IncomingSockets, ListenerStop};
+use crate::ws::WsWake;
 
 use super::dispatch::ComputerUseDispatcher;
 use super::tools::{
@@ -29,10 +32,66 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub const MAX_MCP_BODY_BYTES: usize = 1024 * 1024;
 /// Maximum `/mcp` request head size (32 KiB).
 const MAX_MCP_HEAD_BYTES: usize = 32 * 1024;
+const MCP_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const MCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct TrackedWorker {
     done: Arc<AtomicBool>,
     handle: JoinHandle<()>,
+}
+
+struct Listener {
+    addr: SocketAddr,
+    stop: Arc<ListenerStop>,
+    handle: JoinHandle<()>,
+}
+
+#[derive(Default)]
+pub(super) struct SessionPolicy {
+    pub(super) sequence: Option<u64>,
+    pub(super) disabled: bool,
+    pub(super) tools: Vec<String>,
+}
+
+struct SessionScope {
+    identity: McpThreadIdentity,
+    revoked: Arc<AtomicBool>,
+}
+
+type SessionScopes = Arc<Mutex<HashMap<[u8; 32], Arc<SessionScope>>>>;
+
+struct SessionGuard {
+    scopes: SessionScopes,
+    key: [u8; 32],
+    scope: Arc<SessionScope>,
+    interrupt_signal: Arc<(Mutex<()>, Condvar)>,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        {
+            let (lock, signal) = &*self.interrupt_signal;
+            let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+            self.scope.revoked.store(true, Ordering::SeqCst);
+            signal.notify_all();
+        }
+        self.scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.key);
+    }
+}
+
+pub(crate) struct ComputerUseSessionAccess {
+    pub(crate) url: String,
+    pub(crate) token: String,
+    _guard: SessionGuard,
+}
+
+impl ComputerUseSessionAccess {
+    pub(crate) fn is_revoked(&self) -> bool {
+        self._guard.scope.revoked.load(Ordering::SeqCst)
+    }
 }
 
 /// HTTP response produced by [`ComputerUseMcpServer::handle_http_request`].
@@ -64,39 +123,111 @@ impl McpHttpResponse {
 /// Loopback-bound Streamable HTTP `/mcp` server for Computer Use tools.
 pub struct ComputerUseMcpServer {
     token: String,
+    session_scopes: SessionScopes,
+    pub(super) session_policy: Arc<Mutex<SessionPolicy>>,
     dispatcher: Arc<ComputerUseDispatcher>,
     pooled_resolver: Mutex<Option<PooledIdentityResolver>>,
     tools: &'static [ComputerUseToolSpec],
     stopping: Arc<AtomicBool>,
-    listener_addr: Mutex<Option<SocketAddr>>,
-    accept_thread: Mutex<Option<JoinHandle<()>>>,
+    listener: Mutex<Option<Listener>>,
+    finish_lock: Mutex<()>,
     workers: Mutex<Vec<TrackedWorker>>,
+    incoming: IncomingSockets,
+    wake: Option<WsWake>,
 }
 
 impl ComputerUseMcpServer {
     /// Create a new Computer Use MCP HTTP server with a fresh random 32-byte Bearer token.
     pub fn new(dispatcher: Arc<ComputerUseDispatcher>) -> Result<Self, String> {
-        let mut secret = [0u8; 32];
-        getrandom::fill(&mut secret)
-            .map_err(|e| format!("failed to generate computer-use MCP token: {e}"))?;
-        let mut token = String::with_capacity(secret.len() * 2);
-        for byte in secret {
-            let _ = write!(&mut token, "{byte:02x}");
-        }
+        let token = new_token()?;
         Ok(Self::with_token(token, dispatcher))
+    }
+
+    pub(super) fn session_access(
+        &self,
+        thread_id: &str,
+        disabled_tools: &[String],
+    ) -> Result<Option<ComputerUseSessionAccess>, String> {
+        if thread_id.trim().is_empty() {
+            return Err("Computer Use session requires a thread ID.".to_owned());
+        }
+        let Some(info) = self.info() else {
+            return Ok(None);
+        };
+        let policy = self
+            .session_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if policy.disabled {
+            return Ok(None);
+        }
+        let mut tools = disabled_tools.to_vec();
+        for tool in &policy.tools {
+            if !tools.contains(tool) {
+                tools.push(tool.clone());
+            }
+        }
+        let token = new_token()?;
+        let key = token_key(&token);
+        let scope = Arc::new(SessionScope {
+            identity: McpThreadIdentity {
+                thread_id: Some(thread_id.to_owned()),
+                disabled_tools: tools,
+                pooled: false,
+            },
+            revoked: Arc::new(AtomicBool::new(false)),
+        });
+        let mut scopes = self
+            .session_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if self.stopping.load(Ordering::SeqCst) || scopes.contains_key(&key) {
+            return Err("Computer Use session access is unavailable.".to_owned());
+        }
+        scopes.insert(key, Arc::clone(&scope));
+        Ok(Some(ComputerUseSessionAccess {
+            url: format!("{}/mcp", info.url),
+            token,
+            _guard: SessionGuard {
+                scopes: Arc::clone(&self.session_scopes),
+                key,
+                scope,
+                interrupt_signal: Arc::clone(&self.dispatcher.interrupt_signal),
+            },
+        }))
+    }
+
+    pub(super) fn revoke_session_access(&self) {
+        let scopes = self
+            .session_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain()
+            .map(|(_, scope)| scope)
+            .collect::<Vec<_>>();
+        let (lock, signal) = &*self.dispatcher.interrupt_signal;
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        for scope in scopes {
+            scope.revoked.store(true, Ordering::SeqCst);
+        }
+        signal.notify_all();
     }
 
     /// Create a server with an explicit Bearer token (used in tests).
     pub fn with_token(token: String, dispatcher: Arc<ComputerUseDispatcher>) -> Self {
         Self {
             token,
+            session_scopes: Arc::new(Mutex::new(HashMap::new())),
+            session_policy: Arc::new(Mutex::new(SessionPolicy::default())),
             dispatcher,
             pooled_resolver: Mutex::new(None),
             tools: shared_tool_catalog(),
             stopping: Arc::new(AtomicBool::new(false)),
-            listener_addr: Mutex::new(None),
-            accept_thread: Mutex::new(None),
+            listener: Mutex::new(None),
+            finish_lock: Mutex::new(()),
             workers: Mutex::new(Vec::new()),
+            incoming: IncomingSockets::default(),
+            wake: WsWake::new(),
         }
     }
 
@@ -110,15 +241,20 @@ impl ComputerUseMcpServer {
 
     /// Bound loopback socket address once started.
     pub fn listen_addr(&self) -> Option<SocketAddr> {
-        *self.listener_addr.lock().unwrap_or_else(|p| p.into_inner())
+        self.listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|listener| listener.addr)
     }
 
     /// Published MCP info once started and not stopping.
     pub fn info(&self) -> Option<ComputerUseMcpInfo> {
+        let listener = self.listener.lock().unwrap_or_else(|p| p.into_inner());
         if self.stopping.load(Ordering::SeqCst) {
             return None;
         }
-        let addr = self.listen_addr()?;
+        let addr = listener.as_ref()?.addr;
         Some(ComputerUseMcpInfo {
             url: format!("http://127.0.0.1:{}", addr.port()),
             token: self.token.clone(),
@@ -128,34 +264,63 @@ impl ComputerUseMcpServer {
 
     /// Bind strictly to `127.0.0.1:0` and start serving `/mcp`.
     pub fn start(self: &Arc<Self>) -> Result<ComputerUseMcpInfo, String> {
-        if let Some(existing) = self.info() {
-            return Ok(existing);
+        if self.wake.is_none() {
+            return Err("Computer-use MCP shutdown wake is unavailable.".to_owned());
         }
+        let mut active = self.listener.lock().unwrap_or_else(|p| p.into_inner());
         if self.stopping.load(Ordering::SeqCst) {
             return Err("Computer-use MCP ingress is stopping.".to_owned());
+        }
+        if let Some(listener) = active.as_ref() {
+            return Ok(ComputerUseMcpInfo {
+                url: format!("http://127.0.0.1:{}", listener.addr.port()),
+                token: self.token.clone(),
+                port: listener.addr.port(),
+            });
         }
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .map_err(|e| format!("computer-use mcp ingress bind: {e}"))?;
         let addr = listener
             .local_addr()
             .map_err(|e| format!("computer-use mcp ingress local_addr: {e}"))?;
-        *self.listener_addr.lock().unwrap_or_else(|p| p.into_inner()) = Some(addr);
+        let stop = ListenerStop::new(&listener)
+            .map_err(|e| format!("computer-use mcp ingress wake setup: {e}"))?;
+        let accept_stop = Arc::clone(&stop);
 
         let server = Arc::clone(self);
         let handle = spawn_computer_use_thread("hostd-computer-use-mcp", move || {
+            let mut backoff = AcceptBackoff::default();
             while !server.stopping.load(Ordering::SeqCst) {
-                let Ok((stream, _peer)) = listener.accept() else {
-                    break;
+                let stream = match accept_stop.accept(&listener) {
+                    Ok(Some((stream, _))) => stream,
+                    Ok(None) => break,
+                    Err(error) => {
+                        if accept_stop
+                            .wait_timeout(backoff.retry(&error, "computer-use MCP accept"))
+                        {
+                            break;
+                        }
+                        continue;
+                    }
                 };
                 if server.stopping.load(Ordering::SeqCst) {
                     break;
                 }
-                server.spawn_worker(stream);
+                match server.spawn_worker(stream) {
+                    Ok(()) => backoff.reset(),
+                    Err(error) => {
+                        if accept_stop
+                            .wait_timeout(backoff.retry(&error, "computer-use MCP worker"))
+                        {
+                            break;
+                        }
+                    }
+                }
             }
         })
         .map_err(|e| format!("computer-use mcp ingress spawn failed: {e}"))?;
 
-        *self.accept_thread.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+        *active = Some(Listener { addr, stop, handle });
         Ok(ComputerUseMcpInfo {
             url: format!("http://127.0.0.1:{}", addr.port()),
             token: self.token.clone(),
@@ -163,21 +328,28 @@ impl ComputerUseMcpServer {
         })
     }
 
-    fn spawn_worker(self: &Arc<Self>, stream: TcpStream) {
+    fn spawn_worker(self: &Arc<Self>, stream: TcpStream) -> std::io::Result<()> {
+        if self.wake.is_none() {
+            return Err(std::io::Error::other(
+                "computer-use MCP shutdown wake is unavailable",
+            ));
+        }
+        let Some(incoming) = self.incoming.track(&stream)? else {
+            return Ok(());
+        };
         let done = Arc::new(AtomicBool::new(false));
         let done_flag = Arc::clone(&done);
         let conn_server = Arc::clone(self);
-        let Ok(handle) = spawn_computer_use_thread("hostd-computer-use-conn", move || {
+        let handle = spawn_computer_use_thread("hostd-computer-use-conn", move || {
+            let _incoming = incoming;
             serve_mcp_connection(&conn_server, stream);
             done_flag.store(true, Ordering::SeqCst);
-        }) else {
-            return;
-        };
+        })?;
 
         let mut workers = self.workers.lock().unwrap_or_else(|p| p.into_inner());
         let mut idx = 0;
         while idx < workers.len() {
-            if workers[idx].done.load(Ordering::SeqCst) {
+            if workers[idx].done.load(Ordering::SeqCst) || workers[idx].handle.is_finished() {
                 let finished = workers.swap_remove(idx);
                 let _ = finished.handle.join();
             } else {
@@ -185,25 +357,34 @@ impl ComputerUseMcpServer {
             }
         }
         workers.push(TrackedWorker { done, handle });
+        Ok(())
     }
 
     /// Close external admission (`stopping = true`) and wake the accept loop without joining yet.
     pub fn begin_shutdown(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        if let Some(addr) = self.listen_addr() {
-            let _ = TcpStream::connect(("127.0.0.1", addr.port()));
+        let listener = self.listener.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.stopping.swap(true, Ordering::SeqCst)
+            && let Some(wake) = &self.wake
+        {
+            wake.sender().notify();
+        }
+        self.incoming.close_all();
+        if let Some(listener) = listener.as_ref() {
+            listener.stop.trigger();
         }
     }
 
     /// Join the accept loop and all in-flight connection worker threads.
     pub fn finish_shutdown(&self) {
-        if let Some(handle) = self
-            .accept_thread
+        let _finish = self.finish_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.begin_shutdown();
+        let listener = self
+            .listener
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            let _ = handle.join();
+            .take();
+        if let Some(listener) = listener {
+            let _ = listener.handle.join();
         }
         let workers: Vec<TrackedWorker> = {
             let mut guard = self.workers.lock().unwrap_or_else(|p| p.into_inner());
@@ -269,9 +450,9 @@ impl ComputerUseMcpServer {
             return McpHttpResponse::json(403, json!({ "error": "forbidden origin" }), Vec::new());
         }
 
-        if !self.is_authorized(headers) {
+        let Some(scope) = self.authorized_scope(headers) else {
             return McpHttpResponse::json(401, json!({ "error": "unauthorized" }), Vec::new());
-        }
+        };
 
         if path != "/mcp" {
             return McpHttpResponse::json(404, json!({ "error": "not found" }), Vec::new());
@@ -307,24 +488,27 @@ impl ComputerUseMcpServer {
             }
         };
 
-        let identity = decode_thread_identity(raw_query);
+        let identity = scope.as_ref().map_or_else(
+            || decode_thread_identity(raw_query),
+            |scope| scope.identity.clone(),
+        );
         if let Some(batch) = parsed.as_array() {
             let mut replies = Vec::new();
             for item in batch {
-                if let Some(reply) = self.handle_jsonrpc_message(item, &identity) {
+                if let Some(reply) = self.handle_scoped_message(item, &identity, scope.as_deref()) {
                     replies.push(reply);
                 }
             }
             return McpHttpResponse::json(200, Value::Array(replies), resp_headers);
         }
 
-        match self.handle_jsonrpc_message(&parsed, &identity) {
+        match self.handle_scoped_message(&parsed, &identity, scope.as_deref()) {
             Some(reply) => McpHttpResponse::json(200, reply, resp_headers),
             None => McpHttpResponse::empty(202, resp_headers),
         }
     }
 
-    fn is_authorized(&self, headers: &[(String, String)]) -> bool {
+    fn authorized_scope(&self, headers: &[(String, String)]) -> Option<Option<Arc<SessionScope>>> {
         let bearer = header_value(headers, "authorization").and_then(|v| {
             let trimmed = v.trim();
             let (scheme, rest) = trimmed.split_once(' ')?;
@@ -336,7 +520,17 @@ impl ComputerUseMcpServer {
         });
         let x_token = header_value(headers, "x-poracode-token").map(str::trim);
         let candidate = bearer.or(x_token).unwrap_or("");
-        !candidate.is_empty() && constant_time_token_eq(candidate, &self.token)
+        if candidate.is_empty() {
+            return None;
+        }
+        if constant_time_token_eq(candidate, &self.token) {
+            return Some(None);
+        }
+        let scopes = self
+            .session_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        scopes.get(&token_key(candidate)).cloned().map(Some)
     }
 
     /// Dispatch one JSON-RPC 2.0 request or notification.
@@ -345,12 +539,28 @@ impl ComputerUseMcpServer {
         message: &Value,
         identity: &McpThreadIdentity,
     ) -> Option<Value> {
+        self.handle_scoped_message(message, identity, None)
+    }
+
+    fn handle_scoped_message(
+        &self,
+        message: &Value,
+        identity: &McpThreadIdentity,
+        scope: Option<&SessionScope>,
+    ) -> Option<Value> {
         let obj = message.as_object()?;
         if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return None;
         }
         let method = obj.get("method").and_then(Value::as_str)?;
         let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        if scope.is_some_and(|scope| scope.revoked.load(Ordering::SeqCst)) {
+            return Some(json_rpc_error(
+                id,
+                -32000,
+                "Computer Use session was revoked.",
+            ));
+        }
         let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
 
         match method {
@@ -391,7 +601,7 @@ impl ComputerUseMcpServer {
                     "result": { "tools": listed }
                 }))
             }
-            "tools/call" => Some(self.handle_tools_call(id, &params, identity)),
+            "tools/call" => Some(self.handle_tools_call(id, &params, identity, scope)),
             _ => Some(json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -403,9 +613,18 @@ impl ComputerUseMcpServer {
         }
     }
 
-    fn handle_tools_call(&self, id: Value, params: &Value, identity: &McpThreadIdentity) -> Value {
+    fn handle_tools_call(
+        &self,
+        id: Value,
+        params: &Value,
+        identity: &McpThreadIdentity,
+        scope: Option<&SessionScope>,
+    ) -> Value {
         if self.stopping.load(Ordering::SeqCst) {
             return json_rpc_error(id, -32000, "MCP ingress is shutting down.");
+        }
+        if scope.is_some_and(|scope| scope.revoked.load(Ordering::SeqCst)) {
+            return json_rpc_error(id, -32000, "Computer Use session was revoked.");
         }
         let raw_name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let name = normalize_tool_name(raw_name);
@@ -461,6 +680,20 @@ impl ComputerUseMcpServer {
             return tool_error_reply(id, &format!("Tool disabled by Poracode: {name}"));
         }
 
+        if name == "perform"
+            && let Some(steps) = args.get("steps").and_then(Value::as_array)
+            && let Some(disabled) = steps
+                .iter()
+                .filter_map(|step| step.get("action").and_then(Value::as_str))
+                .find(|action| {
+                    effective_identity.disabled_tools.iter().any(|disabled| {
+                        normalize_tool_name(disabled) == normalize_tool_name(action)
+                    })
+                })
+        {
+            return tool_error_reply(id, &format!("Tool disabled by Poracode: {disabled}"));
+        }
+
         if !is_known_tool_name(name) {
             return tool_error_reply(id, &format!("Unknown tool: {name}"));
         }
@@ -468,11 +701,16 @@ impl ComputerUseMcpServer {
         if self.stopping.load(Ordering::SeqCst) {
             return json_rpc_error(id, -32000, "MCP ingress is shutting down.");
         }
+        if scope.is_some_and(|scope| scope.revoked.load(Ordering::SeqCst)) {
+            return json_rpc_error(id, -32000, "Computer Use session was revoked.");
+        }
 
-        match self
-            .dispatcher
-            .dispatch(name, &args, effective_identity.thread_id.as_deref())
-        {
+        match self.dispatcher.dispatch_scoped(
+            name,
+            &args,
+            effective_identity.thread_id.as_deref(),
+            scope.map(|scope| Arc::clone(&scope.revoked)),
+        ) {
             Ok((result, notes)) => {
                 let formatted = format_tool_result(name, &result, &notes);
                 json!({
@@ -508,9 +746,73 @@ fn serialize_tool_spec(spec: &ComputerUseToolSpec) -> Value {
     Value::Object(obj)
 }
 
+fn read_mcp_chunk(
+    server: &ComputerUseMcpServer,
+    stream: &mut TcpStream,
+    chunk: &mut [u8],
+    deadline: Instant,
+) -> std::io::Result<usize> {
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut))?;
+    let wake = server
+        .wake
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("computer-use MCP shutdown wake is unavailable"))?;
+    let timeout = remaining.as_millis().min(i32::MAX as u128) as i32;
+    if server.stopping.load(Ordering::SeqCst)
+        || !wake.wait_ready(stream, false, timeout.max(1))
+        || server.stopping.load(Ordering::SeqCst)
+    {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    stream.set_read_timeout(Some(remaining))?;
+    stream.read(chunk)
+}
+
+fn write_mcp_chunk(
+    server: &ComputerUseMcpServer,
+    stream: &mut TcpStream,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> std::io::Result<()> {
+    let wake = server
+        .wake
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("computer-use MCP shutdown wake is unavailable"))?;
+    stream.set_nonblocking(true)?;
+    while !bytes.is_empty() {
+        if server.stopping.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut))?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(count) => bytes = &bytes[count..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let timeout = remaining.as_millis().min(i32::MAX as u128) as i32;
+                if !wake.wait_writable(stream, timeout.max(1)) {
+                    return Err(if server.stopping.load(Ordering::SeqCst) {
+                        std::io::ErrorKind::Interrupted
+                    } else {
+                        std::io::ErrorKind::TimedOut
+                    }
+                    .into());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn serve_mcp_connection(server: &ComputerUseMcpServer, mut stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let deadline = Instant::now() + MCP_READ_TIMEOUT;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
@@ -518,12 +820,15 @@ fn serve_mcp_connection(server: &ComputerUseMcpServer, mut stream: TcpStream) {
             break pos + 4;
         }
         if buf.len() >= MAX_MCP_HEAD_BYTES {
-            let _ = stream.write_all(
+            let _ = write_mcp_chunk(
+                server,
+                &mut stream,
                 b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                Instant::now() + MCP_WRITE_TIMEOUT,
             );
             return;
         }
-        let Ok(n) = stream.read(&mut chunk) else {
+        let Ok(n) = read_mcp_chunk(server, &mut stream, &mut chunk, deadline) else {
             return;
         };
         if n == 0 {
@@ -568,15 +873,18 @@ fn serve_mcp_connection(server: &ComputerUseMcpServer, mut stream: TcpStream) {
     };
 
     if content_length > MAX_MCP_BODY_BYTES {
-        let _ = stream.write_all(
+        let _ = write_mcp_chunk(
+            server,
+            &mut stream,
             b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            Instant::now() + MCP_WRITE_TIMEOUT,
         );
         return;
     }
 
     let mut body = buf.split_off(head_end);
     while body.len() < content_length {
-        let Ok(n) = stream.read(&mut chunk) else {
+        let Ok(n) = read_mcp_chunk(server, &mut stream, &mut chunk, deadline) else {
             return;
         };
         if n == 0 {
@@ -586,6 +894,9 @@ fn serve_mcp_connection(server: &ComputerUseMcpServer, mut stream: TcpStream) {
     }
     body.truncate(content_length);
 
+    if server.stopping.load(Ordering::SeqCst) || Instant::now() >= deadline {
+        return;
+    }
     let resp = server.handle_http_request(&method, &path, &raw_query, &headers, &body);
     let reason = match resp.status {
         200 => "OK",
@@ -609,11 +920,10 @@ fn serve_mcp_connection(server: &ComputerUseMcpServer, mut stream: TcpStream) {
         let _ = write!(&mut out, "{k}: {v}\r\n");
     }
     out.push_str("\r\n");
-    let _ = stream.write_all(out.as_bytes());
-    if !resp.body.is_empty() {
-        let _ = stream.write_all(&resp.body);
+    let deadline = Instant::now() + MCP_WRITE_TIMEOUT;
+    if write_mcp_chunk(server, &mut stream, out.as_bytes(), deadline).is_ok() {
+        let _ = write_mcp_chunk(server, &mut stream, &resp.body, deadline);
     }
-    let _ = stream.flush();
 }
 
 /// Decode `?thread=&title=&pooled=1&disable=...` from the request query string.
@@ -702,6 +1012,21 @@ fn is_loopback_host_name(name: &str) -> bool {
         .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
+fn new_token() -> Result<String, String> {
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret)
+        .map_err(|e| format!("failed to generate computer-use MCP token: {e}"))?;
+    let mut token = String::with_capacity(secret.len() * 2);
+    for byte in secret {
+        let _ = write!(&mut token, "{byte:02x}");
+    }
+    Ok(token)
+}
+
+fn token_key(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
 fn constant_time_token_eq(a: &str, b: &str) -> bool {
     let da = Sha256::digest(a.as_bytes());
     let db = Sha256::digest(b.as_bytes());
@@ -753,6 +1078,145 @@ mod tests {
             dispatcher,
         ));
         (driver, server)
+    }
+
+    #[test]
+    fn session_access_reports_server_revocation() {
+        let (_, server) = test_server();
+        server.start().expect("start fake ingress");
+        let access = server
+            .session_access("thread", &[])
+            .expect("access")
+            .expect("grant");
+        assert!(!access.is_revoked());
+        server.revoke_session_access();
+        assert!(access.is_revoked());
+        let next = server
+            .session_access("thread", &[])
+            .expect("access")
+            .expect("grant");
+        assert!(!next.is_revoked());
+        drop(access);
+        assert!(!next.is_revoked());
+        server.stop();
+    }
+
+    #[test]
+    fn session_access_binds_identity_restrictions_and_revokes_on_drop() {
+        use crate::computer_use::ComputerUseActivityEvent;
+
+        let (_, server) = test_server();
+        server.start().expect("start fake ingress");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&events);
+        server
+            .dispatcher
+            .set_activity_sink(Some(Arc::new(move |event| {
+                recorded.lock().expect("events").push(event);
+            })));
+        let access = server
+            .session_access("thread-a", &["press_key".to_owned()])
+            .expect("issue access")
+            .expect("running ingress");
+        let token = access.token.clone();
+        let headers = |token: &str| {
+            vec![
+                ("host".to_owned(), "127.0.0.1".to_owned()),
+                ("authorization".to_owned(), format!("Bearer {token}")),
+            ]
+        };
+        let request = |token: &str, body: &[u8]| {
+            server.handle_http_request(
+                "POST",
+                "/mcp",
+                "thread=thread-b&pooled=1&disable=enable",
+                &headers(token),
+                body,
+            )
+        };
+        let list = request(&token, br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+        let list: Value = serde_json::from_slice(&list.body).expect("list response");
+        assert!(
+            list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .all(|tool| { tool["name"] != "press_key" })
+        );
+        let disabled = request(
+            &token,
+            br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"press_key","arguments":{}}}"#,
+        );
+        let disabled: Value = serde_json::from_slice(&disabled.body).expect("disabled response");
+        assert_eq!(disabled["result"]["isError"], true);
+        let nested = request(
+            &token,
+            br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"perform","arguments":{"steps":[{"action":"press_key","key":"Enter"}]}}}"#,
+        );
+        let nested: Value = serde_json::from_slice(&nested.body).expect("nested response");
+        assert_eq!(nested["result"]["isError"], true);
+        assert!(
+            nested["result"]["content"][0]["text"]
+                .as_str()
+                .expect("error text")
+                .contains("Tool disabled by Poracode: press_key")
+        );
+        let enabled = request(
+            &token,
+            br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"enable","arguments":{},"_meta":{"threadId":"thread-b"}}}"#,
+        );
+        let enabled: Value = serde_json::from_slice(&enabled.body).expect("enable response");
+        assert_ne!(enabled["result"]["isError"], true);
+        assert!(events.lock().expect("events").iter().any(|event| matches!(
+            event,
+            ComputerUseActivityEvent::Session { thread_id, active: true } if thread_id == "thread-a"
+        )));
+        drop(access);
+        assert_eq!(request(&token, b"{}").status, 401);
+        assert_eq!(
+            request(
+                "secret-cu-token",
+                br#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#
+            )
+            .status,
+            200
+        );
+        server.stop();
+    }
+
+    #[test]
+    fn revocation_during_action_stops_driver_dispatch() {
+        use crate::computer_use::ComputerUseActivityEvent;
+
+        let (driver, server) = test_server();
+        server.start().expect("start fake ingress");
+        let access = server
+            .session_access("thread-a", &[])
+            .expect("issue access")
+            .expect("running ingress");
+        let token = access.token.clone();
+        let access = Mutex::new(Some(access));
+        server
+            .dispatcher
+            .set_activity_sink(Some(Arc::new(move |event| {
+                if matches!(event, ComputerUseActivityEvent::Action { active: true, .. }) {
+                    drop(access.lock().expect("access").take());
+                }
+            })));
+        let response = server.handle_http_request(
+            "POST",
+            "/mcp",
+            "",
+            &[
+                ("host".to_owned(), "127.0.0.1".to_owned()),
+                ("authorization".to_owned(), format!("Bearer {token}")),
+            ],
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"press_key","arguments":{"window":{"app":"calc","id":1},"key":"Enter"}}}"#,
+        );
+        let response: Value = serde_json::from_slice(&response.body).expect("response");
+        assert_eq!(response["result"]["isError"], true);
+        assert!(driver.press_key_calls.lock().expect("calls").is_empty());
+        server.stop();
     }
 
     #[test]
@@ -1021,5 +1485,111 @@ mod tests {
 
         server.stop();
         assert!(server.info().is_none());
+    }
+
+    #[test]
+    fn shutdown_wakes_partial_request_and_closes_admission() {
+        let (_driver, server) = test_server();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let mut client =
+            TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (stream, _) = listener.accept().expect("accept");
+        server.spawn_worker(stream).expect("spawn worker");
+        client
+            .write_all(b"POST /mcp HTTP/1.1\r\nContent-Length: 100\r\n\r\n{")
+            .expect("partial request");
+        let started = Instant::now();
+        server.stop();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(server.incoming.len(), 0);
+        let (stream, _) = {
+            let _client =
+                TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+            listener.accept().expect("accept")
+        };
+        server.spawn_worker(stream).expect("closed admission");
+        assert_eq!(server.incoming.len(), 0);
+    }
+
+    #[test]
+    fn shutdown_wakes_a_blocked_response_writer() {
+        let (_driver, server) = test_server();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("read timeout");
+        let (mut stream, _) = listener.accept().expect("accept");
+        let writer_server = Arc::clone(&server);
+        let (done, finished) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let bytes = [120u8; 64 * 1024];
+            let deadline = Instant::now() + MCP_WRITE_TIMEOUT;
+            let result = (0..1024)
+                .try_for_each(|_| write_mcp_chunk(&writer_server, &mut stream, &bytes, deadline));
+            let _ = done.send(result.map_err(|error| error.kind()));
+        });
+        let mut byte = [0];
+        assert_eq!(client.peek(&mut byte).expect("response started"), 1);
+        assert!(matches!(
+            finished.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        let started = Instant::now();
+        server.stop();
+        let result = finished.recv_timeout(Duration::from_secs(3));
+        let _ = client.shutdown(std::net::Shutdown::Both);
+        writer.join().expect("writer");
+        assert_eq!(
+            result.expect("shutdown wakes writer"),
+            Err(std::io::ErrorKind::Interrupted)
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn read_deadline_applies_even_when_more_bytes_are_ready() {
+        let (_driver, server) = test_server();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let mut client =
+            TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (mut stream, _) = listener.accept().expect("accept");
+        client.write_all(b"x").expect("write");
+        let mut byte = [0];
+        assert_eq!(
+            read_mcp_chunk(
+                &server,
+                &mut stream,
+                &mut byte,
+                Instant::now() - Duration::from_secs(1)
+            )
+            .expect_err("expired deadline")
+            .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert_eq!(stream.read(&mut byte).expect("unconsumed byte"), 1);
+    }
+
+    #[test]
+    fn concurrent_start_publishes_one_listener_and_shutdown_retires_it() {
+        let (_driver, server) = test_server();
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut threads = Vec::new();
+        for _ in 0..8 {
+            let server = Arc::clone(&server);
+            let barrier = Arc::clone(&barrier);
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                server.start().expect("start").port
+            }));
+        }
+        let ports: Vec<u16> = threads
+            .into_iter()
+            .map(|thread| thread.join().expect("join start"))
+            .collect();
+        assert!(ports.iter().all(|port| *port == ports[0]));
+        server.stop();
+        assert!(server.listen_addr().is_none());
+        assert!(server.start().is_err());
     }
 }

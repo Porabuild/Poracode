@@ -323,24 +323,30 @@ describe("producer stream shapes", () => {
     const streams = buildProducerStreams(3, { firstShellId: "v2q-term-01" });
     expect(streams.map((stream) => stream.shellId)).toEqual([
       "v2q-term-01",
-      "v2q-prod-02",
-      "v2q-prod-03",
+      "shell:v2q-prod-02",
+      "shell:v2q-prod-03",
     ]);
     expect(buildProducerStreams(2).map((stream) => stream.shellId)).toEqual([
-      "v2q-prod-01",
-      "v2q-prod-02",
+      "shell:v2q-prod-01",
+      "shell:v2q-prod-02",
     ]);
   });
 
   it("runs a fork-free loop whose tick line is long enough to be bulk traffic", () => {
     const stream = buildProducerStreams(1)[0]!;
-    const command = producerCommand(stream);
+    const command = producerCommand(stream, "darwin");
     expect(stream.linesPerSecond).toBe(20);
     // The loop is wrapped in an explicit real zsh so the session's login shell
     // (fish on the reference machine) only has to execute one quoted command.
     expect(command).toBe(
       `/bin/zsh -c 'while true; do echo "${stream.tickLine}"; sleep 0.05; done'\r`,
     );
+    const windowsCommand = producerCommand(stream, "win32");
+    const encoded = windowsCommand.match(
+      /^powershell\.exe -NoProfile -EncodedCommand ([A-Za-z0-9+/=]+)\r$/,
+    )?.[1];
+    expect(encoded).toBeDefined();
+    expect(Buffer.from(encoded!, "base64").toString("utf16le")).toContain(stream.tickLine);
     expect(command.endsWith("\r")).toBe(true);
     expect(stream.tickLine.length).toBeGreaterThan(64);
   });
@@ -396,7 +402,7 @@ describe("startProducerStreams procedure payloads", () => {
       initialSize: { cols: 120, rows: 30 },
     });
     const secondStart = startShellPayloadSchema.parse(calls[1]?.payload);
-    expect(secondStart.shellId).toBe("v2q-prod-02");
+    expect(secondStart.shellId).toBe("shell:v2q-prod-02");
     for (const call of calls.slice(2)) {
       const write = writeTerminalPayloadSchema.parse(call.payload);
       expect(write.data).toBe(producerCommand(streams.find((s) => s.shellId === write.threadId)!));
@@ -423,8 +429,8 @@ describe("startProducerStreams procedure payloads", () => {
 describe("verifyProducerStreams", () => {
   it("verifies only streams with more than five observed ticks and reports binding evidence", async () => {
     const lines: Record<string, string> = {
-      "v2q-prod-01": "v2q-prod-01-tick\n".repeat(6),
-      "v2q-prod-02": "v2q-prod-02-tick\n".repeat(2),
+      "shell:v2q-prod-01": "shell:v2q-prod-01-tick\n".repeat(6),
+      "shell:v2q-prod-02": "shell:v2q-prod-02-tick\n".repeat(2),
     };
     const cdp = stubCdp(async (procedure, payload) => {
       expect(procedure).toBe("readTerminalSnapshot");
@@ -445,18 +451,18 @@ describe("verifyProducerStreams", () => {
     });
     expect(result.verified).toBe(1);
     expect(result.samples[0]).toMatchObject({
-      shellId: "v2q-prod-01",
+      shellId: "shell:v2q-prod-01",
       ticks: 6,
       processState: "running",
-      sampleBytes: lines["v2q-prod-01"]!.length,
-      generation: "gen-v2q-prod-01",
+      sampleBytes: lines["shell:v2q-prod-01"]!.length,
+      generation: "gen-shell:v2q-prod-01",
       tickPresent: true,
     });
     expect(result.samples[1]).toMatchObject({
-      shellId: "v2q-prod-02",
+      shellId: "shell:v2q-prod-02",
       ticks: 2,
       processState: "running",
-      sampleBytes: lines["v2q-prod-02"]!.length,
+      sampleBytes: lines["shell:v2q-prod-02"]!.length,
       tickPresent: true,
     });
   });

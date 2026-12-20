@@ -256,7 +256,8 @@ interface MemoryBudgetVerdicts {
 /**
  * Memory budget inputs. Renderer working set and Node host RSS come from the
  * desktop-main `appMetrics` NDJSON merged by `summarizeNodePerfDirectory`;
- * renderer heap growth is the first-to-last `performance.memory` sample inside
+ * Windows also measures the Rust backend process tree when the Node roles are absent.
+ * Renderer heap growth is the first-to-last `performance.memory` sample inside
  * the steady window. Missing measurements stay null and never pass a budget.
  */
 function measureMemoryBudgetInputs(input: {
@@ -266,6 +267,7 @@ function measureMemoryBudgetInputs(input: {
     readonly samples: number;
     readonly peakOwnRssKb: number | null;
     readonly peakTotalRssKb: number | null;
+    readonly peakBackendRssKb: number | null;
   } | null;
 }): MemoryBudgetMeasurements {
   const chromium = input.nodePerf.find(
@@ -278,7 +280,9 @@ function measureMemoryBudgetInputs(input: {
   );
   const nodeHostsRssMb = nodeHostRoles.some((role) => role.rssBytesMax !== null)
     ? nodeHostRoles.reduce((sum, role) => sum + (role.rssBytesMax ?? 0), 0) / (1024 * 1024)
-    : null;
+    : input.sampler?.peakBackendRssKb != null
+      ? input.sampler.peakBackendRssKb / 1024
+      : null;
   const heap = input.heapSamples.filter(
     (sample): sample is RendererHeapSample & { usedJSHeapSizeBytes: number } =>
       typeof sample.usedJSHeapSizeBytes === "number",
@@ -772,7 +776,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         // Attributes response and swallowed harness input during that wait; a
         // POSIX `sh -l` login shell starts without terminal probing. Declared
         // harness environment, recorded in the run manifest.
-        ...(spec.producers > 0 ? { SHELL: "/bin/sh" } : {}),
+        ...(spec.producers > 0 && process.platform !== "win32" ? { SHELL: "/bin/sh" } : {}),
         // A structured cell must not inherit a mock-agent flag from the
         // invoking shell: the launcher's real mode never sets it, and the
         // fixture must be launched by the production guard, not around it.
@@ -1492,7 +1496,10 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         terminalFirstDelivery = await deliverTerminalCommand({
           cdp,
           shellId: panelShellId,
-          command: `F=v2qpanel${terminalToken}; echo $F-one`,
+          command:
+            process.platform === "win32"
+              ? `$F='v2qpanel${terminalToken}'; echo $F-one`
+              : `F=v2qpanel${terminalToken}; echo $F-one`,
         });
         terminalWaitFirst = await waitForTerminalRenderedText({
           cdp,
@@ -2453,7 +2460,9 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           structuredProducerVisible: Boolean(structuredWorkloadSpec),
           producerShellEnv:
             spec.producers > 0
-              ? "SHELL=/bin/sh (harness-declared login shell for headless PTY producers; avoids interactive prompt-framework terminal queries)"
+              ? process.platform === "win32"
+                ? "Windows default shell with PowerShell producer"
+                : "SHELL=/bin/sh (harness-declared login shell for headless PTY producers; avoids interactive prompt-framework terminal queries)"
               : null,
           visibleTerminal: spec.visibleTerminal,
           catalogThreads: spec.catalogThreads,

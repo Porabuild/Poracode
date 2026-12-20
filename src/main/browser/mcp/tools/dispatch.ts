@@ -22,17 +22,20 @@ export async function dispatchTool(
   payload: Record<string, unknown>,
   ctx: ToolContext,
 ): Promise<unknown> {
+  ctx.signal?.throwIfAborted();
   name = normalizeToolName(name);
   if (name === "perform")
     readPerformSteps(payload, (ctx.disabledTools ?? []).map(normalizeToolName));
   if (name === "perform" || PAGE_TOOL_NAMES.has(name)) {
     const { tab } = await requireTab(ctx, payload);
+    ctx.signal?.throwIfAborted();
     const page = {
       cdp: tab.cdp,
       webContents: tab.webContents,
       allowEval: ctx.allowEval,
       allowDataAccess: ctx.allowDataAccess,
       disabledTools: (ctx.disabledTools ?? []).map(normalizeToolName),
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
     };
     return name === "perform"
       ? performPageActions(payload, page)
@@ -89,12 +92,16 @@ export async function dispatchTool(
         tabs: ctx.manager.snapshot(),
       };
     case "enable": {
-      ctx.manager.setAutomationSession(ctx.threadId ?? "unscoped", true);
       const tab = ctx.manager.getActiveTab();
       if (tab) {
         await ctx.manager.ensureTabReady(tab.tabId);
+        ctx.signal?.throwIfAborted();
         await tab.cdp.attach();
+        ctx.signal?.throwIfAborted();
+        ctx.manager.setAutomationSession(ctx.threadId ?? "unscoped", true);
         await setCursorOverlayVisible(tab.cdp, true);
+      } else {
+        ctx.manager.setAutomationSession(ctx.threadId ?? "unscoped", true);
       }
       return { enabled: true };
     }
@@ -106,6 +113,7 @@ export async function dispatchTool(
       const tab = ctx.manager.getActiveTab();
       if (shouldHidePresence && tab) {
         await tab.cdp.attach();
+        ctx.signal?.throwIfAborted();
         await setCursorOverlayVisible(tab.cdp, false);
       }
       return { enabled: false };
@@ -127,6 +135,7 @@ export async function dispatchTool(
     }
     case "navigate": {
       const tabId = await resolveTabId(ctx, payload);
+      ctx.signal?.throwIfAborted();
       const url = String(payload.url ?? "");
       if (!url) throw new Error("url required");
       await ctx.manager.navigate(tabId, url);
@@ -134,6 +143,7 @@ export async function dispatchTool(
     }
     case "reload": {
       const tabId = await resolveTabId(ctx, payload);
+      ctx.signal?.throwIfAborted();
       await ctx.manager.reload(tabId);
       return { ok: true };
     }
@@ -150,6 +160,7 @@ export async function dispatchTool(
     }
     case "console": {
       const { tab } = await requireTab(ctx, payload);
+      ctx.signal?.throwIfAborted();
       const limit = clampInteger(payload.limit, 50, 1, 100);
       const offset = clampInteger(payload.offset, 0, 0, Number.MAX_SAFE_INTEGER);
       const level =
@@ -170,9 +181,12 @@ export async function dispatchTool(
     }
     case "requests": {
       const { tab } = await requireTab(ctx, payload);
+      ctx.signal?.throwIfAborted();
       await tab.cdp.attach();
+      ctx.signal?.throwIfAborted();
       if (!tab.network.isEnabled()) {
         await tab.network.enable(tab.cdp);
+        ctx.signal?.throwIfAborted();
       }
       const filter = typeof payload.filter === "string" ? payload.filter : undefined;
       const limit = clampInteger(payload.limit, 50, 1, 100);
@@ -190,7 +204,9 @@ export async function dispatchTool(
     }
     case "dialog": {
       const { tab } = await requireTab(ctx, payload);
+      ctx.signal?.throwIfAborted();
       await tab.cdp.attach();
+      ctx.signal?.throwIfAborted();
       const op = String(payload.op ?? "set") as "set" | "wait" | "recent";
       if (op === "recent") {
         const limit = typeof payload.limit === "number" ? payload.limit : 10;
@@ -215,7 +231,9 @@ export async function dispatchTool(
     }
     case "addscript": {
       const { tab } = await requireTab(ctx, payload);
+      ctx.signal?.throwIfAborted();
       await tab.cdp.attach();
+      ctx.signal?.throwIfAborted();
       const op = String(payload.op ?? "add") as "add" | "remove" | "removeAll";
       if (op === "add") {
         const source = String(payload.source ?? "");
@@ -234,6 +252,7 @@ export async function dispatchTool(
       if (op === "removeAll") {
         const ids = tab.listInitScripts();
         for (const id of ids) {
+          ctx.signal?.throwIfAborted();
           try {
             await removeInitScript(tab.cdp, id);
           } catch {}
@@ -245,7 +264,9 @@ export async function dispatchTool(
     }
     case "addstyle": {
       const { tab } = await requireTab(ctx, payload);
+      ctx.signal?.throwIfAborted();
       await tab.cdp.attach();
+      ctx.signal?.throwIfAborted();
       const op = String(payload.op ?? "add") as "add" | "oneshot";
       const css = String(payload.css ?? "");
       if (!css) throw new Error("css required");

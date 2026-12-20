@@ -29,17 +29,20 @@ const fixture = join(import.meta.dirname, "../fixtures/released-1.8.2");
 const expected = JSON.parse(readFileSync(join(fixture, "expected.json"), "utf8"));
 let root: string | undefined;
 let lease: HostOwnerLease | undefined;
+let work: Promise<void> | undefined;
 const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 afterEach(async () => {
-  lease?.release();
-  await lease?.nativeProfile?.close();
+  await work?.catch(() => undefined);
+  await lease?.close();
   lease = undefined;
   vi.restoreAllMocks();
   if (root) rmSync(root, { recursive: true, force: true });
+  root = undefined;
+  work = undefined;
 });
 
-it("promotes the actual released schema42 and preserves history through current migrations and a second launch", async () => {
+async function exerciseUpgrade() {
   // Fixture created by the unmodified v1.8.2 initializer/runtime writers, not
   // by relabelling the current schema. Frozen-source hashes are in expected.json.
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-released182-")));
@@ -154,8 +157,7 @@ it("promotes the actual released schema42 and preserves history through current 
   };
   await checkUpgraded();
   expect(digest(sourceDatabase)).toBe(before);
-  lease.release();
-  await lease.nativeProfile?.close();
+  await lease.close();
   lease = await HostOwnerLease.acquireNative(paths, "desktop");
   expect((await ensureDesktopOwnedRoot(lease)).baseDir).toBe(promoted.baseDir);
   await checkUpgraded();
@@ -168,4 +170,10 @@ it("promotes the actual released schema42 and preserves history through current 
     preserved.close();
   }
   expect(digest(sourceDatabase)).toBe(before);
+}
+
+it("promotes the actual released schema42 and preserves history through current migrations and a second launch", () => {
+  expect.hasAssertions();
+  work = exerciseUpgrade();
+  return work;
 });

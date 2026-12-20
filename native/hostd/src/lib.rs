@@ -19,7 +19,10 @@ pub mod device_launch;
 pub mod device_preview;
 pub mod durable;
 pub mod events;
+pub mod forward_auth;
 pub mod forward_gateway;
+pub mod forward_http;
+pub mod forward_registry;
 pub mod framed_ipc;
 pub mod helpers;
 pub mod host_admin;
@@ -61,8 +64,10 @@ pub mod scrollback;
 pub mod settings_authority;
 pub mod shutdown;
 pub mod sqlite_ops;
+pub mod standalone_ssh;
 pub mod static_web;
 pub mod supervisor_bridge;
+pub mod upgrade_backup;
 pub mod usage_http;
 #[cfg(windows)]
 mod windows_file;
@@ -152,6 +157,7 @@ pub const CAPABILITIES: &[&str] = &[
     "remote-http-bridge-v1",
     "local-image-thumb-v1",
     "ssh-environment-v1",
+    "upgrade-admission-v1",
 ];
 
 /// Node-style platform name (`darwin` | `linux` | `win32`).

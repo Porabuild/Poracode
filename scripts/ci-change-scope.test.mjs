@@ -394,6 +394,9 @@ void test("host service source and preparation changes run only the host service
     "scripts/prepare-hostdb-writer.test.mjs",
     "scripts/prepare-hostd.mjs",
     "scripts/generate-hostdb-usage-pricing.mjs",
+    "src/shared/sshRemoteShell.ts",
+    "src/shared/sshRemoteScripts.ts",
+    "src/shared/remote/protocol/core.ts",
   ]) {
     const scope = classifyChanges([path]);
     assert.equal(scope.hostServices, true, path);

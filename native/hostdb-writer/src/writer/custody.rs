@@ -17,8 +17,10 @@ mod inventory;
 mod inventory_finish;
 mod inventory_history;
 mod inventory_input;
+mod inventory_v6;
 mod launch;
 mod lifecycle;
+mod managed_session;
 mod outcome;
 mod projection;
 mod provision;
@@ -29,7 +31,9 @@ mod wsl;
 mod wsl_adoption;
 mod wsl_inventory;
 
-const VERSION: i64 = 6;
+pub use managed_session::ManagedCustodySession;
+
+const VERSION: i64 = 7;
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 const LEGACY_UNVERIFIED_PREDISPATCH: &str = "legacy-unverified-predispatch-v2";
 const RETIREMENT_OUTCOME: &str = "retirement-proof-v1";
@@ -242,16 +246,31 @@ fn is_scope_quarantined(
     excluded_rejected_generation: Option<&str>,
     include_global: bool,
 ) -> OpResult<bool> {
+    let managed: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE type='table' AND name='managed_unproven_retirements')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    let retired = if managed {
+        "EXISTS(SELECT 1 FROM temp.managed_unproven_retirements WHERE scope_key=?9)".to_owned()
+    } else {
+        format!(
+            "EXISTS(SELECT 1 FROM execution_claims c JOIN execution_operations o
+           ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
+           WHERE c.scope_key=?9 AND {UNPROVEN_RETIREMENT})"
+        )
+    };
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM executor_quarantined_scopes WHERE scope_key=?9)
+         OR EXISTS(SELECT 1 FROM inventory_v6_quarantine WHERE scope_key=?9)
          OR EXISTS(SELECT 1 FROM executor_rejected_constraints WHERE scope_key=?9
            AND (?10 IS NULL OR execution_generation_id<>?10))
          OR EXISTS(SELECT 1 FROM executor_contradictions c WHERE (?11=1 AND c.global=1)
            OR EXISTS(SELECT 1 FROM executor_contradiction_scopes s
              WHERE s.contradiction_id=c.id AND s.scope_key=?9))
-         OR EXISTS(SELECT 1 FROM execution_claims c JOIN execution_operations o
-           ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
-           WHERE c.scope_key=?9 AND {UNPROVEN_RETIREMENT})"
+         OR {retired}"
     );
     tx.prepare_cached(&sql)
         .map_err(sql_failed)?
@@ -284,6 +303,7 @@ fn recovery_blocked_scopes(tx: &Transaction<'_>, params: &Value) -> OpResult<Val
         "SELECT scope_key FROM execution_claims WHERE state IN ('reconciling','unresolved')
          OR (state<>'retired' AND scope_key IN (SELECT value FROM json_each(?9)))
          UNION SELECT scope_key FROM executor_quarantined_scopes
+         UNION SELECT scope_key FROM inventory_v6_quarantine
          UNION SELECT scope_key FROM executor_rejected_constraints
          UNION SELECT scope_key FROM executor_contradiction_scopes
          UNION SELECT c.scope_key FROM execution_claims c JOIN execution_operations o
@@ -436,7 +456,20 @@ pub(crate) fn commit(owner: &Connection, params: &Value) -> OpResult<Value> {
         .map_err(sql_failed)?;
     check_authority(&tx, params)?;
     let receipt = write_transaction(&tx, params)?;
-    let projection = projection::read(&tx)?;
+    let projection = if matches!(
+        params["action"].as_str(),
+        Some(
+            "beginInventoryV6"
+                | "stageInventoryPageV6"
+                | "prepareInventoryV6"
+                | "fenceInventoryV6"
+                | "abandonInventoryV6"
+        )
+    ) {
+        Value::Null
+    } else {
+        projection::read(&tx)?
+    };
     tx.commit().map_err(sql_failed)?;
     Ok(json!({"receipt":receipt,"projection":projection}))
 }
@@ -450,6 +483,14 @@ fn write_transaction(tx: &Transaction<'_>, params: &Value) -> OpResult<Value> {
             | "recordExecutorBarrierIdentityContradiction",
         ) => instance::apply(tx, params),
         Some("reconcileInventory") => inventory::apply(tx, params),
+        Some(
+            "beginInventoryV6"
+            | "stageInventoryPageV6"
+            | "prepareInventoryV6"
+            | "fenceInventoryV6"
+            | "activateInventoryV6"
+            | "abandonInventoryV6",
+        ) => inventory_v6::apply(tx, params),
         Some("prepareReAdoption" | "markReAdoptionDispatching") => {
             adoption_prepare::apply(tx, params)
         }
@@ -488,15 +529,25 @@ fn write_transaction(tx: &Transaction<'_>, params: &Value) -> OpResult<Value> {
 
 pub(crate) fn read(owner: &Connection, params: &Value) -> OpResult<Value> {
     let conn = journal_connection(owner, params, false)?;
+    read_from(&conn, params)
+}
+
+fn read_from(conn: &Connection, params: &Value) -> OpResult<Value> {
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    let root_id = check_authority(&tx, params)?;
+    let result = read_transaction(&tx, params)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(result)
+}
+
+fn read_transaction(tx: &Transaction<'_>, params: &Value) -> OpResult<Value> {
+    let root_id = check_authority(tx, params)?;
     let result = match params.get("query").and_then(Value::as_str) {
-        Some("projection") => projection::read(&tx),
-        Some("executorWitness") => evidence::executor_witness(&tx),
-        Some("launchEvidence") => evidence::launch_evidence(&tx, params),
-        Some("claim" | "scopeClaim" | "operation") => records::read(&tx, params),
-        Some("recoveryBlockedScopes") => recovery_blocked_scopes(&tx, params),
-        Some("wslRecovery") => wsl::snapshot(&tx, root_id),
+        Some("projection") => projection::read(tx),
+        Some("executorWitness") => evidence::executor_witness(tx),
+        Some("launchEvidence") => evidence::launch_evidence(tx, params),
+        Some("claim" | "scopeClaim" | "operation") => records::read(tx, params),
+        Some("recoveryBlockedScopes") => recovery_blocked_scopes(tx, params),
+        Some("wslRecovery") => wsl::snapshot(tx, root_id),
         Some("recoveryExecutorBinding") => {
             let binding: Option<Value> = tx
                 .query_row(
@@ -522,10 +573,9 @@ pub(crate) fn read(owner: &Connection, params: &Value) -> OpResult<Value> {
                 .map_err(sql_failed)?;
             Ok(binding.unwrap_or(Value::Null))
         }
-        Some("recoveryClaim") => evidence::recovery_claim(&tx, params),
+        Some("recoveryClaim") => evidence::recovery_claim(tx, params),
         _ => Err(failed("Unknown execution custody read")),
     }?;
-    tx.commit().map_err(sql_failed)?;
     Ok(result)
 }
 
@@ -768,13 +818,22 @@ fn quarantine_conflicting_inventory(tx: &Transaction<'_>, now: i64) -> rusqlite:
 }
 
 fn expected_job_name(root_id: &str, generation: &str, job: &str, pid: Option<i64>) -> bool {
-    if job == format!("Local\\poracode-execd-{root_id}-{generation}")
-        || job == format!("pgid:0:{}", generation.to_lowercase())
-    {
+    if job == format!("Local\\poracode-execd-{root_id}-{generation}") {
         return true;
     }
     let Some(value) = job.strip_prefix("pgid:") else {
         return false;
+    };
+    let value = if let Some((group, suffix)) = value.split_once(':') {
+        if suffix != generation.to_lowercase() {
+            return false;
+        }
+        if group == "0" {
+            return pid.is_none();
+        }
+        group
+    } else {
+        value
     };
     !value.is_empty()
         && !value.starts_with('0')
@@ -1003,7 +1062,7 @@ fn has_prior_executor_retirement(tx: &Transaction<'_>, item: &Value) -> rusqlite
 
 type Migration = fn(&Connection) -> rusqlite::Result<()>;
 const MIGRATIONS: [Migration; VERSION as usize] = [
-    create_v1, migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5,
+    create_v1, migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5, migrate_v6,
 ];
 
 fn schema_cookie(db: &Connection) -> OpResult<i64> {
@@ -1211,6 +1270,11 @@ fn migrate_v5(conn: &Connection) -> rusqlite::Result<()> {
            daemon_instance_id TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (root_id, distro)) STRICT;
          UPDATE execution_claims SET executor_kind = 'windows-execd' WHERE executor_instance_id IS NOT NULL;",
     )?;
+    conn.pragma_update(None, "user_version", 6)
+}
+
+fn migrate_v6(conn: &Connection) -> rusqlite::Result<()> {
+    inventory_v6::migrate(conn)?;
     conn.pragma_update(None, "user_version", VERSION)
 }
 
@@ -1221,6 +1285,25 @@ mod tests {
 
     fn request(path: &Path) -> Value {
         json!({"path":path,"ownerGeneration":Uuid::new_v4().to_string(),"writerGeneration":Uuid::new_v4().to_string()})
+    }
+
+    #[test]
+    fn zero_process_group_is_only_valid_without_a_pid() {
+        let generation = Uuid::new_v4().to_string();
+        let placeholder = format!("pgid:0:{generation}");
+        assert!(expected_job_name("root", &generation, &placeholder, None));
+        assert!(!expected_job_name(
+            "root",
+            &generation,
+            &placeholder,
+            Some(123)
+        ));
+        assert!(expected_job_name(
+            "root",
+            &generation,
+            &format!("pgid:123:{generation}"),
+            Some(123)
+        ));
     }
 
     #[test]

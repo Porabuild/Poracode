@@ -42,6 +42,24 @@ describe("perform page workflows", () => {
     ).rejects.toThrow("Tool disabled by Poracode: click");
     expect(dispatch).not.toHaveBeenCalled();
   });
+  it("does not start another action or observation after revocation", async () => {
+    const controller = new AbortController();
+    const dispatch = vi
+      .mocked(page.dispatchPageTool)
+      .mockReset()
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return { ok: true };
+      });
+    await expect(
+      performPageActions(
+        { steps: [{ action: "click" }, { action: "fill" }] },
+        { ...context, signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("honors snapshot restrictions for implicit observation", async () => {
     const dispatch = vi.mocked(page.dispatchPageTool).mockReset();
     await expect(

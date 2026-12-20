@@ -8,7 +8,7 @@
 //! - plugin & MCP inventories, configuration, and catalogs (`plugins-*`, `mcp-*`, `catalogs-*`, `package-*`, `plugin-enabled`)
 //! - controlled CLI runs (`run-*`)
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -109,6 +109,23 @@ pub struct HostAdminConfig {
 /// Active check closure supplied by the control server so long-running admin
 /// handlers abort cleanly if shutdown begins or ownership is lost.
 pub type ActiveGuard<'a> = &'a dyn Fn() -> Result<(), String>;
+
+struct RunWatch {
+    events: Arc<EventBus>,
+    subscription: String,
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for RunWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.events.unsubscribe(&self.subscription);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 #[derive(Debug)]
 struct ExportSessionState {
@@ -527,11 +544,8 @@ impl HostAdminService {
     }
 
     fn resolve_secret_key(&self) -> Result<[u8; 32], String> {
-        if let Ok(env_b64) = std::env::var("PORACODE_SECRET_STORAGE_KEY") {
-            let trimmed = env_b64.trim();
-            if !trimmed.is_empty() {
-                return crate::managed_secret::decode_secret_storage_key(trimmed);
-            }
+        if let Some(key) = crate::managed_secret::configured_storage_key()? {
+            return Ok(key);
         }
 
         let key_path = self.config.base_dir.join("secret-key.headless");
@@ -2534,28 +2548,20 @@ impl HostAdminService {
 
     fn handle_plugins_list(&self, refresh: bool) -> Result<Value, String> {
         let settings = self.read_settings_map()?;
-        if self.native_supervisor.is_some() || self.supervisor_bridge.is_some() {
-            let method = if refresh {
-                "refreshPlugins"
-            } else {
-                "listPlugins"
-            };
-            if let Ok(resp) = self.call_bridge(method, json!({}))
-                && let Some(plugins) = resp.get("plugins").and_then(Value::as_array)
-            {
-                return Ok(json!({
-                    "formatVersion": HOST_ADMIN_INVENTORY_FORMAT_VERSION,
-                    "scope": "global",
-                    "plugins": summarize_plugin_inventory(plugins, &settings),
-                }));
-            }
-        }
-        // Derive deterministic global inventory from settings if supervisor plugin snapshot is unavailable
-        let empty = Vec::new();
+        let method = if refresh {
+            "refreshPlugins"
+        } else {
+            "listPlugins"
+        };
+        let response = self.call_bridge(method, json!({}))?;
+        let plugins = response
+            .get("plugins")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "Invalid plugin inventory.".to_owned())?;
         Ok(json!({
             "formatVersion": HOST_ADMIN_INVENTORY_FORMAT_VERSION,
             "scope": "global",
-            "plugins": summarize_plugin_inventory(&empty, &settings),
+            "plugins": summarize_plugin_inventory(plugins, &settings),
         }))
     }
 
@@ -2840,8 +2846,19 @@ impl HostAdminService {
                 }
             }
             "http" | "sse" => {
-                let _ = req_nonempty_str(&transport, "url", 4096)?;
-                if let Some(headers_map) = transport.get("headers").and_then(Value::as_object) {
+                let url = req_nonempty_str(&transport, "url", 4096)?;
+                if !crate::native_supervisor::user_mcp::valid_url(url) {
+                    return Err("Invalid MCP server URL.".to_owned());
+                }
+                if let Some(headers) = transport.get("headers") {
+                    let parsed: BTreeMap<String, String> = serde_json::from_value(headers.clone())
+                        .map_err(|_| "Invalid MCP server headers.".to_owned())?;
+                    if !crate::native_supervisor::user_mcp::valid_headers(&parsed) {
+                        return Err("Invalid MCP server headers.".to_owned());
+                    }
+                    let headers_map = headers
+                        .as_object()
+                        .ok_or_else(|| "Invalid MCP server headers.".to_owned())?;
                     let sealed_headers = self.seal_mcp_kv(headers_map)?;
                     sealed_transport.insert("headers".to_owned(), Value::Object(sealed_headers));
                 }
@@ -2885,180 +2902,132 @@ impl HostAdminService {
         is_active: ActiveGuard<'_>,
     ) -> Result<Value, String> {
         let authority = self.require_settings()?;
-        match action {
-            "catalogs-list" => {}
-            "catalogs-add" => {
-                let source = command
-                    .get("source")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| "Missing catalog source.".to_owned())?;
-                validate_catalog_source(source)?;
-                let snap = authority.read_full().map_err(|e| e.to_string())?;
-                let mut catalogs = snap
-                    .settings
-                    .get("pluginCatalogs")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let new_id = Uuid::new_v4().to_string();
-                let name = opt_str(source, "name").unwrap_or("Plugin Catalog");
-                catalogs.push(json!({
-                    "id": new_id,
-                    "name": name,
-                    "source": Value::Object(source.clone()),
-                    "revision": "0",
-                    "refreshedAt": current_unix_ms() as u64,
-                    "entries": [],
-                }));
-                let mut patch = Map::new();
-                patch.insert("pluginCatalogs".to_owned(), Value::Array(catalogs));
-                self.patch_settings(patch, snap.sequence)?;
-            }
-            "catalogs-inspect" => {
-                let catalog_id = req_nonempty_str(command, "catalogId", 64)?;
-                validate_uuid(catalog_id, "catalogId")?;
-                let settings = self.read_settings_map()?;
-                let _ = find_catalog(&settings, catalog_id)?;
-            }
-            "catalogs-refresh" => {
-                let catalog_id = req_nonempty_str(command, "catalogId", 64)?;
-                validate_uuid(catalog_id, "catalogId")?;
-                if self.native_supervisor.is_some() || self.supervisor_bridge.is_some() {
-                    let _ = self.call_bridge(
-                        "pluginCatalog",
-                        json!({ "action": "refresh", "catalogId": catalog_id }),
-                    )?;
-                } else {
-                    let snap = authority.read_full().map_err(|e| e.to_string())?;
-                    let mut catalogs = snap
-                        .settings
-                        .get("pluginCatalogs")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    let pos = catalogs
-                        .iter()
-                        .position(|c| c.get("id").and_then(Value::as_str) == Some(catalog_id))
-                        .ok_or_else(|| format!("Plugin catalog '{catalog_id}' was not found."))?;
-                    if let Some(obj) = catalogs[pos].as_object_mut() {
-                        obj.insert("refreshedAt".to_owned(), json!(current_unix_ms() as u64));
-                    }
-                    let mut patch = Map::new();
-                    patch.insert("pluginCatalogs".to_owned(), Value::Array(catalogs));
-                    self.patch_settings(patch, snap.sequence)?;
+        if matches!(
+            action,
+            "catalogs-list"
+                | "catalogs-add"
+                | "catalogs-inspect"
+                | "catalogs-refresh"
+                | "catalogs-remove"
+                | "package-inspect"
+        ) {
+            let payload = match action {
+                "catalogs-list" => json!({"action":"list"}),
+                "catalogs-add" => {
+                    let source = command
+                        .get("source")
+                        .and_then(Value::as_object)
+                        .ok_or_else(|| "Missing catalog source.".to_owned())?;
+                    validate_catalog_source(source)?;
+                    json!({"action":"add", "source":source})
                 }
+                "catalogs-inspect" | "catalogs-refresh" | "catalogs-remove" => {
+                    let id = req_nonempty_str(command, "catalogId", 64)?;
+                    validate_uuid(id, "catalogId")?;
+                    json!({"action": match action {
+                        "catalogs-refresh" => "refresh",
+                        "catalogs-remove" => "remove-source",
+                        _ => "list",
+                    }, "catalogId":id})
+                }
+                _ => {
+                    let id = req_nonempty_str(command, "catalogId", 64)?;
+                    validate_uuid(id, "catalogId")?;
+                    let name = req_nonempty_str(command, "entryName", 200)?;
+                    json!({"action":"inspect", "catalogId":id, "entryName":name})
+                }
+            };
+            is_active()?;
+            let result = self.call_bridge("pluginCatalog", payload)?;
+            if action == "catalogs-inspect"
+                && !result["catalogs"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| item["id"] == command["catalogId"])
+                })
+            {
+                return Err("Plugin catalog was not found.".to_owned());
             }
-            "catalogs-remove" => {
-                let catalog_id = req_nonempty_str(command, "catalogId", 64)?;
-                validate_uuid(catalog_id, "catalogId")?;
-                self.edit_settings_field("pluginCatalogs", is_active, |current| {
-                    let mut list = current.as_array().cloned().unwrap_or_default();
-                    let before = list.len();
-                    list.retain(|c| c.get("id").and_then(Value::as_str) != Some(catalog_id));
-                    if list.len() == before {
-                        return Err(format!("Plugin catalog '{catalog_id}' was not found."));
-                    }
-                    Ok(Value::Array(list))
-                })?;
-            }
-            "package-inspect" => {
-                let catalog_id = req_nonempty_str(command, "catalogId", 64)?;
-                validate_uuid(catalog_id, "catalogId")?;
-                let entry_name = req_nonempty_str(command, "entryName", 200)?;
-                let settings = self.read_settings_map()?;
-                let catalog = find_catalog(&settings, catalog_id)?;
-                let entry = find_catalog_entry(&catalog, entry_name)?;
-                let inspection = build_package_inspection(catalog_id, &catalog, &entry)?;
-                return Ok(build_catalog_result(
-                    Value::Object(command.clone()),
-                    &settings,
-                    Some(inspection),
-                    None,
-                ));
-            }
+            let settings = self.read_settings_map()?;
+            return Ok(native_catalog_result(
+                Value::Object(command.clone()),
+                &result,
+                &settings,
+            ));
+        }
+        match action {
             "package-install" | "package-update" => {
                 let catalog_id = req_nonempty_str(command, "catalogId", 64)?;
                 validate_uuid(catalog_id, "catalogId")?;
                 let entry_name = req_nonempty_str(command, "entryName", 200)?;
                 let review_digest = req_sha256_hex(command, "reviewDigest")?;
-                if let Some(bridge) = &self.supervisor_bridge {
-                    let _ = bridge
-                        .request(
-                            if action == "package-install" {
-                                "installPluginPackage"
-                            } else {
-                                "updatePluginPackage"
-                            },
-                            json!({
-                                "catalogId": catalog_id,
-                                "entryName": entry_name,
-                                "reviewDigest": review_digest,
-                            }),
-                        )
-                        .map_err(|err| err.to_string())?;
-                } else {
-                    let snap = authority.read_full().map_err(|e| e.to_string())?;
-                    let catalog = find_catalog(&snap.settings, catalog_id)?;
-                    let entry = find_catalog_entry(&catalog, entry_name)?;
-                    let actual_digest = compute_catalog_entry_digest(&entry)?;
-                    if actual_digest != review_digest {
-                        return Err(
-                            "Catalog package digest changed since inspection. Run package inspect again."
-                                .to_owned(),
-                        );
-                    }
-                    let mut installs = snap
-                        .settings
-                        .get("pluginInstallations")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    installs.retain(|inst| {
-                        inst.get("pluginName").and_then(Value::as_str) != Some(entry_name)
-                    });
-                    installs.push(json!({
-                        "pluginName": entry_name,
-                        "catalogId": catalog_id,
-                        "catalogName": catalog.get("name").and_then(Value::as_str).unwrap_or("Catalog"),
-                        "entryName": entry_name,
-                        "revision": catalog.get("revision").and_then(Value::as_str).unwrap_or("0"),
-                        "digest": actual_digest,
-                        "installedAt": current_unix_ms() as u64,
-                        "enabled": true,
-                    }));
-                    let mut patch = Map::new();
-                    patch.insert("pluginInstallations".to_owned(), Value::Array(installs));
-                    self.patch_settings(patch, snap.sequence)?;
+                let inspection = self.call_bridge(
+                    "pluginCatalog",
+                    json!({"action":"inspect", "catalogId":catalog_id, "entryName":entry_name}),
+                )?;
+                let plugin = &inspection["inspection"]["plugin"];
+                if plugin["name"].as_str() != Some(entry_name)
+                    || inspection["inspection"]["digest"].as_str() != Some(review_digest.as_str())
+                {
+                    return Err(
+                        "Catalog package changed since inspection. Run package inspect again."
+                            .to_owned(),
+                    );
                 }
+                let initial_state = catalog_install_state(plugin)?;
+                is_active()?;
+                let result = self.call_bridge(
+                    "pluginCatalog",
+                    json!({
+                        "action": if action == "package-install" { "install" } else { "update" },
+                        "catalogId":catalog_id, "entryName":entry_name, "reviewDigest":review_digest,
+                    }),
+                )?;
+                if !result["installations"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["pluginName"].as_str() == Some(entry_name)
+                            && item["catalogId"].as_str() == Some(catalog_id)
+                            && item["entryName"].as_str() == Some(entry_name)
+                            && item["digest"].as_str() == Some(review_digest.as_str())
+                    })
+                }) {
+                    return Err("The supervisor did not confirm the reviewed package; inspect plugins list before retrying.".to_owned());
+                }
+                if action == "package-install" {
+                    self.edit_settings_field("installedPlugins", is_active, |current| {
+                        let mut installed = current.as_object().cloned().unwrap_or_default();
+                        installed.entry(entry_name.to_owned()).or_insert(Value::Object(initial_state.clone()));
+                        Ok(Value::Object(installed))
+                    }).map_err(|err| format!("Package files were installed, but activation policy was not saved: {err}"))?;
+                }
+                let settings = self.read_settings_map()?;
+                Ok(native_catalog_result(
+                    Value::Object(command.clone()),
+                    &result,
+                    &settings,
+                ))
             }
             "package-remove" => {
                 let plugin_name = req_nonempty_str(command, "pluginName", 200)?;
-                let snap = authority.read_full().map_err(|e| e.to_string())?;
-                let mut installs = snap
-                    .settings
-                    .get("pluginInstallations")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let before = installs.len();
-                installs
-                    .retain(|i| i.get("pluginName").and_then(Value::as_str) != Some(plugin_name));
-                if installs.len() == before {
-                    return Err(format!(
-                        "Plugin '{plugin_name}' is not installed from a catalog."
-                    ));
-                }
-                let mut installed_map = snap
-                    .settings
-                    .get("installedPlugins")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                installed_map.remove(plugin_name);
-                let mut patch = Map::new();
-                patch.insert("pluginInstallations".to_owned(), Value::Array(installs));
-                patch.insert("installedPlugins".to_owned(), Value::Object(installed_map));
-                self.patch_settings(patch, snap.sequence)?;
+                is_active()?;
+                let result = self.call_bridge(
+                    "pluginCatalog",
+                    json!({"action":"remove-package", "pluginName":plugin_name}),
+                )?;
+                self.edit_settings_field("installedPlugins", is_active, |current| {
+                    let mut installed = current.as_object().cloned().unwrap_or_default();
+                    installed.remove(plugin_name);
+                    Ok(Value::Object(installed))
+                })
+                .map_err(|err| {
+                    format!(
+                        "Package files were removed, but activation policy was not cleared: {err}"
+                    )
+                })?;
+                let settings = self.read_settings_map()?;
+                Ok(native_catalog_result(
+                    Value::Object(command.clone()),
+                    &result,
+                    &settings,
+                ))
             }
             "plugin-enabled" => {
                 let plugin_name = req_nonempty_str(command, "pluginName", 200)?;
@@ -3066,6 +3035,15 @@ impl HostAdminService {
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| "Missing enabled boolean.".to_owned())?;
+                let inventory = self.call_bridge("listPlugins", json!({}))?;
+                let plugins = inventory["plugins"]
+                    .as_array()
+                    .ok_or_else(|| "Invalid plugin inventory.".to_owned())?;
+                let plugin = plugins
+                    .iter()
+                    .find(|plugin| plugin["name"].as_str() == Some(plugin_name))
+                    .ok_or_else(|| "Plugin not found. Run plugins list.".to_owned())?;
+                let catalog = self.call_bridge("pluginCatalog", json!({"action":"list"}))?;
                 let snap = authority.read_full().map_err(|e| e.to_string())?;
                 let mut installed_map = snap
                     .settings
@@ -3073,49 +3051,23 @@ impl HostAdminService {
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
-                let mut entry = installed_map
-                    .get(plugin_name)
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
+                let mut entry =
+                    plugin_enable_state(plugin, installed_map.get(plugin_name), enabled)?;
                 entry.insert("enabled".to_owned(), json!(enabled));
                 installed_map.insert(plugin_name.to_owned(), Value::Object(entry));
 
-                let mut installs = snap
-                    .settings
-                    .get("pluginInstallations")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                for inst in &mut installs {
-                    if inst.get("pluginName").and_then(Value::as_str) == Some(plugin_name)
-                        && let Some(obj) = inst.as_object_mut()
-                    {
-                        obj.insert("enabled".to_owned(), json!(enabled));
-                    }
-                }
                 let mut patch = Map::new();
                 patch.insert("installedPlugins".to_owned(), Value::Object(installed_map));
-                patch.insert("pluginInstallations".to_owned(), Value::Array(installs));
+                is_active()?;
                 self.patch_settings(patch, snap.sequence)?;
                 let next_settings = self.read_settings_map()?;
-                return Ok(build_catalog_result(
-                    Value::Object(command.clone()),
-                    &next_settings,
-                    None,
-                    Some(json!({ "pluginName": plugin_name, "enabled": enabled })),
-                ));
+                let mut result =
+                    native_catalog_result(Value::Object(command.clone()), &catalog, &next_settings);
+                result["pluginState"] = json!({"pluginName":plugin_name, "enabled":enabled});
+                Ok(result)
             }
-            other => return Err(format!("Unsupported catalog action '{other}'.")),
+            other => Err(format!("Unsupported catalog action '{other}'.")),
         }
-
-        let settings = self.read_settings_map()?;
-        Ok(build_catalog_result(
-            Value::Object(command.clone()),
-            &settings,
-            None,
-            None,
-        ))
     }
 
     // -------------------------------------------------------------------------
@@ -3533,7 +3485,13 @@ impl HostAdminService {
             )
         };
 
-        let (_, sub_rx) = self.events.subscribe();
+        let (subscription, sub_rx) = self.events.subscribe();
+        let mut watcher = RunWatch {
+            events: Arc::clone(&self.events),
+            subscription,
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+        };
         let bridge_req = json!({
             "threadId": thread_id,
             "projectId": project_id,
@@ -3588,14 +3546,18 @@ impl HostAdminService {
         let runs_map_ref = Arc::clone(&run_arc);
         let run_done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let watcher_done = Arc::clone(&run_done);
-        let events_bus = Arc::clone(&self.events);
+        let watcher_stop = Arc::clone(&watcher.stop);
         let target_thread = thread_id.clone();
-        let watcher = thread::spawn(move || {
+        watcher.worker = Some(thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(600);
-            while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
-                let remaining = rem.min(Duration::from_millis(500));
-                match sub_rx.recv_timeout(remaining) {
+            while !watcher_stop.load(Ordering::Acquire)
+                && let Some(rem) = deadline.checked_duration_since(Instant::now())
+            {
+                match sub_rx.recv_timeout(rem) {
                     Ok((_, raw_frame)) => {
+                        if watcher_stop.load(Ordering::Acquire) {
+                            break;
+                        }
                         let Ok(frame) = serde_json::from_str::<Value>(&raw_frame) else {
                             continue;
                         };
@@ -3610,12 +3572,7 @@ impl HostAdminService {
                             break;
                         }
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        let guard = lock_mutex(&runs_map_ref);
-                        if guard.finished {
-                            break;
-                        }
-                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
@@ -3625,8 +3582,7 @@ impl HostAdminService {
                 *done = true;
                 done_cv.notify_all();
             }
-            drop(events_bus);
-        });
+        }));
 
         // Wait until finished or aborted
         loop {
@@ -3651,7 +3607,6 @@ impl HostAdminService {
                 {
                     map.remove("error");
                 }
-                let _ = watcher.join();
                 return Ok(json!({
                     "formatVersion": format_version,
                     "scope": "controlled-run",
@@ -3662,7 +3617,12 @@ impl HostAdminService {
             }
             let (done_lock, done_cv) = &*run_done;
             let guard = lock_mutex(done_lock);
-            if !*guard {
+            if *guard {
+                drop(guard);
+                if !lock_mutex(&run_arc).finished {
+                    return Err("Controlled run event stream ended.".to_owned());
+                }
+            } else {
                 let _ = done_cv.wait_timeout(guard, Duration::from_millis(200));
             }
         }
@@ -4766,66 +4726,213 @@ fn summarize_custom_acp(record: &Value) -> Result<Value, String> {
     }))
 }
 
+fn native_catalog_result(command: Value, result: &Value, settings: &Map<String, Value>) -> Value {
+    let catalogs: Vec<_> = result["catalogs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|catalog| {
+            let entries = catalog["entries"].as_array().cloned().unwrap_or_default();
+            let mut public = json!({
+                "id":catalog["id"], "name":catalog["name"], "source":catalog["source"],
+                "revision":catalog["revision"], "refreshedAt":catalog["refreshedAt"],
+                "entryCount":entries.len(),
+            });
+            if command["action"] == "catalogs-inspect" && command["catalogId"] == catalog["id"] {
+                public["entries"] = json!(
+                    entries
+                        .iter()
+                        .map(|entry| json!({
+                            "name":entry["name"], "description":entry["description"],
+                            "version":entry["version"], "unavailable":entry["unavailable"],
+                        }))
+                        .collect::<Vec<_>>()
+                );
+            }
+            public
+        })
+        .collect();
+    let installations: Vec<_> = result["installations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            let enabled = settings
+                .get("installedPlugins")
+                .and_then(|plugins| plugins.get(item["pluginName"].as_str()?))
+                .and_then(|state| state.get("enabled"));
+            json!({
+                "pluginName":item["pluginName"], "catalogId":item["catalogId"],
+                "catalogName":item["catalogName"], "entryName":item["entryName"],
+                "revision":item["revision"], "digest":item["digest"],
+                "installedAt":item["installedAt"], "enabled":enabled,
+            })
+        })
+        .collect();
+    let mut output = json!({
+        "formatVersion":HOST_ADMIN_CATALOG_FORMAT_VERSION, "scope":"global",
+        "command":command, "catalogs":catalogs, "installations":installations,
+    });
+    if let Some(inspection) = result.get("inspection") {
+        let plugin = &inspection["plugin"];
+        let platforms = &plugin["poracode"]["platforms"];
+        let platform = match std::env::consts::OS {
+            "windows" => "win32",
+            "macos" => "darwin",
+            os => os,
+        };
+        let servers: Vec<_> = plugin["mcpServers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|server| {
+                let entry = &server["entry"];
+                let transport = match entry["type"].as_str() {
+                    Some("http") => "streamable-http",
+                    Some(value) => value,
+                    None => "stdio",
+                };
+                let keys = |field: &str| {
+                    entry[field]
+                        .as_object()
+                        .map(|map| map.keys().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                };
+                json!({"name":server["name"], "transport":transport,
+                "environmentNames":keys("env"), "headerNames":keys("headers")})
+            })
+            .collect();
+        let skills: Vec<_> = plugin["skills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|skill| skill["folder"].as_str())
+            .collect();
+        let diagnostics: Vec<_> = plugin["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| matches!(item["severity"].as_str(), Some("error" | "warning")))
+            .map(|item| json!({"severity":item["severity"], "code":item["code"]}))
+            .collect();
+        output["inspection"] = json!({
+            "catalogId":output["command"]["catalogId"], "entryName":output["command"]["entryName"],
+            "digest":inspection["digest"], "revision":inspection["revision"],
+            "name":plugin["name"], "version":plugin["manifest"]["version"],
+            "hostSupported":platforms.is_null() || platforms.as_array().is_some_and(|values|
+                values.iter().any(|value| value.as_str() == Some(platform))),
+            "defaultEnabled":plugin["poracode"]["defaultEnabled"],
+            "skills":skills, "mcpServers":servers, "diagnostics":diagnostics,
+        });
+    }
+    output
+}
+
+fn catalog_install_state(plugin: &Value) -> Result<Map<String, Value>, String> {
+    let mut state = plugin_enable_state(plugin, None, true)?;
+    state.insert("enabled".to_owned(), json!(false));
+    Ok(state)
+}
+
+fn plugin_enable_state(
+    plugin: &Value,
+    stored: Option<&Value>,
+    enabled: bool,
+) -> Result<Map<String, Value>, String> {
+    let source = plugin["source"].as_str().unwrap_or_default();
+    if !matches!(source, "bundled" | "user") {
+        return Err("Plugin is outside the global inventory.".to_owned());
+    }
+    let extension = &plugin["poracode"];
+    if !enabled && source == "bundled" && extension["alwaysEnabled"] == true {
+        return Err("This bundled plugin is always enabled and cannot be disabled.".to_owned());
+    }
+    let platform = match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        os => os,
+    };
+    if enabled
+        && !extension["platforms"].is_null()
+        && !extension["platforms"].as_array().is_some_and(|platforms| {
+            platforms
+                .iter()
+                .any(|value| value.as_str() == Some(platform))
+        })
+    {
+        return Err("This plugin does not support the selected host OS.".to_owned());
+    }
+    if let Some(state) = stored {
+        return state
+            .as_object()
+            .cloned()
+            .ok_or_else(|| "Invalid saved plugin state.".to_owned());
+    }
+    Ok(json!({
+        "version": plugin["manifest"]["version"].as_str().unwrap_or("0.0.0"),
+        "enabled": extension["defaultEnabled"].as_bool().unwrap_or(true),
+        "disabledSkillIds": [],
+        "disabledMcpServerNames": [],
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default())
+}
+
 fn summarize_plugin_inventory(plugins: &[Value], settings: &Map<String, Value>) -> Vec<Value> {
     let installed_map = settings.get("installedPlugins").and_then(Value::as_object);
-    let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for p in plugins {
         let Some(name) = p.get("name").and_then(Value::as_str) else {
             continue;
         };
-        seen.insert(name.to_owned());
-        let enabled_override = installed_map
-            .and_then(|m| m.get(name))
-            .and_then(|v| v.get("enabled"))
-            .and_then(Value::as_bool);
-        let enabled = enabled_override
-            .or_else(|| p.get("enabled").and_then(Value::as_bool))
-            .unwrap_or(true);
+        let extension = &p["poracode"];
+        let bundled = p["source"] == "bundled";
+        let always = bundled && extension["alwaysEnabled"] == true;
+        let built_in = bundled
+            && extension["builtInMcpServerIds"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+            && p["mcpServers"].as_array().is_none_or(Vec::is_empty);
+        let stored = installed_map.and_then(|map| map.get(name));
+        let installed = always || built_in || stored.is_some();
+        let enabled = always
+            || stored
+                .and_then(|state| state.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(built_in && extension["defaultEnabled"] == true);
+        let platform = match std::env::consts::OS {
+            "windows" => "win32",
+            "macos" => "darwin",
+            os => os,
+        };
+        let supported = extension["platforms"].is_null()
+            || extension["platforms"]
+                .as_array()
+                .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(platform)));
+        let skills = p["skills"].as_array().map_or(0, Vec::len);
+        let servers: Vec<_> = p["mcpServers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|server| server["name"].as_str())
+            .collect();
+        let diagnostics = p["diagnostics"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         out.push(json!({
             "name": name,
-            "version": p.get("version").cloned().unwrap_or(Value::Null),
-            "source": p.get("source").cloned().unwrap_or_else(|| json!({ "type": "local" })),
-            "installed": p.get("installed").and_then(Value::as_bool).unwrap_or(true),
+            "version": p["manifest"]["version"],
+            "source": p["source"],
+            "installed": installed,
             "enabled": enabled,
-            "hostSupported": p.get("hostSupported").and_then(Value::as_bool).unwrap_or(true),
-            "skillCount": p.get("skillCount").and_then(Value::as_u64).unwrap_or(0),
-            "mcpServerNames": p.get("mcpServerNames").cloned().unwrap_or_else(|| json!([])),
-            "errorCount": p.get("errorCount").and_then(Value::as_u64).unwrap_or(0),
-            "warningCount": p.get("warningCount").and_then(Value::as_u64).unwrap_or(0),
+            "hostSupported": supported,
+            "skillCount": skills,
+            "mcpServerNames": servers,
+            "errorCount": diagnostics.iter().filter(|item| item["severity"] == "error").count(),
+            "warningCount": diagnostics.iter().filter(|item| item["severity"] == "warning").count(),
         }));
-    }
-    if let Some(inst_list) = settings
-        .get("pluginInstallations")
-        .and_then(Value::as_array)
-    {
-        for inst in inst_list {
-            let Some(name) = inst.get("pluginName").and_then(Value::as_str) else {
-                continue;
-            };
-            if seen.contains(name) {
-                continue;
-            }
-            seen.insert(name.to_owned());
-            let enabled = installed_map
-                .and_then(|m| m.get(name))
-                .and_then(|v| v.get("enabled"))
-                .and_then(Value::as_bool)
-                .or_else(|| inst.get("enabled").and_then(Value::as_bool))
-                .unwrap_or(true);
-            out.push(json!({
-                "name": name,
-                "version": Value::Null,
-                "source": { "type": "catalog" },
-                "installed": true,
-                "enabled": enabled,
-                "hostSupported": true,
-                "skillCount": 0,
-                "mcpServerNames": [],
-                "errorCount": 0,
-                "warningCount": 0,
-            }));
-        }
     }
     out
 }
@@ -4919,115 +5026,6 @@ fn has_authorization_header(server: &Value) -> bool {
                 .keys()
                 .any(|k| k.eq_ignore_ascii_case("authorization"))
         })
-}
-
-fn find_catalog(settings: &Map<String, Value>, catalog_id: &str) -> Result<Value, String> {
-    settings
-        .get("pluginCatalogs")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|c| c.get("id").and_then(Value::as_str) == Some(catalog_id))
-                .cloned()
-        })
-        .ok_or_else(|| format!("Plugin catalog '{catalog_id}' was not found."))
-}
-
-fn find_catalog_entry(catalog: &Value, entry_name: &str) -> Result<Value, String> {
-    catalog
-        .get("entries")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|e| e.get("name").and_then(Value::as_str) == Some(entry_name))
-                .cloned()
-        })
-        .ok_or_else(|| format!("Catalog package '{entry_name}' was not found."))
-}
-
-fn compute_catalog_entry_digest(entry: &Value) -> Result<String, String> {
-    let canonical = canonical_json(entry);
-    let raw = serde_json::to_string(&canonical).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    hasher.update(raw.as_bytes());
-    Ok(hex_encode(&hasher.finalize()))
-}
-
-fn build_package_inspection(
-    catalog_id: &str,
-    catalog: &Value,
-    entry: &Value,
-) -> Result<Value, String> {
-    let name = entry
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Catalog entry missing name.".to_owned())?;
-    let digest = compute_catalog_entry_digest(entry)?;
-    Ok(json!({
-        "catalogId": catalog_id,
-        "entryName": name,
-        "digest": digest,
-        "revision": catalog.get("revision").and_then(Value::as_str).unwrap_or("0"),
-        "name": name,
-        "version": entry.get("version").cloned().unwrap_or(Value::Null),
-        "hostSupported": entry.get("hostSupported").and_then(Value::as_bool).unwrap_or(true),
-        "defaultEnabled": entry.get("defaultEnabled").and_then(Value::as_bool).unwrap_or(true),
-        "skills": entry.get("skills").cloned().unwrap_or_else(|| json!([])),
-        "mcpServers": entry.get("mcpServers").cloned().unwrap_or_else(|| json!([])),
-        "diagnostics": entry.get("diagnostics").cloned().unwrap_or_else(|| json!([])),
-    }))
-}
-
-fn build_catalog_result(
-    command: Value,
-    settings: &Map<String, Value>,
-    inspection: Option<Value>,
-    plugin_state: Option<Value>,
-) -> Value {
-    let catalogs: Vec<Value> = settings
-        .get("pluginCatalogs")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| {
-            let entries = c
-                .get("entries")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            json!({
-                "id": c.get("id").cloned().unwrap_or_else(|| json!("")),
-                "name": c.get("name").cloned().unwrap_or_else(|| json!("Catalog")),
-                "source": c.get("source").cloned().unwrap_or_else(|| json!({"type":"local","path":"."})),
-                "revision": c.get("revision").cloned().unwrap_or_else(|| json!("0")),
-                "refreshedAt": c.get("refreshedAt").cloned().unwrap_or_else(|| json!(0)),
-                "entryCount": entries.len(),
-                "entries": entries,
-            })
-        })
-        .collect();
-    let installations = settings
-        .get("pluginInstallations")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut out = Map::new();
-    out.insert(
-        "formatVersion".to_owned(),
-        json!(HOST_ADMIN_CATALOG_FORMAT_VERSION),
-    );
-    out.insert("scope".to_owned(), json!("global"));
-    out.insert("command".to_owned(), command);
-    out.insert("catalogs".to_owned(), Value::Array(catalogs));
-    out.insert("installations".to_owned(), Value::Array(installations));
-    if let Some(insp) = inspection {
-        out.insert("inspection".to_owned(), insp);
-    }
-    if let Some(ps) = plugin_state {
-        out.insert("pluginState".to_owned(), ps);
-    }
-    Value::Object(out)
 }
 
 // =============================================================================
@@ -5294,6 +5292,206 @@ mod tests {
     use super::*;
     use crate::auth::AuthStore;
     use tempfile::TempDir;
+
+    #[test]
+    fn plugin_enable_requires_global_inventory_and_preserves_saved_policy() {
+        let plugin = json!({
+            "source": "user", "manifest": {"version": "1.2.3"},
+            "poracode": {"defaultEnabled": false, "alwaysEnabled": true}
+        });
+        let initial = plugin_enable_state(&plugin, None, true).expect("user plugin");
+        assert_eq!(initial["version"], "1.2.3");
+        assert_eq!(initial["enabled"], false);
+        let saved = json!({"version":"1.0", "disabledMcpServerNames":["server"]});
+        assert_eq!(
+            plugin_enable_state(&plugin, Some(&saved), true).expect("saved state")["disabledMcpServerNames"],
+            json!(["server"])
+        );
+        let bundled = json!({"source":"bundled", "poracode":{"alwaysEnabled":true}});
+        assert!(plugin_enable_state(&bundled, None, false).is_err());
+        assert!(plugin_enable_state(&json!({"source":"project"}), None, true).is_err());
+        assert!(
+            plugin_enable_state(
+                &json!({"source":"user", "poracode":{"platforms":[]}}),
+                None,
+                true
+            )
+            .is_err()
+        );
+        let declared_enabled = json!({
+            "source":"user", "manifest":{"version":"1.0"}, "poracode":{"defaultEnabled":true}
+        });
+        assert_eq!(
+            catalog_install_state(&declared_enabled).expect("install")["enabled"],
+            false
+        );
+    }
+
+    #[test]
+    fn catalog_inspection_returns_native_digest_without_mcp_secrets() {
+        let command =
+            json!({"action":"package-inspect", "catalogId":"catalog", "entryName":"demo"});
+        let result = json!({
+            "catalogs":[], "installations":[],
+            "inspection": {
+                "digest":"native-file-digest", "revision":"rev",
+                "plugin":{
+                    "name":"demo", "manifest":{"version":"1.0"},
+                    "poracode":{"defaultEnabled":false},
+                    "skills":[{"folder":"skill"}],
+                    "mcpServers":[{"name":"server", "entry":{
+                        "type":"stdio", "command":"tool", "env":{"API_KEY":"secret"}
+                    }}],
+                    "diagnostics":[{"severity":"warning", "code":"notice", "message":"private"}]
+                }
+            }
+        });
+        let output = native_catalog_result(command, &result, &Map::new());
+        assert_eq!(output["inspection"]["digest"], "native-file-digest");
+        assert_eq!(output["inspection"]["defaultEnabled"], false);
+        assert_eq!(
+            output["inspection"]["mcpServers"][0]["environmentNames"],
+            json!(["API_KEY"])
+        );
+        assert!(!output.to_string().contains("secret"));
+        assert!(!output.to_string().contains("private"));
+    }
+
+    #[test]
+    fn catalog_list_only_includes_entries_for_requested_catalog() {
+        let result = json!({
+            "catalogs":[{"id":"catalog", "name":"Catalog", "source":{"type":"local","path":"/tmp"},
+                "revision":"r", "refreshedAt":1,
+                "entries":[{"name":"demo","description":"Demo","version":null,"unavailable":[]}]
+            }],
+            "installations":[{"pluginName":"demo","catalogId":"catalog","catalogName":"Catalog",
+                "entryName":"demo","revision":"r","digest":"digest","installedAt":1,"private":"secret"}]
+        });
+        let list = native_catalog_result(json!({"action":"catalogs-list"}), &result, &Map::new());
+        assert!(list["catalogs"][0].get("entries").is_none());
+        assert!(list["installations"][0]["enabled"].is_null());
+        assert!(!list.to_string().contains("secret"));
+        let inspect = native_catalog_result(
+            json!({"action":"catalogs-inspect","catalogId":"catalog"}),
+            &result,
+            &Map::new(),
+        );
+        assert_eq!(inspect["catalogs"][0]["entries"][0]["name"], "demo");
+    }
+
+    #[test]
+    fn package_remove_does_not_trust_legacy_settings_without_catalog_owner() {
+        let fix = make_fixture();
+        let snapshot = fix
+            .service
+            .require_settings()
+            .expect("settings")
+            .read_full()
+            .expect("snapshot");
+        let mut patch = Map::new();
+        patch.insert(
+            "pluginInstallations".to_owned(),
+            json!([{"pluginName":"demo"}]),
+        );
+        patch.insert(
+            "installedPlugins".to_owned(),
+            json!({"demo":{"enabled":true}}),
+        );
+        fix.service
+            .patch_settings(patch, snapshot.sequence)
+            .expect("seed");
+        let response = fix.service.execute_request(
+            &json!({"adminVersion": 12, "command":{"action":"package-remove", "pluginName":"demo"}}),
+            &ok_guard,
+        ).expect("request");
+        assert_eq!(response["outcome"]["ok"], false);
+        assert_eq!(
+            fix.service.read_settings_map().expect("settings")["installedPlugins"]["demo"]["enabled"],
+            true
+        );
+    }
+
+    #[test]
+    fn plugin_inventory_uses_discovery_and_current_install_policy() {
+        let plugins = vec![
+            json!({"name":"user", "source":"user", "manifest":{"version":"1"},
+                "poracode":{}, "skills":[{}], "mcpServers":[{"name":"server"}], "diagnostics":[]}),
+            json!({"name":"bundled", "source":"bundled", "manifest":{},
+                "poracode":{"alwaysEnabled":true}, "skills":[], "mcpServers":[], "diagnostics":[]}),
+        ];
+        let settings = json!({"installedPlugins":{"bundled":{"enabled":false}},
+            "pluginInstallations":[{"pluginName":"user","enabled":true}]})
+        .as_object()
+        .expect("settings")
+        .clone();
+        let inventory = summarize_plugin_inventory(&plugins, &settings);
+        assert_eq!(inventory[0]["installed"], false);
+        assert_eq!(inventory[0]["enabled"], false);
+        assert_eq!(inventory[0]["skillCount"], 1);
+        assert_eq!(inventory[0]["mcpServerNames"], json!(["server"]));
+        assert_eq!(inventory[1]["enabled"], true);
+    }
+
+    #[test]
+    fn mcp_http_configuration_validates_url_and_headers_before_sealing() {
+        let fix = make_fixture();
+        let server = |transport: Value| {
+            json!({"id":"test", "name":"Test", "transport":transport})
+                .as_object()
+                .expect("server")
+                .clone()
+        };
+        for transport_type in ["http", "sse"] {
+            let valid = server(
+                json!({"type":transport_type, "url":"http://127.0.0.1:1234/mcp", "headers":{}}),
+            );
+            assert!(fix.service.validate_and_seal_mcp_server(&valid).is_ok());
+            for url in [
+                "file:///tmp/mcp",
+                "https://user:pass@example.com/mcp",
+                "https://example.com/mcp#fragment",
+            ] {
+                let invalid = server(json!({"type":transport_type, "url":url}));
+                assert!(fix.service.validate_and_seal_mcp_server(&invalid).is_err());
+            }
+            for headers in [
+                json!({"Authorization":"one", "authorization":"two"}),
+                json!({"Bad Header":"value"}),
+                json!({"X-Test":"value\r\nInjected: yes"}),
+                json!({"X-Test":7}),
+                json!([]),
+            ] {
+                let invalid = server(
+                    json!({"type":transport_type, "url":"https://example.com/mcp", "headers":headers}),
+                );
+                assert!(fix.service.validate_and_seal_mcp_server(&invalid).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn run_watch_drop_unsubscribes_and_joins() {
+        let events = Arc::new(EventBus::new());
+        let (subscription, receiver) = events.subscribe();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let worker_stopped = Arc::clone(&stopped);
+        let worker = thread::spawn(move || {
+            let _ = receiver.recv();
+            worker_stopped.store(true, Ordering::Release);
+        });
+        let watch = RunWatch {
+            events: Arc::clone(&events),
+            subscription,
+            stop: Arc::clone(&stop),
+            worker: Some(worker),
+        };
+        assert_eq!(events.subscriber_count(), 1);
+        drop(watch);
+        assert_eq!(events.subscriber_count(), 0);
+        assert!(stop.load(Ordering::Acquire));
+        assert!(stopped.load(Ordering::Acquire));
+    }
 
     struct TestFixture {
         _dir: TempDir,
@@ -5730,7 +5928,7 @@ mod tests {
         );
 
         // Catalogs & plugins
-        let cats = exec_ok(
+        let error = exec_err(
             &fix.service,
             12,
             json!({
@@ -5738,7 +5936,7 @@ mod tests {
                 "source": { "type": "git", "url": "https://example.com/plugins" }
             }),
         );
-        assert_eq!(cats["catalogs"].as_array().expect("cats").len(), 1);
+        assert!(error.contains("Supervisor runtime is unavailable"));
     }
 
     #[test]
@@ -5754,7 +5952,7 @@ mod tests {
         );
         assert!(err.contains("HTTPS"));
 
-        let added_cat = exec_ok(
+        let err = exec_err(
             &fix.service,
             12,
             json!({
@@ -5762,17 +5960,7 @@ mod tests {
                 "source": { "type": "local", "path": "/tmp/cat" }
             }),
         );
-        assert_eq!(added_cat["catalogs"].as_array().expect("cats").len(), 1);
-        let cat_id = added_cat["catalogs"][0]["id"]
-            .as_str()
-            .expect("cid")
-            .to_owned();
-        let removed_cat = exec_ok(
-            &fix.service,
-            12,
-            json!({ "action": "catalogs-remove", "catalogId": cat_id }),
-        );
-        assert_eq!(removed_cat["catalogs"].as_array().expect("cats").len(), 0);
+        assert!(err.contains("Supervisor runtime is unavailable"));
 
         // Controlled runs options + directory prepare + interactive + tool events + cancel
         let proj_dir = TempDir::new().expect("run dir");
@@ -5844,7 +6032,7 @@ mod tests {
             crate::scrollback::TerminalScrollbackOptions::default(),
         ));
         let sessions = Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
-        let native = Arc::new(crate::native_supervisor::NativeSupervisor::new(
+        let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
             base_dir.clone(),
             Arc::clone(&db),
             Arc::clone(&events),

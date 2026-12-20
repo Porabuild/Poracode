@@ -542,6 +542,38 @@ fn http_success_statuses_include_2xx_and_426() -> Result<(), Box<dyn std::error:
 }
 
 #[test]
+fn http_rejects_unterminated_or_invalid_success_lines() -> Result<(), Box<dyn std::error::Error>> {
+    for line in [
+        "HTTP/1.1 204".to_owned(),
+        "invalid 204 OK\r\n".to_owned(),
+        format!("HTTP/1.1 204 {}\r\n", "x".repeat(8192)),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/hook", listener.local_addr()?);
+        let worker = thread::spawn(move || -> std::io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            read_request(&mut stream)?;
+            stream.write_all(line.as_bytes())
+        });
+        let result = post(&url, 1, Duration::from_secs(2));
+        worker.join().map_err(|_| "test server panicked")??;
+        assert!(!result.ok);
+    }
+    Ok(())
+}
+
+#[test]
+fn http_rejects_line_breaks_before_opening_a_connection() {
+    for (url, secret) in [
+        ("http://127.0.0.1:1/path\r\n", "test"),
+        ("http://127.0.0.1:1/path", "test\nextra"),
+    ] {
+        let result = post_with_retry(url, secret, "{}", 1, Duration::ZERO, Duration::from_secs(1));
+        assert_eq!(result.error.as_deref(), Some("invalid hook request"));
+    }
+}
+
+#[test]
 fn http_retries_after_failure_then_succeeds() -> Result<(), Box<dyn std::error::Error>> {
     let server = TestServer::start(vec![500, 204], Duration::ZERO)?;
     let outcome = post(&server.url, 2, Duration::from_secs(1));

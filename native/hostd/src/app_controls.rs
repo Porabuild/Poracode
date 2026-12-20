@@ -13,17 +13,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use poracode_supervisor::acp_client::{HttpHeader, McpServer};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::db::{EmbeddedDb, ProjectNotesSave, SettingsUpdateError, find_forbidden_setting_key};
+use crate::db::{EmbeddedDb, ProjectNotesSave, find_forbidden_setting_key};
 use crate::events::EventBus;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
@@ -105,16 +106,19 @@ impl std::fmt::Display for SettingsAuthorityError {
 /// `allow_privacy_write` defaults to `false`, guaranteeing that agent/MCP
 /// mutations can never modify `privacy` telemetry consent.
 pub struct SettingsAuthority {
-    db: Arc<EmbeddedDb>,
+    authority: Arc<crate::settings_authority::SettingsAuthority>,
     events: Arc<EventBus>,
     pub allow_privacy_write: bool,
 }
 
 impl SettingsAuthority {
     /// Construct a settings authority for agent/MCP callers (`allow_privacy_write = false`).
-    pub fn new(db: Arc<EmbeddedDb>, events: Arc<EventBus>) -> Self {
+    pub fn new(
+        authority: Arc<crate::settings_authority::SettingsAuthority>,
+        events: Arc<EventBus>,
+    ) -> Self {
         Self {
-            db,
+            authority,
             events,
             allow_privacy_write: false,
         }
@@ -129,12 +133,11 @@ impl SettingsAuthority {
     /// Read shared settings with secret-bearing transport headers/env and
     /// `agentInstances` environment values redacted.
     pub fn read_redacted(&self) -> Result<Value, SettingsAuthorityError> {
-        let doc = self
-            .db
-            .settings()
-            .map_err(SettingsAuthorityError::Database)?;
-        let raw = doc.get("settings").cloned().unwrap_or_else(|| json!({}));
-        Ok(redact_shared_settings(&raw))
+        let snapshot = self
+            .authority
+            .read_full()
+            .map_err(|error| SettingsAuthorityError::Database(error.to_string()))?;
+        Ok(redact_shared_settings(&Value::Object(snapshot.settings)))
     }
 
     /// Apply a deep-merged patch to `shared-settings` enforcing write protection.
@@ -186,31 +189,63 @@ impl SettingsAuthority {
             ));
         }
 
-        if patch_map.is_empty() {
-            let ver = self.db.settings_version();
-            return Ok((json!({}), ver));
-        }
-
-        // Deep-merge against current settings so nested objects merge cleanly.
-        let current_doc = self
-            .db
-            .settings()
-            .map_err(SettingsAuthorityError::Database)?;
-        let current_settings = current_doc
-            .get("settings")
-            .and_then(|s| s.get("shared-settings").or(Some(s)))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let merged_patch = deep_merge_patch(&current_settings, patch);
-
-        self.db
-            .update_shared_settings(&merged_patch, expected_version, &self.events)
-            .map_err(|err| match err {
-                SettingsUpdateError::Conflict { current_version } => {
+        use crate::settings_authority::{CompatSettingsWriteError, write_compat_settings_patch};
+        let mut retries = 3;
+        loop {
+            let snapshot = self
+                .authority
+                .read_full()
+                .map_err(|error| SettingsAuthorityError::Database(error.to_string()))?;
+            let current_version = i64::try_from(snapshot.sequence).unwrap_or(i64::MAX);
+            if expected_version.is_some_and(|expected| expected != current_version) {
+                return Err(SettingsAuthorityError::Conflict { current_version });
+            }
+            if patch_map.is_empty() {
+                return Ok((json!({}), current_version));
+            }
+            let current = Value::Object(snapshot.settings);
+            let mut merged = deep_merge_patch(&current, patch);
+            validate_agent_settings_change(&current, &merged)?;
+            if let Some(fields) = merged.as_object_mut() {
+                fields.retain(|key, _| patch_map.contains_key(key));
+            }
+            let result = write_compat_settings_patch(
+                Some(&self.authority),
+                None,
+                &self.events,
+                &merged,
+                Some(current_version),
+                self.allow_privacy_write,
+                false,
+            );
+            if let Err(CompatSettingsWriteError::Conflict {
+                current_version: latest,
+            }) = &result
+                && expected_version.is_none()
+                && *latest != current_version
+                && retries > 0
+            {
+                retries -= 1;
+                continue;
+            }
+            return result.map_err(|error| match error {
+                CompatSettingsWriteError::Conflict { current_version } => {
                     SettingsAuthorityError::Conflict { current_version }
                 }
-                SettingsUpdateError::Invalid(msg) => SettingsAuthorityError::Invalid(msg),
-            })
+                CompatSettingsWriteError::Invalid(message) => {
+                    SettingsAuthorityError::Invalid(message)
+                }
+                CompatSettingsWriteError::ForbiddenSettingKey(key) => {
+                    SettingsAuthorityError::ForbiddenKey(key)
+                }
+                CompatSettingsWriteError::Forbidden { field, .. } => {
+                    SettingsAuthorityError::ProtectedKey(field)
+                }
+                CompatSettingsWriteError::Failure { message, .. } => {
+                    SettingsAuthorityError::Database(message.to_owned())
+                }
+            });
+        }
     }
 }
 
@@ -285,6 +320,57 @@ fn contains_model_training_change(patch_map: &Map<String, Value>) -> bool {
     false
 }
 
+fn validate_agent_settings_change(
+    current: &Value,
+    merged: &Value,
+) -> Result<(), SettingsAuthorityError> {
+    fn compare(
+        before: Option<&Value>,
+        after: Option<&Value>,
+    ) -> Result<(), SettingsAuthorityError> {
+        let before = before.and_then(Value::as_object);
+        let after = after.and_then(Value::as_object);
+        let kinds: HashSet<&String> = before
+            .into_iter()
+            .flat_map(|map| map.keys())
+            .chain(after.into_iter().flat_map(|map| map.keys()))
+            .collect();
+        for kind in kinds {
+            let old = before.and_then(|map| map.get(kind));
+            let new = after.and_then(|map| map.get(kind));
+            for key in ["allowModelTraining", "sdkApiKey"] {
+                if key == "sdkApiKey" && kind != "grok" && kind != "cursor" {
+                    continue;
+                }
+                if old.and_then(|value| value.get(key)) != new.and_then(|value| value.get(key)) {
+                    return Err(SettingsAuthorityError::ForbiddenKey(key.to_owned()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    compare(current.get("agentSettings"), merged.get("agentSettings"))?;
+    let before = current.get("machineSettings").and_then(Value::as_object);
+    let after = merged.get("machineSettings").and_then(Value::as_object);
+    let machines: HashSet<&String> = before
+        .into_iter()
+        .flat_map(|map| map.keys())
+        .chain(after.into_iter().flat_map(|map| map.keys()))
+        .collect();
+    for machine in machines {
+        compare(
+            before
+                .and_then(|map| map.get(machine))
+                .and_then(|value| value.get("agentSettings")),
+            after
+                .and_then(|map| map.get(machine))
+                .and_then(|value| value.get("agentSettings")),
+        )?;
+    }
+    Ok(())
+}
+
 fn deep_merge_patch(base: &Value, patch: &Value) -> Value {
     match (base, patch) {
         (Value::Object(base_map), Value::Object(patch_map)) => {
@@ -313,6 +399,19 @@ pub fn redact_shared_settings(settings: &Value) -> Value {
         return settings.clone();
     };
     let mut out = obj.clone();
+    if let Some(agent_settings) = out.get_mut("agentSettings") {
+        redact_agent_settings(agent_settings);
+    }
+    if let Some(machines) = out
+        .get_mut("machineSettings")
+        .and_then(Value::as_object_mut)
+    {
+        for machine in machines.values_mut() {
+            if let Some(agent_settings) = machine.get_mut("agentSettings") {
+                redact_agent_settings(agent_settings);
+            }
+        }
+    }
     if let Some(instances) = out.get("agentInstances").and_then(Value::as_object) {
         let mut redacted_instances = Map::new();
         for (id, inst) in instances {
@@ -342,6 +441,20 @@ pub fn redact_shared_settings(settings: &Value) -> Value {
         out.insert("mcpServers".to_owned(), Value::Array(redacted_servers));
     }
     Value::Object(out)
+}
+
+fn redact_agent_settings(settings: &mut Value) {
+    let Some(agents) = settings.as_object_mut() else {
+        return;
+    };
+    for (kind, settings) in agents {
+        if (kind == "grok" || kind == "cursor")
+            && let Some(settings) = settings.as_object_mut()
+            && let Some(key) = settings.get_mut("sdkApiKey")
+        {
+            *key = Value::String(REDACTED_VALUE.to_owned());
+        }
+    }
 }
 
 /// Whether an MCP transport JSON value still contains the redaction marker.
@@ -539,6 +652,179 @@ pub struct McpThreadIdentity {
     pub disabled_tools: Vec<String>,
 }
 
+struct AppControlsScope {
+    identity: Mutex<McpThreadIdentity>,
+    revoked: Mutex<Arc<AtomicBool>>,
+    role: ScopeRole,
+    grant_id: String,
+    can_spawn: bool,
+    runs: Option<Weak<crate::native_supervisor::subagent_runs::SubagentRuns>>,
+}
+
+impl AppControlsScope {
+    fn revocation(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.revoked.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn mark_revoked(&self) -> Arc<AtomicBool> {
+        let current = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
+        let revoked = Arc::clone(&current);
+        revoked.store(true, Ordering::SeqCst);
+        revoked
+    }
+
+    fn revoke(&self) {
+        let revoked = self.mark_revoked();
+        if let Some(runs) = self.runs.as_ref().and_then(Weak::upgrade) {
+            runs.cancel_grant(&revoked);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopeRole {
+    AppControls,
+    Crossagents,
+}
+
+#[derive(Default)]
+struct AppControlsScopes {
+    sequence: Option<u64>,
+    disabled_tools: Vec<String>,
+    crossagent_disabled_tools: Vec<String>,
+    crossagent_disabled: bool,
+    scopes: HashMap<[u8; 32], Arc<AppControlsScope>>,
+}
+
+/// A session-scoped capability. Dropping it invalidates its bearer token.
+pub struct AppControlsSessionAccess {
+    server: McpServer,
+    key: [u8; 32],
+    scope: Arc<AppControlsScope>,
+    scopes: Arc<Mutex<AppControlsScopes>>,
+}
+
+pub struct CrossagentSessionAccess(AppControlsSessionAccess);
+
+impl CrossagentSessionAccess {
+    pub fn revocation(&self) -> Arc<AtomicBool> {
+        self.0.scope.revocation()
+    }
+
+    pub fn interrupt_children(&self) {
+        let revoked = {
+            let mut current = self
+                .0
+                .scope
+                .revoked
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if current.load(Ordering::SeqCst) {
+                return;
+            }
+            current.store(true, Ordering::SeqCst);
+            std::mem::replace(&mut *current, Arc::new(AtomicBool::new(false)))
+        };
+        if let Some(runs) = self.0.scope.runs.as_ref().and_then(Weak::upgrade) {
+            runs.cancel_grant(&revoked);
+        }
+    }
+
+    pub fn grant_id(&self) -> String {
+        self.0.scope.grant_id.clone()
+    }
+
+    pub fn server(&self) -> McpServer {
+        self.0.server()
+    }
+
+    pub fn restrict(&self, disabled_tools: &[String]) {
+        self.0.restrict(disabled_tools);
+    }
+
+    pub fn is_revoked(&self) -> bool {
+        self.0.is_revoked()
+    }
+}
+
+impl AppControlsSessionAccess {
+    pub fn server(&self) -> McpServer {
+        self.server.clone()
+    }
+
+    pub fn restrict(&self, disabled_tools: &[String]) {
+        let mut identity = self
+            .scope
+            .identity
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for tool in disabled_tools {
+            if !identity.disabled_tools.contains(tool) {
+                identity.disabled_tools.push(tool.clone());
+            }
+        }
+    }
+
+    pub fn is_revoked(&self) -> bool {
+        self.scope.revocation().load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for AppControlsSessionAccess {
+    fn drop(&mut self) {
+        self.scope.revoke();
+        self.scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .scopes
+            .remove(&self.key);
+    }
+}
+
+fn apply_app_controls_policy(scopes: &Mutex<AppControlsScopes>, sequence: u64, settings: &Value) {
+    let mut scopes = scopes.lock().unwrap_or_else(|p| p.into_inner());
+    if scopes.sequence.is_some_and(|prior| prior >= sequence) {
+        return;
+    }
+    scopes.sequence = Some(sequence);
+    scopes.disabled_tools = settings["disabledBuiltInMcpTools"]["app-controls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    scopes.crossagent_disabled_tools = settings["disabledBuiltInMcpTools"]["crossagents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    scopes.crossagent_disabled = settings["disabledBuiltInMcpServers"]["crossagents"] == true;
+    let mut revoke = Vec::new();
+    for scope in scopes.scopes.values() {
+        if scope.role == ScopeRole::Crossagents && scopes.crossagent_disabled {
+            scope.mark_revoked();
+            revoke.push(Arc::clone(scope));
+        }
+        let mut identity = scope.identity.lock().unwrap_or_else(|p| p.into_inner());
+        let disabled = match scope.role {
+            ScopeRole::AppControls => &scopes.disabled_tools,
+            ScopeRole::Crossagents => &scopes.crossagent_disabled_tools,
+        };
+        for tool in disabled {
+            if !identity.disabled_tools.contains(tool) {
+                identity.disabled_tools.push(tool.clone());
+            }
+        }
+    }
+    drop(scopes);
+    for scope in revoke {
+        scope.revoke();
+    }
+}
+
 impl McpThreadIdentity {
     /// Parse identity fields from a raw URL query string.
     pub fn from_query(raw_query: &str) -> Self {
@@ -550,6 +836,9 @@ impl McpThreadIdentity {
                 }
                 "title" if !value.is_empty() => {
                     identity.title = Some(value.into_owned());
+                }
+                "disable" if !value.is_empty() => {
+                    identity.disabled_tools.push(value.into_owned());
                 }
                 "disabledTools" if !value.is_empty() => {
                     for part in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -610,13 +899,16 @@ pub struct AppControlsMcpServer {
     db: Arc<EmbeddedDb>,
     events: Arc<EventBus>,
     settings: SettingsAuthority,
-    native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
+    native_supervisor: Option<Weak<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     tools: Vec<ToolSpec>,
     tools_by_name: HashMap<&'static str, usize>,
     stop: Arc<AtomicBool>,
     listener_addr: Mutex<Option<SocketAddr>>,
-    accept_thread: Mutex<Option<JoinHandle<()>>>,
+    accept_thread: Mutex<Option<(Arc<crate::shutdown::ListenerStop>, JoinHandle<()>)>>,
+    incoming: Mutex<crate::shutdown::IncomingSockets>,
+    scopes: Arc<Mutex<AppControlsScopes>>,
+    session_start: Mutex<()>,
 }
 
 impl AppControlsMcpServer {
@@ -626,9 +918,24 @@ impl AppControlsMcpServer {
         app_version: String,
         db: Arc<EmbeddedDb>,
         events: Arc<EventBus>,
+        authority: Arc<crate::settings_authority::SettingsAuthority>,
         supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     ) -> Self {
-        let settings = SettingsAuthority::new(Arc::clone(&db), Arc::clone(&events));
+        let scopes = Arc::new(Mutex::new(AppControlsScopes::default()));
+        let weak_scopes = Arc::downgrade(&scopes);
+        authority.add_commit_listener(Arc::new(move |commit| {
+            if let Some(scopes) = weak_scopes.upgrade() {
+                apply_app_controls_policy(&scopes, commit.sequence, &commit.settings);
+            }
+        }));
+        if let Ok(snapshot) = authority.read_full() {
+            apply_app_controls_policy(
+                &scopes,
+                snapshot.sequence,
+                &Value::Object(snapshot.settings),
+            );
+        }
+        let settings = SettingsAuthority::new(authority, Arc::clone(&events));
         let tools = build_tool_catalog();
         let mut tools_by_name = HashMap::with_capacity(tools.len());
         for (idx, spec) in tools.iter().enumerate() {
@@ -647,6 +954,9 @@ impl AppControlsMcpServer {
             stop: Arc::new(AtomicBool::new(false)),
             listener_addr: Mutex::new(None),
             accept_thread: Mutex::new(None),
+            incoming: Mutex::new(crate::shutdown::IncomingSockets::default()),
+            scopes,
+            session_start: Mutex::new(()),
         }
     }
 
@@ -655,7 +965,7 @@ impl AppControlsMcpServer {
         mut self,
         native: Arc<crate::native_supervisor::NativeSupervisor>,
     ) -> Self {
-        self.native_supervisor = Some(native);
+        self.native_supervisor = Some(Arc::downgrade(&native));
         self
     }
 
@@ -669,58 +979,223 @@ impl AppControlsMcpServer {
         *self.listener_addr.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Acquire a loopback-only capability bound to one thread and its tool restrictions.
+    pub fn session_access(
+        self: &Arc<Self>,
+        thread_id: &str,
+        title: Option<&str>,
+        disabled_tools: &[String],
+    ) -> Result<AppControlsSessionAccess, String> {
+        self.scoped_access(
+            thread_id,
+            title,
+            disabled_tools,
+            ScopeRole::AppControls,
+            false,
+        )
+    }
+
+    pub fn crossagent_session_access(
+        self: &Arc<Self>,
+        thread_id: &str,
+        disabled_tools: &[String],
+        can_spawn: bool,
+    ) -> Result<CrossagentSessionAccess, String> {
+        if self
+            .native_supervisor
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_none()
+        {
+            return Err("Crossagent session access is unavailable.".into());
+        }
+        self.scoped_access(
+            thread_id,
+            None,
+            disabled_tools,
+            ScopeRole::Crossagents,
+            can_spawn,
+        )
+        .map(CrossagentSessionAccess)
+    }
+
+    fn scoped_access(
+        self: &Arc<Self>,
+        thread_id: &str,
+        title: Option<&str>,
+        disabled_tools: &[String],
+        role: ScopeRole,
+        can_spawn: bool,
+    ) -> Result<AppControlsSessionAccess, String> {
+        if thread_id.is_empty() || self.stop.load(Ordering::SeqCst) {
+            return Err("App-controls session access is unavailable.".into());
+        }
+        let _start = self.session_start.lock().unwrap_or_else(|p| p.into_inner());
+        if self.stop.load(Ordering::SeqCst) {
+            return Err("App-controls session access is unavailable.".into());
+        }
+        let addr = match self.listen_addr() {
+            Some(addr) if addr.ip() == Ipv4Addr::LOCALHOST => addr,
+            Some(_) => return Err("App-controls session listener must be loopback.".into()),
+            None => self.start("127.0.0.1")?,
+        };
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| "Cannot create app-controls session token")?;
+        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let key = app_controls_token_key(&token);
+        let mut scopes = self.scopes.lock().unwrap_or_else(|p| p.into_inner());
+        if scopes.sequence.is_none()
+            || (role == ScopeRole::Crossagents && scopes.crossagent_disabled)
+            || self.stop.load(Ordering::SeqCst)
+            || scopes.scopes.contains_key(&key)
+        {
+            return Err("App-controls session access is unavailable.".into());
+        }
+        let mut tools = disabled_tools.to_vec();
+        let policy = match role {
+            ScopeRole::AppControls => &scopes.disabled_tools,
+            ScopeRole::Crossagents => &scopes.crossagent_disabled_tools,
+        };
+        for tool in policy {
+            if !tools.contains(tool) {
+                tools.push(tool.clone());
+            }
+        }
+        let scope = Arc::new(AppControlsScope {
+            identity: Mutex::new(McpThreadIdentity {
+                thread_id: Some(thread_id.to_owned()),
+                title: title.map(str::to_owned),
+                disabled_tools: tools,
+            }),
+            revoked: Mutex::new(Arc::new(AtomicBool::new(false))),
+            role,
+            grant_id: key.iter().map(|byte| format!("{byte:02x}")).collect(),
+            can_spawn,
+            runs: if role == ScopeRole::Crossagents {
+                self.native_supervisor
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .map(|native| Arc::downgrade(native.subagent_runs()))
+            } else {
+                None
+            },
+        });
+        scopes.scopes.insert(key, Arc::clone(&scope));
+        Ok(AppControlsSessionAccess {
+            server: McpServer::Http {
+                name: match role {
+                    ScopeRole::AppControls => "poracode",
+                    ScopeRole::Crossagents => "crossagents",
+                }
+                .into(),
+                url: format!("http://{addr}/mcp"),
+                headers: vec![HttpHeader {
+                    name: "Authorization".into(),
+                    value: format!("Bearer {token}"),
+                }],
+            },
+            key,
+            scope,
+            scopes: Arc::clone(&self.scopes),
+        })
+    }
+
     /// Bind and start serving `/mcp` on a dedicated loopback/WSL-accessible TCP socket.
     pub fn start(self: &Arc<Self>, bind_host: &str) -> Result<SocketAddr, String> {
+        let mut accept_thread = self.accept_thread.lock().unwrap_or_else(|p| p.into_inner());
+        if accept_thread.is_some() {
+            return Err("mcp ingress is already started".to_owned());
+        }
         let listener =
             TcpListener::bind((bind_host, 0)).map_err(|e| format!("mcp ingress bind: {e}"))?;
         let addr = listener
             .local_addr()
             .map_err(|e| format!("mcp ingress local_addr: {e}"))?;
-        *self.listener_addr.lock().unwrap_or_else(|p| p.into_inner()) = Some(addr);
-        self.stop.store(false, Ordering::SeqCst);
+        let listener_stop = crate::shutdown::ListenerStop::new(&listener)
+            .map_err(|e| format!("mcp ingress wakeup: {e}"))?;
+        let accept_stop = Arc::clone(&listener_stop);
+        let incoming = crate::shutdown::IncomingSockets::default();
+        let accept_incoming = incoming.clone();
+        let was_stopped = self.stop.swap(false, Ordering::SeqCst);
         let server = Arc::clone(self);
         let handle = thread::Builder::new()
             .name("hostd-app-controls-mcp".to_owned())
             .spawn(move || {
-                while !server.stop.load(Ordering::SeqCst) {
-                    let Ok((stream, _peer)) = listener.accept() else {
-                        break;
+                let mut backoff = crate::shutdown::AcceptBackoff::default();
+                loop {
+                    let stream = match accept_stop.accept(&listener) {
+                        Ok(Some((stream, _))) => stream,
+                        Ok(None) => break,
+                        Err(error) => {
+                            let delay = backoff.retry(&error, "app-controls MCP accept");
+                            if accept_stop.wait_timeout(delay) {
+                                break;
+                            }
+                            continue;
+                        }
                     };
-                    if server.stop.load(Ordering::SeqCst) {
-                        break;
-                    }
+                    let slot = match accept_incoming.track(&stream) {
+                        Ok(Some(slot)) => slot,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            if accept_stop
+                                .wait_timeout(backoff.retry(&error, "app-controls MCP socket"))
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
                     let conn_server = Arc::clone(&server);
-                    let _ = thread::Builder::new()
+                    match thread::Builder::new()
                         .name("hostd-mcp-conn".to_owned())
                         .spawn(move || {
-                            serve_mcp_connection(&conn_server, stream);
-                        });
+                            serve_mcp_connection(&conn_server, stream, &slot);
+                        }) {
+                        Ok(_) => backoff.reset(),
+                        Err(error) => {
+                            let delay = backoff.retry(&error, "app-controls MCP worker");
+                            if accept_stop.wait_timeout(delay) {
+                                break;
+                            }
+                        }
+                    }
                 }
             })
-            .map_err(|e| format!("mcp ingress thread spawn failed: {e}"))?;
-        *self.accept_thread.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+            .map_err(|e| {
+                self.stop.store(was_stopped, Ordering::SeqCst);
+                format!("mcp ingress thread spawn failed: {e}")
+            })?;
+        *self.incoming.lock().unwrap_or_else(|p| p.into_inner()) = incoming;
+        *self.listener_addr.lock().unwrap_or_else(|p| p.into_inner()) = Some(addr);
+        *accept_thread = Some((listener_stop, handle));
         Ok(addr)
     }
 
     /// Stop the standalone listener if started.
     pub fn stop(&self) {
+        let _start = self.session_start.lock().unwrap_or_else(|p| p.into_inner());
+        let mut accept_thread = self.accept_thread.lock().unwrap_or_else(|p| p.into_inner());
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(addr) = self.listen_addr() {
-            let wake_ip = if addr.ip().is_unspecified() {
-                "127.0.0.1".to_owned()
-            } else {
-                addr.ip().to_string()
-            };
-            let _ = TcpStream::connect((wake_ip.as_str(), addr.port()));
+        let mut scopes = self.scopes.lock().unwrap_or_else(|p| p.into_inner());
+        let revoke: Vec<_> = scopes.scopes.values().cloned().collect();
+        for scope in &revoke {
+            scope.mark_revoked();
         }
-        if let Some(handle) = self
-            .accept_thread
+        scopes.scopes.clear();
+        drop(scopes);
+        for scope in revoke {
+            scope.revoke();
+        }
+        self.incoming
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
+            .close_all();
+        if let Some((listener_stop, handle)) = accept_thread.take() {
+            listener_stop.trigger();
             let _ = handle.join();
         }
+        *self.listener_addr.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// Handle one Streamable HTTP `/mcp` request.
@@ -732,6 +1207,25 @@ impl AppControlsMcpServer {
         headers: &[(String, String)],
         body: &[u8],
     ) -> McpHttpResponse {
+        self.handle_http_request_with_scope(method, path, raw_query, headers, body, false)
+    }
+
+    fn handle_http_request_with_scope(
+        &self,
+        method: &str,
+        path: &str,
+        raw_query: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        allow_scope: bool,
+    ) -> McpHttpResponse {
+        if self.stop.load(Ordering::SeqCst) {
+            return McpHttpResponse::json(
+                503,
+                json!({ "error": "MCP ingress is shutting down." }),
+                Vec::new(),
+            );
+        }
         if path != "/mcp" {
             return McpHttpResponse::json(404, json!({ "error": "not found" }), Vec::new());
         }
@@ -750,9 +1244,9 @@ impl AppControlsMcpServer {
                 ],
             );
         }
-        if !self.is_authorized(headers) {
+        let Some(scope) = self.authorized_scope(headers, allow_scope) else {
             return McpHttpResponse::json(401, json!({ "error": "unauthorized" }), Vec::new());
-        }
+        };
         if method != "POST" {
             return McpHttpResponse::empty(405, vec![("Allow".to_owned(), "POST".to_owned())]);
         }
@@ -783,24 +1277,52 @@ impl AppControlsMcpServer {
             }
         };
 
-        let identity = McpThreadIdentity::from_query(raw_query);
+        let handle = |item: &Value| {
+            let identity = if let Some(scope) = &scope {
+                if scope.revocation().load(Ordering::SeqCst) {
+                    return Some(json!({
+                        "jsonrpc": "2.0", "id": item.get("id").cloned().unwrap_or(Value::Null),
+                        "error": {"code": -32000, "message": "App-controls session was revoked."}
+                    }));
+                }
+                scope
+                    .identity
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+            } else {
+                McpThreadIdentity::from_query(raw_query)
+            };
+            if let Some(scope) = scope
+                .as_ref()
+                .filter(|scope| scope.role == ScopeRole::Crossagents)
+            {
+                self.handle_crossagent_message(item, &identity, &scope.grant_id, scope.can_spawn)
+            } else {
+                self.handle_jsonrpc_message(item, &identity)
+            }
+        };
         if let Some(batch) = parsed.as_array() {
             let mut replies = Vec::new();
             for item in batch {
-                if let Some(reply) = self.handle_jsonrpc_message(item, &identity) {
+                if let Some(reply) = handle(item) {
                     replies.push(reply);
                 }
             }
             return McpHttpResponse::json(200, Value::Array(replies), resp_headers);
         }
 
-        match self.handle_jsonrpc_message(&parsed, &identity) {
+        match handle(&parsed) {
             Some(reply) => McpHttpResponse::json(200, reply, resp_headers),
             None => McpHttpResponse::empty(202, resp_headers),
         }
     }
 
-    fn is_authorized(&self, headers: &[(String, String)]) -> bool {
+    fn authorized_scope(
+        &self,
+        headers: &[(String, String)],
+        allow_scope: bool,
+    ) -> Option<Option<Arc<AppControlsScope>>> {
         let bearer = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
@@ -816,7 +1338,98 @@ impl AppControlsMcpServer {
             .find(|(k, _)| k.eq_ignore_ascii_case("x-poracode-token"))
             .map(|(_, v)| v.trim());
         let candidate = bearer.or(x_token).unwrap_or("");
-        !candidate.is_empty() && constant_time_token_eq(candidate, &self.token)
+        if candidate.is_empty() {
+            return None;
+        }
+        if constant_time_token_eq(candidate, &self.token) {
+            return Some(None);
+        }
+        if !allow_scope {
+            return None;
+        }
+        self.scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .scopes
+            .get(&app_controls_token_key(candidate))
+            .cloned()
+            .map(Some)
+    }
+
+    fn handle_crossagent_message(
+        &self,
+        message: &Value,
+        identity: &McpThreadIdentity,
+        grant_id: &str,
+        can_spawn: bool,
+    ) -> Option<Value> {
+        use crate::native_supervisor::crossagent_mcp;
+
+        let obj = message.as_object()?;
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return None;
+        }
+        let method = obj.get("method").and_then(Value::as_str)?;
+        let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "crossagents", "version": self.app_version }
+            }),
+            "notifications/initialized" | "initialized" => return None,
+            "ping" => json!({}),
+            "tools/list" => crossagent_mcp::tools_list(&identity.disabled_tools, can_spawn),
+            "tools/call" => {
+                let params = &message["params"];
+                let name = params["name"].as_str().unwrap_or("");
+                if !can_spawn
+                    && matches!(
+                        name,
+                        "spawn_agent" | "run_agent" | "spawn_agents" | "run_workflow"
+                    )
+                {
+                    return Some(tool_error_reply(
+                        id,
+                        "Delegation is unavailable for this parent.",
+                    ));
+                }
+                let Some(parent) = identity.thread_id.as_deref() else {
+                    return Some(tool_error_reply(id, "Crossagent session is unavailable."));
+                };
+                let Some(native) = self.native_supervisor.as_ref().and_then(Weak::upgrade) else {
+                    return Some(tool_error_reply(id, "Crossagent session is unavailable."));
+                };
+                let Some((policy, cwd)) = native.crossagent_parent(parent, grant_id) else {
+                    return Some(tool_error_reply(id, "Crossagent session is unavailable."));
+                };
+                if identity.disabled_tools.iter().any(|tool| tool == name) {
+                    return Some(tool_error_reply(id, "Tool disabled by Poracode."));
+                }
+                let registry = native.crossagent_registry();
+                let context = crossagent_mcp::CrossagentContext {
+                    registry: &registry,
+                    runs: Some(native.subagent_runs().as_ref()),
+                    policy,
+                    cwd: Some(&cwd),
+                };
+                crossagent_mcp::call(
+                    name,
+                    &params["arguments"],
+                    parent,
+                    &identity.disabled_tools,
+                    &context,
+                    || native.crossagent_snapshot(),
+                )
+            }
+            _ => {
+                return Some(json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32601, "message": "Method not found" }
+                }));
+            }
+        };
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
     }
 
     /// Dispatch one JSON-RPC 2.0 request or notification.
@@ -894,7 +1507,11 @@ impl AppControlsMcpServer {
                         &format!("Tool disabled by Poracode: {name}"),
                     ));
                 }
-                if !self.tools_by_name.contains_key(name) {
+                if !self
+                    .tools_by_name
+                    .get(name)
+                    .is_some_and(|index| self.tools[*index].direct)
+                {
                     return Some(tool_error_reply(id, &format!("Unknown tool: {name}")));
                 }
                 match self.dispatch_tool(name, &args, identity) {
@@ -1082,7 +1699,15 @@ impl AppControlsMcpServer {
                 let patch = args
                     .get("patch")
                     .ok_or_else(|| "patch must be an object".to_owned())?;
-                let expected = args.get("expectedVersion").and_then(Value::as_i64);
+                let expected = match args.get("expectedVersion") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_i64()
+                            .filter(|v| *v >= 0)
+                            .ok_or("expectedVersion must be a non-negative integer.")?,
+                    ),
+                };
                 let (_, _) = self
                     .settings
                     .update_settings(patch, expected)
@@ -1196,9 +1821,26 @@ impl AppControlsMcpServer {
             }
             "read_thread" | "read_thread_history" => {
                 let id = req_str(args, "threadId")?;
-                self.db
+                if let Some(native) = self.native_supervisor.as_ref().and_then(Weak::upgrade) {
+                    native.flush_runtime_events(id);
+                }
+                let read_notice = || {
+                    let (gap, notice) = self.db.read_runtime_gap_and_notice(id)?;
+                    if gap.is_some() {
+                        return Err("Thread has an unacknowledged runtime history gap; acknowledge the gap before reading.".to_owned());
+                    }
+                    Ok(notice)
+                };
+                read_notice()?;
+                let mut history = self
+                    .db
                     .thread_history(id)?
-                    .ok_or_else(|| "Thread not found.".to_owned())
+                    .ok_or_else(|| "Thread not found.".to_owned())?;
+                let notice = read_notice()?;
+                if let Some(notice) = notice {
+                    history["runtimeNotice"] = notice;
+                }
+                Ok(history)
             }
             "update_thread" => {
                 let id = req_str(args, "threadId")?;
@@ -1290,11 +1932,15 @@ impl AppControlsMcpServer {
     }
 
     fn call_supervisor(&self, method: &str, payload: Value) -> Result<Value, String> {
-        if self.native_supervisor.is_none() && self.supervisor_bridge.is_none() {
+        if crate::http_v3::has_untrusted_launch_overrides(method, &payload) {
+            return Err("Process launch overrides are not allowed.".to_owned());
+        }
+        let native = self.native_supervisor.as_ref().and_then(Weak::upgrade);
+        if native.is_none() && self.supervisor_bridge.is_none() {
             return Err("Supervisor bridge is not configured on this host.".to_owned());
         }
         crate::native_supervisor::dispatch_native_or_bridge(
-            self.native_supervisor.as_deref(),
+            native.as_deref(),
             self.supervisor_bridge.as_deref(),
             method,
             payload,
@@ -1309,8 +1955,12 @@ impl Drop for AppControlsMcpServer {
     }
 }
 
-fn serve_mcp_connection(server: &AppControlsMcpServer, mut stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+fn serve_mcp_connection(
+    server: &AppControlsMcpServer,
+    mut stream: TcpStream,
+    slot: &crate::shutdown::IncomingSocket,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -1319,6 +1969,10 @@ fn serve_mcp_connection(server: &AppControlsMcpServer, mut stream: TcpStream) {
             break pos + 4;
         }
         if buf.len() >= MAX_MCP_HEAD_BYTES {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
             return;
         }
         let Ok(n) = stream.read(&mut chunk) else {
@@ -1371,6 +2025,10 @@ fn serve_mcp_connection(server: &AppControlsMcpServer, mut stream: TcpStream) {
     }
     let mut body = buf.split_off(head_end);
     while body.len() < content_length {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            return;
+        }
         let Ok(n) = stream.read(&mut chunk) else {
             return;
         };
@@ -1381,7 +2039,15 @@ fn serve_mcp_connection(server: &AppControlsMcpServer, mut stream: TcpStream) {
     }
     body.truncate(content_length);
 
-    let resp = server.handle_http_request(&method, &path, &raw_query, &headers, &body);
+    if slot.is_closed() || server.stop.load(Ordering::SeqCst) {
+        return;
+    }
+    let loopback = stream.peer_addr().is_ok_and(|addr| addr.ip().is_loopback())
+        && stream
+            .local_addr()
+            .is_ok_and(|addr| addr.ip() == Ipv4Addr::LOCALHOST);
+    let resp = server
+        .handle_http_request_with_scope(&method, &path, &raw_query, &headers, &body, loopback);
     let reason = match resp.status {
         200 => "OK",
         202 => "Accepted",
@@ -1418,6 +2084,10 @@ fn tool_error_reply(id: Value, message: &str) -> Value {
             "content": [{ "type": "text", "text": message }]
         }
     })
+}
+
+fn app_controls_token_key(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
 }
 
 fn constant_time_token_eq(a: &str, b: &str) -> bool {
@@ -1873,9 +2543,505 @@ mod tests {
             "1.0.0".to_owned(),
             db,
             events,
+            Arc::new(
+                crate::settings_authority::SettingsAuthority::open(dir.path()).expect("authority"),
+            ),
             None,
         );
         (dir, server)
+    }
+
+    #[test]
+    fn session_grants_bind_identity_restrict_tools_and_revoke() {
+        let (_dir, server) = test_mcp();
+        let server = Arc::new(server);
+        let access = server
+            .session_access("thread-a", Some("Title"), &["get_settings".into()])
+            .expect("grant");
+        let headers = match access.server() {
+            McpServer::Http { headers, .. } => Some(headers),
+            _ => None,
+        }
+        .expect("HTTP grant required");
+        let headers = vec![("authorization".into(), headers[0].value.clone())];
+        assert_ne!(headers[0].1, "Bearer secret-mcp-token");
+        assert_eq!(
+            server
+                .handle_http_request("POST", "/mcp", "", &headers, b"{}")
+                .status,
+            401
+        );
+        let scope = server
+            .authorized_scope(&headers, true)
+            .expect("authorized")
+            .expect("scoped");
+        {
+            let identity = scope.identity.lock().expect("identity");
+            assert_eq!(identity.thread_id.as_deref(), Some("thread-a"));
+            assert_eq!(identity.title.as_deref(), Some("Title"));
+        }
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"poracode_read","arguments":{"operation":"get_settings"}}})
+        .to_string();
+        let response = server.handle_http_request_with_scope(
+            "POST",
+            "/mcp",
+            "thread=thread-b",
+            &headers,
+            call.as_bytes(),
+            true,
+        );
+        let body: Value = serde_json::from_slice(&response.body).expect("response");
+        assert_eq!(body["result"]["isError"], true);
+        access.restrict(&["get_app_info".into()]);
+        let call = call.replace("get_settings", "get_app_info");
+        let response = server.handle_http_request_with_scope(
+            "POST",
+            "/mcp",
+            "disabledTools=",
+            &headers,
+            call.as_bytes(),
+            true,
+        );
+        let body: Value = serde_json::from_slice(&response.body).expect("response");
+        assert_eq!(body["result"]["isError"], true);
+        drop(access);
+        assert!(scope.revocation().load(Ordering::SeqCst));
+        assert_eq!(
+            server
+                .handle_http_request_with_scope("POST", "/mcp", "", &headers, b"{}", true,)
+                .status,
+            401
+        );
+        server.stop();
+    }
+
+    #[test]
+    fn crossagent_policy_reenable_requires_a_fresh_grant() {
+        let (_dir, server) = test_mcp();
+        let server = Arc::new(server);
+        let issue = || server.scoped_access("thread", None, &[], ScopeRole::Crossagents, false);
+        let first = issue().expect("initial grant");
+        let headers = |access: &AppControlsSessionAccess| {
+            match access.server() {
+                McpServer::Http { headers, .. } => {
+                    Some(vec![("authorization".into(), headers[0].value.clone())])
+                }
+                _ => None,
+            }
+            .expect("HTTP grant required")
+        };
+        let ping = |headers: &[(String, String)]| {
+            let response = server.handle_http_request_with_scope(
+                "POST",
+                "/mcp",
+                "",
+                headers,
+                br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+                true,
+            );
+            serde_json::from_slice::<Value>(&response.body).expect("response")
+        };
+        let old_headers = headers(&first);
+        assert!(ping(&old_headers).get("result").is_some());
+        apply_app_controls_policy(
+            &server.scopes,
+            u64::MAX - 1,
+            &json!({"disabledBuiltInMcpServers":{"crossagents":true}}),
+        );
+        assert!(first.is_revoked());
+        assert!(issue().is_err());
+        assert_eq!(ping(&old_headers)["error"]["code"], -32000);
+        apply_app_controls_policy(
+            &server.scopes,
+            u64::MAX,
+            &json!({"disabledBuiltInMcpServers":{"crossagents":false}}),
+        );
+        let next = issue().expect("fresh grant");
+        let new_headers = headers(&next);
+        assert!(old_headers != new_headers);
+        assert_eq!(ping(&old_headers)["error"]["code"], -32000);
+        drop(first);
+        assert!(ping(&new_headers).get("result").is_some());
+        drop(next);
+        assert!(server.authorized_scope(&new_headers, true).is_none());
+        server.stop();
+    }
+
+    #[test]
+    fn crossagent_grants_are_separate_and_follow_policy() {
+        let (_dir, server) = test_mcp();
+        let server = Arc::new(server);
+        let app = server
+            .session_access("parent", None, &[])
+            .expect("app grant");
+        let cross = server
+            .scoped_access(
+                "parent",
+                None,
+                &["get_agent".into()],
+                ScopeRole::Crossagents,
+                true,
+            )
+            .expect("crossagent grant");
+        let cross = CrossagentSessionAccess(cross);
+        let revoked = cross.revocation();
+        let headers = |grant: &AppControlsSessionAccess| {
+            match grant.server() {
+                McpServer::Http { headers, .. } => {
+                    Some(vec![("authorization".into(), headers[0].value.clone())])
+                }
+                _ => None,
+            }
+            .expect("HTTP grant required")
+        };
+        let app_headers = headers(&app);
+        let cross_headers = headers(&cross.0);
+        let request = |headers: &[(String, String)], message: Value| {
+            let response = server.handle_http_request_with_scope(
+                "POST",
+                "/mcp",
+                "thread=other&disabledTools=",
+                headers,
+                message.to_string().as_bytes(),
+                true,
+            );
+            serde_json::from_slice::<Value>(&response.body).expect("response")
+        };
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let cross_list = request(&cross_headers, list.clone());
+        let names = cross_list["result"]["tools"].as_array().expect("tools");
+        assert!(names.iter().any(|tool| tool["name"] == "list_runs"));
+        assert!(names.iter().any(|tool| tool["name"] == "spawn_agent"));
+        assert!(
+            !names
+                .iter()
+                .any(|tool| tool["name"] == "get_agent" || tool["name"] == "poracode_read")
+        );
+        let app_list = request(&app_headers, list);
+        assert!(
+            !app_list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|tool| tool["name"] == "list_runs")
+        );
+        let app_call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"poracode_read","arguments":{"operation":"get_settings"}}});
+        assert_eq!(request(&cross_headers, app_call)["result"]["isError"], true);
+        let cross_call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"list_runs","arguments":{}}});
+        assert_eq!(request(&app_headers, cross_call)["result"]["isError"], true);
+        apply_app_controls_policy(
+            &server.scopes,
+            u64::MAX,
+            &json!({
+                "disabledBuiltInMcpTools":{"crossagents":["list_runs"]}
+            }),
+        );
+        let list = request(
+            &cross_headers,
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}),
+        );
+        assert!(
+            !list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|tool| tool["name"] == "list_runs")
+        );
+        drop(cross);
+        assert!(revoked.load(Ordering::SeqCst));
+        assert_eq!(
+            server
+                .handle_http_request_with_scope("POST", "/mcp", "", &cross_headers, b"{}", true,)
+                .status,
+            401
+        );
+        drop(app);
+        server.stop();
+    }
+
+    #[test]
+    fn crossagent_interrupt_fences_old_work_without_reviving_revoked_grants() {
+        let (_dir, server) = test_mcp();
+        let server = Arc::new(server);
+        let grant = CrossagentSessionAccess(
+            server
+                .scoped_access("parent", None, &[], ScopeRole::Crossagents, false)
+                .expect("grant"),
+        );
+        let old = grant.revocation();
+        let list = server
+            .handle_crossagent_message(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+                &McpThreadIdentity::default(),
+                "unused",
+                false,
+            )
+            .expect("tools");
+        assert!(
+            !list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|tool| tool["name"] == "spawn_agent")
+        );
+        grant.interrupt_children();
+        let current = grant.revocation();
+        assert!(old.load(Ordering::SeqCst));
+        assert!(!current.load(Ordering::SeqCst));
+        assert!(!Arc::ptr_eq(&old, &current));
+        assert!(!grant.is_revoked());
+        apply_app_controls_policy(
+            &server.scopes,
+            u64::MAX,
+            &json!({
+                "disabledBuiltInMcpServers":{"crossagents":true}
+            }),
+        );
+        assert!(current.load(Ordering::SeqCst));
+        grant.interrupt_children();
+        assert!(Arc::ptr_eq(&current, &grant.revocation()));
+        assert!(
+            server
+                .scoped_access("parent", None, &[], ScopeRole::Crossagents, false)
+                .is_err()
+        );
+        drop(grant);
+        server.stop();
+    }
+
+    #[test]
+    fn settings_commits_tighten_existing_session_grants() {
+        let (_dir, server) = test_mcp();
+        let server = Arc::new(server);
+        let access = server.session_access("thread", None, &[]).expect("grant");
+        let authority = Arc::clone(&server.settings.authority);
+        authority
+            .patch(
+                json!({"disabledBuiltInMcpTools":{"app-controls":["get_settings"]}})
+                    .as_object()
+                    .expect("patch")
+                    .clone(),
+                None,
+                crate::settings_authority::SettingsWriteOptions::user_ui(),
+            )
+            .expect("settings");
+        assert!(
+            access
+                .scope
+                .identity
+                .lock()
+                .expect("identity")
+                .disabled_tools
+                .contains(&"get_settings".to_owned())
+        );
+        drop(access);
+        server.stop();
+    }
+
+    #[test]
+    fn listener_shutdown_closes_partial_requests_and_rejects_dispatch() {
+        let (_dir, server) = test_mcp();
+        let server = Arc::new(server);
+        let addr = server.start("127.0.0.1").expect("start listener");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .write_all(b"POST /mcp HTTP/1.1\r\n")
+            .expect("partial request");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while server.incoming.lock().unwrap().len() == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(server.incoming.lock().unwrap().len(), 1);
+        server.stop();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        let result = client.read(&mut [0u8; 1]);
+        assert!(match result {
+            Ok(0) => true,
+            Err(error) => matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::NotConnected
+            ),
+            _ => false,
+        });
+        assert_eq!(
+            server
+                .handle_http_request("POST", "/mcp", "", &[], b"{}")
+                .status,
+            503
+        );
+        assert!(server.listen_addr().is_none());
+        let addr = server.start("127.0.0.1").expect("restart listener");
+        assert!(TcpStream::connect(addr).is_ok());
+        server.stop();
+    }
+
+    #[test]
+    fn thread_history_projects_durable_runtime_notice() {
+        let (dir, mcp) = test_mcp();
+        let db = rusqlite::Connection::open(dir.path().join("state.sqlite")).expect("fixture");
+        db.execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        let identity = McpThreadIdentity::default();
+        for operation in ["read_thread", "read_thread_history"] {
+            let history = mcp
+                .dispatch_tool(operation, &json!({ "threadId": "t" }), &identity)
+                .expect("history");
+            assert!(history.get("runtimeNotice").is_none());
+        }
+        db.execute_batch("
+            INSERT INTO thread_runtime_gap_notices VALUES('t','gap2:s5','suspect','unclean-epoch',1,8,1,50,50);
+        ").expect("notice");
+        for operation in ["read_thread", "read_thread_history"] {
+            let history = mcp
+                .dispatch_tool(operation, &json!({ "threadId": "t" }), &identity)
+                .expect("history");
+            assert_eq!(
+                history["runtimeNotice"],
+                json!({
+                    "kind": "history-incomplete", "source": "suspect", "reason": "unclean-epoch",
+                    "refusedEvents": 1, "refusedBytes": 8, "acknowledgedCount": 1,
+                    "firstAcknowledgedAt": 50, "lastAcknowledgedAt": 50
+                })
+            );
+        }
+        db.execute_batch("
+            INSERT INTO thread_runtime_gaps(thread_id,episode_id,reason,refused_events,refused_bytes,epoch,created_at)
+              VALUES ('t','766da4ab-0b20-4456-9cf0-7ee037449218','degraded',2,42,1,7);
+        ").expect("gap");
+        for operation in ["read_thread", "read_thread_history"] {
+            let error = mcp
+                .dispatch_tool(operation, &json!({ "threadId": "t" }), &identity)
+                .expect_err("gap must refuse history");
+            assert!(error.contains("unacknowledged runtime history gap"));
+        }
+    }
+    #[test]
+    fn mcp_settings_share_the_host_document_and_reject_stale_writes() {
+        let (dir, mcp) = test_mcp();
+        let identity = McpThreadIdentity::default();
+        let (_, events) = mcp.events.subscribe();
+        let authority = &mcp.settings.authority;
+        crate::settings_authority::write_compat_settings_patch(
+            Some(authority),
+            None,
+            &mcp.events,
+            &json!({"themeMode":"light","usage":{"autoRefresh":true}}),
+            Some(0),
+            true,
+            true,
+        )
+        .expect("host write");
+        let _ = events.try_recv().expect("host event");
+        assert_eq!(
+            mcp.settings.read_redacted().expect("read")["themeMode"],
+            "light"
+        );
+        for version in [json!(0), json!("bad")] {
+            assert!(
+                mcp.dispatch_operation(
+                    "update_settings",
+                    &json!({"patch":{"themeMode":"dark"}, "expectedVersion":version}),
+                    &identity
+                )
+                .is_err()
+            );
+        }
+        assert!(events.try_recv().is_err());
+        mcp.dispatch_operation("update_settings", &json!({"patch":{"themeMode":"dark","usage":{"refreshIntervalMinutes":10}},"expectedVersion":1}), &identity).expect("agent write");
+        let (_, raw) = events.try_recv().expect("agent event");
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).expect("event")["event"]["version"],
+            2
+        );
+        assert!(events.try_recv().is_err());
+        let reopened =
+            crate::settings_authority::SettingsAuthority::open(dir.path()).expect("reopen");
+        let saved = reopened.read_full().expect("read").settings;
+        assert_eq!(saved["themeMode"], "dark");
+        assert_eq!(saved["usage"]["autoRefresh"], true);
+        assert_eq!(saved["usage"]["refreshIntervalMinutes"], 10);
+        assert!(mcp.db.legacy_shared_settings().expect("db").is_none());
+    }
+
+    #[test]
+    fn settings_redacts_global_and_machine_agent_secrets() {
+        let settings = json!({
+            "agentSettings": {
+                "grok": { "sdkApiKey": "global-secret", "allowModelTraining": true },
+                "cursor": { "sdkApiKey": "legacy-secret" },
+                "other": { "mode": "normal" }
+            },
+            "machineSettings": {
+                "remote": { "agentSettings": { "grok": { "sdkApiKey": "machine-secret" } } }
+            }
+        });
+        let redacted = redact_shared_settings(&settings);
+        assert_eq!(
+            redacted["agentSettings"]["grok"]["sdkApiKey"],
+            REDACTED_VALUE
+        );
+        assert_eq!(
+            redacted["agentSettings"]["cursor"]["sdkApiKey"],
+            REDACTED_VALUE
+        );
+        assert_eq!(
+            redacted["machineSettings"]["remote"]["agentSettings"]["grok"]["sdkApiKey"],
+            REDACTED_VALUE
+        );
+        assert_eq!(
+            redacted["agentSettings"]["grok"]["allowModelTraining"],
+            true
+        );
+        assert_eq!(redacted["agentSettings"]["other"]["mode"], "normal");
+    }
+
+    #[test]
+    fn settings_reject_effective_consent_and_secret_removal() {
+        let current = json!({
+            "agentSettings": { "grok": { "allowModelTraining": true, "sdkApiKey": "secret" } },
+            "machineSettings": {
+                "remote": { "agentSettings": { "cursor": { "allowModelTraining": false } } }
+            }
+        });
+        let mut merged = current.clone();
+        merged["agentSettings"]["grok"]["allowModelTraining"] = Value::Null;
+        assert_eq!(
+            validate_agent_settings_change(&current, &merged),
+            Err(SettingsAuthorityError::ForbiddenKey(
+                "allowModelTraining".to_owned()
+            ))
+        );
+        let mut merged = current.clone();
+        merged["machineSettings"] = Value::Null;
+        assert_eq!(
+            validate_agent_settings_change(&current, &merged),
+            Err(SettingsAuthorityError::ForbiddenKey(
+                "allowModelTraining".to_owned()
+            ))
+        );
+        let mut merged = current.clone();
+        merged["agentSettings"]["grok"] = Value::Null;
+        assert!(validate_agent_settings_change(&current, &merged).is_err());
+        let mut merged = current.clone();
+        merged["agentSettings"]["grok"]["sdkApiKey"] = Value::Null;
+        assert_eq!(
+            validate_agent_settings_change(&current, &merged),
+            Err(SettingsAuthorityError::ForbiddenKey("sdkApiKey".to_owned()))
+        );
+        let mut merged = current.clone();
+        merged["agentSettings"]["grok"]["mode"] = json!("normal");
+        assert_eq!(validate_agent_settings_change(&current, &merged), Ok(()));
     }
 
     #[test]
@@ -1951,6 +3117,71 @@ mod tests {
         );
         let body2: Value = serde_json::from_slice(&resp2.body).expect("json");
         assert_ne!(body2["result"]["isError"], true);
+    }
+
+    #[test]
+    fn mcp_rejects_process_launch_overrides() {
+        let (_dir, mcp) = test_mcp();
+        let reply = mcp
+            .handle_jsonrpc_message(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"create_thread","arguments":{"commandOverride":"sh"}}}),
+                &McpThreadIdentity::default(),
+            )
+            .expect("tool reply");
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .expect("error text")
+                .contains("Process launch overrides")
+        );
+    }
+
+    #[test]
+    fn mcp_query_preserves_encoded_identity_and_repeated_disables() {
+        let identity = McpThreadIdentity::from_query(
+            "thread=thread%26one&title=A%2BB%26C&disable=get_thread&disable=update_settings&disabledTools=search%2Clist_threads",
+        );
+        assert_eq!(identity.thread_id.as_deref(), Some("thread&one"));
+        assert_eq!(identity.title.as_deref(), Some("A+B&C"));
+        assert_eq!(
+            identity.disabled_tools,
+            ["get_thread", "update_settings", "search", "list_threads"]
+        );
+    }
+
+    #[test]
+    fn mcp_only_accepts_advertised_tools_as_direct_calls() {
+        let (_dir, mcp) = test_mcp();
+        let identity = McpThreadIdentity::default();
+        let call = |name: &str, arguments: Value| {
+            mcp.handle_jsonrpc_message(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":arguments}}),
+                &identity,
+            )
+            .expect("tool reply")
+        };
+        let direct = call("get_settings", json!({}));
+        assert_eq!(direct["result"]["isError"], true);
+        assert!(
+            direct["result"]["content"][0]["text"]
+                .as_str()
+                .expect("error text")
+                .contains("Unknown tool")
+        );
+        let gateway = call("poracode_read", json!({"operation":"get_settings"}));
+        assert_ne!(gateway["result"]["isError"], true);
+        let restricted = McpThreadIdentity::from_query("disable=get_settings");
+        let denied = mcp
+            .handle_jsonrpc_message(
+                &json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name":"poracode_read","arguments":{"operation":"get_settings"}}}),
+                &restricted,
+            )
+            .expect("restricted reply");
+        assert_eq!(denied["result"]["isError"], true);
     }
 
     #[test]
@@ -2041,9 +3272,10 @@ mod tests {
     #[test]
     fn settings_authority_blocks_case_variant_and_nested_privacy_keys() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let bus = Arc::new(EventBus::new());
-        let authority = SettingsAuthority::new(Arc::clone(&db), Arc::clone(&bus));
+        let settings = Arc::new(
+            crate::settings_authority::SettingsAuthority::open(dir.path()).expect("authority"),
+        );
+        let authority = SettingsAuthority::new(settings, Arc::new(EventBus::new()));
 
         for payload in [
             json!({ "Privacy": { "telemetryEnabled": true } }),
