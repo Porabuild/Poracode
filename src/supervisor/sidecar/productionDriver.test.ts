@@ -527,7 +527,7 @@ describe("createProductionSidecarDriver", () => {
     await driver.shutdown?.();
   });
 
-  it("lazily dispatches claude and cursor sessions and streams text and tool events", async () => {
+  it.each([true, false])("streams one tool result (denied=%s)", async (denied) => {
     const claudeFake = makeFakeHandle();
     const cursorFake = makeFakeHandle();
     claudeFake.startTurn.mockImplementation(async () => {
@@ -564,11 +564,20 @@ describe("createProductionSidecarDriver", () => {
           sampleId: "sample",
         },
       });
+      if (denied)
+        listener?.onRuntimeEvent?.({
+          type: "item.updated",
+          threadId: "t-claude",
+          itemId: "tool-1",
+          payload: { status: "error", result: { text: "User declined tool execution" } },
+        });
       listener?.onRuntimeEvent?.({
         type: "item.completed",
         threadId: "t-claude",
         itemId: "tool-1",
-        payload: { name: "Read", status: "success", result: { text: "contents" } },
+        ...(denied
+          ? {}
+          : { payload: { name: "Read", status: "success", result: { text: "contents" } } }),
       });
       listener?.onRuntimeEvent?.({
         type: "turn.completed",
@@ -695,8 +704,9 @@ describe("createProductionSidecarDriver", () => {
       turnId: "turn-1",
       toolCallId: "tool-1",
       name: "Read",
-      status: "completed",
-      result: { text: "contents" },
+      status: denied ? "failed" : "completed",
+      input: { path: "README.md" },
+      result: { text: denied ? "User declined tool execution" : "contents" },
     });
     expect(await harness.nextEvent()).toEqual({
       type: "turn_completed",
