@@ -2129,12 +2129,12 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
     ) -> Result<SessionOpenOutcome, String> {
         if let Some(sid) = resume_session_id {
             let mut ignore = |_: &SessionUpdate| {};
-            if init
+            return if init
                 .agent_capabilities
                 .session_capabilities
                 .supports_resume()
             {
-                let outcome = match self {
+                match self {
                     Self::Generic(c) => c
                         .session_resume_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
@@ -2144,13 +2144,9 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                     Self::Grok(c) => c
                         .resume_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
-                };
-                if let Ok(outcome) = outcome {
-                    return Ok(outcome);
                 }
-            }
-            if init.agent_capabilities.load_session {
-                let outcome = match self {
+            } else {
+                match self {
                     Self::Generic(c) => c
                         .session_load_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
@@ -2160,11 +2156,8 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                     Self::Grok(c) => c
                         .load_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
-                };
-                if let Ok(outcome) = outcome {
-                    return Ok(outcome);
                 }
-            }
+            };
         }
         let client = match self {
             Self::Generic(c) => c,
@@ -4165,8 +4158,8 @@ fn open_devin_session(
         .collect();
     let session = match config.resume_session_id.as_deref() {
         Some(sid) if init.supports_resume => client.resume_session(sid, &start_req),
-        Some(sid) if init.load_session => client.load_session(sid, &start_req),
-        _ => client.start_session(&start_req),
+        Some(sid) => client.load_session(sid, &start_req),
+        None => client.start_session(&start_req),
     }
     .map_err(|err| {
         let _ = writer_for_handle.close();
@@ -7046,10 +7039,10 @@ enum OpenCodeReadyLine {
     Eof(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 enum OpenCodePendingRequestKind {
     Permission,
-    Question,
+    Form,
 }
 
 #[derive(Clone, Debug)]
@@ -7082,14 +7075,144 @@ fn resolve_opencode_request(
     sink: &dyn ProviderEventSink,
     thread_id: &str,
     id: &str,
+    outcome: &str,
 ) {
     if lock_unpoisoned(requests).remove(id).is_some() {
         sink.on_runtime_event(json!({
             "type": "request.resolved",
             "threadId": thread_id,
             "requestId": id,
+            "outcome": outcome,
         }));
     }
+}
+
+fn opencode_permission_payload(data: &Value) -> (&'static str, Value) {
+    let action = data["action"].as_str().unwrap_or("");
+    let (kind, reason) = match action {
+        "bash" | "shell" => (
+            "command_execution_approval",
+            "OpenCode wants to run a command.".to_owned(),
+        ),
+        "read" => (
+            "file_read_approval",
+            "OpenCode wants to read a file.".to_owned(),
+        ),
+        "edit" => (
+            "file_change_approval",
+            "OpenCode wants to edit files.".to_owned(),
+        ),
+        "task" | "subagent" => (
+            "tool_call_approval",
+            "OpenCode wants to start a subagent.".to_owned(),
+        ),
+        _ => (
+            "tool_call_approval",
+            format!("OpenCode wants to use {action}."),
+        ),
+    };
+    let resources = data["resources"].as_array().cloned().unwrap_or_default();
+    let target = resources
+        .iter()
+        .find_map(|value| value.as_str().filter(|s| !s.is_empty()))
+        .or_else(|| data["metadata"]["target"].as_str());
+    let mut details = json!({"toolName":action,
+        "displayName":if matches!(action, "bash" | "shell") { "command" } else { action },
+        "decisionReason":reason});
+    if let Some(target) = target {
+        let path = matches!(action, "read" | "edit");
+        let mut input = json!({});
+        input[if path { "path" } else { "command" }] = json!(target);
+        if resources.len() > 1 {
+            input[if path { "paths" } else { "commands" }] = json!(resources);
+        }
+        details["input"] = input;
+    }
+    let mut options = vec![
+        json!({"optionId":"reject","label":"Deny"}),
+        json!({"optionId":"once","label":"Allow"}),
+    ];
+    if data["save"].as_array().is_some_and(|save| !save.is_empty()) {
+        options.push(json!({"optionId":"always","label":"Allow always"}));
+    }
+    (
+        kind,
+        json!({"summary":"Permission required","details":details,"options":options}),
+    )
+}
+
+fn opencode_form_payload(form: &Value) -> Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    let mut links = Vec::new();
+    for field in form["fields"].as_array().into_iter().flatten() {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let kind = field["type"].as_str().unwrap_or("");
+        if kind == "external" {
+            if let Some(url) = field["url"].as_str() {
+                let mut link = json!({"url":url,"title":field["title"].as_str().unwrap_or(url)});
+                if let Some(description) = field.get("description") {
+                    link["description"] = description.clone();
+                }
+                links.push(link);
+            }
+            continue;
+        }
+        let mut property = json!({"type":if kind == "multiselect" { "array" } else { kind }});
+        for name in ["title", "description", "default"] {
+            if let Some(value) = field.get(name) {
+                property[name] = value.clone();
+            }
+        }
+        if field["required"].as_bool() != Some(false) {
+            required.push(key);
+        }
+        if let Some(conditions) = field["when"].as_array() {
+            let conditions: Vec<_> = conditions
+                .iter()
+                .filter_map(|condition| {
+                    let key = condition["key"].as_str()?;
+                    match condition["op"].as_str()? {
+                        "eq" => Some(json!({"field":key,"equals":condition["value"]})),
+                        "neq" => Some(json!({"field":key,"notEquals":condition["value"]})),
+                        _ => None,
+                    }
+                })
+                .collect();
+            property["visibleWhen"] = json!(conditions);
+        }
+        let names: &[&str] = match kind {
+            "number" | "integer" => &["minimum", "maximum"],
+            "string" => &["minLength", "maxLength", "pattern", "format", "placeholder"],
+            "multiselect" => &["minItems", "maxItems"],
+            _ => &[],
+        };
+        for &name in names {
+            if let Some(value) = field.get(name) {
+                property[name] = value.clone();
+            }
+        }
+        if matches!(kind, "string" | "multiselect") {
+            property["allowCustom"] = json!(field["custom"].as_bool().unwrap_or(false));
+            if let Some(options) = field["options"].as_array() {
+                let choices: Vec<_> = options
+                    .iter()
+                    .map(|option| json!({"const":option["value"],"title":option["label"]}))
+                    .collect();
+                if kind == "multiselect" {
+                    property["items"] = json!({"oneOf":choices});
+                } else {
+                    property["oneOf"] = json!(choices);
+                }
+            }
+        }
+        properties.insert(key.to_owned(), property);
+    }
+    let title = form["title"].as_str().unwrap_or("Input requested");
+    json!({"summary":title,"details":{"structuredElicitation":{"mode":"form","message":title,
+        "sourceText":"OpenCode","links":links,"requestedSchema":{"type":"object","properties":properties,"required":required}}}})
 }
 
 fn finish_opencode_turn(
@@ -7984,20 +8107,54 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             .get(request_id)
             .cloned()
             .ok_or_else(|| format!("Unknown or already resolved OpenCode request: {request_id}"))?;
+        let outcome = match entry.kind {
+            OpenCodePendingRequestKind::Permission => {
+                if matches!(
+                    response
+                        .get("decision")
+                        .or_else(|| response.get("optionId"))
+                        .and_then(Value::as_str),
+                    Some("accept" | "approve" | "allow" | "once" | "acceptForSession" | "always")
+                ) {
+                    "accepted"
+                } else {
+                    "declined"
+                }
+            }
+            OpenCodePendingRequestKind::Form => {
+                if matches!(
+                    response.get("action").and_then(Value::as_str),
+                    Some("cancel" | "decline")
+                ) {
+                    "cancelled"
+                } else {
+                    "answered"
+                }
+            }
+        };
         let res = match entry.kind {
             OpenCodePendingRequestKind::Permission => {
                 self.client
                     .reply_permission(&entry.session_id, &entry.raw_id, &response)
             }
-            OpenCodePendingRequestKind::Question => {
+            OpenCodePendingRequestKind::Form => {
                 let reject = matches!(
                     response.get("action").and_then(Value::as_str),
                     Some("cancel" | "decline")
                 );
-                self.client.reply_question(&entry.raw_id, &response, reject)
+                self.client
+                    .reply_form(&entry.session_id, &entry.raw_id, &response, reject)
             }
         };
-        res.map_err(|err| err.to_string())
+        res.map_err(|err| err.to_string())?;
+        resolve_opencode_request(
+            &self.pending_requests,
+            self.sink.as_ref(),
+            &self.thread_id,
+            request_id,
+            outcome,
+        );
+        Ok(())
     }
 
     fn rollback(&self, num_turns: u64) -> Result<(), String> {
@@ -8013,12 +8170,8 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             .map_err(|err| err.to_string())?;
         let prompts: Vec<&str> = messages
             .iter()
-            .filter(|m| {
-                m["info"]["role"].as_str() == Some("user")
-                    || m["type"].as_str() == Some("user")
-                    || m["role"].as_str() == Some("user")
-            })
-            .filter_map(|m| m["info"]["id"].as_str().or_else(|| m["id"].as_str()))
+            .filter(|m| m["type"].as_str() == Some("user"))
+            .filter_map(|m| m["id"].as_str())
             .collect();
         let wanted = usize::try_from(num_turns).unwrap_or(usize::MAX);
         let boundary = prompts
@@ -8521,12 +8674,13 @@ fn open_opencode_session(
                                     session_id: sid,
                                 },
                             );
+                            let (kind, payload) = opencode_permission_payload(data);
                             sse_sink.on_runtime_event(json!({
                                 "type": "request.opened",
                                 "threadId": sse_thread_id,
                                 "requestId": req_id,
-                                "method": "opencode/permission",
-                                "params": data,
+                                "requestType": kind,
+                                "payload": payload,
                             }));
                         }
                     }
@@ -8542,46 +8696,51 @@ fn open_opencode_session(
                                 sse_sink.as_ref(),
                                 &sse_thread_id,
                                 &req_id,
+                                if data["reply"] == "reject" {
+                                    "declined"
+                                } else {
+                                    "accepted"
+                                },
                             );
                         }
                     }
-                    "question.asked" => {
-                        if let Some(raw_id) = data.get("id").and_then(Value::as_str) {
-                            let req_id = format!("opencode-question:{raw_id}");
-                            let sid = data
-                                .get("sessionID")
-                                .and_then(Value::as_str)
-                                .unwrap_or(&sse_sid)
-                                .to_owned();
+                    "form.created" => {
+                        let form = &data["form"];
+                        if let Some(raw_id) = form["id"].as_str()
+                            && let Some(sid) = form["sessionID"].as_str()
+                            && sid == sse_sid
+                        {
+                            let req_id = format!("opencode-form:{raw_id}");
                             lock_unpoisoned(&sse_requests).insert(
                                 req_id.clone(),
                                 OpenCodePendingRequest {
-                                    kind: OpenCodePendingRequestKind::Question,
+                                    kind: OpenCodePendingRequestKind::Form,
                                     raw_id: raw_id.to_owned(),
-                                    session_id: sid,
+                                    session_id: sid.to_owned(),
                                 },
                             );
                             sse_sink.on_runtime_event(json!({
                                 "type": "request.opened",
                                 "threadId": sse_thread_id,
                                 "requestId": req_id,
-                                "method": "item/tool/requestUserInput",
-                                "params": data,
+                                "requestType": "tool_user_input",
+                                "payload": opencode_form_payload(form),
                             }));
                         }
                     }
-                    "question.replied" | "question.rejected" => {
-                        if let Some(raw_id) = data
-                            .get("requestID")
-                            .or_else(|| data.get("id"))
-                            .and_then(Value::as_str)
-                        {
-                            let req_id = format!("opencode-question:{raw_id}");
+                    "form.replied" | "form.cancelled" => {
+                        if let Some(raw_id) = data["id"].as_str() {
+                            let req_id = format!("opencode-form:{raw_id}");
                             resolve_opencode_request(
                                 &sse_requests,
                                 sse_sink.as_ref(),
                                 &sse_thread_id,
                                 &req_id,
+                                if event_type == "form.cancelled" {
+                                    "cancelled"
+                                } else {
+                                    "answered"
+                                },
                             );
                         }
                     }
@@ -9343,6 +9502,70 @@ fn open_sidecar_session(
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     #[test]
+    fn opencode_v2_permission_and_form_payloads_match_renderer_contract() {
+        use super::*;
+        let (kind, payload) = opencode_permission_payload(&json!({
+            "action":"bash", "resources":["git status", "git diff"], "save":["git *"]
+        }));
+        assert_eq!(kind, "command_execution_approval");
+        assert_eq!(payload["details"]["input"]["command"], "git status");
+        assert_eq!(payload["options"][2]["optionId"], "always");
+        let form = opencode_form_payload(&json!({"title":"Choose", "fields":[
+            {"key":"name","type":"string","title":"Name"},
+            {"key":"choices","type":"multiselect","required":false,"options":[{"value":"a","label":"A"}]},
+            {"key":"docs","type":"external","url":"https://example.com"}
+        ]}));
+        let schema = &form["details"]["structuredElicitation"]["requestedSchema"];
+        assert_eq!(schema["required"], json!(["name"]));
+        assert_eq!(
+            schema["properties"]["choices"]["items"]["oneOf"][0]["const"],
+            "a"
+        );
+        assert_eq!(
+            form["details"]["structuredElicitation"]["links"][0]["url"],
+            "https://example.com"
+        );
+    }
+
+    #[test]
+    fn acp_explicit_resume_failure_never_creates_a_new_session() {
+        use super::*;
+
+        struct Handler;
+        impl AcpClientHandler for Handler {}
+
+        for supports_resume in [false, true] {
+            let init: InitializeResponse = serde_json::from_value(json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true, "sessionCapabilities": {
+                    "resume": if supports_resume { json!({}) } else { Value::Null }
+                }}
+            }))
+            .expect("initialize");
+            let response = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"unknown session\"}}\n";
+            let mut backend =
+                AcpBackend::Generic(AcpClient::new(std::io::Cursor::new(response), Vec::new()));
+            assert!(
+                backend
+                    .open_or_resume_session(&init, "/workspace", &[], Some("old"), &mut Handler)
+                    .is_err()
+            );
+            let AcpBackend::Generic(client) = backend else {
+                unreachable!()
+            };
+            let request: Value = serde_json::from_slice(client.writer()).expect("request");
+            assert_eq!(
+                request["method"],
+                if supports_resume {
+                    "session/resume"
+                } else {
+                    "session/load"
+                }
+            );
+            assert_eq!(request["params"]["sessionId"], "old");
+        }
+    }
+    #[test]
     fn muse_session_disables_automatic_updates_in_both_modes() {
         use super::*;
         for mode in [MuseMode::Standard, MuseMode::Contributor] {
@@ -9473,7 +9696,7 @@ mod tests {
             .collect::<Vec<_>>();
         cancel_opencode_pending_requests(&requests, &sink, "thread", ids.clone());
         cancel_opencode_pending_requests(&requests, &sink, "thread", ids);
-        resolve_opencode_request(&requests, &sink, "thread", "opencode-perm:one");
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-perm:one", "declined");
         assert!(lock_unpoisoned(&requests).is_empty());
         assert_eq!(
             *lock_unpoisoned(&sink.0),
@@ -9481,15 +9704,15 @@ mod tests {
                 "requestId":"opencode-perm:one","outcome":"cancelled"})]
         );
         lock_unpoisoned(&requests).insert(
-            "opencode-question:two".to_owned(),
+            "opencode-form:two".to_owned(),
             OpenCodePendingRequest {
-                kind: OpenCodePendingRequestKind::Question,
+                kind: OpenCodePendingRequestKind::Form,
                 raw_id: "two".to_owned(),
                 session_id: "session".to_owned(),
             },
         );
-        resolve_opencode_request(&requests, &sink, "thread", "opencode-question:two");
-        resolve_opencode_request(&requests, &sink, "thread", "opencode-question:two");
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-form:two", "answered");
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-form:two", "answered");
         assert_eq!(lock_unpoisoned(&sink.0).len(), 2);
     }
 

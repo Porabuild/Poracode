@@ -757,6 +757,7 @@ pub fn map_acp_config_models(
 ) -> (Vec<Value>, BTreeMap<String, Value>) {
     let mut models = Vec::new();
     let mut meta_map = BTreeMap::new();
+    let mut seen = HashSet::new();
     let Some(options) = model_opt.get("options").and_then(Value::as_array) else {
         return (models, meta_map);
     };
@@ -766,6 +767,9 @@ pub fn map_acp_config_models(
         let Some(id) = entry["value"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
+        if !seen.insert(id) {
+            continue;
+        }
         let raw_name = entry["name"].as_str().map(str::trim).unwrap_or("");
         let label = if !raw_name.is_empty() && raw_name != id {
             raw_name.to_owned()
@@ -787,6 +791,7 @@ pub fn map_acp_models(
 ) -> (Vec<Value>, BTreeMap<String, Value>) {
     let mut models = Vec::new();
     let mut meta_map = BTreeMap::new();
+    let mut seen = HashSet::new();
     let Some(arr) = models_obj.get("availableModels").and_then(Value::as_array) else {
         return (models, meta_map);
     };
@@ -798,6 +803,9 @@ pub fn map_acp_models(
         else {
             continue;
         };
+        if !seen.insert(id) {
+            continue;
+        }
         let raw_name = entry["name"].as_str().map(str::trim).unwrap_or("");
         let label = if !raw_name.is_empty() && raw_name != id {
             raw_name.to_owned()
@@ -881,7 +889,9 @@ pub fn project_model_config_groups(
                     group_index.insert(gid.to_owned(), idx);
                     sub_providers.push((gid.to_owned(), gname.to_owned()));
                 }
-                model_sub_provider.insert(val.to_owned(), Value::String(gid.to_owned()));
+                model_sub_provider
+                    .entry(val.to_owned())
+                    .or_insert_with(|| Value::String(gid.to_owned()));
             }
         }
     }
@@ -1225,6 +1235,33 @@ pub fn dedupe_acp_auth_methods(methods: &[Value]) -> Vec<Value> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_model_ids_keep_first_option_and_metadata() {
+        let options = json!({"options": [
+            {"value": "auto", "name": "Auto", "_meta": {"rate": 1}},
+            {"value": "other", "name": "Other"},
+            {"value": "auto", "name": "Automatic", "_meta": {"rate": 2}}
+        ]});
+        let models = json!({"availableModels": [
+            {"modelId": "auto", "name": "Auto", "_meta": {"rate": 1}},
+            {"modelId": "other", "name": "Other"},
+            {"modelId": "auto", "name": "Automatic", "_meta": {"rate": 2}}
+        ]});
+        for (mapped, metadata) in [
+            map_acp_config_models(&options, humanize_model_id),
+            map_acp_models(&models, humanize_model_id),
+        ] {
+            assert_eq!(
+                mapped,
+                vec![
+                    json!({"id": "auto", "label": "Auto"}),
+                    json!({"id": "other", "label": "Other"})
+                ]
+            );
+            assert_eq!(metadata.get("auto"), Some(&json!({"rate": 1})));
+        }
+    }
 
     #[test]
     fn maps_grouped_config_options_and_sub_providers() {

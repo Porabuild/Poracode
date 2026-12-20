@@ -24,6 +24,7 @@
 //! client.send_prompt(&session.id, "Hello").expect("prompt");
 //! ```
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -359,7 +360,7 @@ impl OpenCodeClient {
         Ok(())
     }
 
-    /// Reply to a pending permission request (`POST /api/session/{sid}/permissions/{rid}`).
+    /// Reply to a pending permission request.
     pub fn reply_permission(
         &self,
         session_id: &str,
@@ -370,30 +371,69 @@ impl OpenCodeClient {
             return Err(invalid("session id and permission id must not be empty"));
         }
         let path = format!(
-            "/api/session/{}/permissions/{}",
+            "/api/session/{}/permission/{}/reply",
             encode_path_segment(session_id),
             encode_path_segment(permission_id)
         );
-        self.request_json("POST", &path, Some(response))?;
+        let decision = match response
+            .get("decision")
+            .or_else(|| response.get("optionId"))
+            .and_then(Value::as_str)
+        {
+            Some("accept" | "approve" | "allow" | "once") => "once",
+            Some("acceptForSession" | "always") => "always",
+            _ => "reject",
+        };
+        self.request_json(
+            "POST",
+            &path,
+            Some(&serde_json::json!({"decision": decision})),
+        )?;
         Ok(())
     }
 
-    /// Reply to or reject a pending question prompt (`POST /api/question/{id}/reply` or `/reject`).
-    pub fn reply_question(
+    /// Reply to or cancel a pending session form.
+    pub fn reply_form(
         &self,
-        question_id: &str,
+        session_id: &str,
+        form_id: &str,
         response: &Value,
         reject: bool,
     ) -> Result<(), OpenCodeClientError> {
-        if question_id.trim().is_empty() {
-            return Err(invalid("question id must not be empty"));
+        if session_id.trim().is_empty() || form_id.trim().is_empty() {
+            return Err(invalid("session and form ids must not be empty"));
         }
-        let suffix = if reject { "reject" } else { "reply" };
         let path = format!(
-            "/api/question/{}/{suffix}",
-            encode_path_segment(question_id)
+            "/api/session/{}/form/{}",
+            encode_path_segment(session_id),
+            encode_path_segment(form_id)
         );
-        self.request_json("POST", &path, Some(response))?;
+        if reject {
+            self.request_json("DELETE", &path, None)?;
+        } else {
+            let answers = response
+                .get("content")
+                .or_else(|| response.get("answers"))
+                .and_then(Value::as_object)
+                .ok_or_else(|| invalid("a form answer is required"))?;
+            let answer: serde_json::Map<String, Value> = answers
+                .iter()
+                .filter(|(_, value)| {
+                    value.is_string()
+                        || value.is_number()
+                        || value.is_boolean()
+                        || value
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_string))
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            self.request_json(
+                "POST",
+                &format!("{path}/reply"),
+                Some(&serde_json::json!({"answer": answer})),
+            )?;
+        }
         Ok(())
     }
 
@@ -403,16 +443,29 @@ impl OpenCodeClient {
             return Err(invalid("session id must not be empty"));
         }
         let path = format!("/api/session/{}/message", encode_path_segment(session_id));
-        let mut raw = self
-            .request_json("GET", &path, None)?
-            .ok_or_else(|| invalid("session message response is empty"))?;
-        match raw.get_mut("data").map(Value::take).unwrap_or(raw) {
-            Value::Array(messages) => Ok(messages),
-            _ => Err(invalid("session message response is missing an array")),
+        let mut query = "?order=asc".to_owned();
+        let mut cursors = HashSet::new();
+        let mut messages = Vec::new();
+        loop {
+            let mut raw = self
+                .request_json("GET", &format!("{path}{query}"), None)?
+                .ok_or_else(|| invalid("session message response is empty"))?;
+            let next = raw["cursor"]["next"].as_str().map(str::to_owned);
+            match raw.get_mut("data").map(Value::take).unwrap_or(raw) {
+                Value::Array(page) => messages.extend(page),
+                _ => return Err(invalid("session message response is missing an array")),
+            }
+            let Some(cursor) = next else {
+                return Ok(messages);
+            };
+            if !cursors.insert(cursor.clone()) {
+                return Err(invalid("session message response repeated a cursor"));
+            }
+            query = format!("?cursor={}", encode_path_segment(&cursor));
         }
     }
 
-    /// Revert conversation messages back to `message_id` (`POST /api/session/{id}/revert`).
+    /// Revert conversation messages back to `message_id` without changing files.
     pub fn revert_session(
         &self,
         session_id: &str,
@@ -422,7 +475,12 @@ impl OpenCodeClient {
             return Err(invalid("session id and message id must not be empty"));
         }
         let path = format!("/api/session/{}/revert", encode_path_segment(session_id));
-        self.request_json("POST", &path, Some(&json!({ "messageID": message_id })))?;
+        self.request_json(
+            "POST",
+            &format!("{path}/stage"),
+            Some(&json!({ "messageID": message_id, "files": false })),
+        )?;
+        self.request_json("POST", &format!("{path}/commit"), None)?;
         Ok(())
     }
 
@@ -939,6 +997,65 @@ fn invalid(message: impl Into<String>) -> OpenCodeClientError {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn permission_and_form_replies_use_v2_routes() {
+        let address = serve_once(|mut stream| {
+            let (line, _, body) = read_request(&mut stream);
+            assert_eq!(
+                line,
+                "POST /api/session/ses_1/permission/per_1/reply HTTP/1.1"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).expect("body"),
+                serde_json::json!({"decision":"always"})
+            );
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("response");
+        });
+        OpenCodeClient::new(address)
+            .reply_permission(
+                "ses_1",
+                "per_1",
+                &serde_json::json!({"optionId":"acceptForSession"}),
+            )
+            .expect("permission");
+        let address = serve_once(|mut stream| {
+            let (line, _, body) = read_request(&mut stream);
+            assert_eq!(line, "POST /api/session/ses_1/form/frm_1/reply HTTP/1.1");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).expect("body"),
+                serde_json::json!({"answer":{"name":"Ada","choices":["a"]}})
+            );
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("response");
+        });
+        OpenCodeClient::new(address)
+            .reply_form(
+                "ses_1",
+                "frm_1",
+                &serde_json::json!({"answers":{"name":"Ada","choices":["a"],"invalid":null}}),
+                false,
+            )
+            .expect("form");
+        let address = serve_once(|mut stream| {
+            let (line, _, _) = read_request(&mut stream);
+            assert_eq!(line, "DELETE /api/session/ses_1/form/frm_1 HTTP/1.1");
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("response");
+        });
+        OpenCodeClient::new(address)
+            .reply_form(
+                "ses_1",
+                "frm_1",
+                &serde_json::json!({"action":"cancel"}),
+                true,
+            )
+            .expect("cancel");
+    }
+
     use super::*;
     use std::io::Cursor;
     use std::net::{Ipv4Addr, TcpListener};
@@ -1079,7 +1196,7 @@ mod tests {
     fn list_messages_reads_v2_page_data() {
         let address = serve_once(|mut stream| {
             let (line, _, _) = read_request(&mut stream);
-            assert_eq!(line, "GET /api/session/ses_abc/message HTTP/1.1");
+            assert_eq!(line, "GET /api/session/ses_abc/message?order=asc HTTP/1.1");
             write_response(&mut stream, "200 OK", Some("application/json"),
                 br#"{"data":[{"id":"msg_a","role":"user"}],"cursor":{"previous":null,"next":null}}"#);
         });
@@ -1087,6 +1204,66 @@ mod tests {
             .list_messages("ses_abc")
             .expect("messages");
         assert_eq!(messages, vec![json!({"id":"msg_a","role":"user"})]);
+    }
+
+    #[test]
+    fn list_messages_follows_escaped_cursors_in_ascending_order() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            for (expected, body) in [
+                (
+                    "GET /api/session/ses_abc/message?order=asc HTTP/1.1",
+                    br#"{"data":[{"id":"msg_a"}],"cursor":{"next":"a/b +?"}}"#.as_slice(),
+                ),
+                (
+                    "GET /api/session/ses_abc/message?cursor=a%2Fb%20%2B%3F HTTP/1.1",
+                    br#"{"data":[{"id":"msg_b"}],"cursor":{}}"#.as_slice(),
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let (line, _, _) = read_request(&mut stream);
+                assert_eq!(line, expected);
+                write_response(&mut stream, "200 OK", Some("application/json"), body);
+            }
+        });
+        let messages = OpenCodeClient::new(address)
+            .list_messages("ses_abc")
+            .expect("messages");
+        server.join().expect("server");
+        assert_eq!(messages, vec![json!({"id":"msg_a"}), json!({"id":"msg_b"})]);
+    }
+
+    #[test]
+    fn revert_stages_without_files_then_commits() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            for stage in [true, false] {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let (line, _, body) = read_request(&mut stream);
+                if stage {
+                    assert_eq!(line, "POST /api/session/ses_abc/revert/stage HTTP/1.1");
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&body).expect("body"),
+                        json!({"messageID":"msg_a","files":false})
+                    );
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        Some("application/json"),
+                        br#"{"data":{}}"#,
+                    );
+                } else {
+                    assert_eq!(line, "POST /api/session/ses_abc/revert/commit HTTP/1.1");
+                    write_response(&mut stream, "204 No Content", None, b"");
+                }
+            }
+        });
+        OpenCodeClient::new(address)
+            .revert_session("ses_abc", "msg_a")
+            .expect("revert");
+        server.join().expect("server");
     }
 
     #[test]
