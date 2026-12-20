@@ -160,7 +160,7 @@ interface FileEditorStoreState {
   renamePath: (oldPath: string, nextPath: string) => void;
   removePath: (path: string) => void;
   bumpRefreshToken: () => void;
-  refreshOpenBuffers: () => Promise<void>;
+  refreshOpenBuffers: (onlyPath?: string) => Promise<void>;
 }
 
 // A burst of watcher events needs at most one follow-up read of the current root.
@@ -596,6 +596,8 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
     }
 
     const savedContent = buffer.content;
+    const refreshToken = get().refreshToken;
+    let refreshPath: string | undefined;
     const isRemoteContext = isRemoteFileEditorContext(rootContext);
     const saveId = Symbol(path);
     set((state) => ({ buffers: { ...state.buffers, [path]: { ...buffer, saveId } } }));
@@ -642,6 +644,11 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
         };
       });
 
+      // The watcher skips dirty buffers. A second writer may already have
+      // changed this file before the save acknowledgment arrived.
+      if (get().refreshToken !== refreshToken && acknowledgedBuffer.content === savedContent) {
+        refreshPath = acknowledgedPath;
+      }
       if (!isRemoteContext) {
         void maybeStageResolvedConflict(rootContext, acknowledgedPath, savedContent);
       }
@@ -657,6 +664,8 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
         return { buffers: { ...state.buffers, [savedPath]: ready } };
       });
     }
+    if (refreshPath && get().rootContext === rootContext)
+      void get().refreshOpenBuffers(refreshPath);
   },
   closeTab: (path) =>
     set((state) => {
@@ -758,7 +767,7 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
       };
     }),
   bumpRefreshToken: () => set((state) => ({ refreshToken: state.refreshToken + 1 })),
-  async refreshOpenBuffers() {
+  async refreshOpenBuffers(onlyPath) {
     const { rootContext, buffers } = get();
     if (!rootContext) return;
 
@@ -772,7 +781,10 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
     const paths = Object.entries(buffers)
       .filter(
         ([path, buf]) =>
-          (buf.status === "ready" || fileMediaType(path)) && !buf.isDirty && !buf.isLoading,
+          (!onlyPath || path === onlyPath) &&
+          (buf.status === "ready" || fileMediaType(path)) &&
+          !buf.isDirty &&
+          !buf.isLoading,
       )
       .map(([p]) => p);
 
