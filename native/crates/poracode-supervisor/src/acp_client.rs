@@ -972,6 +972,10 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                 AcpClientError::InvalidMessage("JSON-RPC response is missing an id".to_owned())
             })?;
             if response_id.as_u64() != Some(id) {
+                // Grok can send a synthetic reload reply between prompt turns.
+                if response_id.as_str() == Some("skills-reload") {
+                    continue;
+                }
                 let oob_outcome = if let Some(error) = object.get("error") {
                     Err(parse_rpc_error(error).to_string())
                 } else {
@@ -1955,6 +1959,21 @@ mod tests {
         assert_eq!(requests[0]["params"]["sessionId"], "session-1");
         assert_eq!(requests[0]["params"]["prompt"][0]["type"], "text");
         assert_eq!(requests[0]["params"]["prompt"][0]["text"], "Ping");
+    }
+
+    #[test]
+    fn grok_skills_reload_does_not_consume_the_next_prompt_response() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}),
+            json!({"jsonrpc":"2.0","id":"skills-reload","result":{}}),
+            json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}),
+        ]);
+        for expected in ["end_turn", "cancelled"] {
+            let result = client
+                .session_prompt("session-1", &[], &mut |_| {})
+                .expect("prompt");
+            assert_eq!(result.stop_reason, expected);
+        }
     }
 
     #[test]
