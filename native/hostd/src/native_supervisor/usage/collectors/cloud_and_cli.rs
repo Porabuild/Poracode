@@ -425,6 +425,15 @@ pub fn parse_kimi_usage(body: &Value, now_ms: u64) -> Value {
     }
 
     let plan = format_kimi_plan(body["user"]["membership"]["level"].as_str());
+    if windows.is_empty() && plan.is_none() {
+        return simple_snapshot(
+            "kimi",
+            "error",
+            now_ms,
+            Some("Kimi returned no quota information."),
+            None,
+        );
+    }
     let mut snap = Map::new();
     snap.insert("providerId".into(), json!("kimi"));
     snap.insert("status".into(), json!("ok"));
@@ -947,6 +956,9 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
             }
             bearer = Some(access.to_owned());
         }
+    } else if bearer.is_none() {
+        // A failed configured refresh must never switch to the CLI account.
+        bearer = super::factory_credentials::read_factory_cli_token(ctx);
     }
     let Some(token) = bearer else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
@@ -1001,15 +1013,22 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
         );
     };
 
-    let standard = &parsed["limits"]["standard"];
     let mut windows = Vec::new();
-    for (id, label, key) in [
-        ("session-5h", "Session (5h)", "fiveHour"),
-        ("weekly", "Weekly", "weekly"),
-        ("monthly", "Monthly", "monthly"),
+    for (pool, id, label, key) in [
+        ("standard", "session-5h", "Session (5h)", "fiveHour"),
+        ("standard", "weekly", "Weekly", "weekly"),
+        ("standard", "monthly", "Monthly", "monthly"),
+        ("core", "factory:core:session-5h", "Core (5h)", "fiveHour"),
+        ("core", "factory:core:weekly", "Core Weekly", "weekly"),
+        ("core", "factory:core:monthly", "Core Monthly", "monthly"),
     ] {
-        let raw = &standard[key];
-        if !raw.is_object() {
+        let raw = &parsed["limits"][pool][key];
+        if !raw.is_object()
+            || (pool == "core"
+                && raw["windowEnd"].is_null()
+                && raw["secondsRemaining"].is_null()
+                && json_f64(&raw["usedPercent"]).unwrap_or_default() <= 0.0)
+        {
             continue;
         }
         let resets_at = json_f64(&raw["secondsRemaining"])
@@ -2013,6 +2032,11 @@ mod cli_usage_tests {
         db.execute_batch("UPDATE credential SET active=0")?;
         assert_eq!(read_opencode_native_key(&path), Some(None));
         Ok(())
+    }
+
+    #[test]
+    fn empty_kimi_response_is_not_a_successful_quota_read() {
+        assert_eq!(parse_kimi_usage(&json!({}), 100)["status"], "error");
     }
 
     #[test]

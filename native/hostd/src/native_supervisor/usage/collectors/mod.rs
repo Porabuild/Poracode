@@ -5,6 +5,7 @@
 //! up entries by `CollectorSpec::id`.
 
 pub mod cloud_and_cli;
+mod factory_credentials;
 pub mod oauth_providers;
 
 use std::collections::{BTreeMap, HashMap};

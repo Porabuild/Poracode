@@ -1032,10 +1032,65 @@ fn gemini_config_dir(ctx: &CollectorContext) -> Option<PathBuf> {
     ctx.home_dir().map(|h| h.join(".gemini"))
 }
 
+fn parse_gemini_stored_token(raw: &str) -> Option<Value> {
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let token = if val["token"].is_object() {
+        val["token"].clone()
+    } else {
+        val
+    };
+    token["access_token"]
+        .as_str()
+        .or_else(|| token["accessToken"].as_str())
+        .filter(|s| !s.trim().is_empty())?;
+    Some(token)
+}
+
+#[cfg(test)]
+mod gemini_stored_token_tests {
+    use super::parse_gemini_stored_token;
+
+    #[test]
+    fn accepts_native_and_keychain_envelopes_only_with_a_token() {
+        assert!(parse_gemini_stored_token(r#"{"access_token":"test"}"#).is_some());
+        assert!(parse_gemini_stored_token(r#"{"token":{"accessToken":"test"}}"#).is_some());
+        assert!(parse_gemini_stored_token(r#"{"token":{"accessToken":" "}}"#).is_none());
+        assert!(parse_gemini_stored_token("{").is_none());
+    }
+}
+
 fn resolve_gemini_creds(ctx: &CollectorContext) -> Option<GeminiCreds> {
     let dir = gemini_config_dir(ctx)?;
-    let raw = fs::read_to_string(dir.join("oauth_creds.json")).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
+    let path = dir.join("oauth_creds.json");
+    let val = match fs::read_to_string(&path) {
+        Ok(raw) => parse_gemini_stored_token(&raw)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Never query a stale OAuth identity for an API-key session.
+            if fs::read(dir.join("settings.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+                .is_some_and(|v| v["security"]["auth"]["selectedType"] == "gemini-api-key")
+            {
+                return None;
+            }
+            // Keychain is shared with the default CLI profile only.
+            if ctx.isolated_home
+                || ctx.provider_id != "gemini"
+                || ctx.env_var("GEMINI_CLI_HOME").is_some()
+                || ctx.env_var("GEMINI_HOME").is_some()
+            {
+                return None;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let raw = read_mac_keychain_password("gemini-cli-oauth", Some("main-account"))?;
+                parse_gemini_stored_token(&raw)?
+            }
+            #[cfg(not(target_os = "macos"))]
+            return None;
+        }
+        Err(_) => return None,
+    };
     let access_token = val["access_token"]
         .as_str()
         .or_else(|| val["accessToken"].as_str())
