@@ -8657,8 +8657,13 @@ impl<T> SearchIndexCache<T> {
 fn git_search_paths(raw: &str) -> impl Iterator<Item = &str> {
     // Git uses slash separators. A literal backslash in a Unix filename
     // would resolve to a different file through normalize_project_relative_path.
-    raw.split('\0')
-        .filter(|path| !path.is_empty() && !path.contains('\\'))
+    let mut previous = None;
+    raw.split('\0').filter(move |path| {
+        // Unmerged index stages emit the same path consecutively.
+        let duplicate = previous == Some(*path);
+        previous = Some(*path);
+        !duplicate && !path.is_empty() && !path.contains('\\')
+    })
 }
 
 fn collect_search_directories(path: &str, directories: &mut HashSet<String>) {
@@ -10390,6 +10395,56 @@ mod tests {
             "# Hello\n"
         );
         assert!(!repo.join("new_file.txt").exists());
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn git_search_lists_unmerged_paths_once() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        fs::write(repo.join("conflict.txt"), "conflict").unwrap();
+        let hash = Command::new("git")
+            .current_dir(&repo)
+            .args(["hash-object", "-w", "conflict.txt"])
+            .output()
+            .unwrap();
+        assert!(hash.status.success());
+        let hash = String::from_utf8(hash.stdout).unwrap();
+        let mut index = Command::new("git")
+            .current_dir(&repo)
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for stage in 1..=3 {
+            writeln!(
+                index.stdin.as_mut().unwrap(),
+                "100644 {} {stage}\tconflict.txt",
+                hash.trim()
+            )
+            .unwrap();
+        }
+        drop(index.stdin.take());
+        assert!(index.wait().unwrap().success());
+        let (svc, _) = make_service(tmp.path());
+        let loc: ProjectLocation = serde_json::from_value(posix_loc(&repo)).unwrap();
+        let files = svc.build_file_search_index(&loc, true, &[]);
+        let tree = svc.build_tree_search_index(&loc, true, &[]);
+        assert_eq!(
+            files
+                .iter()
+                .filter(|entry| entry.path == "conflict.txt")
+                .count(),
+            1
+        );
+        assert_eq!(
+            tree.iter()
+                .filter(|entry| entry.path == "conflict.txt")
+                .count(),
+            1
+        );
         svc.clean_shutdown();
     }
 

@@ -6990,21 +6990,30 @@ fn opencode_goal_subscribe(
         let (wake, changes) = mpsc::sync_channel(1);
         let target = path.to_path_buf();
         let event_wake = wake.clone();
+        // Keep ordinary file writes on the existing watch. A directory can be
+        // replaced at the same path, so preserve rearm requests across coalesced wakes.
+        let rearm = Arc::new(AtomicBool::new(false));
+        let event_rearm = Arc::clone(&rearm);
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let changed = match event {
-                    Ok(event) => {
-                        !matches!(event.kind, notify::EventKind::Access(_))
-                            && event
-                                .paths
-                                .iter()
-                                .any(|changed| target.starts_with(changed))
+                match event {
+                    Ok(event) if !event.need_rescan() => {
+                        if matches!(event.kind, notify::EventKind::Access(_)) {
+                            return;
+                        }
+                        if event
+                            .paths
+                            .iter()
+                            .any(|p| p != &target && target.starts_with(p))
+                        {
+                            event_rearm.store(true, Ordering::Release);
+                        } else if !event.paths.contains(&target) {
+                            return;
+                        }
                     }
-                    Err(_) => true,
-                };
-                if changed {
-                    let _ = event_wake.try_send(());
+                    _ => event_rearm.store(true, Ordering::Release),
                 }
+                let _ = event_wake.try_send(());
             })
             .ok()?;
         let mut watched = Vec::new();
@@ -7024,7 +7033,9 @@ fn opencode_goal_subscribe(
                 let path = watched_path;
                 while changes.recv().is_ok() {
                     let Some(file) = weak.upgrade() else { break };
-                    opencode_watch_goal_parent(&mut watcher, &path, &mut watched);
+                    if rearm.swap(false, Ordering::AcqRel) {
+                        opencode_watch_goal_parent(&mut watcher, &path, &mut watched);
+                    }
                     let mut goals = None;
                     let mut missing = 0;
                     for attempt in 0..4 {
@@ -9378,6 +9389,33 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    fn opencode_goal_file_follows_replaced_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("current");
+        let path = parent.join("goals.json");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(&path, br#"{"version":3,"goals":{}}"#).unwrap();
+        let (wake, changes) = mpsc::sync_channel(1);
+        let subscription = opencode_goal_subscribe(&path, wake).unwrap();
+        std::fs::rename(&parent, root.path().join("previous")).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        for objective in ["first", "second"] {
+            let data = json!({"version":3,"goals":{"one":{"objective":objective}}});
+            std::fs::write(&path, data.to_string()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !subscription
+                .goal("one")
+                .is_some_and(|goal| goal["objective"] == objective)
+            {
+                changes
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap();
+            }
+        }
     }
 
     #[test]

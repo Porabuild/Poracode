@@ -2,9 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { Writable } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { SESSION_EXPORT_CHUNK_BYTES } from "@/shared/contracts/sessionExport";
 import { hostAdminRequest, type HostAdminCommand } from "@/shared/hostAdminProtocol";
+import { resolveHostDbWriterBinary } from "@/shared/host/db/rustWriter";
 import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
 import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { createMigratedTestDb, startTestHostd } from "../../tests/fixtures/hostdTestFixture";
@@ -275,6 +276,12 @@ describe("CLI complete session export", () => {
     ]);
     expect(stdout.listenerCount("error")).toBe(0);
   });
+});
+
+describe("CLI session export through the host", () => {
+  beforeAll(() => {
+    resolveHostDbWriterBinary();
+  }, 120_000);
 
   it("publishes a real Rust --export-session snapshot end to end through the owner", async () => {
     const dir = await directory();

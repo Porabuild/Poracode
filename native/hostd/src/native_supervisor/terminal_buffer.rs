@@ -12,6 +12,11 @@ pub(super) struct Utf8StreamBuffer {
 
 impl Utf8StreamBuffer {
     pub(super) fn push(&mut self, bytes: &[u8]) -> String {
+        if self.pending.is_empty()
+            && let Ok(valid) = std::str::from_utf8(bytes)
+        {
+            return valid.to_owned();
+        }
         self.pending.extend_from_slice(bytes);
         let mut out = String::new();
         let mut offset = 0;
@@ -334,6 +339,14 @@ mod tests {
         let mut decoder = Utf8StreamBuffer::default();
         assert_eq!(decoder.push(&vec![b'x'; 1_000_000]).len(), 1_000_000);
         assert!(decoder.pending.capacity() <= SCROLLBACK_BLOCK_BYTES);
+    }
+
+    #[test]
+    fn complete_utf8_chunks_do_not_grow_the_pending_buffer() {
+        let mut decoder = Utf8StreamBuffer::default();
+        let text = "abc€".repeat(512);
+        assert_eq!(decoder.push(text.as_bytes()), text);
+        assert_eq!(decoder.pending.capacity(), 0);
     }
 
     #[test]
