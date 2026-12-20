@@ -52,6 +52,22 @@ impl Control {
     }
 }
 
+fn write_active(
+    writer: &Arc<Mutex<RelayTransport>>,
+    control: &Control,
+    frame: &serde_json::Value,
+) -> io::Result<()> {
+    let text = serde_json::to_string(frame).map_err(io::Error::other)?;
+    let mut stream = lock(writer);
+    // Cancellation may arrive while another request owns the control writer.
+    control.check()?;
+    let result = super::write_masked_frame(&mut *stream, super::OP_TEXT, text.as_bytes());
+    if result.is_err() {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    result
+}
+
 struct Sender {
     id: String,
     writer: Arc<Mutex<RelayTransport>>,
@@ -82,7 +98,7 @@ impl RelayStream for Sender {
         if !set_cookies.is_empty() {
             frame["setCookies"] = json!(set_cookies);
         }
-        write_text(&self.writer, &frame)?;
+        write_active(&self.writer, &self.control, &frame)?;
         self.opened = true;
         Ok(())
     }
@@ -98,8 +114,9 @@ impl RelayStream for Sender {
             .ok_or(io::ErrorKind::InvalidData)?;
         for chunk in bytes.chunks(CHUNK) {
             self.control.check()?;
-            write_text(
+            write_active(
                 &self.writer,
+                &self.control,
                 &json!({"t":"res-chunk", "id":self.id, "body":super::base64_encode(chunk)}),
             )?;
         }
@@ -191,7 +208,7 @@ impl Requests {
                         } else {
                             request_error_frame(&worker_id, "forward failed")
                         };
-                        let _ = write_text(&sender.writer, &frame);
+                        let _ = write_active(&sender.writer, &control, &frame);
                     }
                 } else {
                     let response = handler(request, &mut sender);
@@ -203,7 +220,8 @@ impl Requests {
                         } else {
                             request_error_frame(&worker_id, "invalid or oversized response")
                         };
-                        let _ = write_text(&sender.writer, &frame);
+                        drop(response);
+                        let _ = write_active(&sender.writer, &control, &frame);
                     }
                 }
             });
@@ -253,6 +271,30 @@ mod tests {
         };
         assert!(sender.register_socket(socket).is_err());
         assert!(lock(&control.socket).is_none());
+    }
+
+    #[test]
+    fn cancellation_while_waiting_for_writer_suppresses_response() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (mut peer, _) = listener.accept().expect("accept");
+        peer.set_nonblocking(true).expect("nonblocking");
+        let writer = Arc::new(Mutex::new(RelayTransport::Plain(socket)));
+        let control = Arc::new(Control::default());
+        let held = lock(&writer);
+        let worker_writer = Arc::clone(&writer);
+        let worker_control = Arc::clone(&control);
+        let worker = thread::spawn(move || {
+            write_active(&worker_writer, &worker_control, &json!({"t":"res"}))
+        });
+        control.cancel();
+        drop(held);
+        assert!(worker.join().expect("worker").is_err());
+        assert_eq!(
+            peer.read(&mut [0]).expect_err("no response").kind(),
+            io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

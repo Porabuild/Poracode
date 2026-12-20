@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -1145,6 +1145,52 @@ fn insert_acp_auth_op(
 }
 
 #[derive(Default)]
+struct DiscoveryProbeSlots {
+    active: Mutex<usize>,
+    available: Condvar,
+}
+
+struct DiscoveryProbePermit<'a>(&'a DiscoveryProbeSlots);
+
+impl DiscoveryProbeSlots {
+    fn wake_waiters(&self) {
+        let _active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        self.available.notify_all();
+    }
+
+    fn acquire(
+        &self,
+        cancelled: &AtomicBool,
+        epoch: &AtomicU64,
+        expected: u64,
+    ) -> Option<DiscoveryProbePermit<'_>> {
+        let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        while *active >= SWEEP_MAX_CONCURRENCY {
+            if is_sweep_aborted(cancelled, epoch, expected) {
+                return None;
+            }
+            active = self
+                .available
+                .wait(active)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+        if is_sweep_aborted(cancelled, epoch, expected) {
+            return None;
+        }
+        *active += 1;
+        Some(DiscoveryProbePermit(self))
+    }
+}
+
+impl Drop for DiscoveryProbePermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.0.active.lock().unwrap_or_else(|p| p.into_inner());
+        *active -= 1;
+        self.0.available.notify_all();
+    }
+}
+
+#[derive(Default)]
 struct StartupDiscoveryState {
     native_started: bool,
     wsl_distros: BTreeSet<String>,
@@ -1199,6 +1245,7 @@ pub struct DetectionUsageService {
     startup_state: Arc<Mutex<StartupDiscoveryState>>,
     accepted_statuses: AcceptedStatuses,
     sweep_commit_lock: Arc<Mutex<()>>,
+    probe_slots: Arc<DiscoveryProbeSlots>,
     usage: UsageService,
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
@@ -1245,6 +1292,7 @@ impl DetectionUsageService {
             startup_state: Arc::new(Mutex::new(StartupDiscoveryState::default())),
             accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
             sweep_commit_lock: Arc::new(Mutex::new(())),
+            probe_slots: Arc::new(DiscoveryProbeSlots::default()),
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
             lsp_sessions: Mutex::new(HashMap::new()),
@@ -1300,6 +1348,7 @@ impl DetectionUsageService {
     pub fn clean_shutdown(&self) {
         self.discovery_cancelled.store(true, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        self.probe_slots.wake_waiters();
         self.usage.clean_shutdown();
         if let Ok(mut ops) = self.acp_auth_ops.lock() {
             for (_, (_, flag)) in ops.drain() {
@@ -1529,6 +1578,9 @@ impl DetectionUsageService {
         };
 
         if let Some((start_native, sweep_wsl, epoch)) = pending_sweep {
+            if start_native {
+                self.probe_slots.wake_waiters();
+            }
             let base_dir = self.base_dir.clone();
             let db = Arc::clone(&self.db);
             let settings = self.settings.clone();
@@ -1537,6 +1589,7 @@ impl DetectionUsageService {
             let discovery_epoch = Arc::clone(&self.discovery_epoch);
             let accepted_statuses = Arc::clone(&self.accepted_statuses);
             let sweep_commit_lock = Arc::clone(&self.sweep_commit_lock);
+            let probe_slots = Arc::clone(&self.probe_slots);
             let search_path_override = self.search_path_override.clone();
             let _ = thread::Builder::new()
                 .name("poracode-agent-discovery".to_owned())
@@ -1550,6 +1603,7 @@ impl DetectionUsageService {
                         &discovery_epoch,
                         &accepted_statuses,
                         &sweep_commit_lock,
+                        &probe_slots,
                         start_native,
                         true,
                         None,
@@ -1631,6 +1685,10 @@ impl DetectionUsageService {
     }
 
     fn cancel_agent_discovery(&self) -> Result<Value, String> {
+        let _commit_guard = self
+            .sweep_commit_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         self.discovery_cancelled.store(true, Ordering::Release);
         {
             let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1638,6 +1696,7 @@ impl DetectionUsageService {
             startup.wsl_distros.clear();
             self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
         }
+        self.probe_slots.wake_waiters();
         let guard = self
             .accepted_statuses
             .lock()
@@ -1669,6 +1728,10 @@ impl DetectionUsageService {
             self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
         };
 
+        if !scope.is_scoped {
+            self.probe_slots.wake_waiters();
+        }
+
         let incremental_event_type = if scope.is_scoped {
             "agent-status-updated"
         } else {
@@ -1695,6 +1758,7 @@ impl DetectionUsageService {
             &self.discovery_epoch,
             &self.accepted_statuses,
             &self.sweep_commit_lock,
+            &self.probe_slots,
             scope.include_native,
             publish_wsl_bulk,
             scope.agent_kinds,
@@ -3844,6 +3908,7 @@ fn run_native_discovery_sweep(
     discovery_epoch: &AtomicU64,
     accepted_statuses: &Mutex<(Vec<Value>, Vec<Value>)>,
     sweep_commit_lock: &Mutex<()>,
+    probe_slots: &DiscoveryProbeSlots,
     include_native: bool,
     publish_wsl_bulk: bool,
     scope_kinds: Option<BTreeSet<String>>,
@@ -3921,6 +3986,13 @@ fn run_native_discovery_sweep(
                             let status = if disabled_agents.contains(target.kind()) {
                                 disabled_stub_status(target.kind(), target.label(), target.spec())
                             } else {
+                                let Some(_permit) = probe_slots.acquire(
+                                    discovery_cancelled,
+                                    discovery_epoch,
+                                    epoch,
+                                ) else {
+                                    break;
+                                };
                                 match target {
                                     SweepTarget::Builtin(spec) => {
                                         probe_spec_native(spec, path_override)
@@ -3979,6 +4051,10 @@ fn run_native_discovery_sweep(
             if super::wsl::validate_distro_name(distro).is_err() {
                 continue;
             }
+            let Some(_permit) = probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)
+            else {
+                break;
+            };
             probed_distros.insert(distro.clone());
             let batch = probe_wsl_distro_batch(distro, &filtered_specs, &disabled_agents);
             for status in batch {
@@ -5135,6 +5211,40 @@ mod tests {
     }
 
     #[test]
+    fn superseded_discovery_waits_for_a_shared_probe_slot_without_launching() {
+        let slots = Arc::new(DiscoveryProbeSlots::default());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let epoch = Arc::new(AtomicU64::new(1));
+        let permits: Vec<_> = (0..SWEEP_MAX_CONCURRENCY)
+            .map(|_| slots.acquire(&cancelled, &epoch, 1).expect("slot"))
+            .collect();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let worker_slots = Arc::clone(&slots);
+        let worker_cancelled = Arc::clone(&cancelled);
+        let worker_epoch = Arc::clone(&epoch);
+        let worker = thread::spawn(move || {
+            started_tx.send(()).expect("started");
+            let admitted = worker_slots
+                .acquire(&worker_cancelled, &worker_epoch, 1)
+                .is_some();
+            result_tx.send(admitted).expect("result");
+        });
+        started_rx.recv().expect("worker started");
+        assert!(result_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        epoch.store(2, Ordering::Release);
+        slots.wake_waiters();
+        assert!(
+            !result_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("worker returned")
+        );
+        worker.join().expect("worker joined");
+        drop(permits);
+        assert!(slots.acquire(&cancelled, &epoch, 2).is_some());
+    }
+
+    #[test]
     fn get_agent_statuses_triggers_background_discovery_and_publishes_events() {
         let (_dir, svc) = test_service();
         let (_sub_id, rx) = svc.events.subscribe_v3(true);
@@ -5298,6 +5408,7 @@ mod tests {
             &svc.discovery_epoch,
             &svc.accepted_statuses,
             &svc.sweep_commit_lock,
+            &svc.probe_slots,
             true,
             true,
             None,
@@ -6021,6 +6132,7 @@ mod tests {
             &svc.discovery_epoch,
             &svc.accepted_statuses,
             &svc.sweep_commit_lock,
+            &svc.probe_slots,
             false,
             true,
             None,

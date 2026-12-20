@@ -157,6 +157,17 @@ impl Drop for Operation<'_> {
     }
 }
 
+fn reconnect_after_change(route: &str, previous: Option<&Value>, result: &Value) -> bool {
+    matches!(
+        route,
+        "environment-adopt-legacy" | "environment-upgrade" | "environment-trust-accept"
+    ) || previous.is_some_and(|old| {
+        ["target", "port", "credentialRef", "desired"]
+            .iter()
+            .any(|key| old[*key] != result[*key])
+    })
+}
+
 impl EnvironmentRuntime {
     /// Start host-owned reconnect workers after the server has acquired its write permit.
     pub fn start(&self, root: &Path) {
@@ -885,15 +896,7 @@ impl EnvironmentRuntime {
             }
             self.retire(old)?;
         }
-        if changed
-            && !result.is_null()
-            && (route == "environment-adopt-legacy"
-                || route == "environment-upgrade"
-                || previous.as_ref().is_some_and(|old| {
-                    ["target", "port", "credentialRef", "desired"]
-                        .iter()
-                        .any(|key| old[*key] != result[*key])
-                }))
+        if changed && !result.is_null() && reconnect_after_change(route, previous.as_ref(), &result)
         {
             self.schedule_reconnect(&result);
         }
@@ -1316,6 +1319,31 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         assert!(state.entries.contains_key("disconnected"));
+    }
+
+    #[test]
+    fn reconnect_after_saved_settings_and_trust_changes() {
+        let old = json!({"target":"host","desired":"enabled","trust":{"state":"unknown"}});
+        let mut pinned = old.clone();
+        pinned["trust"] = json!({"state":"pinned"});
+        assert!(reconnect_after_change(
+            "environment-trust-accept",
+            Some(&old),
+            &pinned
+        ));
+        let mut renamed = pinned.clone();
+        renamed["label"] = json!("renamed");
+        assert!(!reconnect_after_change(
+            "environment-update",
+            Some(&pinned),
+            &renamed
+        ));
+        renamed["credentialRef"] = json!("new-credential");
+        assert!(reconnect_after_change(
+            "environment-update",
+            Some(&pinned),
+            &renamed
+        ));
     }
 
     #[test]

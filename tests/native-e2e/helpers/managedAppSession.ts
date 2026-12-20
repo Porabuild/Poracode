@@ -242,6 +242,35 @@ export interface CdpConsoleEntry {
 
 const CONSOLE_ENTRY_CAPACITY = 300;
 
+/** Network failures retain only a bounded error code and resource category. */
+export function sanitizedNetworkFailure(
+  errorText: unknown,
+  resourceType: unknown,
+  requestUrl: unknown,
+  appUrl: string,
+): { code: string; resourceType: string; origin: "app" | "other" | "unknown" } {
+  const code =
+    typeof errorText === "string" && /^net::ERR_[A-Z0-9_]{1,80}$/u.test(errorText)
+      ? errorText
+      : "unclassified";
+  const resourceTypeName =
+    typeof resourceType === "string" &&
+    /^(Document|Stylesheet|Image|Media|Font|Script|TextTrack|XHR|Fetch|Prefetch|EventSource|WebSocket|Manifest|Other)$/u.test(
+      resourceType,
+    )
+      ? resourceType
+      : "Other";
+  let origin: "app" | "other" | "unknown" = "unknown";
+  try {
+    if (typeof requestUrl === "string") {
+      origin = new URL(requestUrl).origin === new URL(appUrl).origin ? "app" : "other";
+    }
+  } catch {
+    // Invalid URLs cannot be attributed.
+  }
+  return { code, resourceType: resourceTypeName, origin };
+}
+
 /** Fidelity evidence for one trusted typing call. */
 export interface TrustedTypingEvidence {
   readonly selector: string;
@@ -450,6 +479,7 @@ export class ManagedCdpClient {
   private nextId = 1;
   private readonly pending = new Map<number, CdpPending>();
   private readonly consoleEntries: CdpConsoleEntry[] = [];
+  private readonly requestOrigins = new Map<string, string>();
   private readonly targetId: string;
   private readonly targetAppUrl: string;
   private readonly cdpPort: number;
@@ -558,6 +588,46 @@ export class ManagedCdpClient {
   private handleEvent(payload: Record<string, unknown>): void {
     if (typeof payload.method !== "string") return;
     const params = (payload.params ?? {}) as Record<string, unknown>;
+    if (payload.method === "Network.requestWillBeSent") {
+      const request = params.request as { url?: unknown } | undefined;
+      if (typeof params.requestId === "string" && typeof request?.url === "string") {
+        // Keep only an origin, never the request URL or its credentials.
+        try {
+          const origin = new URL(request.url).origin;
+          this.requestOrigins.set(params.requestId, origin);
+          if (this.requestOrigins.size > 1024) {
+            const oldest = this.requestOrigins.keys().next().value;
+            if (oldest !== undefined) this.requestOrigins.delete(oldest);
+          }
+        } catch {
+          this.requestOrigins.delete(params.requestId);
+        }
+      }
+      return;
+    }
+    if (
+      payload.method === "Network.loadingFinished" ||
+      payload.method === "Network.loadingFailed"
+    ) {
+      const id = typeof params.requestId === "string" ? params.requestId : "";
+      const origin = this.requestOrigins.get(id);
+      this.requestOrigins.delete(id);
+      if (payload.method === "Network.loadingFailed") {
+        const failure = sanitizedNetworkFailure(
+          params.errorText,
+          params.type,
+          origin,
+          this.targetAppUrl,
+        );
+        this.recordConsoleEntry({
+          kind: "log",
+          level: "error",
+          text: `Network ${failure.code} (${failure.resourceType}, ${failure.origin} origin)`,
+          atMs: Date.now(),
+        });
+      }
+      return;
+    }
     if (payload.method === "Page.loadEventFired") {
       this.loadEventCount += 1;
       return;
@@ -620,7 +690,7 @@ export class ManagedCdpClient {
   private async enableCapture(): Promise<void> {
     if (this.captureEnabled) return;
     this.captureEnabled = true;
-    for (const method of ["Runtime.enable", "Log.enable", "Page.enable"]) {
+    for (const method of ["Runtime.enable", "Log.enable", "Page.enable", "Network.enable"]) {
       await this.send(method, {}, 10_000).catch(() => undefined);
     }
   }

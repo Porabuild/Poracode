@@ -193,7 +193,8 @@ impl LiveScrollbackRing {
     }
 
     pub(super) fn materialize(&self) -> String {
-        let mut out = String::new();
+        let bytes = self.chunks.iter().map(String::len).sum::<usize>() - self.head_offset;
+        let mut out = String::with_capacity(bytes);
         for (idx, chunk) in self.chunks.iter().enumerate() {
             if idx == 0 {
                 if self.head_offset < chunk.len() {
@@ -210,22 +211,50 @@ impl LiveScrollbackRing {
         &self,
         max_chars: usize,
     ) -> (usize, usize, String, Vec<TerminalColumnChange>) {
-        let full = self.materialize();
         if self.retained_chars <= max_chars {
             let changes = self.column_changes.iter().cloned().collect();
-            return (self.from_cursor, self.output_length, full, changes);
+            return (
+                self.from_cursor,
+                self.output_length,
+                self.materialize(),
+                changes,
+            );
         }
         let mut keep_units = 0usize;
-        let mut cut = full.len();
-        for (idx, ch) in full.char_indices().rev() {
-            let w = ch.len_utf16();
-            if keep_units + w > max_chars {
-                break;
+        let mut pieces = Vec::new();
+        for (idx, chunk) in self.chunks.iter().enumerate().rev() {
+            let slice = if idx == 0 {
+                &chunk[self.head_offset..]
+            } else {
+                chunk.as_str()
+            };
+            let units = self.chunk_utf16[idx];
+            if units <= max_chars - keep_units {
+                pieces.push(slice);
+                keep_units += units;
+                if keep_units == max_chars {
+                    break;
+                }
+                continue;
             }
-            keep_units += w;
-            cut = idx;
+            let mut cut = slice.len();
+            for (byte, ch) in slice.char_indices().rev() {
+                let width = ch.len_utf16();
+                if keep_units + width > max_chars {
+                    break;
+                }
+                keep_units += width;
+                cut = byte;
+            }
+            if cut < slice.len() {
+                pieces.push(&slice[cut..]);
+            }
+            break;
         }
-        let tail = full[cut..].to_owned();
+        let mut tail = String::with_capacity(pieces.iter().map(|piece| piece.len()).sum());
+        for piece in pieces.iter().rev() {
+            tail.push_str(piece);
+        }
         let from = self.output_length.saturating_sub(keep_units);
         let changes = self.column_changes_in_range(from, self.output_length);
         (from, self.output_length, tail, changes)
@@ -269,6 +298,20 @@ impl LiveScrollbackRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_tail_copies_only_requested_suffix_across_blocks() {
+        let mut ring = LiveScrollbackRing::new(100_000);
+        ring.append(&"x".repeat(9000), Some(80));
+        ring.append("😀ab", Some(90));
+        let (from, to, tail, changes) = ring.read_tail(4);
+        assert_eq!((from, to, tail.as_str()), (9000, 9004, "😀ab"));
+        assert_eq!(changes.len(), 1);
+        assert_eq!(ring.read_tail(5000).2, "x".repeat(4996) + "😀ab");
+        assert_eq!(ring.read_tail(3).2, "ab");
+        assert_eq!(ring.read_tail(1).2, "b");
+        assert_eq!(ring.read_tail(0).2, "");
+    }
 
     #[test]
     fn small_chunks_share_storage_and_preserve_tail() {

@@ -1,6 +1,6 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import { writeFileAtomicAsync } from "@/shared/atomicFileAsync";
 import { threadSchema } from "@/shared/contracts";
 import { sideChatBootstrapSchema } from "@/shared/ipc/sideChat";
 
@@ -32,16 +32,7 @@ export function createSideChatOwnershipStorage(path: string) {
       const json = JSON.stringify(sideChatOwnershipSchema.parse(state));
       const write = writes
         .catch(() => {})
-        .then(async () => {
-          await mkdir(dirname(path), { recursive: true });
-          const temp = `${path}.${crypto.randomUUID()}.tmp`;
-          try {
-            await writeFile(temp, json, { mode: 0o600 });
-            await rename(temp, path);
-          } finally {
-            await rm(temp, { force: true });
-          }
-        });
+        .then(() => writeFileAtomicAsync(path, json, { mode: 0o600 }));
       writes = write;
       return write;
     },

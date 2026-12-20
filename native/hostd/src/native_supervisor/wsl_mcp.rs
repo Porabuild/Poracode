@@ -89,14 +89,21 @@ fn prepare_users_with_relay(
     force_stdio: bool,
     default_cwd: &str,
 ) -> Result<(), String> {
+    fn windows_executable(path: &str) -> bool {
+        [".exe", ".cmd", ".bat"].iter().any(|suffix| {
+            path.get(path.len().saturating_sub(suffix.len())..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+        })
+    }
+
     fn linux_path(path: &str) -> bool {
         path.starts_with('/')
             && !path.starts_with("//")
             && !path.starts_with("/mnt/")
-            && !path.contains('\\')
+            && !path.contains(['\\', ':'])
             && !path.chars().any(char::is_control)
             && !path.split('/').any(|part| matches!(part, "." | ".."))
-            && !path.to_ascii_lowercase().ends_with(".exe")
+            && !windows_executable(path)
     }
 
     let mut prepared = servers.to_vec();
@@ -115,7 +122,7 @@ fn prepare_users_with_relay(
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
                     && !matches!(command.as_str(), "." | "..")
-                    && !command.to_ascii_lowercase().ends_with(".exe");
+                    && !windows_executable(command);
                 if !(bare || linux_path(command))
                     || cwd.as_deref().is_some_and(|path| !linux_path(path))
                 {
@@ -601,6 +608,9 @@ mod tests {
             (r"C:\tools\server.exe", None, false),
             ("/mnt/c/tools/server", None, false),
             ("server.exe", None, false),
+            ("/usr/bin/server.cmd", None, false),
+            ("server.bat", None, false),
+            ("/usr/bin/server:stream", None, false),
             ("tool", Some(r"C:\work"), false),
             ("tool", None, true),
         ] {
