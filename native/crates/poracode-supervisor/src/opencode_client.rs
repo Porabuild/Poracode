@@ -437,31 +437,65 @@ impl OpenCodeClient {
         Ok(())
     }
 
-    /// List messages in a session (`GET /api/session/{id}/message`).
-    pub fn list_messages(&self, session_id: &str) -> Result<Vec<Value>, OpenCodeClientError> {
+    /// Find the requested user message counting backward from the latest prompt.
+    pub fn rollback_boundary(
+        &self,
+        session_id: &str,
+        num_turns: u64,
+    ) -> Result<Option<String>, OpenCodeClientError> {
         if session_id.trim().is_empty() {
             return Err(invalid("session id must not be empty"));
         }
+        if num_turns == 0 {
+            return Ok(None);
+        }
         let path = format!("/api/session/{}/message", encode_path_segment(session_id));
-        let mut query = "?order=asc".to_owned();
+        let mut cursor: Option<String> = None;
         let mut cursors = HashSet::new();
-        let mut messages = Vec::new();
+        let mut remaining = num_turns;
         loop {
+            let limit = remaining.min(200);
+            let query = match &cursor {
+                Some(cursor) => format!(
+                    "?cursor={}&type=user&limit={limit}",
+                    encode_path_segment(cursor)
+                ),
+                None => format!("?order=desc&type=user&limit={limit}"),
+            };
             let mut raw = self
                 .request_json("GET", &format!("{path}{query}"), None)?
                 .ok_or_else(|| invalid("session message response is empty"))?;
             let next = raw["cursor"]["next"].as_str().map(str::to_owned);
-            match raw.get_mut("data").map(Value::take).unwrap_or(raw) {
-                Value::Array(page) => messages.extend(page),
+            let page = match raw.get_mut("data").map(Value::take).unwrap_or(raw) {
+                Value::Array(page) => page,
                 _ => return Err(invalid("session message response is missing an array")),
-            }
-            let Some(cursor) = next else {
-                return Ok(messages);
             };
-            if !cursors.insert(cursor.clone()) {
+            for message in page {
+                let role = message["type"]
+                    .as_str()
+                    .or_else(|| message["role"].as_str())
+                    .or_else(|| message["info"]["role"].as_str());
+                if role != Some("user") {
+                    continue;
+                }
+                let Some(id) = message["id"]
+                    .as_str()
+                    .or_else(|| message["info"]["id"].as_str())
+                else {
+                    continue;
+                };
+                remaining -= 1;
+                if remaining == 0 {
+                    return Ok(Some(id.to_owned()));
+                }
+            }
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            if !cursors.insert(next.clone()) {
                 return Err(invalid("session message response repeated a cursor"));
             }
-            query = format!("?cursor={}", encode_path_segment(&cursor));
+            cursor = Some(next);
         }
     }
 
@@ -1193,32 +1227,35 @@ mod tests {
     }
 
     #[test]
-    fn list_messages_reads_v2_page_data() {
+    fn rollback_boundary_reads_v2_page_data() {
         let address = serve_once(|mut stream| {
             let (line, _, _) = read_request(&mut stream);
-            assert_eq!(line, "GET /api/session/ses_abc/message?order=asc HTTP/1.1");
+            assert_eq!(
+                line,
+                "GET /api/session/ses_abc/message?order=desc&type=user&limit=1 HTTP/1.1"
+            );
             write_response(&mut stream, "200 OK", Some("application/json"),
-                br#"{"data":[{"id":"msg_a","role":"user"}],"cursor":{"previous":null,"next":null}}"#);
+                br#"{"data":[{"id":"msg_a","type":"user"}],"cursor":{"previous":null,"next":null}}"#);
         });
-        let messages = OpenCodeClient::new(address)
-            .list_messages("ses_abc")
-            .expect("messages");
-        assert_eq!(messages, vec![json!({"id":"msg_a","role":"user"})]);
+        let boundary = OpenCodeClient::new(address)
+            .rollback_boundary("ses_abc", 1)
+            .expect("boundary");
+        assert_eq!(boundary.as_deref(), Some("msg_a"));
     }
 
     #[test]
-    fn list_messages_follows_escaped_cursors_in_ascending_order() {
+    fn rollback_boundary_follows_escaped_user_cursors_and_stops_at_requested_turn() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
         let address = listener.local_addr().expect("address");
         let server = std::thread::spawn(move || {
             for (expected, body) in [
                 (
-                    "GET /api/session/ses_abc/message?order=asc HTTP/1.1",
-                    br#"{"data":[{"id":"msg_a"}],"cursor":{"next":"a/b +?"}}"#.as_slice(),
+                    "GET /api/session/ses_abc/message?order=desc&type=user&limit=2 HTTP/1.1",
+                    br#"{"data":[{"id":"msg_b","type":"user"}],"cursor":{"next":"a/b +?"}}"#.as_slice(),
                 ),
                 (
-                    "GET /api/session/ses_abc/message?cursor=a%2Fb%20%2B%3F HTTP/1.1",
-                    br#"{"data":[{"id":"msg_b"}],"cursor":{}}"#.as_slice(),
+                    "GET /api/session/ses_abc/message?cursor=a%2Fb%20%2B%3F&type=user&limit=1 HTTP/1.1",
+                    br#"{"data":[{"info":{"id":"msg_a","role":"user"}}],"cursor":{"next":"unused"}}"#.as_slice(),
                 ),
             ] {
                 let (mut stream, _) = listener.accept().expect("accept");
@@ -1227,11 +1264,11 @@ mod tests {
                 write_response(&mut stream, "200 OK", Some("application/json"), body);
             }
         });
-        let messages = OpenCodeClient::new(address)
-            .list_messages("ses_abc")
-            .expect("messages");
+        let boundary = OpenCodeClient::new(address)
+            .rollback_boundary("ses_abc", 2)
+            .expect("boundary");
         server.join().expect("server");
-        assert_eq!(messages, vec![json!({"id":"msg_a"}), json!({"id":"msg_b"})]);
+        assert_eq!(boundary.as_deref(), Some("msg_a"));
     }
 
     #[test]

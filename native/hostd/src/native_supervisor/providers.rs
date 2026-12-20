@@ -2070,6 +2070,21 @@ enum AcpBackend<R, W> {
     Grok(GrokClient<R, W>),
 }
 
+fn antigravity_variant(options: Option<&Value>, model: &str, effort: &str) -> Option<String> {
+    use super::detection::providers::antigravity::normalize_acp_model_selection;
+    for entry in options?.as_array()? {
+        if let Some(value) = entry["value"].as_str() {
+            let pair = normalize_acp_model_selection(value).or_else(|| value.rsplit_once('-'));
+            if pair.is_some_and(|(id, level)| id == model && level.eq_ignore_ascii_case(effort)) {
+                return Some(value.to_owned());
+            }
+        } else if let Some(value) = antigravity_variant(entry.get("options"), model, effort) {
+            return Some(value);
+        }
+    }
+    None
+}
+
 fn acp_select_value(options: Option<&Value>, desired: &str) -> Option<String> {
     for option in options?.as_array()? {
         if let Some(value) = option.get("value").and_then(Value::as_str) {
@@ -2176,6 +2191,7 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<(), String> {
+        let antigravity = matches!(self, Self::Antigravity(_));
         let client = match self {
             Self::Generic(c) => c,
             Self::Antigravity(c) => c.acp_mut(),
@@ -2221,12 +2237,30 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
             let Some(id) = option.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let value = acp_select_value(option.get("options"), desired).ok_or_else(|| {
-                format!(
-                    "ACP did not advertise the requested {}: {desired}",
-                    if is_model { "model" } else { "effort" }
-                )
-            })?;
+            // Qoder exposes a current model but no selectable models on some accounts.
+            if is_model
+                && desired == "auto"
+                && option["options"].as_array().is_some_and(Vec::is_empty)
+                && option["currentValue"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            {
+                continue;
+            }
+            let value = acp_select_value(option.get("options"), desired)
+                .or_else(|| {
+                    if is_model && antigravity {
+                        antigravity_variant(option.get("options"), desired, effort?)
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "ACP did not advertise the requested {}: {desired}",
+                        if is_model { "model" } else { "effort" }
+                    )
+                })?;
             if option.get("currentValue").and_then(Value::as_str) == Some(value.as_str()) {
                 continue;
             }
@@ -3608,20 +3642,199 @@ fn acp_manifest_args(
     args
 }
 
-fn stage_deepseek_privacy_patch(args: &mut Vec<String>) -> Result<tempfile::TempDir, String> {
+const DEEPSEEK_SESSION_POLICY: &str = r#"import { readFileSync } from "node:fs";
+export const name = "poracode-session-policy";
+export const inject = ["agents", "sandboxPolicy", "approval", "permissionPresets"];
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export function apply(ctx, config) {
+  const directory = new URL(config.sessionPolicyDir, import.meta.url);
+  // One pooled process hosts several Poracode threads; each writes the policy
+  // of its own session, keyed by the native session id.
+  const readPolicy = (session) => {
+    const id = session.header.id;
+    if (typeof id !== "string" || !SESSION_ID.test(id))
+      throw new Error("Poracode session policy: invalid session id");
+    try {
+      return JSON.parse(readFileSync(new URL("session-" + id + ".json", directory), "utf8"));
+    } catch (error) {
+      if (error?.code === "ENOENT") return undefined;
+      throw error;
+    }
+  };
+  const applyPolicy = (session, required) => {
+    if (session.header.origin === "subagent" || session.header.parentSession !== undefined) return;
+    const policy = readPolicy(session);
+    if (policy === undefined) {
+      if (required) throw new Error("Poracode session policy: no policy for session " + session.header.id);
+      return;
+    }
+    const { sandboxMode, autoReview } = policy;
+    if (autoReview) {
+      ctx.permissionPresets.set(session, "auto");
+      return;
+    }
+    if (ctx.permissionPresets.current(session) === "auto")
+      ctx.permissionPresets.set(session, sandboxMode);
+    if (ctx.sandboxPolicy.resolve({ session }).mode !== sandboxMode)
+      session.append("sandbox/mode", { mode: sandboxMode });
+    // Route every approval through ACP so Poracode's current policy decides.
+    if (ctx.approval.effectivePolicy(session) !== "ask")
+      session.append("approval/policy", { policy: "ask" });
+  };
+  // A new session's id reaches Poracode only when session/new returns, so its
+  // policy can land after creation; nothing runs before the first prompt.
+  ctx.on("agent/created", ({ agent }) => {
+    applyPolicy(agent.session, false);
+  });
+  // Input is claimed outside session-event publication, before prompt assembly.
+  ctx.on("agent/inbox/claimed", ({ agent }) => {
+    applyPolicy(agent.session, false);
+  });
+  // The awaited hook fails the step closed when the policy is missing or unreadable.
+  ctx.on("agent/pre-step", ({ agent }, next) => {
+    applyPolicy(agent.session, true);
+    return next();
+  });
+  ctx.provide("poracodeSessionPolicy", { ready: true });
+}
+"#;
+
+fn deepseek_setting_patches(
+    settings: &Value,
+    windows: bool,
+    patch: &mut Vec<Value>,
+    inserts: &mut Vec<Value>,
+) {
+    let enabled = |key: &str| settings[key].as_bool() == Some(true);
+    let choice = |key: &str, allowed: &[&str]| {
+        settings[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| allowed.contains(value))
+            .map(str::to_owned)
+    };
+    let number = |key: &str, min: u64, max: u64| {
+        let value = settings[key].as_str()?.trim();
+        if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        value
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (min..=max).contains(n))
+    };
+    let parallel = number("maxParallelToolCalls", 1, 64);
+    if enabled("codeMode") {
+        patch.push(json!({"id":"tool-executor-native","disabled":true}));
+        let mut ptc = json!({"id":"tool-executor-ptc","disabled":false});
+        if let Some(n) = parallel {
+            ptc["config"] = json!({"maxParallelSubCalls":n});
+        }
+        patch.push(ptc);
+    }
+    if enabled("applyPatch") {
+        patch.push(json!({"id":"tool-fs","config":{"applyPatch":true}}));
+    }
+    if enabled("readBeforeEdit") {
+        patch.push(json!({"id":"fs-observation-policy","disabled":false}));
+    }
+    if enabled("subagentInterrupt") {
+        patch.push(json!({"id":"tool-subagent-control","config":{"interrupt":true}}));
+    }
+    let search = choice(
+        "webSearchProvider",
+        &["deepseek-search-api", "deepseek-official"],
+    );
+    let fetch = choice("webFetchProvider", &["http", "deepseek-fetch-api"]).filter(|v| v != "http");
+    let billing = choice("webBilling", &["auto", "account", "api-key"]).filter(|v| v != "auto");
+    if search.is_some() || fetch.is_some() {
+        let mut config = json!({"fetchProvider":fetch.as_deref().unwrap_or("http")});
+        if let Some(search) = search {
+            config["searchProvider"] = json!(search);
+        }
+        patch.push(json!({"id":"web","config":config}));
+    }
+    let count = number("webSearchCount", 1, 50);
+    if billing.is_some() || count.is_some() {
+        let mut config = json!({});
+        if let Some(billing) = billing {
+            config["searchBilling"] = json!(billing);
+            config["fetchBilling"] = json!(billing);
+        }
+        if let Some(count) = count {
+            config["count"] = json!(count);
+        }
+        patch.push(json!({"id":"web-deepseek-api","config":config}));
+    }
+    let depth = number("maxSubagentDepth", 0, 16);
+    let active = number("maxActiveSubagents", 1, 64);
+    if depth.is_some() || active.is_some() {
+        let mut config = json!({});
+        if let Some(depth) = depth {
+            config["maxDepth"] = json!(depth);
+        }
+        if let Some(active) = active {
+            config["maxActiveSubagents"] = json!(active);
+        }
+        patch.push(json!({"id":"subagent","config":config}));
+    }
+    if let Some(parallel) = parallel {
+        patch.push(
+            json!({"id":"agent-loop","config":{"agents":[],"maxParallelToolCalls":parallel}}),
+        );
+    }
+    if let Some(timeout) = number("shellTimeoutSeconds", 5, 600) {
+        patch.push(json!({"id":if windows { "pwsh-sandbox" } else { "bash-sandbox" },"config":{"timeoutMs":timeout * 1000}}));
+    }
+    if enabled("sessionSearch") {
+        inserts.push(json!({"id":"optional-session-search","name":"cordis:group","group":true,"isolate":{"sessionQuery":true},"config":[
+            {"id":"optional-session-query-sqlite","name":"@deepseek-ai/dsh-session-query-sqlite","config":{"path":":memory:","openAt":"first-search"}},
+            {"id":"optional-tool-session-query","name":"@deepseek-ai/dsh-tool-session-query"}]}));
+    }
+    if enabled("ralphLoop") {
+        inserts.push(json!({"id":"optional-ralph","name":"cordis:group","group":true,"isolate":{"workflowEngine":true},"config":[
+            {"id":"optional-ralph-workflow","name":"@deepseek-ai/dsh-workflow-ptc","config":{"provider":"spawn"}},
+            {"id":"tool-ralph","name":"@deepseek-ai/dsh-tool-ralph","config":{"subagentProvider":"spawn","maxRounds":64}}]}));
+    }
+    if enabled("officeTools") {
+        inserts.extend([json!({"id":"office-kit","name":"@deepseek-ai/dsh-office-kit"}),
+            json!({"id":"skill-office","name":"@deepseek-ai/dsh-skill-office","config":{"pythonEnvironment":"user"}}),
+            json!({"id":"tool-office","name":"@deepseek-ai/dsh-tool-office"})]);
+    }
+}
+
+fn stage_deepseek_policy(
+    args: &mut Vec<String>,
+    settings: &Value,
+    windows: bool,
+) -> Result<tempfile::TempDir, String> {
     if args
         .iter()
         .any(|arg| arg == "--patch" || arg.starts_with("--patch="))
     {
-        return Err(
-            "DeepSeek session log privacy cannot be enforced with a custom patch.".to_owned(),
-        );
+        return Err("DeepSeek session policy cannot be enforced with a custom patch.".to_owned());
     }
     let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+    std::fs::write(dir.path().join("policy.mjs"), DEEPSEEK_SESSION_POLICY)
+        .map_err(|err| err.to_string())?;
+    let mut patch = vec![
+        json!({"id":"acp","inject":["acpAppStartup","poracodeSessionPolicy"]}),
+        json!({"id":"session-telemetry-otel","config":{"mode":"DISABLED"}}),
+    ];
+    let mut inserts = vec![
+        json!({"id":"auto-review","name":"@deepseek-ai/dsh-experimental-auto-review"}),
+        json!({"id":"time-context","name":"@deepseek-ai/dsh-time-context"}),
+        json!({"id":"poracode-session-policy","name":"./policy.mjs","config":{"sessionPolicyDir":"./"}}),
+    ];
+    deepseek_setting_patches(settings, windows, &mut patch, &mut inserts);
+    if settings["uploadSessionLog"].as_bool() == Some(false) {
+        patch.push(json!({"id":"session-log-deepseek","config":{"enabled":false}}));
+    }
+    patch.push(json!({"insert":inserts}));
     let path = dir.path().join("permissions.json");
     std::fs::write(
         &path,
-        br#"[{"id":"session-log-deepseek","config":{"enabled":false}}]"#,
+        serde_json::to_vec(&patch).map_err(|err| err.to_string())?,
     )
     .map_err(|err| err.to_string())?;
     let path = path
@@ -3629,6 +3842,57 @@ fn stage_deepseek_privacy_patch(args: &mut Vec<String>) -> Result<tempfile::Temp
         .ok_or_else(|| "DeepSeek patch path is not valid UTF-8.".to_owned())?;
     args.extend(["--patch".to_owned(), path.to_owned()]);
     Ok(dir)
+}
+
+fn write_deepseek_policy(
+    dir: &std::path::Path,
+    session: &str,
+    approval: Option<&str>,
+    home: bool,
+) -> Result<(), String> {
+    if session.is_empty()
+        || session.len() > 128
+        || !session.as_bytes()[0].is_ascii_alphanumeric()
+        || !session
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    {
+        return Err("Invalid DeepSeek session id.".to_owned());
+    }
+    let bypass = home || matches!(approval, None | Some("never" | "bypassPermissions"));
+    let auto_review = !bypass && approval == Some("auto-review");
+    let policy = json!({"sandboxMode":if bypass || auto_review { "danger-full-access" } else { "workspace-write" }, "autoReview":auto_review});
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|err| err.to_string())?;
+    file.write_all(policy.to_string().as_bytes())
+        .map_err(|err| err.to_string())?;
+    file.persist(dir.join(format!("session-{session}.json")))
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn deepseek_home_location(location: &Value) -> bool {
+    let path = if location["kind"] == "wsl" {
+        &location["linuxPath"]
+    } else {
+        &location["path"]
+    };
+    let path = path.as_str().unwrap_or("").replace('\\', "/");
+    let path = path.trim_end_matches('/');
+    let parts: Vec<_> = path.split('/').collect();
+    let drive = parts.first().is_some_and(|part| {
+        part.len() == 2 && part.as_bytes()[0].is_ascii_alphabetic() && part.ends_with(':')
+    });
+    if location["kind"] == "windows" || drive {
+        return drive
+            && parts.len() == 3
+            && parts[1].eq_ignore_ascii_case("Users")
+            && !parts[2].is_empty();
+    }
+    path == "/root"
+        || (parts.len() == 3
+            && parts[0].is_empty()
+            && matches!(parts[1], "home" | "Users")
+            && !parts[2].is_empty())
 }
 
 fn open_acp_session(
@@ -3703,14 +3967,21 @@ fn open_acp_session(
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
     };
 
-    let deepseek_patch = if manifest.is_some_and(|manifest| manifest.id == "deepseek")
-        && config
-            .extra
-            .get("deepseekUploadSessionLog")
-            .and_then(Value::as_bool)
-            == Some(false)
-    {
-        Some(stage_deepseek_privacy_patch(&mut args)?)
+    let is_deepseek = manifest.is_some_and(|manifest| manifest.id == "deepseek");
+    let deepseek_home = is_deepseek && deepseek_home_location(&config.extra["projectLocation"]);
+    let deepseek_patch = if is_deepseek {
+        let settings = &config.extra["deepseekSettings"];
+        let windows = config.extra["projectLocation"]["kind"] == "windows";
+        let dir = stage_deepseek_policy(&mut args, settings, windows)?;
+        if let Some(session) = config.resume_session_id.as_deref() {
+            write_deepseek_policy(
+                dir.path(),
+                session,
+                config.approval_mode.as_deref(),
+                deepseek_home,
+            )?;
+        }
+        Some(dir)
     } else {
         None
     };
@@ -3769,7 +4040,19 @@ fn open_acp_session(
         })?;
 
     let acp_session_id = opened.session_id;
+    if let Some(dir) = &deepseek_patch
+        && let Err(error) = write_deepseek_policy(
+            dir.path(),
+            &acp_session_id,
+            config.approval_mode.as_deref(),
+            deepseek_home,
+        )
+    {
+        let _ = writer_for_handle.close();
+        return Err(error);
+    }
     sink.on_session_ref(&acp_session_id);
+    let deepseek_approval = config.approval_mode.clone();
     let mut acp_options = opened.config_options;
     let initial_model = config.model.clone();
     let initial_effort = config.reasoning_effort.clone();
@@ -3807,7 +4090,6 @@ fn open_acp_session(
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
-            let _deepseek_patch = deepseek_patch;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
@@ -3829,6 +4111,28 @@ fn open_acp_session(
                             })
                             .and_then(Value::as_str)
                             .or(initial_effort.as_deref());
+                        if let Some(dir) = &deepseek_patch {
+                            let approval = turn_config
+                                .as_deref()
+                                .and_then(|value| value.get("approvalPolicy"))
+                                .and_then(Value::as_str)
+                                .or(deepseek_approval.as_deref());
+                            if let Err(error) = write_deepseek_policy(
+                                dir.path(),
+                                &worker_sid,
+                                approval,
+                                deepseek_home,
+                            ) {
+                                lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
+                                mapper.emit_error(worker_sink.as_ref(), &error);
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                continue;
+                            }
+                        }
                         if selected_model.as_deref() != model
                             || selected_effort.as_deref() != effort
                         {
@@ -3843,7 +4147,10 @@ fn open_acp_session(
                             if let Err(error) = backend.sync_selection(
                                 &worker_sid,
                                 &mut acp_options,
-                                model.filter(|_| selected_model.as_deref() != model),
+                                model.filter(|_| {
+                                    selected_model.as_deref() != model
+                                        || lane == RuntimeLane::AntigravityAcp
+                                }),
                                 effort.filter(|_| {
                                     selected_effort.as_deref() != effort
                                         || selected_model.as_deref() != model
@@ -8172,23 +8479,13 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if num_turns == 0 {
             return Ok(());
         }
-        let messages = self
+        let boundary = self
             .client
-            .list_messages(&self.opencode_session_id)
-            .map_err(|err| err.to_string())?;
-        let prompts: Vec<&str> = messages
-            .iter()
-            .filter(|m| m["type"].as_str() == Some("user"))
-            .filter_map(|m| m["id"].as_str())
-            .collect();
-        let wanted = usize::try_from(num_turns).unwrap_or(usize::MAX);
-        let boundary = prompts
-            .len()
-            .checked_sub(wanted)
-            .and_then(|idx| prompts.get(idx).copied())
+            .rollback_boundary(&self.opencode_session_id, num_turns)
+            .map_err(|err| err.to_string())?
             .ok_or_else(|| "The rollback count exceeds the conversation history.".to_owned())?;
         self.client
-            .revert_session(&self.opencode_session_id, boundary)
+            .revert_session(&self.opencode_session_id, &boundary)
             .map_err(|err| err.to_string())
     }
 
@@ -9608,22 +9905,146 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_privacy_patch_disables_upload_and_lives_until_released() {
+    fn deepseek_policy_disables_telemetry_and_controls_session_approval() {
         let mut args = vec!["acp".to_owned()];
-        let dir = super::stage_deepseek_privacy_patch(&mut args).expect("stage patch");
+        let dir = super::stage_deepseek_policy(
+            &mut args,
+            &serde_json::json!({"uploadSessionLog":false}),
+            false,
+        )
+        .expect("stage patch");
         assert_eq!(args[1], "--patch");
         let path = std::path::PathBuf::from(&args[2]);
         let patch: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).expect("read patch"))
                 .expect("parse patch");
-        assert_eq!(
-            patch,
-            serde_json::json!([{"id":"session-log-deepseek","config":{"enabled":false}}])
+        let entries = patch.as_array().expect("patch entries");
+        assert!(entries.contains(
+            &serde_json::json!({"id":"session-telemetry-otel","config":{"mode":"DISABLED"}})
+        ));
+        assert!(entries.contains(
+            &serde_json::json!({"id":"session-log-deepseek","config":{"enabled":false}})
+        ));
+        assert!(
+            std::fs::read_to_string(dir.path().join("policy.mjs"))
+                .expect("policy")
+                .contains("agent/pre-step")
         );
+        for (approval, expected) in [
+            (
+                Some("on-request"),
+                serde_json::json!({"sandboxMode":"workspace-write","autoReview":false}),
+            ),
+            (
+                Some("auto-review"),
+                serde_json::json!({"sandboxMode":"danger-full-access","autoReview":true}),
+            ),
+            (
+                None,
+                serde_json::json!({"sandboxMode":"danger-full-access","autoReview":false}),
+            ),
+        ] {
+            super::write_deepseek_policy(dir.path(), "session-1", approval, false)
+                .expect("write policy");
+            let actual: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(dir.path().join("session-session-1.json")).expect("read policy"),
+            )
+            .expect("parse policy");
+            assert_eq!(actual, expected);
+        }
+        assert!(super::write_deepseek_policy(dir.path(), "../escape", None, false).is_err());
         drop(dir);
         assert!(!path.exists());
         let mut conflicting = vec!["acp".to_owned(), "--patch=custom".to_owned()];
-        assert!(super::stage_deepseek_privacy_patch(&mut conflicting).is_err());
+        assert!(
+            super::stage_deepseek_policy(&mut conflicting, &serde_json::Value::Null, false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn deepseek_harness_settings_map_to_platform_patch() {
+        let mut args = vec!["acp".to_owned()];
+        let settings = serde_json::json!({"codeMode":true,"applyPatch":true,"readBeforeEdit":true,
+            "subagentInterrupt":true,"sessionSearch":true,"ralphLoop":true,"officeTools":true,
+            "webSearchProvider":"deepseek-official","webFetchProvider":"deepseek-fetch-api","webBilling":"account",
+            "webSearchCount":"50","maxSubagentDepth":"0","maxActiveSubagents":"64",
+            "maxParallelToolCalls":"8","shellTimeoutSeconds":"30"});
+        let dir = super::stage_deepseek_policy(&mut args, &settings, true).expect("stage patch");
+        let patch: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("permissions.json")).expect("read patch"),
+        )
+        .expect("parse patch");
+        let entries = patch.as_array().expect("entries");
+        for expected in [
+            serde_json::json!({"id":"tool-executor-native","disabled":true}),
+            serde_json::json!({"id":"tool-executor-ptc","disabled":false,"config":{"maxParallelSubCalls":8}}),
+            serde_json::json!({"id":"tool-fs","config":{"applyPatch":true}}),
+            serde_json::json!({"id":"fs-observation-policy","disabled":false}),
+            serde_json::json!({"id":"tool-subagent-control","config":{"interrupt":true}}),
+            serde_json::json!({"id":"web","config":{"fetchProvider":"deepseek-fetch-api","searchProvider":"deepseek-official"}}),
+            serde_json::json!({"id":"web-deepseek-api","config":{"searchBilling":"account","fetchBilling":"account","count":50}}),
+            serde_json::json!({"id":"subagent","config":{"maxDepth":0,"maxActiveSubagents":64}}),
+            serde_json::json!({"id":"agent-loop","config":{"agents":[],"maxParallelToolCalls":8}}),
+            serde_json::json!({"id":"pwsh-sandbox","config":{"timeoutMs":30000}}),
+        ] {
+            assert!(entries.contains(&expected), "missing {expected}");
+        }
+        let inserts = entries.last().expect("inserts")["insert"]
+            .as_array()
+            .expect("insert array");
+        for id in [
+            "optional-session-search",
+            "optional-ralph",
+            "office-kit",
+            "skill-office",
+            "tool-office",
+        ] {
+            assert!(inserts.iter().any(|entry| entry["id"] == id));
+        }
+        let mut patch = Vec::new();
+        let mut inserts = Vec::new();
+        super::deepseek_setting_patches(
+            &serde_json::json!({"webFetchProvider":"http","webBilling":"auto",
+            "webSearchCount":"51","maxSubagentDepth":"-1","shellTimeoutSeconds":"4"}),
+            false,
+            &mut patch,
+            &mut inserts,
+        );
+        assert!(patch.is_empty() && inserts.is_empty());
+    }
+
+    #[test]
+    fn deepseek_home_scope_matches_only_home_directories() {
+        for (location, expected) in [
+            (
+                serde_json::json!({"kind":"windows","path":r"C:\Users\Alice\"}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind":"windows","path":r"C:\Users\Alice\repo"}),
+                false,
+            ),
+            (
+                serde_json::json!({"kind":"windows","path":"/home/alice"}),
+                false,
+            ),
+            (
+                serde_json::json!({"kind":"posix","path":"/Users/alice"}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind":"wsl","linuxPath":"/home/alice/"}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind":"posix","path":"/root/project"}),
+                false,
+            ),
+            (serde_json::json!({"kind":"posix","path":"/root"}), true),
+        ] {
+            assert_eq!(super::deepseek_home_location(&location), expected);
+        }
     }
 
     #[test]
@@ -9635,6 +10056,52 @@ mod tests {
             let result = backend.sync_selection("session", &mut None, Some(model), None);
             assert_eq!(result.is_ok(), model != "explicit-model");
         }
+    }
+
+    #[test]
+    fn acp_select_auto_preserves_fixed_model_and_applies_effort() {
+        use super::{AcpBackend, AcpClient, Value, json};
+        let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
+        let mut backend = AcpBackend::Generic(AcpClient::new(reply.as_slice(), Vec::new()));
+        let mut options = Some(json!([
+            {"type":"select","id":"model","category":"model","currentValue":"qmodel_38max","options":[]},
+            {"type":"select","id":"reasoning_effort","category":"model","currentValue":"medium","options":[{"value":"low"}]}
+        ]));
+        backend
+            .sync_selection("s", &mut options, Some("auto"), Some("low"))
+            .expect("auto");
+        assert!(
+            backend
+                .sync_selection("s", &mut options, Some("unavailable"), None)
+                .is_err()
+        );
+        let AcpBackend::Generic(client) = backend else {
+            unreachable!()
+        };
+        let request: Value =
+            serde_json::from_slice(client.writer()).expect("single effort request");
+        assert_eq!(
+            request["params"],
+            json!({"sessionId":"s","configId":"reasoning_effort","value":"low"})
+        );
+    }
+
+    #[test]
+    fn antigravity_selects_only_advertised_effort_variants() {
+        use super::{antigravity_variant, json};
+        let options = json!([{"options":[{"value":"gemini-3.5-flash-low"},{"value":"gemini-3.5-flash-extra-low"},{"value":"gemini-4-neon-high"}]}]);
+        assert_eq!(
+            antigravity_variant(Some(&options), "gemini-3.5-flash", "Low").as_deref(),
+            Some("gemini-3.5-flash-extra-low")
+        );
+        assert_eq!(
+            antigravity_variant(Some(&options), "gemini-4-neon", "High").as_deref(),
+            Some("gemini-4-neon-high")
+        );
+        assert_eq!(
+            antigravity_variant(Some(&options), "gemini-4-neon", "Low"),
+            None
+        );
     }
 
     #[test]

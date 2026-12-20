@@ -1032,7 +1032,18 @@ pub fn probe_grok(
     };
 
     let mut caps = ProbedCapabilities {
-        models: Vec::new(),
+        models: if auth_state == "authenticated" {
+            [
+                ("grok-4.7", "Grok 4.7"),
+                ("grok-4.6", "Grok 4.6"),
+                ("grok-4.5", "Grok 4.5"),
+            ]
+            .into_iter()
+            .map(|(id, label)| make_model_option(id, label, None, None))
+            .collect()
+        } else {
+            Vec::new()
+        },
         modes: Some(vec!["agent".to_owned()]),
         approval_policies: Some(vec![
             json!({ "id": "default", "label": "Default" }),
@@ -1044,6 +1055,24 @@ pub fn probe_grok(
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
+    if !caps.models.is_empty() {
+        caps.efforts = Some(
+            ["low", "medium", "high", "xhigh"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        caps.model_efforts = Some(Map::from_iter([
+            (
+                "grok-4.7".to_owned(),
+                json!(["low", "medium", "high", "xhigh"]),
+            ),
+            (
+                "grok-4.6".to_owned(),
+                json!(["low", "medium", "high", "xhigh"]),
+            ),
+            ("grok-4.5".to_owned(), json!(["low", "medium", "high"])),
+        ]));
+    }
     let mut term_cat = base_cap_json(&caps);
     term_cat["runtimeLabel"] = json!("CLI");
     let mut gui_cat = base_cap_json(&caps);
@@ -1935,6 +1964,35 @@ mod tests {
             kimi_thought_level_choices(&tiers, "kimi-for-coding-highspeed"),
             vec!["on".to_owned()]
         );
+    }
+
+    #[test]
+    fn grok_authenticated_catalog_is_available_without_launching_cli() {
+        let dir = tempfile::tempdir().expect("temporary home");
+        let mut env = BTreeMap::from([(
+            "GROK_HOME".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        )]);
+        assert!(
+            probe_grok(None, None, Some(&env))
+                .capabilities
+                .models
+                .is_empty()
+        );
+        env.insert("GROK_API_KEY".to_owned(), "fixture-key".to_owned());
+        let caps = probe_grok(None, None, Some(&env)).capabilities;
+        assert_eq!(
+            caps.models
+                .iter()
+                .map(|m| m["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["grok-4.7", "grok-4.6", "grok-4.5"]
+        );
+        let presentations = caps.presentation_capabilities.expect("presentations");
+        for surface in ["terminal", "gui"] {
+            assert_eq!(presentations[surface]["models"], json!(caps.models));
+            assert_eq!(presentations[surface]["modelEfforts"]["grok-4.7"][0], "low");
+        }
     }
 
     #[test]

@@ -1840,10 +1840,17 @@ impl ThreadSessionService {
                 )?;
             }
         }
-        let deepseek_upload_session_log = settings
-            .pointer("/agentSettings/deepseek/uploadSessionLog")
-            .and_then(Value::as_bool)
-            != Some(false);
+        let deepseek_settings = if launch_plan
+            .as_ref()
+            .is_ok_and(|plan| plan.provider_id == "deepseek")
+        {
+            settings
+                .pointer("/agentSettings/deepseek")
+                .cloned()
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
         drop(settings);
 
         let generation = new_generation();
@@ -1872,7 +1879,7 @@ impl ThreadSessionService {
                     generation,
                     started_at_ms,
                     payload,
-                    deepseek_upload_session_log,
+                    deepseek_settings,
                     policies,
                     mcp,
                 )
@@ -1928,7 +1935,7 @@ impl ThreadSessionService {
         generation: ExecutionGeneration,
         started_at_ms: u64,
         payload: &Value,
-        deepseek_upload_session_log: bool,
+        deepseek_settings: Value,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
     ) -> Result<Value, String> {
@@ -2125,7 +2132,7 @@ impl ThreadSessionService {
 
         let mut extra = build_provider_extra(payload, &config);
         if provider_id == "deepseek" {
-            extra["deepseekUploadSessionLog"] = json!(deepseek_upload_session_log);
+            extra["deepseekSettings"] = deepseek_settings;
         }
         extra["localClaude"] = json!(local_claude);
         if let Some(profile) = local_profile {
@@ -8464,7 +8471,7 @@ mod tests {
     fn deepseek_privacy_preference_reaches_the_provider() {
         let h = Harness::new(vec![fake_manifest("deepseek")]);
         h.db.update_shared_settings(
-            &json!({"agentSettings":{"deepseek":{"uploadSessionLog":false}}}),
+            &json!({"agentSettings":{"deepseek":{"uploadSessionLog":false,"codeMode":true}}}),
             None,
             &h.events,
         )
@@ -8476,8 +8483,12 @@ mod tests {
             )
             .expect("start");
         assert_eq!(
-            h.backend.opened_configs()[0].extra["deepseekUploadSessionLog"],
+            h.backend.opened_configs()[0].extra["deepseekSettings"]["uploadSessionLog"],
             false
+        );
+        assert_eq!(
+            h.backend.opened_configs()[0].extra["deepseekSettings"]["codeMode"],
+            true
         );
     }
 

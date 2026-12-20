@@ -83,6 +83,7 @@ interface ManagedSession {
   disposal: Promise<void> | null;
   activeTurn: ActiveTurnState | null;
   interruption: Promise<void> | null;
+  finishInterruptedTurn: ((error?: Error) => void) | null;
   disposed: boolean;
 }
 
@@ -207,6 +208,7 @@ export function createProductionSidecarDriver(
   let globalEmit: ((event: SidecarEvent) => void) | undefined;
 
   const disposeSession = (session: ManagedSession): Promise<void> => {
+    session.finishInterruptedTurn?.(new Error("Sidecar session closed during interruption."));
     if (session.disposal) return session.disposal;
     const handle = session.handle;
     if (!handle) return Promise.resolve();
@@ -262,13 +264,31 @@ export function createProductionSidecarDriver(
   ): Promise<void> => {
     if (turn.interrupted || !turn.started) return;
     turn.interrupted = true;
-    const interruption = Promise.resolve().then(() => handle.interruptTurn?.());
+    const request = Promise.resolve().then(() => handle.interruptTurn?.());
+    const interruption = handle.waitsForInterruptedTurnCompletion
+      ? new Promise<void>((resolve, reject) => {
+          let acknowledged = false;
+          let completed = false;
+          session.finishInterruptedTurn = (error) => {
+            if (error) return reject(error);
+            completed = true;
+            if (acknowledged) resolve();
+          };
+          void request.then(() => {
+            acknowledged = true;
+            if (completed) resolve();
+          }, reject);
+        })
+      : request;
     session.interruption = interruption;
-    try {
-      await interruption;
-    } finally {
-      if (session.interruption === interruption) session.interruption = null;
-    }
+    const clear = (): void => {
+      if (session.interruption === interruption) {
+        session.interruption = null;
+        session.finishInterruptedTurn = null;
+      }
+    };
+    void interruption.then(clear, () => {});
+    await Promise.race([request, interruption]);
   };
 
   const handleRuntimeEvent = (session: ManagedSession, event: RuntimeEvent): void => {
@@ -475,6 +495,7 @@ export function createProductionSidecarDriver(
         disposal: null,
         activeTurn: null,
         interruption: null,
+        finishInterruptedTurn: null,
         disposed: false,
       };
       // Reserve capacity synchronously across the lazy dynamic import and
@@ -534,6 +555,9 @@ export function createProductionSidecarDriver(
             );
           },
           onClose: () => {
+            session.finishInterruptedTurn?.(
+              new Error("Sidecar session closed during interruption."),
+            );
             if (session.activeTurn?.context.signal.aborted) {
               settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
             } else {
@@ -544,6 +568,7 @@ export function createProductionSidecarDriver(
             }
           },
           onRuntimeEvent: (event) => {
+            if (event.type === "turn.completed") session.finishInterruptedTurn?.();
             handleRuntimeEvent(session, event);
           },
         });

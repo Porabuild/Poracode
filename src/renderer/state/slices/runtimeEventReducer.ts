@@ -177,7 +177,14 @@ export function applyRuntimeEventBatchesToState(
         nextState = { ...nextState, ...reopenPatch };
       }
       batchChanged = true;
-      if (eventAffectsStructuralVersion(event)) {
+      if (
+        eventAffectsStructuralVersion(
+          event,
+          "itemId" in event
+            ? nextState.runtimeItemsByIdByThread[threadId]?.[event.itemId]
+            : undefined,
+        )
+      ) {
         structuralBumpThreadIds.add(threadId);
         if (
           event.type === "item.completed" &&
@@ -273,7 +280,7 @@ function applyRuntimeItemEvents(
     const eventChanged = applyRuntimeItemEvent(draft, event);
     if (!eventChanged) continue;
     changed = true;
-    if (eventAffectsStructuralVersion(event)) {
+    if (eventAffectsStructuralVersion(event, itemBefore)) {
       if (itemBefore && !draft.items[event.itemId]) {
         structuralItemIds = null;
       } else if (structuralItemIds) {
@@ -611,8 +618,15 @@ function removeCompletedTurnWindow(
  * or request events, so the timeline cache stays valid through pure streaming.
  * Everything else conservatively bumps the version.
  */
-function eventAffectsStructuralVersion(event: RuntimeEvent): boolean {
+function eventAffectsStructuralVersion(event: RuntimeEvent, item?: RuntimeChatItem): boolean {
   switch (event.type) {
+    case "content.delta":
+      // A late delta can make a previously hidden completed message visible.
+      return (
+        event.stream === "assistant_text" &&
+        item?.type === "assistant_message" &&
+        item.state === "completed"
+      );
     case "item.started":
     case "item.updated":
     case "item.completed":

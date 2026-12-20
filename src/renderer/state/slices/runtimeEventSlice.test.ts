@@ -97,6 +97,39 @@ describe("runtimeEventSlice.applyRuntimeEvent", () => {
     });
   });
 
+  it.each([false, true])(
+    "invalidates visibility for a late assistant delta (batch %s)",
+    (batch) => {
+      applyBatch("t1", [
+        {
+          type: "item.started",
+          threadId: "t1",
+          itemId: "i1",
+          itemType: "assistant_message",
+          payload: { content: [] },
+        },
+        { type: "item.completed", threadId: "t1", itemId: "i1" },
+      ]);
+      const version = store.getState().runtimeStructuralVersionByThread.t1;
+      const delta: RuntimeEvent = {
+        type: "content.delta",
+        threadId: "t1",
+        itemId: "i1",
+        stream: "assistant_text",
+        delta: "Done.",
+      };
+      if (batch) {
+        applyBatch("t1", [delta, { ...delta, delta: " More." }]);
+      } else {
+        apply("t1", delta);
+      }
+      expect(store.getState().runtimeStructuralVersionByThread.t1).toBeGreaterThan(version ?? 0);
+      expect(store.getState().runtimeItemsByIdByThread.t1?.i1?.streams.assistant_text).toContain(
+        "Done.",
+      );
+    },
+  );
+
   it("records a local completion timestamp without replacing the start timestamp", () => {
     const startedBefore = Date.now();
     apply("t1", {
