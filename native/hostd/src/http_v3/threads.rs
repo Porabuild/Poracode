@@ -859,7 +859,7 @@ fn handle_thread_history(
             return V3Response::json(200, Value::Object(out));
         }
 
-        let val = match db.execute_op(
+        let mut val = match db.execute_op(
             "read_bounded_snapshot",
             &json!({ "threadId": thread_id, "input": input }),
         ) {
@@ -870,9 +870,9 @@ fn handle_thread_history(
             return map_catalog_read_result(val, false, None);
         }
         let projected_desc = val
-            .get("projectedDesc")
-            .and_then(Value::as_array)
-            .cloned()
+            .get_mut("projectedDesc")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
             .unwrap_or_default();
         let mut runtime_items: Vec<Value> = projected_desc.into_iter().rev().collect();
         if let Some(goal) = val.get("goal").filter(|g| !g.is_null()) {
@@ -957,7 +957,7 @@ fn handle_thread_history(
     if let Some(target_count) = target {
         snapshot_options.insert("targetTimelineEntryCount".to_owned(), json!(target_count));
     }
-    let val = match db.execute_op(
+    let mut val = match db.execute_op(
         "read_committed_runtime_snapshot",
         &json!({
             "threadId": thread_id,
@@ -971,9 +971,9 @@ fn handle_thread_history(
         return map_catalog_read_result(val, false, None);
     }
     let mut runtime_items = val
-        .get("runtimeItems")
-        .and_then(Value::as_array)
-        .cloned()
+        .get_mut("runtimeItems")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
     if runtime_page && let Some(goal) = val.get("latestGoal").filter(|g| !g.is_null()) {
         let goal_id = goal.get("id").and_then(Value::as_str);
@@ -3259,6 +3259,15 @@ mod tests {
         assert_eq!(hist.status, 200);
         let hist_json: Value = serde_json::from_slice(&hist.body).expect("hist json");
         assert_eq!(hist_json["reads"], json!("bounded-v1"));
+        assert_eq!(
+            hist_json["runtimeItems"]
+                .as_array()
+                .expect("history items")
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str))
+                .collect::<Vec<_>>(),
+            vec!["cmd-item-1"]
+        );
         assert!(
             hist_json["runtimeResumeCursor"]
                 .as_str()

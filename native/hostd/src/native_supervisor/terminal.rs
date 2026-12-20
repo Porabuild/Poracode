@@ -167,7 +167,7 @@ struct ServiceState {
     sessions: HashMap<String, Arc<Mutex<LiveTerminalSession>>>,
     retiring_shells: HashMap<String, Arc<Mutex<LiveTerminalSession>>>,
     retained_order: VecDeque<String>,
-    retained: HashMap<String, RetainedTerminalSnapshot>,
+    retained: HashMap<String, Arc<RetainedTerminalSnapshot>>,
     background_tasks: HashMap<String, Vec<Value>>,
     routing_confirmations: HashMap<String, ConfirmationRecord>,
     settings_confirmations: HashMap<String, ConfirmationRecord>,
@@ -194,7 +194,7 @@ impl ServiceState {
         self.prune_retained();
         self.retained_order.retain(|existing| existing != &id);
         self.retained_order.push_back(id.clone());
-        self.retained.insert(id, snapshot);
+        self.retained.insert(id, Arc::new(snapshot));
         while self.retained_order.len() > MAX_RETAINED_SHELL_SNAPSHOTS {
             if let Some(oldest) = self.retained_order.pop_front() {
                 self.retained.remove(&oldest);
@@ -202,7 +202,7 @@ impl ServiceState {
         }
     }
 
-    fn get_retained(&mut self, id: &str) -> Option<RetainedTerminalSnapshot> {
+    fn get_retained(&mut self, id: &str) -> Option<Arc<RetainedTerminalSnapshot>> {
         self.prune_retained();
         self.retained.get(id).cloned()
     }
@@ -214,16 +214,10 @@ impl ServiceState {
 
     fn prune_retained(&mut self) {
         let now = Instant::now();
-        let expired: Vec<String> = self
-            .retained
-            .iter()
-            .filter(|(_, entry)| now.duration_since(entry.retained_at) > RETAINED_SHELL_TTL)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in expired {
-            self.retained.remove(&key);
-            self.retained_order.retain(|existing| existing != &key);
-        }
+        self.retained
+            .retain(|_, entry| now.duration_since(entry.retained_at) <= RETAINED_SHELL_TTL);
+        self.retained_order
+            .retain(|key| self.retained.contains_key(key));
     }
 }
 
@@ -1071,7 +1065,7 @@ impl TerminalAndCoreService {
     fn read_terminal_scrollback(&self, thread_id: &str) -> String {
         enum Lookup {
             Live(Arc<Mutex<LiveTerminalSession>>),
-            Retained(String),
+            Retained(Arc<RetainedTerminalSnapshot>),
             Missing,
         }
         let found = {
@@ -1079,14 +1073,14 @@ impl TerminalAndCoreService {
             if let Some(session) = guard.sessions.get(thread_id) {
                 Lookup::Live(Arc::clone(session))
             } else if let Some(retained) = guard.get_retained(thread_id) {
-                Lookup::Retained(retained.data)
+                Lookup::Retained(retained)
             } else {
                 Lookup::Missing
             }
         };
         match found {
             Lookup::Live(session) => return lock_unpoisoned(&session).scrollback.materialize(),
-            Lookup::Retained(data) => return data,
+            Lookup::Retained(snapshot) => return snapshot.data.clone(),
             Lookup::Missing => {}
         }
         if let Some(sb) = &self.scrollback_persistence
@@ -1130,7 +1124,7 @@ impl TerminalAndCoreService {
     fn read_terminal_snapshot(&self, thread_id: &str) -> Value {
         enum Lookup {
             Live(Arc<Mutex<LiveTerminalSession>>),
-            Retained(Box<RetainedTerminalSnapshot>),
+            Retained(Arc<RetainedTerminalSnapshot>),
             Missing,
         }
         let lookup = {
@@ -1138,7 +1132,7 @@ impl TerminalAndCoreService {
             if let Some(session) = guard.sessions.get(thread_id) {
                 Lookup::Live(Arc::clone(session))
             } else if let Some(retained) = guard.get_retained(thread_id) {
-                Lookup::Retained(Box::new(retained))
+                Lookup::Retained(retained)
             } else {
                 Lookup::Missing
             }
@@ -3488,6 +3482,31 @@ fn crossagent_routing_snapshot(statuses: &[Value], settings: &Value) -> Value {
 mod tests {
     use super::super::execd_client::ExecdClientConfig;
     use super::*;
+
+    #[test]
+    fn retained_reads_share_scrollback_until_expiry() {
+        let mut state = ServiceState::new();
+        state.put_retained(
+            "shell".into(),
+            RetainedTerminalSnapshot {
+                generation: "generation".into(),
+                from_cursor: 0,
+                to_cursor: 100_000,
+                data: "x".repeat(100_000),
+                cols: 80,
+                rows: 24,
+                column_changes: Vec::new(),
+                retained_at: Instant::now(),
+                workspace_close: None,
+            },
+        );
+        let first = state.get_retained("shell").unwrap();
+        let second = state.get_retained("shell").unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        state.remove_retained("shell");
+        assert!(state.get_retained("shell").is_none());
+        assert_eq!(first.data.len(), 100_000);
+    }
 
     #[test]
     fn crossagent_routing_uses_visible_authenticated_models() {

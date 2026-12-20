@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import {
   ManagedCdpClient,
+  sanitizedNetworkFailure,
   buildLauncherEnv,
   editableTextInsertedExactlyOnce,
   extractJsonObject,
@@ -812,4 +813,23 @@ describe("trusted typing fidelity", () => {
       cdp.close();
     }
   });
+});
+
+it("attributes failed renderer requests without retaining URL secrets", () => {
+  expect(
+    sanitizedNetworkFailure(
+      "net::ERR_CONNECTION_REFUSED",
+      "Script",
+      "http://user:password@127.0.0.1:3100/path?token=secret",
+      "http://127.0.0.1:3100/",
+    ),
+  ).toEqual({ code: "net::ERR_CONNECTION_REFUSED", resourceType: "Script", origin: "app" });
+  expect(
+    sanitizedNetworkFailure(
+      "secret https://example.com/?token=secret",
+      "secret",
+      "https://example.com/?token=secret",
+      "http://127.0.0.1:3100/",
+    ),
+  ).toEqual({ code: "unclassified", resourceType: "Other", origin: "other" });
 });

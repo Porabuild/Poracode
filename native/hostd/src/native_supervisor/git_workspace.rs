@@ -7560,6 +7560,7 @@ struct WatcherActor {
     path_refs: HashMap<PathBuf, usize>,
     routes: HashMap<PathBuf, Vec<WatchTargetKey>>,
     pending_at: Option<Instant>,
+    pending_targets: HashSet<WatchTargetKey>,
     paths_dirty: bool,
     registered: HashSet<PathBuf>,
     retry_at: Option<Instant>,
@@ -7576,6 +7577,7 @@ impl WatcherActor {
             path_refs: HashMap::new(),
             routes: HashMap::new(),
             pending_at: None,
+            pending_targets: HashSet::new(),
             paths_dirty: false,
             registered: HashSet::new(),
             retry_at: None,
@@ -7751,6 +7753,7 @@ impl WatcherActor {
 
     fn remove_target(&mut self, key: &WatchTargetKey) {
         if let Some(target) = self.targets.remove(key) {
+            self.pending_targets.remove(key);
             if self.targets.is_empty() {
                 self.pending_at = None;
             }
@@ -7974,6 +7977,7 @@ impl WatcherActor {
         for (key, scope) in dirty {
             if let Some(target) = self.targets.get_mut(&key) {
                 target.pending.entry(scope).or_insert(deadline);
+                self.pending_targets.insert(key);
                 self.pending_at.get_or_insert(deadline);
             }
         }
@@ -7987,6 +7991,7 @@ impl WatcherActor {
     fn mark_targets_dirty(&mut self) {
         let deadline = Instant::now() + WATCHER_DEBOUNCE;
         for target in self.targets.values_mut() {
+            self.pending_targets.insert(target.key.clone());
             target.pending.entry(WatchScope::Git).or_insert(deadline);
             target.pending.entry(WatchScope::Tree).or_insert(deadline);
             self.pending_at.get_or_insert(deadline);
@@ -8007,14 +8012,24 @@ impl WatcherActor {
         }
         self.pending_at = None;
         let mut emit_events: Vec<Value> = Vec::new();
-        for target in self.targets.values_mut() {
+        for key in std::mem::take(&mut self.pending_targets) {
+            let Some(target) = self.targets.get_mut(&key) else {
+                continue;
+            };
             let due: Vec<WatchScope> = target
                 .pending
                 .iter()
                 .filter(|(_, ts)| **ts <= now)
                 .map(|(scope, _)| *scope)
                 .collect();
-            for &at in target.pending.values().filter(|&&at| at > now) {
+            if let Some(at) = target
+                .pending
+                .values()
+                .copied()
+                .filter(|&at| at > now)
+                .min()
+            {
+                self.pending_targets.insert(key);
                 self.pending_at = Some(self.pending_at.map_or(at, |previous| previous.min(at)));
             }
             for scope in due {
@@ -10613,6 +10628,7 @@ mod tests {
         let pending = &mut actor.targets.get_mut(&child).unwrap().pending;
         pending.insert(WatchScope::Tree, now);
         pending.insert(WatchScope::Git, later);
+        actor.pending_targets.insert(child.clone());
         actor.pending_at = Some(now);
         actor.flush_due();
         assert_eq!(actor.next_deadline(), Some(later));
@@ -10621,6 +10637,55 @@ mod tests {
         actor.remove_target(&child);
         assert!(actor.routes.is_empty());
         assert!(actor.next_deadline().is_none());
+    }
+
+    #[test]
+    fn watcher_flush_only_visits_pending_targets() {
+        let tmp = TempDir::new().unwrap();
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let mut changed = PathBuf::new();
+        let mut changed_key = None;
+        for index in 0..128 {
+            let root = tmp.path().join(format!("worktree-{index}"));
+            fs::create_dir(&root).unwrap();
+            let key = WatchTargetKey::Project(format!("project-{index}"));
+            actor.insert_target(key.clone(), format!("project-{index}"), None, &root);
+            if index == 0 {
+                changed = fs::canonicalize(root)
+                    .map(|p| strip_windows_verbatim(&p))
+                    .unwrap();
+                changed_key = Some(key);
+            }
+        }
+        let key = changed_key.unwrap();
+        actor.handle_event(
+            Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                .add_path(changed.join("file")),
+        );
+        assert_eq!(actor.pending_targets.len(), 1);
+        assert!(actor.pending_targets.contains(&key));
+        let now = Instant::now();
+        actor
+            .targets
+            .get_mut(&key)
+            .unwrap()
+            .pending
+            .insert(WatchScope::Tree, now);
+        actor.pending_at = Some(now);
+        actor.flush_due();
+        assert!(actor.pending_targets.is_empty());
+        assert!(
+            actor
+                .targets
+                .values()
+                .all(|target| target.pending.is_empty())
+        );
+
+        actor.mark_targets_dirty();
+        assert_eq!(actor.pending_targets.len(), 128);
+        actor.remove_target(&key);
+        assert_eq!(actor.pending_targets.len(), 127);
     }
 
     #[test]
