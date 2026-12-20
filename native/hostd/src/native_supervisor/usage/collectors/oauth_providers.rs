@@ -1048,6 +1048,13 @@ fn gemini_config_dir(ctx: &CollectorContext) -> Option<PathBuf> {
     ctx.home_dir().map(|h| h.join(".gemini"))
 }
 
+fn gemini_uses_api_key(ctx: &CollectorContext) -> bool {
+    gemini_config_dir(ctx)
+        .and_then(|dir| fs::read(dir.join("settings.json")).ok())
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|v| v["security"]["auth"]["selectedType"] == "gemini-api-key")
+}
+
 fn parse_gemini_stored_token(raw: &str) -> Option<Value> {
     let val: Value = serde_json::from_str(raw).ok()?;
     let token = if val["token"].is_object() {
@@ -1081,14 +1088,6 @@ fn resolve_gemini_creds(ctx: &CollectorContext) -> Option<GeminiCreds> {
     let val = match fs::read_to_string(&path) {
         Ok(raw) => parse_gemini_stored_token(&raw)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // Never query a stale OAuth identity for an API-key session.
-            if fs::read(dir.join("settings.json"))
-                .ok()
-                .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-                .is_some_and(|v| v["security"]["auth"]["selectedType"] == "gemini-api-key")
-            {
-                return None;
-            }
             // Keychain is shared with the default CLI profile only.
             if ctx.isolated_home
                 || ctx.provider_id != "gemini"
@@ -1193,9 +1192,10 @@ fn discover_gemini_oauth_client() -> Option<(String, String)> {
 }
 
 fn gemini_refresh_matches_source(ctx: &CollectorContext, refresh_token: &str) -> bool {
-    resolve_gemini_creds(ctx)
-        .and_then(|creds| creds.refresh_token)
-        .is_some_and(|current| current == refresh_token)
+    !gemini_uses_api_key(ctx)
+        && resolve_gemini_creds(ctx)
+            .and_then(|creds| creds.refresh_token)
+            .is_some_and(|current| current == refresh_token)
 }
 
 fn refresh_gemini_access_token(
@@ -1413,6 +1413,11 @@ pub fn parse_gemini_usage(load: &Value, quota: Option<&Value>, now_ms: u64) -> V
 }
 
 pub fn collect_gemini(ctx: &CollectorContext) -> Value {
+    // AI Studio API keys do not expose an account usage or remaining-quota API.
+    // Ignore stale OAuth credentials when the CLI explicitly selects an API key.
+    if gemini_uses_api_key(ctx) {
+        return simple_snapshot(&ctx.provider_id, "unsupported", ctx.now_ms, None, None);
+    }
     let Some(mut creds) = resolve_gemini_creds(ctx) else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
@@ -2135,6 +2140,39 @@ mod claude_keychain_tests {
 #[cfg(test)]
 mod gemini_refresh_tests {
     use super::{CollectorContext, gemini_refresh_matches_source};
+
+    #[test]
+    fn api_key_selection_does_not_use_stale_oauth_credentials()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join(".gemini");
+        std::fs::create_dir(&config)?;
+        std::fs::write(
+            config.join("settings.json"),
+            r#"{"security":{"auth":{"selectedType":"gemini-api-key"}}}"#,
+        )?;
+        std::fs::write(
+            config.join("oauth_creds.json"),
+            r#"{"access_token":"stale"}"#,
+        )?;
+        let ctx = CollectorContext {
+            provider_id: "gemini:test".into(),
+            secrets: std::sync::Arc::new(super::super::super::secrets::UsageSecretStore::new(
+                dir.path().to_path_buf(),
+            )),
+            http: ureq::Agent::config_builder().build().into(),
+            env_overrides: [(
+                "GEMINI_CLI_HOME".into(),
+                dir.path().to_string_lossy().into_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            now_ms: 0,
+            isolated_home: true,
+        };
+        assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
+        Ok(())
+    }
 
     #[test]
     fn refresh_rejects_rotated_or_removed_credentials() -> Result<(), Box<dyn std::error::Error>> {
