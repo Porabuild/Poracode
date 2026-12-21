@@ -61,12 +61,16 @@ afterEach(async () => {
 
 interface StartInjection {
   readonly commandIds: string[];
+  readonly bodies: string[];
+  allowReplay(): void;
   restore(): void;
 }
 
-/** Reject every `start` command with a dispatched-timeout uncertain error. */
+/** Simulate a dispatched timeout until the test allows a real replay. */
 function injectUncertainStart(): StartInjection {
   const commandIds: string[] = [];
+  const bodies: string[] = [];
+  let replay = false;
   const prototype = RemoteDesktopClient.prototype as unknown as {
     sendThreadCommand: (
       command: unknown,
@@ -81,6 +85,8 @@ function injectUncertainStart(): StartInjection {
   ) {
     if ((command as { kind?: string }).kind === "start") {
       commandIds.push(options?.commandId ?? "<none>");
+      bodies.push(JSON.stringify(command));
+      if (replay) return originalSend.call(this, command, options);
       // The transport's dispatched-timeout shape: the request may have
       // reached the host, the response never came back.
       return Promise.reject(
@@ -93,6 +99,10 @@ function injectUncertainStart(): StartInjection {
   };
   return {
     commandIds,
+    bodies,
+    allowReplay: () => {
+      replay = true;
+    },
     restore: () => {
       prototype.sendThreadCommand = originalSend;
     },
@@ -131,13 +141,17 @@ function createLaunchRow() {
   });
 }
 
-async function attemptLaunch(threadId: string): Promise<unknown> {
+function launch(threadId: string) {
   return performInitialThreadLaunch({
     thread: useAppStore.getState().threads.find((thread) => thread.id === threadId)!,
     projectLocation: { kind: "posix", path: "/tmp/repo" },
     prompt: UNCERTAIN_PROMPT,
     initialSize: { cols: 80, rows: 24 },
-  }).then(
+  });
+}
+
+async function attemptLaunch(threadId: string): Promise<unknown> {
+  return launch(threadId).then(
     () => ({ ok: true as const }),
     (error: unknown) => ({
       ok: false as const,
@@ -320,19 +334,19 @@ describe("retained uncertain root launch identity", () => {
     const row = createLaunchRow();
     const injection = injectUncertainStart();
     try {
-      useAppStore.setState({ view: { kind: "home" } });
-      const first = await attemptLaunch(row.id);
-      expect(first).toMatchObject({ ok: false, uncertain: true });
+      useAppStore.setState({ view: { kind: "thread", panes: [row.id] } });
+      expect(await attemptLaunch(row.id)).toMatchObject({ ok: false, uncertain: true });
       const retained = peekPendingThreadLaunch(row.id);
       expect(retained?.replay?.threadId).toBe(row.id);
 
-      // The explicit retry: the host is reachable again, so the SAME command
-      // id replays the SAME body and completes. The host row is born, and the
-      // operation's episode ends — retention is released.
-      injection.restore();
-      const retry = await attemptLaunch(row.id);
-      expect(retry).toMatchObject({ ok: true });
-      expect(injection.commandIds).toHaveLength(1);
+      // Finish the absent-row reconciliation before the explicit retry.
+      await runDeletionPass();
+      expect(hostThreadRow(row.id)).toBeUndefined();
+      expect(threadRow(row.id)).toBeDefined();
+      injection.allowReplay();
+      await launch(row.id);
+      expect(injection.commandIds).toEqual([retained?.commandId, retained?.commandId]);
+      expect(injection.bodies[1]).toBe(injection.bodies[0]);
       expect(hostThreadRow(row.id)).toBeDefined();
       expect(peekPendingThreadLaunch(row.id)).toBeUndefined();
       expect(retainedUncertainLaunchThreadIds()).not.toContain(row.id);
