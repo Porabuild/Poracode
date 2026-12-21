@@ -705,10 +705,19 @@ pub fn probe_antigravity(
         .and_then(|env| env.get("AGY_API_KEY").cloned())
         .or_else(|| std::env::var("AGY_API_KEY").ok())
         .is_some_and(|key| !key.trim().is_empty());
+    probe_with_auth_context(bin, version, has_api_key, user_home_dir().as_deref())
+}
+
+fn probe_with_auth_context(
+    bin: Option<&Path>,
+    version: Option<&str>,
+    has_api_key: bool,
+    home: Option<&Path>,
+) -> ProviderStatusOverlay {
     let auth_state_cli = if has_api_key {
         Some("authenticated".to_owned())
     } else {
-        user_home_dir().map(|home| {
+        home.map(|home| {
             if [".gemini/antigravity/auth.json", ".agy/auth.json"]
                 .iter()
                 .any(|path| {
@@ -985,7 +994,16 @@ mod tests {
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
                 .expect("executable");
         }
-        let current = probe_antigravity(Some(&binary), Some("1.5.4"), None);
+        let probe = |version| {
+            probe_with_auth_context(Some(&binary), Some(version), false, Some(dir.path()))
+        };
+        let clean = probe("1.5.4");
+        assert_eq!(
+            clean.runtime_variants.as_ref().expect("variants")["acp"]["authState"],
+            "missing"
+        );
+        std::fs::create_dir_all(dir.path().join(".gemini/antigravity-cli")).expect("CLI profile");
+        let current = probe("1.5.4");
         let variants = current.runtime_variants.as_ref().expect("variants");
         assert_eq!(variants["acp"]["installed"], true);
         assert_eq!(
@@ -999,7 +1017,7 @@ mod tests {
         assert_eq!(variants["acp"]["authState"], "unknown");
         assert!(!current.capabilities.models.is_empty());
         assert!(current.acp_session_established.is_none());
-        let old = probe_antigravity(Some(&binary), Some("1.5.3"), None);
+        let old = probe("1.5.3");
         assert_eq!(
             json!(old.capabilities.presentation_modes),
             json!(["terminal"])
