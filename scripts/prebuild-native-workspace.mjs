@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  NATIVE_HELPER_TARGETS,
   builtBinary,
   cargoBuildEnv,
   cargoTargetDirectory,
@@ -255,6 +256,7 @@ export function stagePrebuiltBinaries({
   stageTargetId,
   profile,
   targetDirectory,
+  macHostArchOnly = false,
 }) {
   if (!stageTargetId) {
     throw new Error("--stage-target-id is required with --stage-from");
@@ -281,7 +283,7 @@ export function stagePrebuiltBinaries({
       ],
       targetDirectory,
     );
-    recordFreshness(destination, fingerprint, targetDirectory, profile);
+    recordFreshness(destination, fingerprint, targetDirectory, profile, { macHostArchOnly });
     console.log(`[prebuild-native-workspace] staged ${spec.packageName} -> ${destination}`);
   }
 }
@@ -336,6 +338,23 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
         `[prebuild-native-workspace] ${triple} (${profile}): building ${group.specs.map((s) => s.packageName).join(", ")}`,
       );
       run(nativeRoot, "cargo", args, { env: buildEnv });
+    }
+
+    // Per-crate builds resolve different Cargo features and recompile the batch.
+    // Fast qualification stages this job's binaries before prepare runs --hello.
+    if (options.set === "server-host" && profile === "ci-release" && options.targets.length === 1) {
+      stagePrebuiltBinaries({
+        repoRoot,
+        specs,
+        stageFrom: join(targetDirectory, triple, profile),
+        stageTargetId:
+          platform === "mac"
+            ? "darwin-universal"
+            : NATIVE_HELPER_TARGETS[platform].find((target) => target.triple === triple)?.id,
+        profile,
+        targetDirectory,
+        macHostArchOnly: platform === "mac",
+      });
     }
 
     if (options.exportDir) {

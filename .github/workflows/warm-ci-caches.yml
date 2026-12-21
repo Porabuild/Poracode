@@ -10,6 +10,9 @@ on:
     paths:
       - bun.lock
       - native/Cargo.lock
+      - native/Cargo.toml
+      - native/rust-toolchain.toml
+      - .github/workflows/warm-ci-caches.yml
       - android/settings.gradle.kts
       - android/build.gradle.kts
       - android/app/build.gradle.kts
@@ -56,7 +59,7 @@ jobs:
       - name: Warm Gradle dependency and transform caches
         working-directory: android
         run: >-
-          ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTestClasses
+          ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest
           --no-daemon --stacktrace --max-workers=3
           -Pkotlin.compiler.execution.strategy=in-process
           "-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8"
@@ -90,7 +93,7 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.100.1
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || runner.os == 'Linux' && 'x86_64-unknown-linux-musl' || 'x86_64-pc-windows-msvc' }}
+          targets: &fast-target ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || runner.os == 'Linux' && 'x86_64-unknown-linux-musl' || 'x86_64-pc-windows-msvc' }}
 
       - name: Cache fast-CI Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -99,7 +102,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: server-fast-ci
           add-job-id-key: false
-          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+          key: server-host
 
       - name: Warm ci-release native helper dependencies
         shell: bash
@@ -107,8 +110,10 @@ jobs:
           PORACODE_NATIVE_CARGO_PROFILE: ci-release
           PORACODE_NATIVE_SKIP_CLEAN: "1"
           PORACODE_MAC_HOST_ARCH_ONLY: "1"
+          TARGET: *fast-target
         run: |
           set -euo pipefail
+          node scripts/prebuild-native-workspace.mjs --set server-host --target "$TARGET"
           bun run prepare:credstore
           bun run prepare:hostdb-writer
           bun run prepare:hostd

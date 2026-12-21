@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { isCurrent } from "./lib/native-helper-prepare.mjs";
+import {
+  hostdScriptInputs,
+  isCurrent,
+  nativeSourceFingerprint,
+} from "./lib/native-helper-prepare.mjs";
 import {
   PREBUILD_HELPER_SPECS,
   PREBUILD_PACKAGE_SETS,
   buildCargoGroups,
   parseArgs,
   resolvePackageSet,
+  runPrebuild,
   stagePrebuiltBinaries,
 } from "./prebuild-native-workspace.mjs";
 
@@ -96,7 +103,6 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
     join(root, "scripts", "lib", "native-helper-prepare.mjs"),
   );
   await writeFile(join(root, "scripts", "prepare-hostd.mjs"), "// spec\n");
-  const { hostdScriptInputs } = await import("./lib/native-helper-prepare.mjs");
   for (const path of hostdScriptInputs(root)) await writeFile(path, "fixture\n");
   await writeFile(join(root, "prebuilt", "poracode-hostd.exe"), "hostd-bytes");
 
@@ -113,7 +119,6 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
   const staged = join(root, "resources", "hostd", "win32-arm64", "poracode-hostd.exe");
   assert.equal(await readFile(staged, "utf8"), "hostd-bytes");
 
-  const { nativeSourceFingerprint } = await import("./lib/native-helper-prepare.mjs");
   const fp = nativeSourceFingerprint(
     join(root, "native"),
     [
@@ -149,4 +154,55 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
       }),
     /Missing or empty prebuilt binary/u,
   );
+});
+
+void test("fast server builds stage the batch for prepare without marking release helpers current", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "prebuild-server-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const native = join(root, "native");
+  const target = join(native, "target");
+  const driver = join(root, "scripts", "lib", "native-helper-prepare.mjs");
+  await mkdir(join(root, "scripts", "lib"), { recursive: true });
+  await mkdir(join(root, "src", "shared", "remote", "protocol"), { recursive: true });
+  await writeFile(driver, "driver");
+  for (const path of hostdScriptInputs(root)) await writeFile(path, "fixture");
+  const specs = resolvePackageSet("server-host");
+  for (const spec of specs)
+    await writeFile(join(root, "scripts", spec.scriptName + ".mjs"), "spec");
+
+  const spawn = t.mock.method(childProcess, "spawnSync", () => ({
+    status: 0,
+    stdout: JSON.stringify({ target_directory: target }),
+  }));
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+  for (const [triple, id, ext] of [
+    ["x86_64-pc-windows-msvc", "win32-x64", ".exe"],
+    ["x86_64-unknown-linux-musl", "linux-x64", ""],
+    ["aarch64-apple-darwin", "darwin-universal", ""],
+  ]) {
+    const output = join(target, triple, "ci-release");
+    await mkdir(output, { recursive: true });
+    for (const spec of specs) await writeFile(join(output, spec.binaryName + ext), spec.binaryName);
+    runPrebuild(
+      parseArgs(["--set", "server-host", "--target", triple, "--profile", "ci-release"]),
+      {
+        repoRoot: root,
+      },
+    );
+    for (const spec of specs) {
+      const staged = join(root, spec.resourcesRelDir, id, spec.binaryName + ext);
+      const inputs = [driver, join(root, "scripts", spec.scriptName + ".mjs")];
+      if (spec.scriptName === "prepare-hostd") inputs.push(...hostdScriptInputs(root));
+      const fingerprint = nativeSourceFingerprint(native, inputs, target);
+      const macHostArchOnly = id === "darwin-universal";
+      assert.equal(isCurrent(staged, fingerprint, target, "ci-release", { macHostArchOnly }), true);
+      assert.equal(isCurrent(staged, fingerprint, target, "release"), false);
+      if (macHostArchOnly)
+        assert.equal(isCurrent(staged, fingerprint, target, "ci-release"), false);
+    }
+  }
 });
