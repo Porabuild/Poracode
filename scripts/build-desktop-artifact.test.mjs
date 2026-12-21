@@ -30,6 +30,7 @@ import {
   verifyDesktopWslTargets,
   verifyLockedComputerUseResources,
 } from "./build-desktop-artifact.mjs";
+import { seedUpgrade } from "./qualify-desktop-launch.mjs";
 
 const requireFromBuilder = createRequire(
   createRequire(import.meta.url).resolve("electron-builder"),
@@ -37,6 +38,64 @@ const requireFromBuilder = createRequire(
 const { WinPackager } = requireFromBuilder("app-builder-lib");
 const requireFromAppBuilder = createRequire(requireFromBuilder.resolve("app-builder-lib"));
 const { copyDir, DO_NOT_USE_HARD_LINKS } = requireFromAppBuilder("builder-util/out/fs.js");
+
+void test("desktop launch checks gate both release channels before upload", () => {
+  const workflow = (name) =>
+    parse(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
+  for (const [name, channel] of [
+    ["release", "stable"],
+    ["release-nightly", "nightly"],
+  ]) {
+    const { build, release } = workflow(name).jobs;
+    assert.equal(build.uses, "./.github/workflows/_build.yml");
+    assert.equal(build.with.channel, channel);
+    assert.ok(release.needs.includes("build"));
+  }
+  const { build, package_mac: mac } = workflow("_build").jobs;
+  for (const [job, platform, source] of [
+    [build, "win", "release/win-unpacked"],
+    [build, "linux", "release/linux*-unpacked"],
+    [mac, null, "${zip_apps[0]:-${apps[0]}}"],
+  ]) {
+    const { steps } = job;
+    const packaging = steps.findIndex((step) => step.name.startsWith("Package "));
+    const launch = steps.findIndex(
+      (step) =>
+        step.run?.includes("node scripts/qualify-desktop-launch.mjs") && step.run.includes(source),
+    );
+    assert.ok(packaging >= 0);
+    assert.ok(launch > packaging);
+    assert.ok(launch < steps.findIndex((step) => step.name === "Upload built artifacts"));
+    assert.equal(steps[launch].if, platform ? `matrix.platform == '${platform}'` : undefined);
+    assert.ok(!steps[launch]["continue-on-error"]);
+    assert.equal(steps[launch].env.RELEASE_VERSION, "${{ inputs.version }}");
+    if (platform === "win") {
+      assert.match(steps[launch].run, /ExclusiveAddressUse = \$true/u);
+      assert.match(steps[launch].run, /\$socket\.LocalEndPoint\.Port/u);
+    }
+    const diagnostics = steps.find((step) => step.with?.path === "tmp/desktop-launch");
+    assert.equal(diagnostics.if, "failure()");
+    assert.ok(!diagnostics.with.name.startsWith("dist-"));
+  }
+});
+
+void test("upgrade launch restores the previous LAN settings and remembered busy port", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "desktop-upgrade-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const settings = join(root, "settings.json");
+  writeFileSync(settings, JSON.stringify({ locale: "fr", remoteAccessLanAllowed: false }));
+  await seedUpgrade(root, "0.0.0.0", 49252);
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), {
+    locale: "fr",
+    remoteAccessEnabled: true,
+    remoteAccessLanEnabled: true,
+    remoteAccessTailscaleHttps: true,
+  });
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "remote-access-port.json"), "utf8")), {
+    version: 1,
+    ports: { "0.0.0.0": 49252 },
+  });
+});
 
 void test("desktop stages the hub bootstrap without stale generated platform trees", (t) => {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-hub-"));
