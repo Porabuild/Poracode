@@ -2068,6 +2068,10 @@ impl DetectionUsageService {
             return;
         };
 
+        let _commit = self
+            .sweep_commit_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let (windows_out, wsl_out) = {
             let mut guard = self
                 .accepted_statuses
@@ -2086,7 +2090,9 @@ impl DetectionUsageService {
             (guard.0.clone(), guard.1.clone())
         };
 
-        write_status_cache_atomic(&self.base_dir, &windows_out, &wsl_out);
+        if self.status_cache_complete.load(Ordering::Acquire) {
+            write_status_cache_atomic(&self.base_dir, &windows_out, &wsl_out);
+        }
         self.events.publish(json!({
             "type": "agent-status-updated",
             "status": status,
@@ -4139,7 +4145,6 @@ fn run_native_discovery_sweep(
     let (windows_out, wsl_out) = {
         let mut guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
         if !aborted {
-            let had_windows_before = !guard.0.is_empty();
             if include_native {
                 if let Some(filter) = &scope_kinds {
                     guard
@@ -4163,11 +4168,10 @@ fn run_native_discovery_sweep(
                 guard.1.extend(wsl_probed);
             }
 
-            let should_persist_cache = (include_native
-                && (scope_kinds.is_none() || had_windows_before))
-                || (!include_native && had_windows_before);
-            if should_persist_cache {
-                write_status_cache_atomic(base_dir, &guard.0, &guard.1);
+            if (include_native && scope_kinds.is_none()
+                || status_cache_complete.load(Ordering::Acquire))
+                && write_status_cache_atomic(base_dir, &guard.0, &guard.1)
+            {
                 status_cache_complete.store(true, Ordering::Release);
             }
         }
@@ -6187,6 +6191,23 @@ mod tests {
             .find_cached_status("codex", "wsl", Some("Debian"))
             .expect("legacy normalized debian entry");
         assert_eq!(cached_debian["envDistro"], json!("Debian"));
+    }
+
+    #[test]
+    fn scoped_discovery_cannot_promote_a_partial_inventory() {
+        let (dir, svc) = test_service();
+        svc.accepted_statuses
+            .lock()
+            .unwrap()
+            .0
+            .push(json!({"kind":"fixture"}));
+        svc.refresh_agent_statuses(&json!({
+            "wslDistros": [],
+            "scope": {"agentKinds":["fixture-other"], "envs":[{"kind":"native"}]}
+        }))
+        .expect("scoped refresh");
+        assert!(!svc.status_cache_complete.load(Ordering::Acquire));
+        assert!(!super::super::detection::status_cache::status_cache_path_for(dir.path()).exists());
     }
 
     #[test]

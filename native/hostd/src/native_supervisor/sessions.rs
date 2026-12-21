@@ -459,10 +459,10 @@ impl SubagentSubscriptionState {
         thread_id: &str,
         parent_id: String,
         event: &mut Value,
-    ) -> Vec<(String, Vec<Value>)> {
+        released: &mut Vec<(String, Vec<Value>)>,
+    ) {
         let key = (thread_id.to_owned(), parent_id);
         let bytes = crate::events::serialized_json_len(event);
-        let mut released = Vec::new();
         if self.buffers.get(&key).is_some_and(|buffer| {
             buffer.events.len() >= MAX_BUFFERED_SUBAGENT_EVENTS_PER_PARENT
                 || bytes > MAX_BUFFERED_SUBAGENT_BYTES_PER_PARENT.saturating_sub(buffer.bytes)
@@ -471,7 +471,7 @@ impl SubagentSubscriptionState {
         }
         if bytes > MAX_BUFFERED_SUBAGENT_BYTES_PER_PARENT {
             released.push((thread_id.to_owned(), vec![event.take()]));
-            return released;
+            return;
         }
         while self.buffer_events >= MAX_BUFFERED_SUBAGENT_EVENTS_GLOBAL
             || bytes > MAX_BUFFERED_SUBAGENT_BYTES_GLOBAL.saturating_sub(self.buffer_bytes)
@@ -490,7 +490,6 @@ impl SubagentSubscriptionState {
         buffer.events.push(event.take());
         self.buffer_bytes += bytes;
         self.buffer_events += 1;
-        released
     }
 
     fn sweep_expired(&mut self, now: u64) {
@@ -572,20 +571,32 @@ impl SubagentSubscriptionState {
         now: u64,
     ) -> SubagentRouteDecision {
         let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let mut released = Vec::new();
         if event_type == "item.started"
             && let Some(item_id) = event.get("itemId").and_then(Value::as_str)
             && let Some(parent_id) = event.get("parentItemId").and_then(Value::as_str)
         {
             let key = (thread_id.to_owned(), item_id.to_owned());
             if self.child_to_parent.get(&key).map(String::as_str) != Some(parent_id) {
-                if self.child_to_parent.contains_key(&key) {
+                let displaced = if let Some(previous) = self.child_to_parent.remove(&key) {
                     self.child_order.retain(|entry| entry != &key);
-                    self.child_to_parent.remove(&key);
-                }
-                if self.child_to_parent.len() >= MAX_CHILD_TO_PARENT_ENTRIES
-                    && let Some(oldest) = self.child_order.pop_front()
-                {
-                    self.child_to_parent.remove(&oldest);
+                    Some((thread_id.to_owned(), previous))
+                } else if self.child_to_parent.len() >= MAX_CHILD_TO_PARENT_ENTRIES {
+                    self.child_order.pop_front().and_then(|oldest| {
+                        self.child_to_parent
+                            .remove(&oldest)
+                            .map(|parent| (oldest.0, parent))
+                    })
+                } else {
+                    None
+                };
+                // A later delta can arrive without a parent ID. Release its
+                // buffered start before the mapping stops routing those deltas.
+                if let Some(owner) = displaced {
+                    let prefix = self.remove_buffer(&owner);
+                    if !prefix.is_empty() {
+                        released.push((owner.0, prefix));
+                    }
                 }
                 self.child_order.push_back(key.clone());
                 self.child_to_parent.insert(key, parent_id.to_owned());
@@ -609,11 +620,13 @@ impl SubagentSubscriptionState {
 
         if let Some(parent_id) = parent_for_child {
             if !self.is_subscribed(thread_id, &parent_id, now) {
-                return SubagentRouteDecision::Buffered(
-                    self.buffer_event(thread_id, parent_id, event),
-                );
+                self.buffer_event(thread_id, parent_id, event, &mut released);
+            } else if released.is_empty() {
+                return SubagentRouteDecision::EmitDirect;
+            } else {
+                released.push((thread_id.to_owned(), vec![event.take()]));
             }
-            return SubagentRouteDecision::EmitDirect;
+            return SubagentRouteDecision::PublishBatches(released);
         }
 
         if event_type == "item.completed"
@@ -644,7 +657,7 @@ impl SubagentSubscriptionState {
 }
 
 enum SubagentRouteDecision {
-    Buffered(Vec<(String, Vec<Value>)>),
+    PublishBatches(Vec<(String, Vec<Value>)>),
     EmitDirect,
     FlushPrefixThenEmit(Vec<Value>),
 }
@@ -5996,7 +6009,7 @@ impl ProviderEventSink for SessionProviderSink {
         };
 
         match decision {
-            SubagentRouteDecision::Buffered(batches) => {
+            SubagentRouteDecision::PublishBatches(batches) => {
                 for (thread_id, events) in batches {
                     inner.emit_runtime_events_batch(&thread_id, events);
                 }
@@ -9777,7 +9790,7 @@ mod tests {
                 "itemId": format!("child-{i}"),
                 "parentItemId": format!("parent-{i}")
             });
-            let SubagentRouteDecision::Buffered(released) =
+            let SubagentRouteDecision::PublishBatches(released) =
                 state.route_event("thread", &mut event, 0)
             else {
                 panic!("expected buffered child");
@@ -9804,7 +9817,7 @@ mod tests {
         let first = json!({"type":"content.delta", "parentItemId":"parent", "delta":"first"});
         state.route_event("thread", &mut first.clone(), 0);
         let large = json!({"type":"content.delta", "parentItemId":"parent", "delta":"x".repeat(MAX_BUFFERED_SUBAGENT_BYTES_PER_PARENT)});
-        let SubagentRouteDecision::Buffered(released) =
+        let SubagentRouteDecision::PublishBatches(released) =
             state.route_event("thread", &mut large.clone(), 0)
         else {
             panic!("expected buffered child");
@@ -9821,8 +9834,10 @@ mod tests {
         state
             .subscribed
             .insert(("thread".to_owned(), "parent".to_owned()));
-        for i in 0..=MAX_CHILD_TO_PARENT_ENTRIES {
-            state.route_event(
+        let mut first = json!({"type":"item.started","itemId":"child-0","parentItemId":"pending"});
+        state.route_event("other", &mut first, 0);
+        for i in 1..=MAX_CHILD_TO_PARENT_ENTRIES {
+            let decision = state.route_event(
                 "thread",
                 &mut json!({
                     "type": "item.started",
@@ -9831,12 +9846,29 @@ mod tests {
                 }),
                 0,
             );
+            if i == MAX_CHILD_TO_PARENT_ENTRIES {
+                let SubagentRouteDecision::PublishBatches(released) = decision else {
+                    panic!("expected displaced prefix");
+                };
+                assert_eq!(released.len(), 2);
+                assert_eq!(released[0].0, "other");
+                assert_eq!(released[0].1[0]["itemId"], "child-0");
+                assert_eq!(released[1].0, "thread");
+                assert_eq!(released[1].1[0]["itemId"], format!("child-{i}"));
+            }
         }
+        assert_eq!(state.buffer_events, 0);
+        let mut delta = json!({"type":"content.delta","itemId":"child-0","delta":"after"});
+        assert!(matches!(
+            state.route_event("other", &mut delta, 0),
+            SubagentRouteDecision::EmitDirect
+        ));
+
         assert_eq!(state.child_to_parent.len(), MAX_CHILD_TO_PARENT_ENTRIES);
         assert!(
             !state
                 .child_to_parent
-                .contains_key(&("thread".to_owned(), "child-0".to_owned()))
+                .contains_key(&("other".to_owned(), "child-0".to_owned()))
         );
         assert_eq!(state.child_order.len(), MAX_CHILD_TO_PARENT_ENTRIES);
         state.clear_thread("thread");
