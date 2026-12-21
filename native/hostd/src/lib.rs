@@ -51,6 +51,7 @@ pub mod mcp_private_temp;
 pub mod mdns;
 pub mod native_supervisor;
 pub mod ownership;
+mod packaged_assets;
 pub mod profile_service;
 pub mod promotion;
 pub mod provider_registry;

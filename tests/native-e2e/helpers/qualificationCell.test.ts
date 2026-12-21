@@ -209,6 +209,8 @@ describe("parseQualificationCellSpec", () => {
           maxRendererRssMb: 1200,
           maxRendererHeapGrowthMbPerMin: 0.5,
           maxNodeHostsRssMb: 800,
+          maxSettledBackendGrowthMb: 128,
+          maxProcessTreeCpuPercent: 400,
         },
         retentionScenarios: {
           r1StreamPastCap: true,
@@ -221,6 +223,8 @@ describe("parseQualificationCellSpec", () => {
       maxRendererRssMb: 1200,
       maxRendererHeapGrowthMbPerMin: 0.5,
       maxNodeHostsRssMb: 800,
+      maxSettledBackendGrowthMb: 128,
+      maxProcessTreeCpuPercent: 400,
     });
     expect(spec?.retentionScenarios).toEqual({
       r1StreamPastCap: true,

@@ -10,11 +10,7 @@ import { ProcessCleanup } from "./harness/processCleanup.ts";
 import { startRealHost, type RealHostHandle } from "./harness/realHost.ts";
 import { findRepoRoot } from "./harness/paths.ts";
 import { ProfileClient } from "./helpers/concurrencyProfileClient.ts";
-import {
-  acquireDeviceCredential,
-  allocateLoopbackPort,
-  closeProfileClients,
-} from "./helpers/profileClientFactory.ts";
+import { acquireDeviceCredential, closeProfileClients } from "./helpers/profileClientFactory.ts";
 import { ConstrainedTcpProxy } from "./helpers/constrainedTcpProxy.ts";
 import { expectOk } from "./helpers/sharedHostWorkload.ts";
 import { writeExperimentArtifact } from "./helpers/experimentArtifacts.ts";
@@ -51,7 +47,7 @@ it("installs a full-window v2 baseline through a 32 kbps / 1.5 s RTT link", asyn
   let proxy: ConstrainedTcpProxy | undefined;
   try {
     host = await startRealHost({
-      port: await allocateLoopbackPort(),
+      port: 0,
       cleanup,
       baseDirRoot: join(repoRoot, "tmp", ".tmp", "cursor-sync-v2-qa"),
     });
@@ -238,7 +234,7 @@ it("serves a resuming v2 client only the uncovered suffix on a real host", async
   let host: RealHostHandle | undefined;
   try {
     host = await startRealHost({
-      port: await allocateLoopbackPort(),
+      port: 0,
       cleanup,
       baseDirRoot: join(repoRoot, "tmp", ".tmp", "cursor-sync-v2-qa"),
     });
@@ -398,7 +394,7 @@ it("delivers the app heartbeat mid-baseline through the 32 kbps link", async () 
   let proxy: ConstrainedTcpProxy | undefined;
   try {
     host = await startRealHost({
-      port: await allocateLoopbackPort(),
+      port: 0,
       cleanup,
       baseDirRoot: join(repoRoot, "tmp", ".tmp", "cursor-sync-v2-qa"),
     });

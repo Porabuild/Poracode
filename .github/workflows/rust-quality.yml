@@ -1,0 +1,144 @@
+name: Rust quality
+
+on:
+  workflow_dispatch:
+    inputs:
+      sustained:
+        description: Run the 30-minute mixed terminal and structured chat workload
+        type: boolean
+        default: false
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-quality-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sustained:
+    name: Mixed desktop load
+    if: github.event_name == 'workflow_dispatch' && inputs.sustained
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      BUN_INSTALL_GLOBAL_STORE: "0"
+      PORACODE_TELEMETRY_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: none
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: rust-sustained
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Prepare desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes musl-tools xvfb xauth dbus-x11 libgtk-3-0t64 libasound2t64 libnss3 libgbm1
+          bun install --frozen-lockfile
+      - name: Exercise eight producers, four clients and 10,000 catalog threads
+        run: dbus-run-session -- xvfb-run -a node scripts/v2-perf-qualify.mjs sustained --arm . --out tmp/rust-sustained
+      - name: Preserve qualification results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-sustained
+          path: |
+            tmp/rust-sustained/**/provenance.json
+            tmp/rust-sustained/**/run.json
+          retention-days: 7
+
+  lifecycle:
+    name: Executor lifecycle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: rust-quality
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Stress Windows executor lifecycle
+        if: runner.os == 'Windows'
+        run: cargo --config execd/.cargo/config.toml test --locked -p poracode-execd --test windows repeated_executor_reconnect_and_retirement -- --ignored --exact
+      - name: Stress Unix executor lifecycle
+        if: runner.os != 'Windows'
+        run: cargo --config execd/.cargo/config.toml test --locked -p poracode-execd --test posix repeated_executor_reconnect_and_retirement -- --ignored --exact
+      - name: Build host and executor
+        run: cargo build --locked --release -p poracode-hostd -p poracode-execd
+      - name: Qualify idle resource usage
+        shell: bash
+        run: |
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          node ../scripts/rust-idle-qualify.mjs "$(node -p "require('path').resolve('target/release/poracode-hostd${suffix}')")" --soak
+
+  quality:
+    name: Framing quality tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: native/quality
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+      - run: cargo test --locked --tests
+      - name: Compare the workspace pin with the official stable channel
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          from urllib.request import urlopen
+
+          with open("../rust-toolchain.toml", "rb") as source:
+              pinned = tomllib.load(source)["toolchain"]["channel"]
+          with urlopen("https://static.rust-lang.org/dist/channel-rust-stable.toml", timeout=30) as source:
+              stable = tomllib.load(source)["pkg"]["rustc"]["version"].split()[0]
+          print(f"Workspace Rust {pinned}, stable Rust {stable}")
+          if stable != pinned:
+              print("::warning file=native/rust-toolchain.toml::Review the new stable Rust release and qualify the updated toolchain across platforms.")
+          PY
+
+  nightly:
+    name: Framing fuzz and Miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: nightly-2026-12-01
+          components: miri
+      - name: Install cargo-fuzz
+        # Build the CLI with stable. Its locked rustix probes compiler internals on nightly.
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 install cargo-fuzz --version 0.13.1 --locked
+      - name: Fuzz framing decoder
+        run: cargo +nightly-2026-12-01 fuzz run decode --fuzz-dir quality/fuzz -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024
+      - name: Check framing with Miri
+        run: cargo +nightly-2026-12-01 miri test --locked -p poracode-framing --lib

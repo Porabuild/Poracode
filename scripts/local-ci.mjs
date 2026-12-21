@@ -31,6 +31,7 @@ export function plan(paths, hosted = [], platform = process.platform) {
     website: scope.website,
     tui: scope.tui,
     test_perf: scope.testPerf,
+    rust_quality: scope.rustQuality,
     rust_helper: scope.rustHelper,
     mcp_relay: scope.mcpRelay,
     git_helper: scope.gitHelper,

@@ -7,6 +7,7 @@ import { detectServerNativeBinding } from "./paths.ts";
 import { ProcessCleanup } from "./processCleanup.ts";
 import { createLineRedactor, redactLogLine } from "./secrets.ts";
 import type { HarnessBlocker, PairingControlResponse } from "./types.ts";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
 import { readHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
 import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { REAL_HOST_FIXTURE_KEY } from "./realHostRoot";
@@ -126,11 +127,11 @@ export async function launchHeadlessServer(input: {
   input.cleanup?.trackChild(child, windowsHost ? () => stopHeadlessChild(child) : undefined);
   attachRedactedOutput(child);
 
-  const httpBaseUrl = `http://${input.host}:${input.port}/`;
-  const wsBaseUrl = `ws://${input.host}:${input.port}/`;
+  let port: number;
   try {
-    await waitForEnvironment(
-      httpBaseUrl,
+    port = await waitForEnvironment(
+      input.host,
+      input.port,
       input.startupTimeoutMs ?? STARTUP_TIMEOUT_MS,
       child,
       paths,
@@ -139,13 +140,15 @@ export async function launchHeadlessServer(input: {
     await windowsHost?.retire();
     throw error;
   }
+  const httpBaseUrl = `http://${input.host}:${port}/`;
+  const wsBaseUrl = `ws://${input.host}:${port}/`;
   return {
     child,
     profileNamespace: input.profileNamespace,
     dataRoot: paths.dataRoot,
     httpBaseUrl,
     wsBaseUrl,
-    hostPort: input.port,
+    hostPort: port,
     entrypoint: input.entrypoint,
     repoRoot: input.repoRoot,
     env,
@@ -249,11 +252,12 @@ export async function exchangeAndAddProject(
 }
 
 export async function waitForEnvironment(
-  httpBaseUrl: string,
+  host: string,
+  requestedPort: number,
   timeoutMs: number,
   child: ChildProcess,
   paths: HostRootPaths,
-): Promise<void> {
+): Promise<number> {
   const deadline = Date.now() + timeoutMs;
   let lastError = "environment endpoint never became ready";
   while (Date.now() < deadline) {
@@ -261,15 +265,27 @@ export async function waitForEnvironment(
       throw new Error(`Headless server exited ${String(child.exitCode)} during startup.`);
     }
     try {
-      const response = await fetch(new URL("/.well-known/poracode/environment", httpBaseUrl));
+      let port = requestedPort;
+      if (port === 0) {
+        // Let the host bind atomically. Its control socket has a separate port.
+        const { result } = await callHostControl(paths, "describe");
+        if (!result.endpoint) throw new Error("Host has not published its endpoint");
+        const endpoint = new URL(result.endpoint);
+        if (endpoint.protocol !== "http:" || !endpoint.port)
+          throw new Error("Invalid host endpoint");
+        port = Number(endpoint.port);
+      } else {
+        // Never send a readiness request to a competitor that took the port.
+        readHostControlDiscovery(paths);
+      }
+      const response = await fetch(
+        new URL("/.well-known/poracode/environment", `http://${host}:${port}/`),
+        { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) },
+      );
       if (response.ok) {
         const body = (await response.json()) as { protocolVersion?: unknown };
         const expected = loadProtocolManifest().protocolVersion;
-        if (body.protocolVersion === expected) {
-          // HTTP can listen before the host publishes the control endpoint used by pair --json.
-          readHostControlDiscovery(paths);
-          return;
-        }
+        if (body.protocolVersion === expected) return port;
         lastError = `environment protocolVersion ${String(body.protocolVersion)} != ${String(expected)}`;
       } else {
         lastError = `environment HTTP ${String(response.status)}`;

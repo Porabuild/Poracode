@@ -97,8 +97,11 @@ export interface QualificationMemoryBudgets {
   readonly maxRendererRssMb?: number;
   /** Renderer JS-heap growth between the first and last steady-window sample, MB/min. */
   readonly maxRendererHeapGrowthMbPerMin?: number;
-  /** Peak summed RSS of the Node host roles (backend, supervisor), MB. */
+  /** Peak simultaneous native backend RSS in MB. Retains the existing spec key. */
   readonly maxNodeHostsRssMb?: number;
+  readonly maxSettledBackendGrowthMb?: number;
+  /** Optional process-tree CPU ceiling, percent of one core. */
+  readonly maxProcessTreeCpuPercent?: number;
 }
 
 /** Bounded renderer-retention workloads executed during the steady window. */
@@ -202,6 +205,8 @@ function parseMemoryBudgets(raw: unknown): QualificationMemoryBudgets | undefine
     "maxRendererRssMb",
     "maxRendererHeapGrowthMbPerMin",
     "maxNodeHostsRssMb",
+    "maxSettledBackendGrowthMb",
+    "maxProcessTreeCpuPercent",
   ] as const) {
     const value = parsed[key];
     if (value === undefined) continue;

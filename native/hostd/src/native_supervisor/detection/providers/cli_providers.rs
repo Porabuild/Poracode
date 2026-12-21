@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,8 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use crate::native_supervisor::detection::binary::{
-    any_env_nonempty, build_probe_command, kill_and_wait, parse_semver_triplet,
-    run_command_with_timeout, user_home_dir,
+    any_env_nonempty, build_probe_command, parse_semver_triplet, run_command_with_timeout,
+    spawn_interactive_probe, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, base_cap_json, build_context_size_capabilities,
@@ -649,23 +649,10 @@ fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspP
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<Value>();
-    let _reader = thread::Builder::new()
-        .name("muse-msp-probe".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                    let _ = tx.send(val);
-                }
-                line.clear();
-            }
-        });
+    let probe = spawn_interactive_probe(cmd, "muse-msp-probe", |line| {
+        serde_json::from_str::<Value>(line).ok()
+    })?;
+    let rx = &probe.rx;
 
     let deadline = Instant::now() + Duration::from_secs(8);
     let wait_id = |target: u64| -> Option<Value> {
@@ -694,45 +681,24 @@ fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspP
         }
     }))
     .ok()?;
-    if writeln!(stdin, "{init}").is_err() || stdin.flush().is_err() {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    }
-    let Some(init_resp) = wait_id(1) else {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    };
+    probe.send(&init)?;
+    let init_resp = wait_id(1)?;
     let granted_mcp = init_resp["result"]["grantedCapabilities"]
         .as_array()
         .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("sessionMcp")));
 
-    let _ = writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","method":"initialized","params":{{}}}}"#
-    );
-    let _ = writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","id":2,"method":"model/list","params":{{}}}}"#
-    );
-    let _ = writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","id":3,"method":"permissionProfile/list","params":{{}}}}"#
-    );
-    let _ = stdin.flush();
+    probe.send(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#)?;
+    probe.send(r#"{"jsonrpc":"2.0","id":2,"method":"model/list","params":{}}"#)?;
+    probe.send(r#"{"jsonrpc":"2.0","id":3,"method":"permissionProfile/list","params":{}}"#)?;
 
     let mut model_msg = wait_id(2);
     let perm_msg = wait_id(3);
 
     if deadline.saturating_duration_since(Instant::now()) > Duration::from_millis(600) {
         thread::sleep(Duration::from_millis(350));
-        if writeln!(
-            stdin,
-            r#"{{"jsonrpc":"2.0","id":4,"method":"model/list","params":{{}}}}"#
-        )
-        .is_ok()
-            && stdin.flush().is_ok()
+        if probe
+            .send(r#"{"jsonrpc":"2.0","id":4,"method":"model/list","params":{}}"#)
+            .is_some()
             && let Some(refreshed) = wait_id(4)
             && refreshed["result"]["models"]
                 .as_array()
@@ -742,8 +708,7 @@ fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspP
         }
     }
 
-    drop(stdin);
-    kill_and_wait(&mut child);
+    drop(probe);
 
     let model_val = model_msg?;
     parse_muse_msp_responses(&model_val, perm_msg.as_ref(), granted_mcp)

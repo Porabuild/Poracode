@@ -1808,23 +1808,10 @@ fn find_mcp_relay_binary_from(
     let path = if let Some(explicit) = explicit {
         explicit.to_owned()
     } else {
-        let root = if let Some(helpers) = helpers {
-            helpers.to_owned()
-        } else {
-            let target_dir = exe?.parent()?;
-            let hostd = target_dir.parent()?;
-            let resources = hostd.parent()?;
-            if target_dir.file_name()? != target
-                || hostd.file_name()? != "hostd"
-                || resources.file_name()? != "resources"
-            {
-                return None;
-            }
-            resources.join("wsl-helpers")
-        };
-        if !root.is_absolute() {
+        if helpers.is_none() && exe?.parent()?.file_name()? != target {
             return None;
         }
+        let root = crate::packaged_assets::helpers_dir(exe, helpers)?;
         root.join("mcp-relay").join(target).join(bin_name)
     };
     (path.is_absolute() && path.is_file()).then_some(path)
@@ -3476,6 +3463,20 @@ args = ["docs-mcp"]
             find_mcp_relay_binary_from(Some(&hostd_exe), None, None).as_deref(),
             Some(relay_bin.as_path())
         );
+        let bundle = dir.path().join("Poracode.app/Contents/Resources");
+        let bundle_host = bundle.join("hostd").join(target).join("poracode-hostd");
+        let bundle_relay = bundle
+            .join("wsl-helpers/mcp-relay")
+            .join(target)
+            .join(bin_name);
+        fs::create_dir_all(bundle_relay.parent().unwrap()).unwrap();
+        fs::write(&bundle_relay, b"stub").unwrap();
+        assert_eq!(
+            find_mcp_relay_binary_from(Some(&bundle_host), None, None),
+            cfg!(target_os = "macos").then_some(bundle_relay)
+        );
+        let wrong_target = bundle.join("hostd/other/poracode-hostd");
+        assert!(find_mcp_relay_binary_from(Some(&wrong_target), None, None).is_none());
         assert_eq!(
             find_mcp_relay_binary_from(None, None, Some(&dir.path().join("resources/wsl-helpers")))
                 .as_deref(),

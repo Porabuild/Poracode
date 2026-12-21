@@ -4,12 +4,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock, mpsc};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -816,110 +814,130 @@ pub fn run_command_with_timeout(
     wait_child_output(cmd, timeout)
 }
 
-fn wait_child_output(mut cmd: Command, timeout: Duration) -> CommandOutput {
-    let Ok(mut child) = cmd.spawn() else {
-        return CommandOutput::default();
-    };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
-    let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
-    if let Some(mut r) = stdout {
-        let _ = thread::Builder::new()
-            .name("probe-stdout".to_owned())
-            .spawn(move || {
-                let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
-                let _ = out_tx.send(buf);
-            });
-    } else {
-        let _ = out_tx.send(Vec::new());
-    }
-    if let Some(mut r) = stderr {
-        let _ = thread::Builder::new()
-            .name("probe-stderr".to_owned())
-            .spawn(move || {
-                let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
-                let _ = err_tx.send(buf);
-            });
-    } else {
-        let _ = err_tx.send(Vec::new());
-    }
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    kill_and_wait(&mut child);
-                    let stdout_bytes = out_rx
-                        .recv_timeout(Duration::from_millis(150))
-                        .unwrap_or_default();
-                    let stderr_bytes = err_rx
-                        .recv_timeout(Duration::from_millis(150))
-                        .unwrap_or_default();
-                    return CommandOutput {
-                        ok: false,
-                        status_code: None,
-                        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-                        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-                        timed_out: true,
-                    };
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => break None,
-        }
-    };
-
-    let stdout_bytes = out_rx
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap_or_default();
-    let stderr_bytes = err_rx
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap_or_default();
-    let ok = status.is_some_and(|s| s.success());
-    let status_code = status.and_then(|s| s.code());
-    CommandOutput {
-        ok,
-        status_code,
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        timed_out: false,
+fn wait_child_output(cmd: Command, timeout: Duration) -> CommandOutput {
+    match super::super::binary_exec::run_command_with_timeout(cmd, timeout) {
+        Ok(output) => CommandOutput {
+            ok: output.status.success(),
+            status_code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            timed_out: false,
+        },
+        Err(error) => CommandOutput {
+            timed_out: error == "Command timed out",
+            ..CommandOutput::default()
+        },
     }
 }
 
-pub fn kill_and_wait(child: &mut Child) {
-    if child.try_wait().ok().flatten().is_some() {
-        return;
-    }
-    let pid = child.id();
+// Interactive probes exchange messages before exiting. Keep the process tree
+// and its reader together even when protocol parsing returns early via `?`.
+pub(super) struct InteractiveProbe<T> {
+    stdin: Option<std::sync::mpsc::SyncSender<String>>,
+    pub rx: std::sync::mpsc::Receiver<T>,
+    child: Child,
     #[cfg(windows)]
-    {
-        let mut killer = Command::new("taskkill");
-        killer
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
-        let _ = killer.status();
+    job: super::super::binary_exec::probe_job::Job,
+    reader: Option<std::thread::JoinHandle<()>>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl<T> InteractiveProbe<T> {
+    pub fn send(&self, frame: &str) -> Option<()> {
+        if frame.len() > 1024 * 1024 {
+            return None;
+        }
+        self.stdin.as_ref()?.try_send(frame.to_owned()).ok()
     }
-    #[cfg(not(windows))]
-    {
-        if let Ok(pgid) = libc::pid_t::try_from(pid)
-            && pgid > 0
-        {
-            // Safety: negative PID targets the child's process group created via `process_group(0)`.
+}
+
+impl<T> Drop for InteractiveProbe<T> {
+    fn drop(&mut self) {
+        self.stdin.take();
+        #[cfg(windows)]
+        self.job.terminate();
+        #[cfg(unix)]
+        if let Ok(pgid) = libc::pid_t::try_from(self.child.id()) {
+            // SAFETY: this probe's child is still unreaped and owns the group.
             unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
+                libc::killpg(pgid, libc::SIGKILL);
             }
         }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+pub(super) fn spawn_interactive_probe<T: Send + 'static>(
+    cmd: Command,
+    name: &str,
+    parse: impl Fn(&str) -> Option<T> + Send + 'static,
+) -> Option<InteractiveProbe<T>> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    #[cfg(windows)]
+    let job = super::super::binary_exec::probe_job::Job::new().ok()?;
+    #[cfg(windows)]
+    let child = job.spawn(cmd).ok()?;
+    #[cfg(unix)]
+    let child = {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = cmd;
+        cmd.process_group(0).spawn().ok()?
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(128);
+    let mut probe = InteractiveProbe {
+        stdin: None,
+        rx,
+        child,
+        #[cfg(windows)]
+        job,
+        reader: None,
+        writer: None,
+    };
+    if let Some(mut stdin) = probe.child.stdin.take() {
+        // Keep the response deadline enforceable even when a peer stops reading.
+        // The largest initialization burst contains six requests.
+        let (send, requests) = std::sync::mpsc::sync_channel::<String>(8);
+        probe.stdin = Some(send);
+        probe.writer = Some(
+            std::thread::Builder::new()
+                .name("probe-stdin".into())
+                .spawn(move || {
+                    for frame in requests {
+                        if writeln!(stdin, "{frame}").is_err() || stdin.flush().is_err() {
+                            break;
+                        }
+                    }
+                })
+                .ok()?,
+        );
+    }
+    let stdout = probe.child.stdout.take()?;
+    probe.reader = Some(
+        std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || {
+                // Cap the whole exchange, including noise and unterminated lines.
+                let mut reader = BufReader::new(stdout).take(4 * 1024 * 1024 + 1);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && reader.limit() > 0 {
+                    if let Some(message) = parse(line.trim())
+                        && tx.try_send(message).is_err()
+                    {
+                        break;
+                    }
+                    line.clear();
+                }
+            })
+            .ok()?,
+    );
+    Some(probe)
 }
 
 pub fn read_binary_version_bounded(
@@ -954,6 +972,129 @@ pub fn extract_semver_like(text: &str) -> Option<String> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn probe_pipe_holder_fixture() {
+        match std::env::var("PORACODE_PROBE_PIPE_FIXTURE").as_deref() {
+            Ok("parent") => {
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args(["probe_pipe_holder_fixture", "--nocapture"])
+                    .env("PORACODE_PROBE_PIPE_FIXTURE", "hold")
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit())
+                    .spawn()
+                    .unwrap();
+                // Simulate a launcher that exits successfully while its live
+                // child keeps both pipes. The outer probe owns their cleanup.
+                assert!(child.try_wait().unwrap().is_none());
+                std::process::exit(0);
+            }
+            Ok("hold") => {
+                println!("holding pipes");
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            Ok(mode @ ("flood" | "oversize")) => {
+                use std::io::Write;
+                let output = if mode == "flood" {
+                    "response\n".repeat(256)
+                } else {
+                    "x".repeat(4 * 1024 * 1024 + 1)
+                };
+                // The reader closes its pipe at the limit. Avoid libtest
+                // printing its summary to that closed pipe in this child.
+                let mut stdout = std::io::stdout().lock();
+                if let Err(error) = stdout
+                    .write_all(output.as_bytes())
+                    .and_then(|()| stdout.flush())
+                {
+                    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+                }
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn interactive_probe_reaps_pipe_holder_after_launcher_exit() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["probe_pipe_holder_fixture", "--nocapture"])
+            .env("PORACODE_PROBE_PIPE_FIXTURE", "parent")
+            .stdout(Stdio::piped());
+        let probe = spawn_interactive_probe(cmd, "probe-reader", |line| {
+            line.contains("holding pipes").then_some(())
+        })
+        .unwrap();
+        probe.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let start = std::time::Instant::now();
+        drop(probe);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn interactive_probe_can_stop_when_peer_does_not_read() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["probe_pipe_holder_fixture", "--nocapture"])
+            .env("PORACODE_PROBE_PIPE_FIXTURE", "hold")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let probe = spawn_interactive_probe(cmd, "probe-reader", |line| {
+            line.contains("holding pipes").then_some(())
+        })
+        .unwrap();
+        probe.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let start = std::time::Instant::now();
+        let frame = "x".repeat(1024 * 1024);
+        assert!(probe.send(&frame).is_some());
+        assert!(probe.send(&format!("{frame}x")).is_none());
+        assert!((0..10).any(|_| probe.send(&frame).is_none()));
+        drop(probe);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn interactive_probe_bounds_pending_messages_and_unterminated_output() {
+        for (mode, count) in [("flood", 128), ("oversize", 0)] {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["probe_pipe_holder_fixture", "--nocapture"])
+                .env("PORACODE_PROBE_PIPE_FIXTURE", mode)
+                .stdout(Stdio::piped());
+            let mut probe = spawn_interactive_probe(cmd, "probe-reader", |line| {
+                (line.contains("response") || line.len() > 1024).then_some(())
+            })
+            .unwrap();
+            probe.reader.take().unwrap().join().unwrap();
+            assert_eq!(probe.rx.try_iter().count(), count);
+        }
+    }
+
+    #[test]
+    fn probe_times_out_when_descendant_holds_pipes() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["probe_pipe_holder_fixture", "--nocapture"])
+            .env("PORACODE_PROBE_PIPE_FIXTURE", "parent");
+        let result = wait_child_output(cmd, Duration::from_secs(1));
+        assert!(!result.ok);
+        assert!(result.timed_out);
+    }
+
+    #[test]
+    fn probe_rejects_output_over_budget() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-Command", "[Console]::Write('x' * 1048577)"]);
+            cmd
+        };
+        #[cfg(unix)]
+        let cmd = {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "head -c 1048577 /dev/zero"]);
+            cmd
+        };
+        let result = wait_child_output(cmd, Duration::from_secs(10));
+        assert!(!result.ok);
+        assert!(result.stdout.is_empty());
+    }
 
     #[test]
     fn extracts_npm_and_pnpm_cmd_shim_scripts() {

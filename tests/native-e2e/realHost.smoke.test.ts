@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -81,15 +82,20 @@ describe("real production host smoke", () => {
       }
       cleanup = new ProcessCleanup();
 
-      const port = await allocateLoopbackPort();
+      await using competing = createServer().listen(0, LOOPBACK_HOST);
+      await once(competing, "listening");
+      const address = competing.address();
+      if (!address || typeof address === "string") throw new Error("Missing competing listener");
       const host = await startRealHost({
         host: LOOPBACK_HOST,
-        port,
+        port: 0,
         repoRoot,
         cleanup,
         startupTimeoutMs: 45_000,
       });
       stop = () => host.stop();
+      expect(host.hostPort).toBeGreaterThan(0);
+      expect(host.hostPort).not.toBe(address.port);
 
       const environment = await fetch(
         new URL("/.well-known/poracode/environment", host.httpBaseUrl),
