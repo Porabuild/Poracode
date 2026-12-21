@@ -895,6 +895,8 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         self.send_request(request_id, "turn/start", request_params)?;
         let mut expected_turn_id: Option<String> = None;
         let mut completion: Option<CodexTurn> = None;
+        let mut notified_turn_id = None;
+        let mut pending_retry = None;
         let mut retry_request: Option<String> = None;
         let mut retried = false;
 
@@ -913,6 +915,7 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                         && thread_id == &params.thread_id
                         && expected_turn_id.is_none()
                     {
+                        notified_turn_id = Some(turn_id.clone());
                         on_started(turn_id);
                     }
                     if let CodexNotification::TurnCompleted { thread_id, turn } = &notification
@@ -939,28 +942,18 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                         .and_then(|id| id.strip_prefix("poracode-interrupt-"))
                         && let Err(CodexClientError::Rpc { message, .. }) = &outcome
                         && !retried
-                        && expected_turn_id.as_deref() == Some(attempted)
+                        && expected_turn_id.as_deref().or(notified_turn_id.as_deref())
+                            == Some(attempted)
                         && let Some(next) = interrupt_retry_id(attempted, message)
-                        && can_retarget(attempted, &next)
                     {
-                        let retry_id = format!("poracode-interrupt-retry-{next}");
-                        self.send_message(&json!({
-                            "jsonrpc": "2.0", "id": retry_id, "method": "turn/interrupt",
-                            "params": { "threadId": params.thread_id, "turnId": next }
-                        }))?;
-                        expected_turn_id = Some(next);
-                        completion = None;
-                        retry_request = Some(retry_id);
-                        retried = true;
-                        continue;
-                    }
-                    if id
+                        // A turn/started notification can trigger Stop before turn/start replies.
+                        pending_retry = Some((attempted.to_owned(), next));
+                    } else if id
                         .as_str()
                         .is_some_and(|id| id.starts_with("poracode-interrupt-"))
                     {
                         continue;
-                    }
-                    if id.as_u64() != Some(request_id) {
+                    } else if id.as_u64() != Some(request_id) {
                         let oob_outcome = outcome.map_err(|e| e.to_string());
                         if crate::json_lines::try_deliver_oob_response(
                             &self.oob_waiters,
@@ -972,21 +965,34 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                         return Err(invalid(format!(
                             "unexpected JSON-RPC response id {id}, expected {request_id}"
                         )));
+                    } else {
+                        let started = parse_turn_start_result(&outcome?)?;
+                        if completion
+                            .as_ref()
+                            .is_none_or(|completed| completed.id != started.id)
+                        {
+                            on_started(&started.id);
+                        }
+                        expected_turn_id = Some(started.id);
                     }
-                    let started = parse_turn_start_result(&outcome?)?;
-                    if completion
-                        .as_ref()
-                        .is_none_or(|completed| completed.id != started.id)
-                    {
-                        on_started(&started.id);
+                    if let Some(expected) = &expected_turn_id {
+                        if let Some((attempted, next)) = pending_retry.take()
+                            && expected == &attempted
+                            && completion.as_ref().is_none_or(|turn| turn.id != *expected)
+                            && can_retarget(&attempted, &next)
+                        {
+                            let retry_id = format!("poracode-interrupt-retry-{next}");
+                            self.send_message(&json!({
+                                "jsonrpc": "2.0", "id": retry_id, "method": "turn/interrupt",
+                                "params": { "threadId": params.thread_id, "turnId": next }
+                            }))?;
+                            expected_turn_id = Some(next);
+                            retry_request = Some(retry_id);
+                            retried = true;
+                        }
+                        completion =
+                            completion.filter(|turn| expected_turn_id.as_ref() == Some(&turn.id));
                     }
-                    if completion
-                        .as_ref()
-                        .is_some_and(|completed| completed.id != started.id)
-                    {
-                        completion = None;
-                    }
-                    expected_turn_id = Some(started.id);
                 }
             }
 
@@ -2337,6 +2343,66 @@ mod tests {
             .turn_start(&CodexTurnStartParams::text("thread-1", "Next"), &mut |_| {})
             .expect("next turn after late interrupt acknowledgement");
         assert_eq!(next.turn.id, "next");
+    }
+
+    #[test]
+    fn turn_start_handles_interrupt_rejection_before_start_response() {
+        let mut client = scripted(&[
+            notify(
+                "turn/started",
+                json!({"threadId":"thread-1","turn":turn("stale","inProgress")}),
+            ),
+            json!({"jsonrpc":"2.0","id":"poracode-interrupt-stale","error":{
+                "code":-32602,"message":"expected active turn id live but found stale"
+            }}),
+            json!({"jsonrpc":"2.0","id":1,"result":{"turn":turn("stale","inProgress")}}),
+            notify(
+                "turn/completed",
+                json!({"threadId":"thread-1","turn":turn("live","interrupted")}),
+            ),
+        ]);
+        let outcome = client
+            .turn_start_with_interrupt_retry(
+                &CodexTurnStartParams::text("thread-1", "Ping"),
+                &mut |_| {},
+                &mut NoopServerRequestHandler,
+                &mut |_| {},
+                &mut |old, next| old == "stale" && next == "live",
+            )
+            .expect("retargeted turn");
+        assert_eq!(outcome.turn.id, "live");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["params"]["turnId"], "live");
+    }
+
+    #[test]
+    fn early_interrupt_rejection_cannot_override_a_different_start_response() {
+        let mut client = scripted(&[
+            notify(
+                "turn/started",
+                json!({"threadId":"thread-1","turn":turn("stale","inProgress")}),
+            ),
+            json!({"jsonrpc":"2.0","id":"poracode-interrupt-stale","error":{
+                "code":-32602,"message":"expected active turn id sibling but found stale"
+            }}),
+            json!({"jsonrpc":"2.0","id":1,"result":{"turn":turn("current","inProgress")}}),
+            notify(
+                "turn/completed",
+                json!({"threadId":"thread-1","turn":turn("current","completed")}),
+            ),
+        ]);
+        let outcome = client
+            .turn_start_with_interrupt_retry(
+                &CodexTurnStartParams::text("thread-1", "Ping"),
+                &mut |_| {},
+                &mut NoopServerRequestHandler,
+                &mut |_| {},
+                &mut |_, _| true,
+            )
+            .expect("authoritative start response");
+        assert_eq!(outcome.turn.id, "current");
+        assert_eq!(written_messages(client.writer()).len(), 1);
     }
 
     #[test]
