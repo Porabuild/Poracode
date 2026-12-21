@@ -573,7 +573,7 @@ fn process_scan_task(
         let can_append = cached.size < file.size
             && cached.offset <= file.size
             && window == WindowState::Valid
-            && file_prefix_hash(&file.path, cached.size.min(PREFIX_BYTES))
+            && file_prefix_hash(&file.path, cached.size)
                 .is_some_and(|hash| hash == cached.prefix_hash);
         if can_append {
             return append_file(file, cached, request);
@@ -773,7 +773,7 @@ fn entry_from_accumulator(
         has_untimed: accumulator.has_untimed,
         min_ts_ms: accumulator.min_ts_ms,
         max_ts_ms: accumulator.max_ts_ms,
-        prefix_hash: file_prefix_hash(&file.path, file.size.min(PREFIX_BYTES)).unwrap_or_default(),
+        prefix_hash: file_prefix_hash(&file.path, file.size).unwrap_or_default(),
     };
     (entry, accumulator.lifetime.keyed)
 }
@@ -965,15 +965,26 @@ fn metadata_mtime_ms(metadata: &fs::Metadata) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn file_prefix_hash(path: &Path, max_bytes: u64) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let mut reader = file.take(max_bytes);
-    let mut bytes = Vec::new();
-    reader.read_to_end(&mut bytes).ok()?;
+// Sample both ends of the cached snapshot to detect replacement logs that
+// share a header but have different records before the cached offset.
+fn file_prefix_hash(path: &Path, snapshot_size: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let sample_size = snapshot_size.min(PREFIX_BYTES);
+    let mut bytes = vec![0; sample_size as usize];
+    file.read_exact(&mut bytes).ok()?;
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut add_bytes = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    add_bytes(&bytes);
+    if snapshot_size > sample_size {
+        file.seek(SeekFrom::Start(snapshot_size - sample_size))
+            .ok()?;
+        file.read_exact(&mut bytes).ok()?;
+        add_bytes(&bytes);
     }
     Some(format!("{hash:016x}"))
 }

@@ -715,7 +715,7 @@ fn run_command_bounded(
     timeout: Duration,
     max_buffer: usize,
 ) -> Result<(ExitStatus, String, String), GitCommandError> {
-    let mut cmd = Command::new(program);
+    let mut cmd = super::binary_exec::hidden_command(program);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(if stdin_input.is_some() {
@@ -1073,7 +1073,7 @@ struct HelperDaemon {
 
 impl HelperDaemon {
     fn spawn(path: &Path) -> Result<Self, String> {
-        let mut child = Command::new(path)
+        let mut child = super::binary_exec::hidden_command(path)
             .arg("--serve-v3")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2977,7 +2977,7 @@ impl GitWorkspaceService {
     fn handle_git_stage(&self, payload: &Value) -> Result<Value, String> {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let file_path = required_str(payload, "filePath")?;
-        exec_git(&location, &["add", "--", file_path])?;
+        exec_git(&location, &["add", "--", &format!(":(literal){file_path}")])?;
         Ok(Value::Null)
     }
 
@@ -3032,30 +3032,40 @@ impl GitWorkspaceService {
     fn handle_git_unstage(&self, payload: &Value) -> Result<Value, String> {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let file_path = required_str(payload, "filePath")?;
-        exec_git(&location, &["reset", "HEAD", "--", file_path])?;
+        exec_git(
+            &location,
+            &["reset", "HEAD", "--", &format!(":(literal){file_path}")],
+        )?;
         Ok(Value::Null)
     }
 
     fn handle_git_revert(&self, payload: &Value) -> Result<Value, String> {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let file_path = required_str(payload, "filePath")?;
-        let status_out = exec_git(&location, &["status", "--porcelain=v2", "--", file_path])?;
+        let literal_path = format!(":(literal){file_path}");
+        let status_out = exec_git(
+            &location,
+            &["status", "--porcelain=v2", "--", &literal_path],
+        )?;
         let parsed = parse_status_porcelain_v2(&status_out);
         let target_norm = to_forward_slash(file_path);
         if let Some(entry) = parsed.unstaged.iter().find(|e| e.path == target_norm) {
             if entry.status == "?" {
-                exec_git(&location, &["clean", "-f", "--", file_path])?;
+                exec_git(&location, &["clean", "-f", "--", &literal_path])?;
                 return Ok(Value::Null);
             }
             if entry.status == "R"
                 && let Some(ref old_path) = entry.old_path
             {
-                exec_git(&location, &["clean", "-f", "--", file_path])?;
-                exec_git(&location, &["checkout", "--", old_path])?;
+                exec_git(&location, &["clean", "-f", "--", &literal_path])?;
+                exec_git(
+                    &location,
+                    &["checkout", "--", &format!(":(literal){old_path}")],
+                )?;
                 return Ok(Value::Null);
             }
         }
-        exec_git(&location, &["checkout", "--", file_path])?;
+        exec_git(&location, &["checkout", "--", &literal_path])?;
         Ok(Value::Null)
     }
 
@@ -8686,8 +8696,13 @@ impl<T> SearchIndexCache<T> {
 fn git_search_paths(raw: &str) -> impl Iterator<Item = &str> {
     // Git uses slash separators. A literal backslash in a Unix filename
     // would resolve to a different file through normalize_project_relative_path.
-    raw.split('\0')
-        .filter(|path| !path.is_empty() && !path.contains('\\'))
+    let mut previous = None;
+    raw.split('\0').filter(move |path| {
+        // Unmerged index stages emit the same path consecutively.
+        let duplicate = previous == Some(*path);
+        previous = Some(*path);
+        !duplicate && !path.is_empty() && !path.contains('\\')
+    })
 }
 
 fn collect_search_directories(path: &str, directories: &mut HashSet<String>) {
@@ -10440,6 +10455,94 @@ mod tests {
             "# Hello\n"
         );
         assert!(!repo.join("new_file.txt").exists());
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn git_stage_and_revert_treat_file_paths_literally() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        fs::write(repo.join("file[1].txt"), "one").unwrap();
+        fs::write(repo.join("file1.txt"), "two").unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let payload = json!({ "projectLocation": posix_loc(&repo), "filePath": "file[1].txt" });
+        let tracked = || {
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["ls-files", "-z"])
+                .output()
+                .unwrap()
+                .stdout
+        };
+        svc.handle_git_stage(&payload).unwrap();
+        assert_eq!(tracked(), b"README.md\0file[1].txt\0");
+        svc.handle_git_stage(&json!({
+            "projectLocation": posix_loc(&repo), "filePath": "file1.txt"
+        }))
+        .unwrap();
+        svc.handle_git_unstage(&payload).unwrap();
+        assert_eq!(tracked(), b"README.md\0file1.txt\0");
+        svc.handle_git_revert(&payload).unwrap();
+        assert!(!repo.join("file[1].txt").exists());
+        assert_eq!(fs::read_to_string(repo.join("file1.txt")).unwrap(), "two");
+        fs::write(repo.join("é🦀.txt"), "unicode").unwrap();
+        svc.handle_git_revert(&json!({
+            "projectLocation": posix_loc(&repo), "filePath": "é🦀.txt"
+        }))
+        .unwrap();
+        assert!(!repo.join("é🦀.txt").exists());
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn git_search_lists_unmerged_paths_once() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        fs::write(repo.join("conflict.txt"), "conflict").unwrap();
+        let hash = Command::new("git")
+            .current_dir(&repo)
+            .args(["hash-object", "-w", "conflict.txt"])
+            .output()
+            .unwrap();
+        assert!(hash.status.success());
+        let hash = String::from_utf8(hash.stdout).unwrap();
+        let mut index = Command::new("git")
+            .current_dir(&repo)
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for stage in 1..=3 {
+            writeln!(
+                index.stdin.as_mut().unwrap(),
+                "100644 {} {stage}\tconflict.txt",
+                hash.trim()
+            )
+            .unwrap();
+        }
+        drop(index.stdin.take());
+        assert!(index.wait().unwrap().success());
+        let (svc, _) = make_service(tmp.path());
+        let loc: ProjectLocation = serde_json::from_value(posix_loc(&repo)).unwrap();
+        let files = svc.build_file_search_index(&loc, true, &[]);
+        let tree = svc.build_tree_search_index(&loc, true, &[]);
+        assert_eq!(
+            files
+                .iter()
+                .filter(|entry| entry.path == "conflict.txt")
+                .count(),
+            1
+        );
+        assert_eq!(
+            tree.iter()
+                .filter(|entry| entry.path == "conflict.txt")
+                .count(),
+            1
+        );
         svc.clean_shutdown();
     }
 

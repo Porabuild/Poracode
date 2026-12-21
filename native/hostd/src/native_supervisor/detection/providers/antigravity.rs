@@ -70,7 +70,7 @@ fn known_variant_entry(cli_slug: &str) -> Option<(&'static str, &'static str, &'
     }
 }
 
-fn normalize_acp_model_selection(model: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn normalize_acp_model_selection(model: &str) -> Option<(&'static str, &'static str)> {
     match model {
         "gemini-4-argon-high" => Some(("gemini-4-argon", "High")),
         "gemini-4-argon-medium" => Some(("gemini-4-argon", "Medium")),
@@ -815,77 +815,126 @@ fn probe_with_auth_context(
         thread_title_commands: Some(thread_title_commands()),
         ..ProbedCapabilities::default()
     };
-    if acp_installed
-        && version
+
+    if acp_installed {
+        let models = if version
             .and_then(parse_semver_triplet)
             .is_some_and(|v| v >= (1, 5, 32))
-    {
-        // The current CLI and ACP advertise the same model families. Keep
-        // the catalog passive and normalize effort names to wire values.
-        gui_caps.models = cli_caps.models.clone();
-        for model in &mut gui_caps.models {
-            if model["id"] == "gemini-4-neon" {
-                model["label"] = json!("Gemini Neon");
-            } else if model["id"] == "gemini-4-carbon" {
-                model["label"] = json!("Gemini Carbon");
-            } else if model["id"] == "gemini-4-hydrogen" {
-                model["label"] = json!("Gemini Hydrogen");
-            }
-        }
-        gui_caps.efforts = Some(vec![
-            "low".into(),
-            "medium".into(),
-            "high".into(),
-            "xhigh".into(),
-        ]);
-        gui_caps.default_effort = Some("high".into());
-        gui_caps.model_efforts = Some(
-            gui_caps
-                .models
+        {
+            let catalog: &[(&str, &str, &str, &[&str])] = &[
+                (
+                    "gemini-4-neon",
+                    "Gemini Neon",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High", "XHigh"],
+                ),
+                (
+                    "gemini-4-carbon",
+                    "Gemini Carbon",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High"],
+                ),
+                (
+                    "gemini-helium",
+                    "Gemini Helium",
+                    "Google DeepMind",
+                    &["Low"],
+                ),
+                (
+                    "gemini-4-hydrogen",
+                    "Gemini Hydrogen",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High", "XHigh"],
+                ),
+                (
+                    "gemini-pro-orchestrator-neon",
+                    "Orchestrator (Neon)",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High", "XHigh"],
+                ),
+                (
+                    "gemini-pro-orchestrator",
+                    "Orchestrator (Carbon)",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High"],
+                ),
+                (
+                    "claude-opus-5-5",
+                    "Claude Opus 5.5",
+                    "Anthropic",
+                    &["Low", "Medium", "High"],
+                ),
+                (
+                    "claude-sonnet-5-5",
+                    "Claude Sonnet 5.5",
+                    "Anthropic",
+                    &["Low", "Medium", "High"],
+                ),
+            ];
+            let variants: Vec<_> = catalog
                 .iter()
-                .filter_map(|model| {
-                    let id = model["id"].as_str()?;
-                    let efforts = match id {
-                        "gemini-4-neon" | "gemini-helium" | "gemini-4-hydrogen" => {
-                            json!(["low", "medium", "high", "xhigh"])
-                        }
-                        "gemini-4-carbon" | "claude-opus-5-5" | "claude-sonnet-5-5" => {
-                            json!(["low", "medium", "high"])
-                        }
-                        _ => json!([]),
-                    };
-                    Some((id.to_owned(), efforts))
+                .flat_map(|(id, label, provider, efforts)| {
+                    efforts.iter().map(move |effort| AntigravityVariant {
+                        model: (*id).to_owned(),
+                        label: Some((*label).to_owned()),
+                        effort: Some((*effort).to_owned()),
+                        cli_model: (*id).to_owned(),
+                        provider: Some((*provider).to_owned()),
+                    })
                 })
-                .collect(),
-        );
-    } else if acp_installed {
-        let models: Vec<Value> = [
-            "gemini-4-argon-high",
-            "gemini-4-argon-medium",
-            "gemini-4-argon-low",
-            "gemini-3.8-flash-high",
-            "gemini-3.8-flash-medium",
-            "gemini-3.8-flash-low",
-            "gemini-3.7-flash-high",
-            "gemini-3.7-flash-medium",
-            "gemini-3.7-flash-low",
-            "gemini-3.6-flash-high",
-            "gemini-3.6-flash-medium",
-            "gemini-3.6-flash-low",
-            "gemini-3-flash-agent",
-            "gemini-3.5-flash-low",
-            "gemini-3.5-flash-extra-low",
-            "gemini-pro-agent",
-            "gemini-3.1-pro-low",
-        ]
-        .iter()
-        .map(|id| json!({ "id": id }))
-        .collect();
-        let models = build_antigravity_acp_model_capabilities(&models);
+                .collect();
+            build_antigravity_model_capabilities(&variants)
+        } else {
+            let models: Vec<Value> = [
+                "gemini-4-argon-high",
+                "gemini-4-argon-medium",
+                "gemini-4-argon-low",
+                "gemini-3.8-flash-high",
+                "gemini-3.8-flash-medium",
+                "gemini-3.8-flash-low",
+                "gemini-3.7-flash-high",
+                "gemini-3.7-flash-medium",
+                "gemini-3.7-flash-low",
+                "gemini-3.6-flash-high",
+                "gemini-3.6-flash-medium",
+                "gemini-3.6-flash-low",
+                "gemini-3-flash-agent",
+                "gemini-3.5-flash-low",
+                "gemini-3.5-flash-extra-low",
+                "gemini-pro-agent",
+                "gemini-3.1-pro-low",
+            ]
+            .iter()
+            .map(|id| json!({ "id": id }))
+            .collect();
+            build_antigravity_acp_model_capabilities(&models)
+        };
+
         gui_caps.models = models.models;
-        gui_caps.efforts = models.efforts;
-        gui_caps.default_effort = models.default_effort;
-        gui_caps.model_efforts = models.model_efforts;
+        gui_caps.efforts = models.efforts.map(|efforts| {
+            efforts
+                .into_iter()
+                .map(|e| e.to_ascii_lowercase())
+                .collect()
+        });
+        gui_caps.default_effort = if version
+            .and_then(parse_semver_triplet)
+            .is_some_and(|v| v >= (1, 5, 32))
+        {
+            Some("high".into())
+        } else {
+            models.default_effort.map(|e| e.to_ascii_lowercase())
+        };
+        gui_caps.model_efforts = models.model_efforts.map(|mut efforts| {
+            for values in efforts.values_mut().filter_map(Value::as_array_mut) {
+                for value in values {
+                    if let Value::String(level) = value {
+                        level.make_ascii_lowercase();
+                    }
+                }
+            }
+            efforts
+        });
     }
 
     let mut cli_cap_obj = base_cap_json(&cli_caps);
@@ -897,6 +946,7 @@ fn probe_with_auth_context(
         // Keep the CLI variant terminal-only, but advertise both surfaces
         // on the merged row so the picker can reach the installed ACP.
         cli_caps.presentation_modes = Some(vec!["terminal".into(), "gui".into()]);
+
         cli_caps.presentation_capabilities = Some(json!({ "gui": gui_cap_obj }));
     }
 
@@ -1015,13 +1065,23 @@ mod tests {
             json!(["terminal"])
         );
         assert_eq!(variants["acp"]["authState"], "unknown");
+        assert_eq!(
+            current.capabilities.presentation_modes.unwrap(),
+            ["terminal", "gui"]
+        );
+        assert_eq!(
+            variants["cli"]["capabilities"]["presentationModes"],
+            json!(["terminal"])
+        );
         assert!(!current.capabilities.models.is_empty());
         assert!(current.acp_session_established.is_none());
+
         let old = probe("1.5.3");
         assert_eq!(
             json!(old.capabilities.presentation_modes),
             json!(["terminal"])
         );
+
         assert!(
             old.runtime_variants
                 .as_ref()
@@ -1061,11 +1121,31 @@ mod tests {
             gui["modelEfforts"]["gemini-4-neon"],
             json!(["low", "medium", "high", "xhigh"])
         );
-        assert_eq!(gui["modelEfforts"]["gemini-pro-orchestrator"], json!([]));
+        assert_eq!(
+            gui["modelEfforts"]["gemini-pro-orchestrator"],
+            json!(["low", "medium", "high"])
+        );
         assert_eq!(
             gui["approvalPolicies"].as_array().expect("policies").len(),
             4
         );
+    }
+
+    #[test]
+    fn passive_acp_catalog_includes_helium_and_efforts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir.path().join("agy");
+        let status = probe_antigravity(Some(&binary), Some("1.5.32"), None);
+        let gui = &status.runtime_variants.as_ref().expect("variants")["acp"]["capabilities"];
+        let models = gui["models"].as_array().expect("models");
+        assert!(models.iter().any(|model| model["id"] == "gemini-helium"));
+        assert!(models.iter().any(|model| model["id"] == "gemini-4-neon"));
+        assert_eq!(gui["modelEfforts"]["gemini-helium"], json!(["low"]));
+        assert_eq!(
+            gui["modelEfforts"]["gemini-4-carbon"],
+            json!(["low", "medium", "high"])
+        );
+        assert!(!binary.exists());
     }
 
     #[test]

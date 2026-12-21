@@ -273,21 +273,39 @@ fn resolve_on_path(name: &str) -> Option<std::path::PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn infer_version(path: &str) -> Option<String> {
     let normalized = path.replace('/', "\\");
-    let lower = normalized.to_lowercase();
-    if let Some(start) = lower.find("microsoft.powershell") {
-        let part = &normalized[start..];
-        let part = part.split(['_', '\\']).nth(1)?;
-        let version = part.trim_end_matches(".0");
-        if version.chars().next()?.is_ascii_digit() {
-            return Some(if lower.contains("microsoft.powershellpreview_") {
-                format!("{version}-preview")
-            } else {
-                version.to_owned()
-            });
+    let lower = normalized.to_ascii_lowercase();
+    for component in lower.split('\\') {
+        let Some((package, rest)) = component.split_once('_') else {
+            continue;
+        };
+        if !matches!(
+            package,
+            "microsoft.powershell" | "microsoft.powershellpreview"
+        ) {
+            continue;
         }
+        let version = rest.split('_').next()?;
+        let parts = version.split('.').count();
+        if !(2..=4).contains(&parts)
+            || !version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        let version = if parts == 4 {
+            version.strip_suffix(".0").unwrap_or(version)
+        } else {
+            version
+        };
+        return Some(if package == "microsoft.powershellpreview" {
+            format!("{version}-preview")
+        } else {
+            version.to_owned()
+        });
     }
     let lower = lower.strip_suffix("\\pwsh.exe")?;
     let version = lower.rsplit(['\\']).next()?;
@@ -318,6 +336,20 @@ mod tests {
             parse_appx_install_locations(output),
             ["C:\\Program Files\\PowerShell", "D:/Apps/PowerShell"]
         );
+    }
+
+    #[test]
+    fn version_inference_preserves_patch_numbers_after_unicode_directories() {
+        for (path, expected) in [
+            (r"C:\K\Microsoft.PowerShell_7.5.1.0_x64\pwsh.exe", "7.5.1"),
+            (
+                r"C:\İ\Microsoft.PowerShellPreview_7.6.0.0_x64\pwsh.exe",
+                "7.6.0-preview",
+            ),
+            (r"C:\Microsoft.PowerShell_7.6.0_x64\pwsh.exe", "7.6.0"),
+        ] {
+            assert_eq!(super::infer_version(path).as_deref(), Some(expected));
+        }
     }
 
     #[test]

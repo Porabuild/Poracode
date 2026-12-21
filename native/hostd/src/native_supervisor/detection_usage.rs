@@ -1609,6 +1609,7 @@ impl DetectionUsageService {
                         &probe_slots,
                         start_native,
                         true,
+                        true,
                         None,
                         sweep_wsl,
                         epoch,
@@ -1764,6 +1765,7 @@ impl DetectionUsageService {
             &self.probe_slots,
             scope.include_native,
             publish_wsl_bulk,
+            false,
             scope.agent_kinds,
             scope.wsl_distros,
             epoch,
@@ -3969,6 +3971,7 @@ fn run_native_discovery_sweep(
     probe_slots: &DiscoveryProbeSlots,
     include_native: bool,
     publish_wsl_bulk: bool,
+    passive_startup: bool,
     scope_kinds: Option<BTreeSet<String>>,
     wsl_distros: Option<Vec<String>>,
     epoch: u64,
@@ -4052,14 +4055,19 @@ fn run_native_discovery_sweep(
                                     break;
                                 };
                                 match target {
-                                    SweepTarget::Builtin(spec) => {
-                                        probe_spec_native(spec, path_override)
-                                    }
-                                    SweepTarget::Profile(spec, inst) => probe_spec_instance(
+                                    SweepTarget::Builtin(spec) => probe_spec_instance_mode(
+                                        spec,
+                                        None,
+                                        path_override,
+                                        None,
+                                        passive_startup,
+                                    ),
+                                    SweepTarget::Profile(spec, inst) => probe_spec_instance_mode(
                                         spec,
                                         Some(inst),
                                         path_override,
                                         Some(base_dir),
+                                        passive_startup,
                                     ),
                                     SweepTarget::AcpGeneric(inst) => probe_acp_generic(inst),
                                 }
@@ -4067,10 +4075,15 @@ fn run_native_discovery_sweep(
                             if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
                                 break;
                             }
-                            let _publication_guard =
+                            let publication_guard =
                                 accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
                             if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
                                 break;
+                            }
+                            let mut status = status;
+                            if passive_startup && target.spec().is_some_and(|s| s.kind == "gemini")
+                            {
+                                reuse_gemini_startup_inventory(&mut status, &publication_guard.0);
                             }
                             events.publish(json!({
                                 "type": incremental_event_type,
@@ -4249,11 +4262,79 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
     probe_spec_instance(spec, None, path_override, None)
 }
 
+fn reuse_gemini_startup_inventory(status: &mut Value, previous: &[Value]) {
+    let Some(cached) = previous.iter().find(|row| row["kind"] == status["kind"]) else {
+        return;
+    };
+    if cached["installed"] != true
+        || status["installed"] != true
+        || cached["version"].as_str().is_none()
+        || status["executablePath"].as_str().is_none()
+        || (cached["executablePath"].as_str().is_some()
+            && cached["executablePath"] != status["executablePath"])
+        || (cached["version"] != status["version"]
+            && (status["version"].as_str().is_some()
+                || cached["executablePath"] != status["executablePath"]))
+    {
+        return;
+    }
+    if status["version"].is_null() {
+        status["version"] = cached["version"].clone();
+    }
+    let account = &status["providerMetadata"]["authenticatedAs"];
+    let old_account = &cached["providerMetadata"]["authenticatedAs"];
+    if account.is_string() && old_account.is_string() && account != old_account {
+        return;
+    }
+    if account.is_string()
+        && status["authState"] == "authenticated"
+        && matches!(cached["authState"].as_str(), Some("missing" | "unknown"))
+    {
+        status["authState"] = json!("unknown");
+    }
+    let Some(caps) = status["capabilities"].as_object_mut() else {
+        return;
+    };
+    let Some(old) = cached["capabilities"].as_object() else {
+        return;
+    };
+    for key in [
+        "models",
+        "efforts",
+        "defaultEffort",
+        "modelEfforts",
+        "modelDefaultEfforts",
+        "thinkingModels",
+        "fastModels",
+        "subProviders",
+        "modelSubProvider",
+        "modes",
+        "approvalPolicies",
+        "slashCommands",
+        "contextSizes",
+        "modelContextSizes",
+    ] {
+        if let Some(value) = old.get(key) {
+            caps.insert(key.to_owned(), value.clone());
+        }
+    }
+}
+
 fn probe_spec_instance(
     spec: &AgentDetectionSpec,
     instance: Option<&ConfiguredAgentInstance>,
     path_override: Option<&[PathBuf]>,
     base_dir: Option<&Path>,
+) -> Value {
+    probe_spec_instance_mode(spec, instance, path_override, base_dir, false)
+}
+
+fn probe_spec_instance_mode(
+    spec: &AgentDetectionSpec,
+    instance: Option<&ConfiguredAgentInstance>,
+    path_override: Option<&[PathBuf]>,
+    base_dir: Option<&Path>,
+    passive_startup: bool,
 ) -> Value {
     let is_mock = path_override.is_none() && DetectionUsageService::is_mock_agents_mode();
     let mut local_model = None;
@@ -4367,17 +4448,27 @@ fn probe_spec_instance(
     );
     let mut status = Value::Object(obj);
 
-    if !is_mock
-        && path_override.is_none()
-        && let Some(overlay) = probe_provider_runtime(
-            spec.kind,
-            resolved_bin.as_deref(),
-            version.as_deref(),
-            profile_env
-                .as_ref()
-                .or_else(|| instance.map(|inst| &inst.env)),
-        )
-    {
+    let overlay = if !is_mock && path_override.is_none() {
+        if passive_startup && spec.kind == "gemini" {
+            Some(super::detection::providers::acp_providers::probe_gemini(
+                None,
+                version.as_deref(),
+                Some(&probe_env),
+            ))
+        } else {
+            probe_provider_runtime(
+                spec.kind,
+                resolved_bin.as_deref(),
+                version.as_deref(),
+                profile_env
+                    .as_ref()
+                    .or_else(|| instance.map(|inst| &inst.env)),
+            )
+        }
+    } else {
+        None
+    };
+    if let Some(overlay) = overlay {
         apply_status_overlay(&mut status, overlay);
         if let Some(inst) = instance
             && let Some(status_obj) = status.as_object_mut()
@@ -4863,6 +4954,90 @@ fn iso_from_ms(ms: u128) -> String {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_startup_reuses_only_compatible_dynamic_inventory() {
+        let cached = json!({
+            "kind": "gemini", "installed": true, "version": "1.2.3",
+            "executablePath": "fixture",
+            "capabilities": { "models": [{ "id": "dynamic", "label": "Dynamic" }],
+                "supportsResume": true }
+        });
+        let current = json!({
+            "kind": "gemini", "installed": true, "version": "1.2.3",
+            "executablePath": "fixture",
+            "capabilities": { "models": [], "supportsResume": false }
+        });
+        let mut status = current.clone();
+        reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
+        assert_eq!(status["capabilities"]["models"][0]["id"], "dynamic");
+        assert_eq!(status["capabilities"]["supportsResume"], false);
+        for (field, value) in [
+            ("version", json!("2.0.0")),
+            ("executablePath", json!("other")),
+            ("installed", json!(false)),
+        ] {
+            let mut status = current.clone();
+            status[field] = value;
+            let original = status.clone();
+            reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
+            assert_eq!(status, original);
+        }
+        let mut status = current.clone();
+        status.as_object_mut().expect("status").remove("version");
+        reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
+        assert_eq!(status["version"], "1.2.3");
+        assert_eq!(status["capabilities"]["models"][0]["id"], "dynamic");
+        let mut status = current;
+        let mut cached = cached;
+        cached["providerMetadata"] = json!({"authenticatedAs":"old@example.test"});
+        cached["authState"] = json!("missing");
+        status["authState"] = json!("authenticated");
+        status["providerMetadata"] = json!({"authenticatedAs":"new@example.test"});
+        reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
+        assert_eq!(status["capabilities"]["models"], json!([]));
+        assert_eq!(status["authState"], "authenticated");
+        status["providerMetadata"] = cached["providerMetadata"].clone();
+        reuse_gemini_startup_inventory(&mut status, &[cached]);
+        assert_eq!(status["authState"], "unknown");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gemini_startup_does_not_launch_acp_but_refresh_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("gemini-fixture");
+        let invoked = dir.path().join("gemini-fixture.invoked");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
+        )
+        .expect("fixture");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))
+            .expect("permissions");
+        let spec = find_detection_spec("gemini").expect("gemini spec");
+        let instance = ConfiguredAgentInstance {
+            kind: "gemini:fixture".to_owned(),
+            driver: "gemini".to_owned(),
+            binary: Some(bin.to_string_lossy().into_owned()),
+            env: BTreeMap::from([
+                (
+                    "GEMINI_CLI_HOME".to_owned(),
+                    dir.path().to_string_lossy().into_owned(),
+                ),
+                (
+                    "CLOUDSDK_CONFIG".to_owned(),
+                    dir.path().to_string_lossy().into_owned(),
+                ),
+            ]),
+            ..ConfiguredAgentInstance::default()
+        };
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
+        assert!(!invoked.exists());
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
+        assert!(invoked.exists());
+    }
 
     #[test]
     fn claude_profile_probe_isolates_home_and_rejects_invalid_profiles() {
@@ -5469,6 +5644,7 @@ mod tests {
             &svc.probe_slots,
             true,
             true,
+            false,
             None,
             None,
             1,
@@ -6193,6 +6369,7 @@ mod tests {
             &svc.probe_slots,
             false,
             true,
+            false,
             None,
             Some(Vec::new()),
             0,

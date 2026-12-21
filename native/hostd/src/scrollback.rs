@@ -45,6 +45,7 @@ pub const MIN_TERMINAL_COLS: u32 = 20;
 pub const MAX_TERMINAL_COLS: u32 = 400;
 const MAX_RETAINED_COLUMN_SPANS: usize = 1024;
 const BURST_FLUSH_TRIM_BYTES: usize = 256 * 1024;
+const MIN_CHUNK_COMPACTION_BYTES: usize = 4096;
 
 /// Stream ledger commit position carried by a terminal output event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,6 +461,13 @@ impl PendingOutput {
         }
 
         if self.chunks.is_empty() {
+            self.head_offset = 0;
+        } else if self.head_offset >= MIN_CHUNK_COMPACTION_BYTES
+            && let Some(head) = self.chunks.front_mut()
+            && self.head_offset >= head.len() / 2
+        {
+            // Release the discarded prefix of a large chunk without copying on every trim.
+            *head = head[self.head_offset..].to_owned();
             self.head_offset = 0;
         }
         total_dropped_bytes
@@ -1492,6 +1500,52 @@ mod tests {
             appends[0]["data"].as_str().unwrap().len(),
             MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS
         );
+    }
+
+    #[test]
+    fn trimming_a_large_chunk_releases_its_discarded_prefix() {
+        let data = "x".repeat(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS * 4);
+        let length = data.len();
+        let mut pending = PendingOutput::new(data, length, "inst".into(), 0, None, None);
+        assert_eq!(
+            pending.trim_to_retention(),
+            length - MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS
+        );
+        assert_eq!(pending.head_offset, 0);
+        assert_eq!(
+            pending.start_cursor,
+            length - MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS
+        );
+        assert_eq!(
+            pending.materialize(),
+            "x".repeat(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS)
+        );
+        assert_eq!(
+            pending.chunks.front().expect("retained chunk").capacity(),
+            MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS
+        );
+    }
+
+    #[test]
+    fn compacting_a_unicode_chunk_preserves_utf16_cursors() {
+        let data = "😀".repeat(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS * 2);
+        let length = utf16_len(&data);
+        let mut pending = PendingOutput::new(data, length, "inst".into(), 0, None, None);
+        let dropped = pending.trim_to_retention();
+        assert_eq!(
+            dropped,
+            (length - MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS) * 2
+        );
+        assert_eq!(pending.head_offset, 0);
+        assert_eq!(
+            pending.start_cursor,
+            length - MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS
+        );
+        assert_eq!(
+            utf16_len(&pending.materialize()),
+            MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS
+        );
+        assert!(pending.materialize().chars().all(|ch| ch == '😀'));
     }
 
     #[test]

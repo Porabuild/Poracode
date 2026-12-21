@@ -55,6 +55,8 @@ notify = "=9.0.0"
 rusqlite = { workspace = true, features = ["backup", "functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
+dotenvy = "0.15"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 rustls-pki-types = "1"
 rustls-native-certs = "0.8"

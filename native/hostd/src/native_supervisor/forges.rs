@@ -10,6 +10,7 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -625,7 +626,7 @@ impl ForgeService {
         let Some(gh) = resolve_binary("gh") else {
             return Ok(json!({ "available": false }));
         };
-        let status = Command::new(gh)
+        let status = super::binary_exec::hidden_command(gh)
             .args(["auth", "status"])
             .output()
             .is_ok_and(|o| o.status.success());
@@ -636,7 +637,7 @@ impl ForgeService {
         let Some(gh) = resolve_binary("gh") else {
             return Ok(json!({ "accounts": [] }));
         };
-        let output = Command::new(gh)
+        let output = super::binary_exec::hidden_command(gh)
             .args(["auth", "status"])
             .output()
             .map_err(|e| format!("Failed to execute gh auth status: {e}"))?;
@@ -651,7 +652,7 @@ impl ForgeService {
 
     fn gh_list_repos(&self, params: &Value) -> Result<Value, String> {
         let gh = resolve_binary("gh").ok_or_else(|| "gh CLI is not installed".to_owned())?;
-        let mut cmd = Command::new(gh);
+        let mut cmd = super::binary_exec::hidden_command(gh);
         cmd.args([
             "repo",
             "list",
@@ -698,7 +699,7 @@ impl ForgeService {
 
     fn run_gh(&self, repo: &ResolvedRepo, args: &[&str]) -> Result<String, String> {
         let gh = resolve_binary("gh").ok_or_else(|| "gh CLI is not installed".to_owned())?;
-        let mut cmd = Command::new(gh);
+        let mut cmd = super::binary_exec::hidden_command(gh);
         cmd.current_dir(&repo.cwd).args(args);
         if repo.forge == ForgeKind::GitHub {
             cmd.env("GH_HOST", repo.host_header());
@@ -730,7 +731,7 @@ impl ForgeService {
         use std::io::Write;
         use std::process::Stdio;
         let gh = resolve_binary("gh").ok_or_else(|| "gh CLI is not installed".to_owned())?;
-        let mut cmd = Command::new(gh);
+        let mut cmd = super::binary_exec::hidden_command(gh);
         cmd.current_dir(&repo.cwd)
             .args(args)
             .stdin(Stdio::piped())
@@ -3317,7 +3318,7 @@ fn viewed_files_key(repo: &ResolvedRepo, pr_number: u64) -> String {
 
 fn run_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let git = resolve_binary("git").unwrap_or_else(|| PathBuf::from("git"));
-    let output = Command::new(git)
+    let output = super::binary_exec::hidden_command(git)
         .current_dir(cwd)
         .args(args)
         .output()

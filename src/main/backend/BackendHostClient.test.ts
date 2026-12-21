@@ -264,6 +264,51 @@ describe("BackendHostClient", () => {
     },
   );
 
+  it("retires a live backend when its framed transport closes", async () => {
+    const pair = await connectFramedLoopback();
+    try {
+      await Promise.all([pair.host.ready, pair.peer.ready]);
+      const inbound: BackendHostRequest[] = [];
+      pair.peer.onMessage((message) => inbound.push(message as BackendHostRequest));
+      const child = makeFakeChild();
+      forkMock.mockReturnValue(child);
+      const { client } = createClient(undefined, { transportFactory: () => pair.host });
+      const start = client.startSupervisor();
+      await vi.waitFor(() => expect(inbound).toHaveLength(1));
+      pair.peer.send({
+        version: BACKEND_HOST_PROTOCOL_VERSION,
+        kind: "reply",
+        replyTo: inbound[0]!.id,
+        ok: true,
+        data: null,
+      });
+      await vi.waitFor(() =>
+        expect(inbound.some((request) => request.operation === "start-supervisor")).toBe(true),
+      );
+      pair.peer.send({
+        version: BACKEND_HOST_PROTOCOL_VERSION,
+        kind: "reply",
+        replyTo: inbound.find((request) => request.operation === "start-supervisor")!.id,
+        ok: true,
+        data: null,
+      });
+      await start;
+      const call = client.call("getAgentStatuses", { wslDistros: [] });
+      await vi.waitFor(() =>
+        expect(inbound.some((request) => request.operation === "call-supervisor")).toBe(true),
+      );
+      pair.peer.close();
+      await expect(call).rejects.toThrow("Backend-host IPC channel closed.");
+      await vi.waitFor(() => expect(awaitTerminationMock).toHaveBeenCalledTimes(1));
+      child.emit("exit", 1);
+      await client.disposeAsync();
+    } finally {
+      pair.host.close();
+      pair.peer.close();
+      await new Promise<void>((resolve) => pair.server.close(() => resolve()));
+    }
+  });
+
   it("runs the backend protocol over an injected framed loopback socket", async () => {
     const pair = await connectFramedLoopback();
     try {

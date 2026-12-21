@@ -491,6 +491,9 @@ while IFS= read -r line; do
       configured=yes
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","category":"model","currentValue":"qwen-coder(openai)","options":[{"value":"qwen-coder(openai)"}]},{"id":"reasoning_effort","category":"thought_level","currentValue":"none","options":[{"value":"none"},{"value":"max"}]}]}}'
       ;;
+    *'"method":"session/set_model"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'
+      ;;
     *'"method":"session/prompt"'*)
       test "${configured:-}" = yes
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp-ok"}}}}'
@@ -570,6 +573,22 @@ done
         .expect("handled")
         .expect("start ACP");
     assert_eq!(start_acp["threadId"], json!("th-acp-1"));
+
+    let snapshots = sup
+        .try_dispatch("getThreadSnapshots", &json!({}))
+        .expect("handled")
+        .expect("snapshots");
+    let snapshot = snapshots
+        .as_array()
+        .expect("snapshot list")
+        .iter()
+        .find(|snapshot| snapshot["threadId"] == "th-acp-1")
+        .expect("ACP snapshot");
+    assert_eq!(
+        snapshot["sessionRef"]["providerSessionId"],
+        json!("acp-sess-1")
+    );
+    assert_eq!(snapshot["canResumeWithConfig"], json!(true));
 
     let acp_events = wait_for_bus_event(&rx, Duration::from_secs(5), |evs| {
         evs.iter().any(|ev| {

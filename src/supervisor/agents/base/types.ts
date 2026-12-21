@@ -205,6 +205,8 @@ export interface StructuredSessionHandle {
    * Absent: startup joins openThread before disposal.
    */
   readonly supportsOpenCancellation?: boolean;
+  /** Interrupt acknowledgement can precede the terminal turn event. */
+  readonly waitsForInterruptedTurnCompletion?: boolean;
   openThread?(config: ThreadConfig, sessionRef?: SessionRef): Promise<string>;
   ensureResumeArtifacts?(): Promise<void>;
   waitForRolloutFile?(timeoutMs?: number): Promise<void>;

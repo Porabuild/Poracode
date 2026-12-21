@@ -20,7 +20,7 @@ import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import type { ElectronHostBridge } from "@/shared/clientRuntime";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
-import { runRustWriterBatchSync } from "@/shared/host/db/rustWriter";
+import { resolveHostDbWriterBinary, runRustWriterBatchSync } from "@/shared/host/db/rustWriter";
 import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
 import { createHostControlRequestProof } from "@/shared/hostOwnership/hostControlAuth";
 import type { SupervisorEvent } from "@/shared/ipc";
@@ -58,6 +58,9 @@ import {
   startTestHostd,
   type StartedTestHostd,
 } from "../../../../tests/fixtures/hostdTestFixture";
+
+// Keep a cold Cargo build outside the per-test database setup timeout.
+resolveHostDbWriterBinary();
 
 /**
  * Shared managed-root integration fixture backed on the real `poracode-hostd`

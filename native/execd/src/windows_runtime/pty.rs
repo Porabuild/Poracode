@@ -34,7 +34,8 @@ use windows::Win32::System::Threading::{
     LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_CREATION_FLAGS,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -157,11 +158,15 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
 fn pipe_console_flags(command: &str) -> PROCESS_CREATION_FLAGS {
-    // Detached wsl.exe can start the Linux process without forwarding stdin.
-    // Other pipe jobs avoid an extra console host during retirement.
+    // Detached WSL can lose stdin. A detached shell can also give its next
+    // console child a visible window, so wrappers need a hidden console to inherit.
     if std::path::Path::new(command)
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("wsl.exe"))
+        .file_stem()
+        .is_some_and(|name| {
+            ["wsl", "cmd", "powershell", "pwsh"]
+                .iter()
+                .any(|shell| name.eq_ignore_ascii_case(shell))
+        })
     {
         CREATE_NO_WINDOW
     } else {
@@ -462,6 +467,8 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
                     // Structured protocols require raw bytes. Do not mix provider
                     // diagnostics into stdout or inherit the executor control pipe.
                     flags |= pipe_console_flags(&start.command);
+                    startup.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+                    startup.StartupInfo.wShowWindow = 0; // SW_HIDE
                     stderr = File::create("NUL").map_err(|_| ())?;
                     let error = HANDLE(stderr.as_raw_handle());
                     startup.StartupInfo.hStdInput = pty_input.0;
@@ -804,13 +811,16 @@ mod environment_tests {
     use super::*;
 
     #[test]
-    fn only_wsl_pipe_launches_require_a_hidden_console() {
+    fn wsl_and_shell_wrappers_inherit_a_hidden_console() {
         assert_eq!(pipe_console_flags("wsl.exe"), CREATE_NO_WINDOW);
         assert_eq!(
             pipe_console_flags(r"C:\Windows\System32\WSL.EXE"),
             CREATE_NO_WINDOW
         );
         assert_eq!(pipe_console_flags("other-wsl.exe"), DETACHED_PROCESS);
+        for shell in [r"C:\Windows\System32\CMD.EXE", "powershell.exe", "pwsh"] {
+            assert_eq!(pipe_console_flags(shell), CREATE_NO_WINDOW);
+        }
         assert_eq!(pipe_console_flags("codex.exe"), DETACHED_PROCESS);
     }
 

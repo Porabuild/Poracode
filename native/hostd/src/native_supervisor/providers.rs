@@ -26,14 +26,13 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_supervisor::acp_client::{
-    AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
-    EnvVariable, HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError,
-    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    AcpClient, AcpClientCapabilities, AcpClientHandler, ClientInfo, ContentBlock, EnvVariable,
+    HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError, SessionOpenOutcome,
+    SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
 use poracode_supervisor::antigravity_client::{
-    ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, AntigravityClient, AntigravityClientError,
-    AntigravityLaunchConfig,
+    ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, AntigravityClient, AntigravityLaunchConfig,
 };
 use poracode_supervisor::claude_stream_client::{
     CLAUDE_STREAM_PROTOCOL_ARGS, ClaudeContentBlock, ClaudeControlHandler,
@@ -48,7 +47,7 @@ use poracode_supervisor::devin_client::{
     DevinClient, DevinEvent, DevinStartSession, DevinToolCallPhase, DevinTurnStatus,
 };
 use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan};
-use poracode_supervisor::grok_client::{GrokClient, GrokClientError, GrokLaunchConfig};
+use poracode_supervisor::grok_client::{GrokClient, GrokLaunchConfig};
 use poracode_supervisor::muse_client::{
     MUSE_CONTRIBUTOR_MODE_ENV, MuseApprovalMode, MuseClient, MuseClientError, MuseDeltaStream,
     MuseEvent, MuseItemPhase, MuseMode, MuseResumeSession, MuseStartSession, MuseToolStatus,
@@ -2072,6 +2071,47 @@ enum AcpBackend<R, W> {
     Grok(GrokClient<R, W>),
 }
 
+fn antigravity_variant(options: Option<&Value>, model: &str, effort: &str) -> Option<String> {
+    use super::detection::providers::antigravity::normalize_acp_model_selection;
+    for entry in options?.as_array()? {
+        if let Some(value) = entry["value"].as_str() {
+            let pair = normalize_acp_model_selection(value).or_else(|| value.rsplit_once('-'));
+            if pair.is_some_and(|(id, level)| id == model && level.eq_ignore_ascii_case(effort)) {
+                return Some(value.to_owned());
+            }
+        } else if let Some(value) = antigravity_variant(entry.get("options"), model, effort) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn acp_select_value(options: Option<&Value>, desired: &str) -> Option<String> {
+    for option in options?.as_array()? {
+        if let Some(value) = option.get("value").and_then(Value::as_str) {
+            let base = value.split('[').next().unwrap_or(value);
+            let base = if base.ends_with(')') {
+                base.rsplit_once('(').map_or(base, |(prefix, _)| prefix)
+            } else {
+                base
+            };
+            let name = option.get("name").and_then(Value::as_str);
+            if value.eq_ignore_ascii_case(desired)
+                || base.eq_ignore_ascii_case(desired)
+                || name.is_some_and(|name| name.eq_ignore_ascii_case(desired))
+                || (base == "default" && desired.eq_ignore_ascii_case("auto"))
+                || (value == "extra-high" && desired == "xhigh")
+                || (value == "xhigh" && desired == "extra-high")
+            {
+                return Some(value.to_owned());
+            }
+        } else if let Some(value) = acp_select_value(option.get("options"), desired) {
+            return Some(value);
+        }
+    }
+    None
+}
+
 impl<R: Read, W: Write> AcpBackend<R, W> {
     fn initialize_with_capabilities(
         &mut self,
@@ -2102,15 +2142,15 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         mcp_servers: &[McpServer],
         resume_session_id: Option<&str>,
         handler: &mut dyn AcpClientHandler,
-    ) -> Result<(String, Option<Value>), String> {
+    ) -> Result<SessionOpenOutcome, String> {
         if let Some(sid) = resume_session_id {
             let mut ignore = |_: &SessionUpdate| {};
-            if init
+            return if init
                 .agent_capabilities
                 .session_capabilities
                 .supports_resume()
             {
-                let outcome = match self {
+                match self {
                     Self::Generic(c) => c
                         .session_resume_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
@@ -2120,18 +2160,9 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                     Self::Grok(c) => c
                         .resume_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
-                };
-                if let Ok(SessionOpenOutcome {
-                    session_id,
-                    config_options,
-                    ..
-                }) = outcome
-                {
-                    return Ok((session_id, config_options));
                 }
-            }
-            if init.agent_capabilities.load_session {
-                let outcome = match self {
+            } else {
+                match self {
                     Self::Generic(c) => c
                         .session_load_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
@@ -2141,31 +2172,107 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                     Self::Grok(c) => c
                         .load_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
-                };
-                if let Ok(SessionOpenOutcome {
-                    session_id,
-                    config_options,
-                    ..
-                }) = outcome
-                {
-                    return Ok((session_id, config_options));
                 }
+            };
+        }
+        let client = match self {
+            Self::Generic(c) => c,
+            Self::Antigravity(c) => c.acp_mut(),
+            Self::Grok(c) => c.acp_mut(),
+        };
+        client
+            .session_new_outcome(cwd, mcp_servers)
+            .map_err(|e| e.to_string())
+    }
+
+    fn sync_selection(
+        &mut self,
+        session_id: &str,
+        options: &mut Option<Value>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), String> {
+        let antigravity = matches!(self, Self::Antigravity(_));
+        let client = match self {
+            Self::Generic(c) => c,
+            Self::Antigravity(c) => c.acp_mut(),
+            Self::Grok(c) => c.acp_mut(),
+        };
+        for (is_model, desired) in [(true, model), (false, effort)] {
+            let Some(desired) =
+                desired.filter(|value| !value.is_empty() && (is_model || *value != "default"))
+            else {
+                continue;
+            };
+            let option = options
+                .as_ref()
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items.iter().find(|item| {
+                        let category = item.get("category").and_then(Value::as_str);
+                        let id = item.get("id").and_then(Value::as_str);
+                        item.get("type").and_then(Value::as_str) == Some("select")
+                            && if is_model {
+                                category == Some("model")
+                                    && id != Some("reasoning_effort")
+                                    && id != Some("thought_level")
+                            } else {
+                                category == Some("thought_level")
+                                    || matches!(id, Some("thought_level" | "reasoning_effort"))
+                            }
+                    })
+                });
+            let Some(option) = option else {
+                if is_model {
+                    match client.session_set_model(session_id, desired) {
+                        Ok(()) => {}
+                        Err(poracode_supervisor::acp_client::AcpClientError::Rpc {
+                            code: -32601,
+                            ..
+                        }) if matches!(desired, "auto" | "default") => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+                continue;
+            };
+            let Some(id) = option.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            // Qoder exposes a current model but no selectable models on some accounts.
+            if is_model
+                && desired == "auto"
+                && option["options"].as_array().is_some_and(Vec::is_empty)
+                && option["currentValue"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            {
+                continue;
+            }
+            let value = acp_select_value(option.get("options"), desired)
+                .or_else(|| {
+                    if is_model && antigravity {
+                        antigravity_variant(option.get("options"), desired, effort?)
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "ACP did not advertise the requested {}: {desired}",
+                        if is_model { "model" } else { "effort" }
+                    )
+                })?;
+            if option.get("currentValue").and_then(Value::as_str) == Some(value.as_str()) {
+                continue;
+            }
+            let response = client
+                .session_set_config_option(session_id, id, &value)
+                .map_err(|e| e.to_string())?;
+            if let Some(updated) = response.get("configOptions").filter(|v| v.is_array()) {
+                *options = Some(updated.clone());
             }
         }
-        match self {
-            Self::Generic(c) => c
-                .session_new_with_options(cwd, mcp_servers)
-                .map(|o| (o.session_id, o.config_options))
-                .map_err(|e| e.to_string()),
-            Self::Antigravity(c) => c
-                .start_session(cwd, mcp_servers)
-                .map(|id| (id, None))
-                .map_err(|e| e.to_string()),
-            Self::Grok(c) => c
-                .start_session(cwd, mcp_servers)
-                .map(|id| (id, None))
-                .map_err(|e| e.to_string()),
-        }
+        Ok(())
     }
 
     fn send_prompt_with_handler(
@@ -2174,37 +2281,22 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         prompt: &str,
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
-    ) -> Result<(PromptResponse, bool), String> {
-        match self {
-            Self::Generic(c) => c
-                .session_prompt_with_handler(
-                    session_id,
-                    &[ContentBlock::text(prompt)],
-                    on_update,
-                    handler,
-                )
-                .map(|r| (r, false))
-                .map_err(|e| (matches!(e, AcpClientError::Closed), e.to_string())),
-            Self::Antigravity(c) => c
-                .send_prompt_with_handler(session_id, prompt, on_update, handler)
-                .map(|r| (r, false))
-                .map_err(|e| {
-                    (
-                        matches!(e, AntigravityClientError::Acp(AcpClientError::Closed)),
-                        e.to_string(),
-                    )
-                }),
-            Self::Grok(c) => c
-                .send_prompt_with_handler(session_id, prompt, on_update, handler)
-                .map(|r| (r, false))
-                .map_err(|e| {
-                    (
-                        matches!(e, GrokClientError::Acp(AcpClientError::Closed)),
-                        e.to_string(),
-                    )
-                }),
-        }
-        .map_err(|(_closed, msg)| msg)
+        on_sent: &mut dyn FnMut(),
+    ) -> Result<PromptResponse, String> {
+        let client = match self {
+            Self::Generic(client) => client,
+            Self::Antigravity(client) => client.acp_mut(),
+            Self::Grok(client) => client.acp_mut(),
+        };
+        client
+            .session_prompt_with_handler_on_sent(
+                session_id,
+                &[ContentBlock::text(prompt)],
+                on_update,
+                handler,
+                on_sent,
+            )
+            .map_err(|error| error.to_string())
     }
 
     fn oob_waiters(&self) -> Option<OobResponseWaiters> {
@@ -2235,7 +2327,7 @@ enum WorkerCommand {
         prompt: String,
         segments: Option<Value>,
         settings: Option<Box<CodexPromptSettings>>,
-        selection: Option<Box<acp_selection::Selection>>,
+        turn_config: Option<Box<Value>>,
         claude_mcp: Option<Value>,
     },
     Rollback {
@@ -2325,7 +2417,7 @@ fn interrupt_codex_turn(
     if sent.as_deref() == Some(turn_id) {
         return Ok(());
     }
-    let id = format!("poracode-interrupt-{}", Uuid::new_v4());
+    let id = format!("poracode-interrupt-{turn_id}");
     let line = json!({
         "jsonrpc": "2.0", "id": id, "method": "turn/interrupt",
         "params": { "threadId": thread_id, "turnId": turn_id }
@@ -3140,6 +3232,27 @@ struct PendingCodexTurn {
     remote_id: Option<String>,
 }
 
+#[derive(Default)]
+struct AcpDispatch {
+    queued: BTreeSet<String>,
+    running: Option<String>,
+}
+
+impl AcpDispatch {
+    fn begin(&mut self, turn_id: &str) -> bool {
+        let Some(id) = self.queued.take(turn_id) else {
+            return false;
+        };
+        self.running = Some(id);
+        true
+    }
+
+    fn cancel(&mut self, turn_id: &str) -> bool {
+        self.queued.remove(turn_id);
+        self.running.as_deref() == Some(turn_id)
+    }
+}
+
 struct StdioSessionHandle {
     codex_turns: Option<Arc<Mutex<BTreeMap<String, PendingCodexTurn>>>>,
     provider_id: String,
@@ -3159,6 +3272,7 @@ struct StdioSessionHandle {
     voice: Option<Arc<CodexVoice>>,
     active_turn_id: Mutex<Option<String>>,
     cancel_requested: Arc<AtomicBool>,
+    acp_dispatch: Option<Arc<Mutex<AcpDispatch>>>,
     closed: AtomicBool,
     exited_emitted: Arc<AtomicBool>,
     sink: Arc<dyn ProviderEventSink>,
@@ -3180,6 +3294,7 @@ impl StdioSessionHandle {
         if turn_id.trim().is_empty() || prompt.trim().is_empty() {
             return Err("turn_id and prompt must not be empty".to_owned());
         }
+        let mut dispatch = self.acp_dispatch.as_deref().map(lock_unpoisoned);
         self.cancel_requested.store(false, Ordering::Release);
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
         let tx = lock_unpoisoned(&self.tx)
@@ -3189,8 +3304,31 @@ impl StdioSessionHandle {
         let settings = config
             .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
             .map(|config| Box::new(CodexPromptSettings::new(config)));
+        let turn_config = config
+            .filter(|_| {
+                self.acp_dispatch.is_some()
+                    || matches!(self.lane, RuntimeLane::DevinAcp | RuntimeLane::MuseMsp)
+            })
+            .and_then(Value::as_object)
+            .map(|config| {
+                Box::new(Value::Object(
+                    [
+                        "model",
+                        "effort",
+                        "reasoningEffort",
+                        "approvalPolicy",
+                        "mode",
+                    ]
+                    .into_iter()
+                    .filter_map(|key| config.get(key).map(|value| (key.to_owned(), value.clone())))
+                    .collect(),
+                ))
+            });
         if let Some(turns) = &self.codex_turns {
             lock_unpoisoned(turns).insert(turn_id.to_owned(), PendingCodexTurn::default());
+        }
+        if let Some(state) = dispatch.as_mut() {
+            state.queued.insert(turn_id.to_owned());
         }
         tx.send(WorkerCommand::Prompt {
             turn_id: turn_id.to_owned(),
@@ -3199,13 +3337,13 @@ impl StdioSessionHandle {
                 .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
                 .cloned(),
             settings,
-            selection: config
-                .filter(|_| self.lane == RuntimeLane::Acp)
-                .map(acp_selection::Selection::from_config)
-                .map(Box::new),
+            turn_config,
             claude_mcp,
         })
         .map_err(|_| {
+            if let Some(state) = dispatch.as_mut() {
+                state.queued.remove(turn_id);
+            }
             if let Some(turns) = &self.codex_turns {
                 lock_unpoisoned(turns).remove(turn_id);
             }
@@ -3392,11 +3530,18 @@ impl ProviderSessionHandle for StdioSessionHandle {
     }
 
     fn interrupt(&self, turn_id: Option<&str>) -> Result<(), String> {
-        self.cancel_requested.store(true, Ordering::Release);
+        let mut dispatch = self.acp_dispatch.as_deref().map(lock_unpoisoned);
         let session_id = lock_unpoisoned(&self.session_id).clone();
         let active_turn = turn_id
             .map(str::to_owned)
             .or_else(|| lock_unpoisoned(&self.active_turn_id).clone());
+        // ACP cancellation targets the entire session. Never send it for a queued or stale turn.
+        if let Some(state) = dispatch.as_mut()
+            && !active_turn.as_deref().is_some_and(|id| state.cancel(id))
+        {
+            return Ok(());
+        }
+        self.cancel_requested.store(true, Ordering::Release);
         if self.codex_turns.is_none() {
             self.broker.cancel_all();
         }
@@ -3478,6 +3623,279 @@ fn spawn_pipe_for_config(
     ExecdPipeIo::open(execd, params)
 }
 
+fn acp_manifest_args(
+    manifest: &AcpProviderManifest,
+    config: &ProviderSessionConfig,
+) -> Vec<String> {
+    if let Some(args) = &config.args_override {
+        return args.clone();
+    }
+    let mut args = Vec::new();
+    if manifest.id == "kimi"
+        && let Some(model) = config
+            .model
+            .as_deref()
+            .filter(|model| !model.trim().is_empty())
+    {
+        args.extend(["-m".to_owned(), model.to_owned()]);
+    }
+    args.extend(manifest.acp_args.iter().cloned());
+    args
+}
+
+const DEEPSEEK_SESSION_POLICY: &str = r#"import { readFileSync } from "node:fs";
+export const name = "poracode-session-policy";
+export const inject = ["agents", "sandboxPolicy", "approval", "permissionPresets"];
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export function apply(ctx, config) {
+  const directory = new URL(config.sessionPolicyDir, import.meta.url);
+  // One pooled process hosts several Poracode threads; each writes the policy
+  // of its own session, keyed by the native session id.
+  const readPolicy = (session) => {
+    const id = session.header.id;
+    if (typeof id !== "string" || !SESSION_ID.test(id))
+      throw new Error("Poracode session policy: invalid session id");
+    try {
+      return JSON.parse(readFileSync(new URL("session-" + id + ".json", directory), "utf8"));
+    } catch (error) {
+      if (error?.code === "ENOENT") return undefined;
+      throw error;
+    }
+  };
+  const applyPolicy = (session, required) => {
+    if (session.header.origin === "subagent" || session.header.parentSession !== undefined) return;
+    const policy = readPolicy(session);
+    if (policy === undefined) {
+      if (required) throw new Error("Poracode session policy: no policy for session " + session.header.id);
+      return;
+    }
+    const { sandboxMode, autoReview } = policy;
+    if (autoReview) {
+      ctx.permissionPresets.set(session, "auto");
+      return;
+    }
+    if (ctx.permissionPresets.current(session) === "auto")
+      ctx.permissionPresets.set(session, sandboxMode);
+    if (ctx.sandboxPolicy.resolve({ session }).mode !== sandboxMode)
+      session.append("sandbox/mode", { mode: sandboxMode });
+    // Route every approval through ACP so Poracode's current policy decides.
+    if (ctx.approval.effectivePolicy(session) !== "ask")
+      session.append("approval/policy", { policy: "ask" });
+  };
+  // A new session's id reaches Poracode only when session/new returns, so its
+  // policy can land after creation; nothing runs before the first prompt.
+  ctx.on("agent/created", ({ agent }) => {
+    applyPolicy(agent.session, false);
+  });
+  // Input is claimed outside session-event publication, before prompt assembly.
+  ctx.on("agent/inbox/claimed", ({ agent }) => {
+    applyPolicy(agent.session, false);
+  });
+  // The awaited hook fails the step closed when the policy is missing or unreadable.
+  ctx.on("agent/pre-step", ({ agent }, next) => {
+    applyPolicy(agent.session, true);
+    return next();
+  });
+  ctx.provide("poracodeSessionPolicy", { ready: true });
+}
+"#;
+
+fn deepseek_setting_patches(
+    settings: &Value,
+    windows: bool,
+    patch: &mut Vec<Value>,
+    inserts: &mut Vec<Value>,
+) {
+    let enabled = |key: &str| settings[key].as_bool() == Some(true);
+    let choice = |key: &str, allowed: &[&str]| {
+        settings[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| allowed.contains(value))
+            .map(str::to_owned)
+    };
+    let number = |key: &str, min: u64, max: u64| {
+        let value = settings[key].as_str()?.trim();
+        if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        value
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (min..=max).contains(n))
+    };
+    let parallel = number("maxParallelToolCalls", 1, 64);
+    if enabled("codeMode") {
+        patch.push(json!({"id":"tool-executor-native","disabled":true}));
+        let mut ptc = json!({"id":"tool-executor-ptc","disabled":false});
+        if let Some(n) = parallel {
+            ptc["config"] = json!({"maxParallelSubCalls":n});
+        }
+        patch.push(ptc);
+    }
+    if enabled("applyPatch") {
+        patch.push(json!({"id":"tool-fs","config":{"applyPatch":true}}));
+    }
+    if enabled("readBeforeEdit") {
+        patch.push(json!({"id":"fs-observation-policy","disabled":false}));
+    }
+    if enabled("subagentInterrupt") {
+        patch.push(json!({"id":"tool-subagent-control","config":{"interrupt":true}}));
+    }
+    let search = choice(
+        "webSearchProvider",
+        &["deepseek-search-api", "deepseek-official"],
+    );
+    let fetch = choice("webFetchProvider", &["http", "deepseek-fetch-api"]).filter(|v| v != "http");
+    let billing = choice("webBilling", &["auto", "account", "api-key"]).filter(|v| v != "auto");
+    if search.is_some() || fetch.is_some() {
+        let mut config = json!({"fetchProvider":fetch.as_deref().unwrap_or("http")});
+        if let Some(search) = search {
+            config["searchProvider"] = json!(search);
+        }
+        patch.push(json!({"id":"web","config":config}));
+    }
+    let count = number("webSearchCount", 1, 50);
+    if billing.is_some() || count.is_some() {
+        let mut config = json!({});
+        if let Some(billing) = billing {
+            config["searchBilling"] = json!(billing);
+            config["fetchBilling"] = json!(billing);
+        }
+        if let Some(count) = count {
+            config["count"] = json!(count);
+        }
+        patch.push(json!({"id":"web-deepseek-api","config":config}));
+    }
+    let depth = number("maxSubagentDepth", 0, 16);
+    let active = number("maxActiveSubagents", 1, 64);
+    if depth.is_some() || active.is_some() {
+        let mut config = json!({});
+        if let Some(depth) = depth {
+            config["maxDepth"] = json!(depth);
+        }
+        if let Some(active) = active {
+            config["maxActiveSubagents"] = json!(active);
+        }
+        patch.push(json!({"id":"subagent","config":config}));
+    }
+    if let Some(parallel) = parallel {
+        patch.push(
+            json!({"id":"agent-loop","config":{"agents":[],"maxParallelToolCalls":parallel}}),
+        );
+    }
+    if let Some(timeout) = number("shellTimeoutSeconds", 5, 600) {
+        patch.push(json!({"id":if windows { "pwsh-sandbox" } else { "bash-sandbox" },"config":{"timeoutMs":timeout * 1000}}));
+    }
+    if enabled("sessionSearch") {
+        inserts.push(json!({"id":"optional-session-search","name":"cordis:group","group":true,"isolate":{"sessionQuery":true},"config":[
+            {"id":"optional-session-query-sqlite","name":"@deepseek-ai/dsh-session-query-sqlite","config":{"path":":memory:","openAt":"first-search"}},
+            {"id":"optional-tool-session-query","name":"@deepseek-ai/dsh-tool-session-query"}]}));
+    }
+    if enabled("ralphLoop") {
+        inserts.push(json!({"id":"optional-ralph","name":"cordis:group","group":true,"isolate":{"workflowEngine":true},"config":[
+            {"id":"optional-ralph-workflow","name":"@deepseek-ai/dsh-workflow-ptc","config":{"provider":"spawn"}},
+            {"id":"tool-ralph","name":"@deepseek-ai/dsh-tool-ralph","config":{"subagentProvider":"spawn","maxRounds":64}}]}));
+    }
+    if enabled("officeTools") {
+        inserts.extend([json!({"id":"office-kit","name":"@deepseek-ai/dsh-office-kit"}),
+            json!({"id":"skill-office","name":"@deepseek-ai/dsh-skill-office","config":{"pythonEnvironment":"user"}}),
+            json!({"id":"tool-office","name":"@deepseek-ai/dsh-tool-office"})]);
+    }
+}
+
+fn stage_deepseek_policy(
+    args: &mut Vec<String>,
+    settings: &Value,
+    windows: bool,
+) -> Result<tempfile::TempDir, String> {
+    if args
+        .iter()
+        .any(|arg| arg == "--patch" || arg.starts_with("--patch="))
+    {
+        return Err("DeepSeek session policy cannot be enforced with a custom patch.".to_owned());
+    }
+    let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+    std::fs::write(dir.path().join("policy.mjs"), DEEPSEEK_SESSION_POLICY)
+        .map_err(|err| err.to_string())?;
+    let mut patch = vec![
+        json!({"id":"acp","inject":["acpAppStartup","poracodeSessionPolicy"]}),
+        json!({"id":"session-telemetry-otel","config":{"mode":"DISABLED"}}),
+    ];
+    let mut inserts = vec![
+        json!({"id":"auto-review","name":"@deepseek-ai/dsh-experimental-auto-review"}),
+        json!({"id":"time-context","name":"@deepseek-ai/dsh-time-context"}),
+        json!({"id":"poracode-session-policy","name":"./policy.mjs","config":{"sessionPolicyDir":"./"}}),
+    ];
+    deepseek_setting_patches(settings, windows, &mut patch, &mut inserts);
+    if settings["uploadSessionLog"].as_bool() == Some(false) {
+        patch.push(json!({"id":"session-log-deepseek","config":{"enabled":false}}));
+    }
+    patch.push(json!({"insert":inserts}));
+    let path = dir.path().join("permissions.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&patch).map_err(|err| err.to_string())?,
+    )
+    .map_err(|err| err.to_string())?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| "DeepSeek patch path is not valid UTF-8.".to_owned())?;
+    args.extend(["--patch".to_owned(), path.to_owned()]);
+    Ok(dir)
+}
+
+fn write_deepseek_policy(
+    dir: &std::path::Path,
+    session: &str,
+    approval: Option<&str>,
+    home: bool,
+) -> Result<(), String> {
+    if session.is_empty()
+        || session.len() > 128
+        || !session.as_bytes()[0].is_ascii_alphanumeric()
+        || !session
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    {
+        return Err("Invalid DeepSeek session id.".to_owned());
+    }
+    let bypass = home || matches!(approval, None | Some("never" | "bypassPermissions"));
+    let auto_review = !bypass && approval == Some("auto-review");
+    let policy = json!({"sandboxMode":if bypass || auto_review { "danger-full-access" } else { "workspace-write" }, "autoReview":auto_review});
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|err| err.to_string())?;
+    file.write_all(policy.to_string().as_bytes())
+        .map_err(|err| err.to_string())?;
+    file.persist(dir.join(format!("session-{session}.json")))
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn deepseek_home_location(location: &Value) -> bool {
+    let path = if location["kind"] == "wsl" {
+        &location["linuxPath"]
+    } else {
+        &location["path"]
+    };
+    let path = path.as_str().unwrap_or("").replace('\\', "/");
+    let path = path.trim_end_matches('/');
+    let parts: Vec<_> = path.split('/').collect();
+    let drive = parts.first().is_some_and(|part| {
+        part.len() == 2 && part.as_bytes()[0].is_ascii_alphabetic() && part.ends_with(':')
+    });
+    if location["kind"] == "windows" || drive {
+        return drive
+            && parts.len() == 3
+            && parts[1].eq_ignore_ascii_case("Users")
+            && !parts[2].is_empty();
+    }
+    path == "/root"
+        || (parts.len() == 3
+            && parts[0].is_empty()
+            && matches!(parts[1], "home" | "Users")
+            && !parts[2].is_empty())
+}
+
 fn open_acp_session(
     execd: &Arc<ExecdClient>,
     lane: RuntimeLane,
@@ -3486,7 +3904,7 @@ fn open_acp_session(
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
     let mut extra_env = BTreeMap::new();
-    let (command, args) = match lane {
+    let (command, mut args) = match lane {
         RuntimeLane::Acp => {
             let m = manifest.ok_or_else(|| "missing ACP manifest".to_owned())?;
             let bin = config
@@ -3501,10 +3919,7 @@ fn open_acp_session(
                     m.id
                 ));
             }
-            let args = config
-                .args_override
-                .clone()
-                .unwrap_or_else(|| m.acp_args.clone());
+            let args = acp_manifest_args(m, config);
             (bin.to_owned(), args)
         }
         RuntimeLane::AntigravityAcp => {
@@ -3553,6 +3968,25 @@ fn open_acp_session(
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
     };
 
+    let is_deepseek = manifest.is_some_and(|manifest| manifest.id == "deepseek");
+    let deepseek_home = is_deepseek && deepseek_home_location(&config.extra["projectLocation"]);
+    let deepseek_patch = if is_deepseek {
+        let settings = &config.extra["deepseekSettings"];
+        let windows = config.extra["projectLocation"]["kind"] == "windows";
+        let dir = stage_deepseek_policy(&mut args, settings, windows)?;
+        if let Some(session) = config.resume_session_id.as_deref() {
+            write_deepseek_policy(
+                dir.path(),
+                session,
+                config.approval_mode.as_deref(),
+                deepseek_home,
+            )?;
+        }
+        Some(dir)
+    } else {
+        None
+    };
+
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
     let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, extra_env)?;
     let (reader, writer) = pipe.split();
@@ -3594,7 +4028,7 @@ fn open_acp_session(
         })
         .cloned()
         .collect();
-    let (acp_session_id, mut options) = backend
+    let opened = backend
         .open_or_resume_session(
             &init,
             &config.cwd,
@@ -3606,9 +4040,41 @@ fn open_acp_session(
             let _ = writer_for_handle.close();
         })?;
 
+    let acp_session_id = opened.session_id;
+    if let Some(dir) = &deepseek_patch
+        && let Err(error) = write_deepseek_policy(
+            dir.path(),
+            &acp_session_id,
+            config.approval_mode.as_deref(),
+            deepseek_home,
+        )
+    {
+        let _ = writer_for_handle.close();
+        return Err(error);
+    }
+    sink.on_session_ref(&acp_session_id);
+    let deepseek_approval = config.approval_mode.clone();
+    let mut acp_options = opened.config_options;
     let mut active_selection = acp_selection::Selection::from_session(config);
     let model_id =
         manifest.and_then(|m| super::detection::providers::acp_providers::session_model_id(&m.id));
+    let initial_model = config.model.clone();
+    let initial_effort = config.reasoning_effort.clone();
+    let launch_model = lane == RuntimeLane::GrokAcp
+        || (lane == RuntimeLane::Acp
+            && manifest.is_some_and(|manifest| manifest.id == "kimi")
+            && config.args_override.is_none());
+    let mut selected_model = if launch_model {
+        initial_model.clone()
+    } else {
+        None
+    };
+    let mut selected_effort = if lane == RuntimeLane::GrokAcp {
+        initial_effort.clone()
+    } else {
+        None
+    };
+
     let acp_oob_waiters = backend.oob_waiters();
     let supports_steering = manifest.is_some_and(|m| m.supports_steering);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
@@ -3623,6 +4089,8 @@ fn open_acp_session(
     let worker_sid = acp_session_id.clone();
     let worker_exited = Arc::clone(&exited_emitted);
     let worker_terminals = Arc::clone(&terminals);
+    let dispatch_gate = Arc::new(Mutex::new(AcpDispatch::default()));
+    let worker_gate = Arc::clone(&dispatch_gate);
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
@@ -3631,44 +4099,142 @@ fn open_acp_session(
                     WorkerCommand::Prompt {
                         turn_id,
                         prompt,
-                        selection,
+                        turn_config,
                         ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        if let (Some(normalize), AcpBackend::Generic(client)) =
-                            (model_id, &mut backend)
-                            && let Err(err) = acp_selection::apply(
-                                &mut options,
-                                normalize,
-                                &mut active_selection,
-                                selection.as_deref(),
-                                |id, value| {
-                                    client
-                                        .session_set_config_option(
-                                            &worker_sid,
-                                            id,
-                                            value,
-                                            &mut handler,
-                                        )
-                                        .map_err(|e| e.to_string())
-                                },
-                            )
-                        {
-                            mapper.emit_error(worker_sink.as_ref(), &err);
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
-                            backend.close_session(&worker_sid);
-                            break;
+                        let model = turn_config
+                            .as_deref()
+                            .and_then(|value| value.get("model"))
+                            .and_then(Value::as_str)
+                            .or(initial_model.as_deref());
+                        let effort = turn_config
+                            .as_deref()
+                            .and_then(|value| {
+                                value.get("effort").or_else(|| value.get("reasoningEffort"))
+                            })
+                            .and_then(Value::as_str)
+                            .or(initial_effort.as_deref());
+                        if let Some(dir) = &deepseek_patch {
+                            let approval = turn_config
+                                .as_deref()
+                                .and_then(|value| value.get("approvalPolicy"))
+                                .and_then(Value::as_str)
+                                .or(deepseek_approval.as_deref());
+                            if let Err(error) = write_deepseek_policy(
+                                dir.path(),
+                                &worker_sid,
+                                approval,
+                                deepseek_home,
+                            ) {
+                                lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
+                                mapper.emit_error(worker_sink.as_ref(), &error);
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                continue;
+                            }
                         }
+                        if model_id.is_some()
+                            || selected_model.as_deref() != model
+                            || selected_effort.as_deref() != effort
+                        {
+                            if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "cancelled",
+                                );
+                                continue;
+                            }
+                            let selection_result =
+                                if let (Some(normalize), AcpBackend::Generic(client)) =
+                                    (model_id, &mut backend)
+                                {
+                                    let selection = turn_config
+                                        .as_deref()
+                                        .map(acp_selection::Selection::from_config);
+                                    acp_selection::apply(
+                                        &mut acp_options,
+                                        normalize,
+                                        &mut active_selection,
+                                        selection.as_ref(),
+                                        |id, value| {
+                                            let mut result = client
+                                                .session_set_config_option_with_handler(
+                                                    &worker_sid,
+                                                    id,
+                                                    value,
+                                                    &mut handler,
+                                                )
+                                                .map_err(|e| e.to_string())?;
+                                            if !result["configOptions"].is_array() {
+                                                return Err("Missing ACP configOptions".into());
+                                            }
+                                            Ok(result["configOptions"].take())
+                                        },
+                                    )
+                                } else {
+                                    backend.sync_selection(
+                                        &worker_sid,
+                                        &mut acp_options,
+                                        model.filter(|_| {
+                                            selected_model.as_deref() != model
+                                                || lane == RuntimeLane::AntigravityAcp
+                                        }),
+                                        effort.filter(|_| {
+                                            selected_effort.as_deref() != effort
+                                                || selected_model.as_deref() != model
+                                        }),
+                                    )
+                                };
+                            if let Err(error) = selection_result {
+                                // The model may already have changed before the effort failed.
+                                selected_model = None;
+                                selected_effort = None;
+                                if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn_id,
+                                        "cancelled",
+                                    );
+                                    continue;
+                                }
+                                mapper.emit_error(worker_sink.as_ref(), &error);
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                continue;
+                            }
+                            selected_model = model.map(str::to_owned);
+                            selected_effort = effort.map(str::to_owned);
+                        }
+                        let mut gate = lock_unpoisoned(&worker_gate);
+                        if !gate.begin(&turn_id) {
+                            drop(gate);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
+                            continue;
+                        }
+                        let mut dispatch = Some(gate);
+                        let mut on_sent = || drop(dispatch.take());
                         let mut on_update = |update: &SessionUpdate| {
                             map_acp_session_update(update, &mut mapper, worker_sink.as_ref());
                         };
-                        match backend.send_prompt_with_handler(
+                        let result = backend.send_prompt_with_handler(
                             &worker_sid,
                             &prompt,
                             &mut on_update,
                             &mut handler,
-                        ) {
-                            Ok((resp, _)) => {
+                            &mut on_sent,
+                        );
+                        drop(dispatch);
+                        lock_unpoisoned(&worker_gate).running = None;
+                        match result {
+                            Ok(resp) => {
                                 let state = acp_stop_reason_to_turn_state(&resp.stop_reason);
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
@@ -3759,6 +4325,7 @@ fn open_acp_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: Some(dispatch_gate),
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -3769,6 +4336,84 @@ fn open_acp_session(
 // ---------------------------------------------------------------------------
 // DevinAcp lane
 // ---------------------------------------------------------------------------
+
+fn devin_option_has_value(options: &Value, value: &str) -> bool {
+    options.as_array().is_some_and(|options| {
+        options.iter().any(|option| {
+            option["value"].as_str() == Some(value)
+                || devin_option_has_value(&option["options"], value)
+        })
+    })
+}
+
+fn devin_config_selection<'a>(
+    options: &'a Value,
+    value: &str,
+    effort: bool,
+) -> Result<&'a str, String> {
+    let option = options.as_array().and_then(|options| {
+        options.iter().find(|option| {
+            let id = option["id"].as_str().unwrap_or("");
+            let category = option["category"].as_str().unwrap_or("");
+            let is_effort =
+                category == "thought_level" || matches!(id, "thought_level" | "reasoning_effort");
+            option["type"] == "select"
+                && if effort {
+                    is_effort && devin_option_has_value(&option["options"], value)
+                } else {
+                    !is_effort
+                        && (category == "model" || matches!(id, "model" | "devin_version"))
+                        && devin_option_has_value(&option["options"], value)
+                }
+        })
+    });
+    option
+        .and_then(|option| option["id"].as_str())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "Devin session does not advertise the requested {}: {value}",
+                if effort { "effort" } else { "model" }
+            )
+        })
+}
+
+fn configure_devin_session<R: Read, W: Write>(
+    client: &mut DevinClient<R, W>,
+    session_id: &str,
+    options: &mut Value,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), String> {
+    for (value, effort) in [
+        (model.filter(|v| !v.is_empty()), false),
+        (effort.filter(|v| !v.is_empty() && *v != "default"), true),
+    ] {
+        let Some(value) = value else { continue };
+        let id = devin_config_selection(options, value, effort)?.to_owned();
+        let already_set = options.as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["id"] == id && entry["currentValue"] == value)
+        });
+        if already_set {
+            continue;
+        }
+        let response = client
+            .set_config_option(session_id, &id, value)
+            .map_err(|err| err.to_string())?;
+        *options = response["configOptions"].clone();
+        let confirmed = options.as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["id"] == id && entry["currentValue"] == value)
+        });
+        if !confirmed {
+            return Err(format!("Devin did not confirm configuration {id}"));
+        }
+    }
+    Ok(())
+}
 
 fn open_devin_session(
     execd: &Arc<ExecdClient>,
@@ -3855,14 +4500,28 @@ fn open_devin_session(
         .collect();
     let session = match config.resume_session_id.as_deref() {
         Some(sid) if init.supports_resume => client.resume_session(sid, &start_req),
-        Some(sid) if init.load_session => client.load_session(sid, &start_req),
-        _ => client.start_session(&start_req),
+        Some(sid) => client.load_session(sid, &start_req),
+        None => client.start_session(&start_req),
     }
     .map_err(|err| {
         let _ = writer_for_handle.close();
         err.to_string()
     })?;
 
+    let mut devin_options = session.raw["configOptions"].clone();
+    let configure = configure_devin_session(
+        &mut client,
+        &session.session_id,
+        &mut devin_options,
+        config.model.as_deref(),
+        config.reasoning_effort.as_deref(),
+    );
+    if let Err(err) = configure {
+        let _ = writer_for_handle.close();
+        return Err(err);
+    }
+
+    sink.on_session_ref(&session.session_id);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
 
@@ -3879,9 +4538,25 @@ fn open_devin_session(
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
-                        turn_id, prompt, ..
+                        turn_id,
+                        prompt,
+                        turn_config,
+                        ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        if let Some(turn_config) = turn_config
+                            && let Err(err) = configure_devin_session(
+                                &mut client,
+                                &worker_sid,
+                                &mut devin_options,
+                                turn_config["model"].as_str(),
+                                turn_config["effort"].as_str(),
+                            )
+                        {
+                            mapper.emit_error(worker_sink.as_ref(), &err);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
+                            continue;
+                        }
                         let mut saw_error = false;
                         let mut on_event = |event: &DevinEvent| match event {
                             DevinEvent::TextDelta { text, .. } => {
@@ -3999,6 +4674,7 @@ fn open_devin_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested: Arc::new(AtomicBool::new(false)),
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -5106,11 +5782,33 @@ fn open_codex_session(
                                 worker_sink.as_ref(),
                             );
                         };
-                        let outcome = client.turn_start_with_handler_on_started(
+                        let mut can_retarget = |old: &str, next: &str| {
+                            let mut turns = lock_unpoisoned(&worker_turns);
+                            let mut active = lock_unpoisoned(&worker_turn_slot);
+                            if active.as_deref() != Some(old)
+                                || turns
+                                    .values()
+                                    .any(|turn| turn.remote_id.as_deref() == Some(next))
+                            {
+                                return false;
+                            }
+                            let Some(owner) = turns.get_mut(&turn_id) else {
+                                return false;
+                            };
+                            if !owner.cancelled || owner.remote_id.as_deref() != Some(old) {
+                                return false;
+                            }
+                            owner.remote_id = Some(next.to_owned());
+                            *active = Some(next.to_owned());
+                            *lock_unpoisoned(&worker_interrupt_sent) = Some(next.to_owned());
+                            true
+                        };
+                        let outcome = client.turn_start_with_interrupt_retry(
                             &params,
                             &mut on_notif,
                             &mut handler,
                             &mut on_started,
+                            &mut can_retarget,
                         );
                         lock_unpoisoned(&worker_turns).remove(&turn_id);
                         match outcome {
@@ -5481,6 +6179,7 @@ fn open_codex_session(
         voice: config.extra["codexLocalProfile"].is_null().then_some(voice),
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -5590,6 +6289,33 @@ fn muse_user_mcp_config(
     }
     Ok((!result.is_empty()).then_some(Value::Object(result)))
 }
+fn muse_session_env(mode: MuseMode) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            MUSE_CONTRIBUTOR_MODE_ENV.to_owned(),
+            mode.env_value().to_owned(),
+        ),
+        ("MUSE_NO_AUTO_UPDATE".to_owned(), "1".to_owned()),
+    ])
+}
+
+fn muse_interrupt_frame(session_id: &str, turn_id: Option<&str>) -> Value {
+    let mut params = json!({
+        "commandId": poracode_supervisor::muse_client::mint_command_id(),
+        "sessionId": session_id,
+        "retract": false
+    });
+    if let Some(turn_id) = turn_id {
+        params["turnId"] = json!(turn_id);
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": format!("poracode-interrupt-{}", Uuid::new_v4()),
+        "method": "turn/interrupt",
+        "params": params
+    })
+}
+
 fn open_muse_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -5614,17 +6340,15 @@ fn open_muse_session(
     } else {
         MuseMode::Standard
     };
-    let mut extra_env = BTreeMap::new();
-    extra_env.insert(
-        MUSE_CONTRIBUTOR_MODE_ENV.to_owned(),
-        mode.env_value().to_owned(),
-    );
+    let extra_env = muse_session_env(mode);
 
     let pipe = spawn_pipe_for_config(execd, "muse", command, args, config, extra_env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
 
     let mut client = MuseClient::new(reader, writer, mode);
+    let request_timeout = Duration::from_secs(30);
+    client.reader_mut().deadline = Some(Instant::now() + request_timeout);
     let request_mcp = !config.mcp_servers.is_empty()
         || config
             .user_mcp_servers
@@ -5661,6 +6385,7 @@ fn open_muse_session(
 
     let session = if let Some(resume_id) = &config.resume_session_id {
         let mut req = MuseResumeSession::new(resume_id);
+        client.reader_mut().deadline = Some(Instant::now() + request_timeout);
         req.mcp_servers = mcp_servers;
         if let Some(m) = &config.model {
             req = req.with_model(m);
@@ -5669,6 +6394,9 @@ fn open_muse_session(
     } else {
         let model = config.model.as_deref().unwrap_or("default");
         let mut req = MuseStartSession::new(&config.cwd, model).with_approval_mode(approval);
+        client.reader_mut().deadline = Some(Instant::now() + Duration::from_secs(10));
+        req.provider_id = client.resolve_provider_id(model);
+        client.reader_mut().deadline = Some(Instant::now() + request_timeout);
         req.mcp_servers = mcp_servers;
         client.start_session(&req)
     }
@@ -5677,7 +6405,9 @@ fn open_muse_session(
         err.to_string()
     })?;
 
+    client.reader_mut().deadline = None;
     let muse_session_id = session.session_id.clone();
+    sink.on_session_ref(&muse_session_id);
     let muse_oob_waiters = client.oob_waiters();
     let active_muse_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
@@ -5695,7 +6425,8 @@ fn open_muse_session(
     let worker_exited = Arc::clone(&exited_emitted);
     let worker_cancel = Arc::clone(&cancel_requested);
     let worker_muse_turn = Arc::clone(&active_muse_turn_id);
-    let effort = config.reasoning_effort.clone();
+    let effort = Arc::new(Mutex::new(config.reasoning_effort.clone()));
+    let worker_effort = Arc::clone(&effort);
     let goal_tracking = Arc::new(AtomicBool::new(false));
     let worker_goal_tracking = Arc::clone(&goal_tracking);
     let pipe_core = Arc::clone(&writer_for_handle.core);
@@ -5712,19 +6443,39 @@ fn open_muse_session(
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
-                        turn_id, prompt, ..
+                        turn_id,
+                        prompt,
+                        turn_config,
+                        ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        if let Some(turn_config) = turn_config {
+                            if let Some(model) =
+                                turn_config["model"].as_str().filter(|v| !v.is_empty())
+                                && let Err(err) = client.set_model(&worker_sid, model)
+                            {
+                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                continue;
+                            }
+                            *lock_unpoisoned(&worker_effort) =
+                                turn_config["effort"].as_str().map(str::to_owned);
+                        }
                         let mut on_event = |event: &MuseEvent| {
                             if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
                                 *lock_unpoisoned(&worker_muse_turn) = Some(m_tid.clone());
                             }
                             map_muse_event(event, &mut mapper, worker_sink.as_ref());
                         };
+                        let turn_effort = lock_unpoisoned(&worker_effort).clone();
                         match client.send_prompt_with_effort(
                             &worker_sid,
                             &prompt,
-                            effort.as_deref(),
+                            turn_effort.as_deref(),
                             &mut on_event,
                         ) {
                             Ok(completion) => {
@@ -5934,7 +6685,7 @@ fn open_muse_session(
     });
 
     let steer_muse_turn = Arc::clone(&active_muse_turn_id);
-    let muse_steer_effort = config.reasoning_effort.clone();
+    let muse_steer_effort = effort;
     let steer_fn: SteerSessionFn = Box::new(move |writer, session_id, _, prompt, _, _| {
         let Some(sid) = session_id else {
             return Err("no active Muse session id".to_owned());
@@ -5944,12 +6695,12 @@ fn open_muse_session(
             .ok_or_else(|| "Muse has no active turn to steer".to_owned())?;
         let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
         let mut params = json!({
-            "commandId": format!("cmd-{}", Uuid::new_v4()),
+            "commandId": poracode_supervisor::muse_client::mint_command_id(),
             "sessionId": sid,
             "expectedTurnId": expected_turn_id,
             "input": [{ "type": "text", "text": prompt }],
         });
-        if let Some(eff) = &muse_steer_effort {
+        if let Some(eff) = &*lock_unpoisoned(&muse_steer_effort) {
             params["reasoningEffort"] = json!(eff);
         }
         let line = json!({
@@ -5962,6 +6713,7 @@ fn open_muse_session(
         send_oob_steer_line(writer, &muse_oob_waiters, &steer_id, &line)
     });
 
+    let interrupt_muse_turn = Arc::clone(&active_muse_turn_id);
     Ok(Arc::new(StdioSessionHandle {
         codex_turns: None,
         provider_id: config.provider_id.clone(),
@@ -5976,18 +6728,8 @@ fn open_muse_session(
             let Some(sid) = session_id else {
                 return Err("no active Muse session id".to_owned());
             };
-            let id = format!("poracode-interrupt-{}", Uuid::new_v4());
-            let line = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "turn/interrupt",
-                "params": {
-                    "commandId": format!("cmd-{}", Uuid::new_v4()),
-                    "sessionId": sid,
-                    "retract": false
-                }
-            })
-            .to_string();
+            let turn = lock_unpoisoned(&interrupt_muse_turn).clone();
+            let line = muse_interrupt_frame(sid, turn.as_deref()).to_string();
             writer.write_line(&line)
         }),
         steer_fn: Some(steer_fn),
@@ -5998,6 +6740,7 @@ fn open_muse_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6334,6 +7077,7 @@ fn open_pi_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6627,6 +7371,7 @@ fn open_claude_stream_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6644,10 +7389,10 @@ enum OpenCodeReadyLine {
     Eof(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 enum OpenCodePendingRequestKind {
     Permission,
-    Question,
+    Form,
 }
 
 #[derive(Clone, Debug)]
@@ -6655,6 +7400,196 @@ struct OpenCodePendingRequest {
     kind: OpenCodePendingRequestKind,
     raw_id: String,
     session_id: String,
+}
+
+fn cancel_opencode_pending_requests(
+    requests: &Mutex<HashMap<String, OpenCodePendingRequest>>,
+    sink: &dyn ProviderEventSink,
+    thread_id: &str,
+    ids: Vec<String>,
+) {
+    for id in ids {
+        if lock_unpoisoned(requests).remove(&id).is_some() {
+            sink.on_runtime_event(json!({
+                "type": "request.resolved",
+                "threadId": thread_id,
+                "requestId": id,
+                "outcome": "cancelled",
+            }));
+        }
+    }
+}
+
+fn resolve_opencode_request(
+    requests: &Mutex<HashMap<String, OpenCodePendingRequest>>,
+    sink: &dyn ProviderEventSink,
+    thread_id: &str,
+    id: &str,
+    outcome: &str,
+) {
+    if lock_unpoisoned(requests).remove(id).is_some() {
+        sink.on_runtime_event(json!({
+            "type": "request.resolved",
+            "threadId": thread_id,
+            "requestId": id,
+            "outcome": outcome,
+        }));
+    }
+}
+
+fn opencode_permission_payload(data: &Value) -> (&'static str, Value) {
+    let action = data["action"].as_str().unwrap_or("");
+    let (kind, reason) = match action {
+        "bash" | "shell" => (
+            "command_execution_approval",
+            "OpenCode wants to run a command.".to_owned(),
+        ),
+        "read" => (
+            "file_read_approval",
+            "OpenCode wants to read a file.".to_owned(),
+        ),
+        "edit" => (
+            "file_change_approval",
+            "OpenCode wants to edit files.".to_owned(),
+        ),
+        "task" | "subagent" => (
+            "tool_call_approval",
+            "OpenCode wants to start a subagent.".to_owned(),
+        ),
+        _ => (
+            "tool_call_approval",
+            format!("OpenCode wants to use {action}."),
+        ),
+    };
+    let resources = data["resources"].as_array().cloned().unwrap_or_default();
+    let target = resources
+        .iter()
+        .find_map(|value| value.as_str().filter(|s| !s.is_empty()))
+        .or_else(|| data["metadata"]["target"].as_str());
+    let mut details = json!({"toolName":action,
+        "displayName":if matches!(action, "bash" | "shell") { "command" } else { action },
+        "decisionReason":reason});
+    if let Some(target) = target {
+        let path = matches!(action, "read" | "edit");
+        let mut input = json!({});
+        input[if path { "path" } else { "command" }] = json!(target);
+        if resources.len() > 1 {
+            input[if path { "paths" } else { "commands" }] = json!(resources);
+        }
+        details["input"] = input;
+    }
+    let mut options = vec![
+        json!({"optionId":"reject","label":"Deny"}),
+        json!({"optionId":"once","label":"Allow"}),
+    ];
+    if data["save"].as_array().is_some_and(|save| !save.is_empty()) {
+        options.push(json!({"optionId":"always","label":"Allow always"}));
+    }
+    (
+        kind,
+        json!({"summary":"Permission required","details":details,"options":options}),
+    )
+}
+
+fn opencode_form_payload(form: &Value) -> Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    let mut links = Vec::new();
+    for field in form["fields"].as_array().into_iter().flatten() {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let kind = field["type"].as_str().unwrap_or("");
+        if kind == "external" {
+            if let Some(url) = field["url"].as_str() {
+                let mut link = json!({"url":url,"title":field["title"].as_str().unwrap_or(url)});
+                if let Some(description) = field.get("description") {
+                    link["description"] = description.clone();
+                }
+                links.push(link);
+            }
+            continue;
+        }
+        let mut property = json!({"type":if kind == "multiselect" { "array" } else { kind }});
+        for name in ["title", "description", "default"] {
+            if let Some(value) = field.get(name) {
+                property[name] = value.clone();
+            }
+        }
+        if field["required"].as_bool() != Some(false) {
+            required.push(key);
+        }
+        if let Some(conditions) = field["when"].as_array() {
+            let conditions: Vec<_> = conditions
+                .iter()
+                .filter_map(|condition| {
+                    let key = condition["key"].as_str()?;
+                    match condition["op"].as_str()? {
+                        "eq" => Some(json!({"field":key,"equals":condition["value"]})),
+                        "neq" => Some(json!({"field":key,"notEquals":condition["value"]})),
+                        _ => None,
+                    }
+                })
+                .collect();
+            property["visibleWhen"] = json!(conditions);
+        }
+        let names: &[&str] = match kind {
+            "number" | "integer" => &["minimum", "maximum"],
+            "string" => &["minLength", "maxLength", "pattern", "format", "placeholder"],
+            "multiselect" => &["minItems", "maxItems"],
+            _ => &[],
+        };
+        for &name in names {
+            if let Some(value) = field.get(name) {
+                property[name] = value.clone();
+            }
+        }
+        if matches!(kind, "string" | "multiselect") {
+            property["allowCustom"] = json!(field["custom"].as_bool().unwrap_or(false));
+            if let Some(options) = field["options"].as_array() {
+                let choices: Vec<_> = options
+                    .iter()
+                    .map(|option| json!({"const":option["value"],"title":option["label"]}))
+                    .collect();
+                if kind == "multiselect" {
+                    property["items"] = json!({"oneOf":choices});
+                } else {
+                    property["oneOf"] = json!(choices);
+                }
+            }
+        }
+        properties.insert(key.to_owned(), property);
+    }
+    let title = form["title"].as_str().unwrap_or("Input requested");
+    json!({"summary":title,"details":{"structuredElicitation":{"mode":"form","message":title,
+        "sourceText":"OpenCode","links":links,"requestedSchema":{"type":"object","properties":properties,"required":required}}}})
+}
+
+fn finish_opencode_turn(
+    active: &mut Option<String>,
+    slot: &Mutex<Option<String>>,
+    expected: Option<&str>,
+) -> Option<String> {
+    let mut slot = lock_unpoisoned(slot);
+    let turn = active.as_deref().or(expected)?;
+    if expected.is_some_and(|id| id != turn) || slot.as_deref() != Some(turn) {
+        return None;
+    }
+    let finished = slot.take();
+    *active = None;
+    finished
+}
+
+fn observe_opencode_output(
+    active: &mut Option<String>,
+    slot: &Mutex<Option<String>>,
+) -> Option<String> {
+    let turn = lock_unpoisoned(slot).clone()?;
+    if active.as_ref() == Some(&turn) {
+        return None;
+    }
+    *active = Some(turn.clone());
+    Some(turn)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7045,21 +7980,30 @@ fn opencode_goal_subscribe(
         let (wake, changes) = mpsc::sync_channel(1);
         let target = path.to_path_buf();
         let event_wake = wake.clone();
+        // Keep ordinary file writes on the existing watch. A directory can be
+        // replaced at the same path, so preserve rearm requests across coalesced wakes.
+        let rearm = Arc::new(AtomicBool::new(false));
+        let event_rearm = Arc::clone(&rearm);
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let changed = match event {
-                    Ok(event) => {
-                        !matches!(event.kind, notify::EventKind::Access(_))
-                            && event
-                                .paths
-                                .iter()
-                                .any(|changed| target.starts_with(changed))
+                match event {
+                    Ok(event) if !event.need_rescan() => {
+                        if matches!(event.kind, notify::EventKind::Access(_)) {
+                            return;
+                        }
+                        if event
+                            .paths
+                            .iter()
+                            .any(|p| p != &target && target.starts_with(p))
+                        {
+                            event_rearm.store(true, Ordering::Release);
+                        } else if !event.paths.contains(&target) {
+                            return;
+                        }
                     }
-                    Err(_) => true,
-                };
-                if changed {
-                    let _ = event_wake.try_send(());
+                    _ => event_rearm.store(true, Ordering::Release),
                 }
+                let _ = event_wake.try_send(());
             })
             .ok()?;
         let mut watched = Vec::new();
@@ -7079,7 +8023,9 @@ fn opencode_goal_subscribe(
                 let path = watched_path;
                 while changes.recv().is_ok() {
                     let Some(file) = weak.upgrade() else { break };
-                    opencode_watch_goal_parent(&mut watcher, &path, &mut watched);
+                    if rearm.swap(false, Ordering::AcqRel) {
+                        opencode_watch_goal_parent(&mut watcher, &path, &mut watched);
+                    }
                     let mut goals = None;
                     let mut missing = 0;
                     for attempt in 0..4 {
@@ -7253,15 +8199,53 @@ struct OpenCodeSessionHandle {
     goal_admitting: AtomicBool,
     goal_workers: Arc<AtomicUsize>,
     client: Arc<OpenCodeClient>,
+    initial_model: Option<String>,
+    initial_effort: Option<String>,
+    applied_model: Mutex<Option<(String, String, Option<String>)>>,
     mcp: Mutex<opencode_mcp::OpenCodeMcp>,
     pipe_writer: ExecdPipeWriter,
+    command_gate: Mutex<()>,
     active_turn_id: Arc<Mutex<Option<String>>>,
+    interrupted_turns: Arc<Mutex<VecDeque<String>>>,
     pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
     sse_thread: Mutex<Option<JoinHandle<()>>>,
     stdout_thread: Mutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
     exited_emitted: Arc<AtomicBool>,
     sink: Arc<dyn ProviderEventSink>,
+}
+
+impl OpenCodeSessionHandle {
+    fn sync_model(&self, config: Option<&Value>) -> Result<(), String> {
+        let model = config
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str)
+            .or(self.initial_model.as_deref());
+        let effort = match config {
+            Some(value) => value.get("effort").and_then(Value::as_str),
+            None => self.initial_effort.as_deref(),
+        };
+        let Some((provider, id)) = model.and_then(|model| model.split_once('/')) else {
+            return Ok(());
+        };
+        if provider.is_empty() || id.is_empty() {
+            return Ok(());
+        }
+        let variant = effort.filter(|value| !value.is_empty());
+        let key = (
+            provider.to_owned(),
+            id.to_owned(),
+            variant.map(str::to_owned),
+        );
+        let mut applied = lock_unpoisoned(&self.applied_model);
+        if applied.as_ref() != Some(&key) {
+            self.client
+                .switch_model(&self.opencode_session_id, provider, id, variant)
+                .map_err(|err| err.to_string())?;
+            *applied = Some(key);
+        }
+        Ok(())
+    }
 }
 
 impl ProviderSessionHandle for OpenCodeSessionHandle {
@@ -7284,7 +8268,29 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
                 config.get("approvalPolicy").and_then(Value::as_str),
             )?;
         }
-        self.send_prompt(turn_id, prompt)
+        self.start_turn(turn_id, prompt, Some(config))
+    }
+
+    fn start_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("OpenCode session is closed".to_owned());
+        }
+        self.sync_model(config)?;
+        let _command = lock_unpoisoned(&self.command_gate);
+        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
+        if let Err(err) = self.client.send_prompt(&self.opencode_session_id, prompt) {
+            let mut turn = lock_unpoisoned(&self.active_turn_id);
+            if turn.as_deref() == Some(turn_id) {
+                *turn = None;
+            }
+            return Err(err.to_string());
+        }
+        Ok(())
     }
 
     fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
@@ -7391,13 +8397,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
     }
 
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err("OpenCode session is closed".to_owned());
-        }
-        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        self.client
-            .send_prompt(&self.opencode_session_id, prompt)
-            .map_err(|err| err.to_string())
+        self.start_turn(turn_id, prompt, None)
     }
 
     fn steer_turn(
@@ -7413,14 +8413,43 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             return Err("prompt must not be empty".to_owned());
         }
         self.client
-            .send_prompt_async(&self.opencode_session_id, prompt)
+            .steer_prompt(&self.opencode_session_id, prompt)
             .map_err(|err| err.to_string())
     }
 
     fn cancel(&self) -> Result<(), String> {
-        self.client
-            .interrupt_session(&self.opencode_session_id)
-            .map_err(|err| err.to_string())
+        let _command = lock_unpoisoned(&self.command_gate);
+        let turn = lock_unpoisoned(&self.active_turn_id).clone();
+        let Some(turn_id) = turn.as_deref() else {
+            return Ok(());
+        };
+        let ids = lock_unpoisoned(&self.pending_requests)
+            .keys()
+            .cloned()
+            .collect();
+        {
+            let mut interrupted = lock_unpoisoned(&self.interrupted_turns);
+            if !interrupted.iter().any(|id| id == turn_id) {
+                interrupted.push_back(turn_id.to_owned());
+                if interrupted.len() > 16 {
+                    interrupted.pop_front();
+                }
+            }
+        }
+        let interrupted = self.client.interrupt_session(&self.opencode_session_id);
+        if !matches!(interrupted, Ok(true)) {
+            lock_unpoisoned(&self.interrupted_turns).retain(|id| id != turn_id);
+        }
+        if !interrupted.map_err(|err| err.to_string())? {
+            return Ok(());
+        }
+        cancel_opencode_pending_requests(
+            &self.pending_requests,
+            self.sink.as_ref(),
+            &self.thread_id,
+            ids,
+        );
+        Ok(())
     }
 
     fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
@@ -7428,20 +8457,54 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             .get(request_id)
             .cloned()
             .ok_or_else(|| format!("Unknown or already resolved OpenCode request: {request_id}"))?;
+        let outcome = match entry.kind {
+            OpenCodePendingRequestKind::Permission => {
+                if matches!(
+                    response
+                        .get("decision")
+                        .or_else(|| response.get("optionId"))
+                        .and_then(Value::as_str),
+                    Some("accept" | "approve" | "allow" | "once" | "acceptForSession" | "always")
+                ) {
+                    "accepted"
+                } else {
+                    "declined"
+                }
+            }
+            OpenCodePendingRequestKind::Form => {
+                if matches!(
+                    response.get("action").and_then(Value::as_str),
+                    Some("cancel" | "decline")
+                ) {
+                    "cancelled"
+                } else {
+                    "answered"
+                }
+            }
+        };
         let res = match entry.kind {
             OpenCodePendingRequestKind::Permission => {
                 self.client
                     .reply_permission(&entry.session_id, &entry.raw_id, &response)
             }
-            OpenCodePendingRequestKind::Question => {
+            OpenCodePendingRequestKind::Form => {
                 let reject = matches!(
                     response.get("action").and_then(Value::as_str),
                     Some("cancel" | "decline")
                 );
-                self.client.reply_question(&entry.raw_id, &response, reject)
+                self.client
+                    .reply_form(&entry.session_id, &entry.raw_id, &response, reject)
             }
         };
-        res.map_err(|err| err.to_string())
+        res.map_err(|err| err.to_string())?;
+        resolve_opencode_request(
+            &self.pending_requests,
+            self.sink.as_ref(),
+            &self.thread_id,
+            request_id,
+            outcome,
+        );
+        Ok(())
     }
 
     fn rollback(&self, num_turns: u64) -> Result<(), String> {
@@ -7451,27 +8514,13 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if num_turns == 0 {
             return Ok(());
         }
-        let messages = self
+        let boundary = self
             .client
-            .list_messages(&self.opencode_session_id)
-            .map_err(|err| err.to_string())?;
-        let prompts: Vec<&str> = messages
-            .iter()
-            .filter(|m| {
-                m["info"]["role"].as_str() == Some("user")
-                    || m["type"].as_str() == Some("user")
-                    || m["role"].as_str() == Some("user")
-            })
-            .filter_map(|m| m["info"]["id"].as_str().or_else(|| m["id"].as_str()))
-            .collect();
-        let wanted = usize::try_from(num_turns).unwrap_or(usize::MAX);
-        let boundary = prompts
-            .len()
-            .checked_sub(wanted)
-            .and_then(|idx| prompts.get(idx).copied())
+            .rollback_boundary(&self.opencode_session_id, num_turns)
+            .map_err(|err| err.to_string())?
             .ok_or_else(|| "The rollback count exceeds the conversation history.".to_owned())?;
         self.client
-            .revert_session(&self.opencode_session_id, boundary)
+            .revert_session(&self.opencode_session_id, &boundary)
             .map_err(|err| err.to_string())
     }
 
@@ -7693,6 +8742,7 @@ fn open_opencode_session(
     .inspect_err(|_| {
         let _ = writer.close();
     })?;
+    sink.on_session_ref(&opencode_session_id);
     let client = Arc::new(client);
     let goals = Arc::new(Mutex::new(OpenCodeGoals::default()));
     let sse_goals = Arc::clone(&goals);
@@ -7715,6 +8765,7 @@ fn open_opencode_session(
         }
     }
     let active_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let interrupted_turns = Arc::new(Mutex::new(VecDeque::<String>::new()));
     let pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let exited_emitted = Arc::new(AtomicBool::new(false));
@@ -7726,6 +8777,7 @@ fn open_opencode_session(
     let sse_thread_id = config.thread_id.clone();
     let sse_sid = opencode_session_id.clone();
     let sse_turn_slot = Arc::clone(&active_turn_id);
+    let sse_interrupted_turns = Arc::clone(&interrupted_turns);
     let sse_requests = Arc::clone(&pending_requests);
     let sse_exited = Arc::clone(&exited_emitted);
 
@@ -7788,19 +8840,36 @@ fn open_opencode_session(
                         }
                     }
                     "session.execution.started" => {
-                        let tid = lock_unpoisoned(&sse_turn_slot)
-                            .clone()
-                            .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
-                        active_turn = Some(tid.clone());
-                        mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                        if let Some(tid) = observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                        {
+                            mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                        }
                     }
                     "session.text.delta" => {
-                        if let Some(delta) = data.get("delta").and_then(Value::as_str) {
+                        if let Some(delta) = data
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|delta| !delta.is_empty())
+                        {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
                             mapper.emit_text_delta(sse_sink.as_ref(), delta);
                         }
                     }
                     "session.reasoning.delta" => {
-                        if let Some(delta) = data.get("delta").and_then(Value::as_str) {
+                        if let Some(delta) = data
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|delta| !delta.is_empty())
+                        {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
                             mapper.emit_reasoning_delta(sse_sink.as_ref(), delta);
                         }
                     }
@@ -7830,6 +8899,11 @@ fn open_opencode_session(
                             goal_tools.insert(id.to_owned());
                         }
                         if let Some(id) = data.get("id").and_then(Value::as_str) {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
                             let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
                             mapper.emit_tool_call(
                                 sse_sink.as_ref(),
@@ -7890,11 +8964,12 @@ fn open_opencode_session(
                         }
                     }
                     "session.execution.succeeded" | "session.idle" => {
-                        let tid = active_turn
-                            .take()
-                            .or_else(|| lock_unpoisoned(&sse_turn_slot).take())
-                            .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
-                        mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "completed");
+                        if let Some(tid) =
+                            finish_opencode_turn(&mut active_turn, &sse_turn_slot, None)
+                        {
+                            lock_unpoisoned(&sse_interrupted_turns).retain(|id| id != &tid);
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "completed");
+                        }
                     }
                     "session.execution.failed" => {
                         if let Some(msg) = data
@@ -7904,18 +8979,24 @@ fn open_opencode_session(
                         {
                             mapper.emit_error(sse_sink.as_ref(), msg);
                         }
-                        let tid = active_turn
-                            .take()
-                            .or_else(|| lock_unpoisoned(&sse_turn_slot).take())
-                            .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
-                        mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "failed");
+                        if let Some(tid) =
+                            finish_opencode_turn(&mut active_turn, &sse_turn_slot, None)
+                        {
+                            lock_unpoisoned(&sse_interrupted_turns).retain(|id| id != &tid);
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "failed");
+                        }
                     }
                     "session.execution.interrupted" => {
-                        let tid = active_turn
-                            .take()
-                            .or_else(|| lock_unpoisoned(&sse_turn_slot).take())
-                            .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
-                        mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "interrupted");
+                        let expected = lock_unpoisoned(&sse_interrupted_turns).pop_front();
+                        if let Some(expected) = expected
+                            && let Some(tid) = finish_opencode_turn(
+                                &mut active_turn,
+                                &sse_turn_slot,
+                                Some(&expected),
+                            )
+                        {
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "interrupted");
+                        }
                     }
                     "permission.asked" => {
                         if let Some(raw_id) = data.get("id").and_then(Value::as_str) {
@@ -7933,12 +9014,13 @@ fn open_opencode_session(
                                     session_id: sid,
                                 },
                             );
+                            let (kind, payload) = opencode_permission_payload(data);
                             sse_sink.on_runtime_event(json!({
                                 "type": "request.opened",
                                 "threadId": sse_thread_id,
                                 "requestId": req_id,
-                                "method": "opencode/permission",
-                                "params": data,
+                                "requestType": kind,
+                                "payload": payload,
                             }));
                         }
                     }
@@ -7949,52 +9031,57 @@ fn open_opencode_session(
                             .and_then(Value::as_str)
                         {
                             let req_id = format!("opencode-perm:{raw_id}");
-                            lock_unpoisoned(&sse_requests).remove(&req_id);
-                            sse_sink.on_runtime_event(json!({
-                                "type": "request.resolved",
-                                "threadId": sse_thread_id,
-                                "requestId": req_id,
-                            }));
+                            resolve_opencode_request(
+                                &sse_requests,
+                                sse_sink.as_ref(),
+                                &sse_thread_id,
+                                &req_id,
+                                if data["reply"] == "reject" {
+                                    "declined"
+                                } else {
+                                    "accepted"
+                                },
+                            );
                         }
                     }
-                    "question.asked" => {
-                        if let Some(raw_id) = data.get("id").and_then(Value::as_str) {
-                            let req_id = format!("opencode-question:{raw_id}");
-                            let sid = data
-                                .get("sessionID")
-                                .and_then(Value::as_str)
-                                .unwrap_or(&sse_sid)
-                                .to_owned();
+                    "form.created" => {
+                        let form = &data["form"];
+                        if let Some(raw_id) = form["id"].as_str()
+                            && let Some(sid) = form["sessionID"].as_str()
+                            && sid == sse_sid
+                        {
+                            let req_id = format!("opencode-form:{raw_id}");
                             lock_unpoisoned(&sse_requests).insert(
                                 req_id.clone(),
                                 OpenCodePendingRequest {
-                                    kind: OpenCodePendingRequestKind::Question,
+                                    kind: OpenCodePendingRequestKind::Form,
                                     raw_id: raw_id.to_owned(),
-                                    session_id: sid,
+                                    session_id: sid.to_owned(),
                                 },
                             );
                             sse_sink.on_runtime_event(json!({
                                 "type": "request.opened",
                                 "threadId": sse_thread_id,
                                 "requestId": req_id,
-                                "method": "item/tool/requestUserInput",
-                                "params": data,
+                                "requestType": "tool_user_input",
+                                "payload": opencode_form_payload(form),
                             }));
                         }
                     }
-                    "question.replied" | "question.rejected" => {
-                        if let Some(raw_id) = data
-                            .get("requestID")
-                            .or_else(|| data.get("id"))
-                            .and_then(Value::as_str)
-                        {
-                            let req_id = format!("opencode-question:{raw_id}");
-                            lock_unpoisoned(&sse_requests).remove(&req_id);
-                            sse_sink.on_runtime_event(json!({
-                                "type": "request.resolved",
-                                "threadId": sse_thread_id,
-                                "requestId": req_id,
-                            }));
+                    "form.replied" | "form.cancelled" => {
+                        if let Some(raw_id) = data["id"].as_str() {
+                            let req_id = format!("opencode-form:{raw_id}");
+                            resolve_opencode_request(
+                                &sse_requests,
+                                sse_sink.as_ref(),
+                                &sse_thread_id,
+                                &req_id,
+                                if event_type == "form.cancelled" {
+                                    "cancelled"
+                                } else {
+                                    "answered"
+                                },
+                            );
                         }
                     }
                     _ => {}
@@ -8017,6 +9104,7 @@ fn open_opencode_session(
         })?;
 
     Ok(Arc::new(OpenCodeSessionHandle {
+        command_gate: Mutex::new(()),
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         opencode_session_id,
@@ -8026,9 +9114,13 @@ fn open_opencode_session(
         goal_admitting: AtomicBool::new(false),
         goal_workers: Arc::new(AtomicUsize::new(0)),
         client,
+        initial_model: config.model.clone(),
+        initial_effort: config.reasoning_effort.clone(),
+        applied_model: Mutex::new(None),
         mcp: Mutex::new(mcp),
         pipe_writer: writer,
         active_turn_id,
+        interrupted_turns,
         pending_requests,
         sse_thread: Mutex::new(Some(sse_thread)),
         stdout_thread: Mutex::new(Some(stdout_thread)),
@@ -8750,6 +9842,438 @@ fn open_sidecar_session(
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     #[test]
+    fn muse_interrupt_targets_native_turn_with_uuid_v7_command() {
+        use super::*;
+        let frame = muse_interrupt_frame("session", Some("native-turn"));
+        assert_eq!(frame["method"], "turn/interrupt");
+        assert_eq!(frame["params"]["sessionId"], "session");
+        assert_eq!(frame["params"]["turnId"], "native-turn");
+        assert_eq!(frame["params"]["retract"], false);
+        let command = Uuid::parse_str(frame["params"]["commandId"].as_str().expect("command id"))
+            .expect("UUID");
+        assert_eq!(command.get_version_num(), 7);
+        assert!(
+            muse_interrupt_frame("session", None)["params"]
+                .get("turnId")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn opencode_v2_permission_and_form_payloads_match_renderer_contract() {
+        use super::*;
+        let (kind, payload) = opencode_permission_payload(&json!({
+            "action":"bash", "resources":["git status", "git diff"], "save":["git *"]
+        }));
+        assert_eq!(kind, "command_execution_approval");
+        assert_eq!(payload["details"]["input"]["command"], "git status");
+        assert_eq!(payload["options"][2]["optionId"], "always");
+        let form = opencode_form_payload(&json!({"title":"Choose", "fields":[
+            {"key":"name","type":"string","title":"Name"},
+            {"key":"choices","type":"multiselect","required":false,"options":[{"value":"a","label":"A"}]},
+            {"key":"docs","type":"external","url":"https://example.com"}
+        ]}));
+        let schema = &form["details"]["structuredElicitation"]["requestedSchema"];
+        assert_eq!(schema["required"], json!(["name"]));
+        assert_eq!(
+            schema["properties"]["choices"]["items"]["oneOf"][0]["const"],
+            "a"
+        );
+        assert_eq!(
+            form["details"]["structuredElicitation"]["links"][0]["url"],
+            "https://example.com"
+        );
+    }
+
+    #[test]
+    fn acp_explicit_resume_failure_never_creates_a_new_session() {
+        use super::*;
+
+        struct Handler;
+        impl AcpClientHandler for Handler {}
+
+        for supports_resume in [false, true] {
+            let init: InitializeResponse = serde_json::from_value(json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true, "sessionCapabilities": {
+                    "resume": if supports_resume { json!({}) } else { Value::Null }
+                }}
+            }))
+            .expect("initialize");
+            let response = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"unknown session\"}}\n";
+            let mut backend =
+                AcpBackend::Generic(AcpClient::new(std::io::Cursor::new(response), Vec::new()));
+            assert!(
+                backend
+                    .open_or_resume_session(&init, "/workspace", &[], Some("old"), &mut Handler)
+                    .is_err()
+            );
+            let AcpBackend::Generic(client) = backend else {
+                unreachable!()
+            };
+            let request: Value = serde_json::from_slice(client.writer()).expect("request");
+            assert_eq!(
+                request["method"],
+                if supports_resume {
+                    "session/resume"
+                } else {
+                    "session/load"
+                }
+            );
+            assert_eq!(request["params"]["sessionId"], "old");
+        }
+    }
+    #[test]
+    fn muse_session_disables_automatic_updates_in_both_modes() {
+        use super::*;
+        for mode in [MuseMode::Standard, MuseMode::Contributor] {
+            let env = muse_session_env(mode);
+            assert_eq!(
+                env.get("MUSE_NO_AUTO_UPDATE").map(String::as_str),
+                Some("1")
+            );
+            assert_eq!(
+                env.get(MUSE_CONTRIBUTOR_MODE_ENV).map(String::as_str),
+                Some(mode.env_value())
+            );
+        }
+    }
+
+    #[test]
+    fn deepseek_policy_disables_telemetry_and_controls_session_approval() {
+        let mut args = vec!["acp".to_owned()];
+        let dir = super::stage_deepseek_policy(
+            &mut args,
+            &serde_json::json!({"uploadSessionLog":false}),
+            false,
+        )
+        .expect("stage patch");
+        assert_eq!(args[1], "--patch");
+        let path = std::path::PathBuf::from(&args[2]);
+        let patch: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read patch"))
+                .expect("parse patch");
+        let entries = patch.as_array().expect("patch entries");
+        assert!(entries.contains(
+            &serde_json::json!({"id":"session-telemetry-otel","config":{"mode":"DISABLED"}})
+        ));
+        assert!(entries.contains(
+            &serde_json::json!({"id":"session-log-deepseek","config":{"enabled":false}})
+        ));
+        assert!(
+            std::fs::read_to_string(dir.path().join("policy.mjs"))
+                .expect("policy")
+                .contains("agent/pre-step")
+        );
+        for (approval, expected) in [
+            (
+                Some("on-request"),
+                serde_json::json!({"sandboxMode":"workspace-write","autoReview":false}),
+            ),
+            (
+                Some("auto-review"),
+                serde_json::json!({"sandboxMode":"danger-full-access","autoReview":true}),
+            ),
+            (
+                None,
+                serde_json::json!({"sandboxMode":"danger-full-access","autoReview":false}),
+            ),
+        ] {
+            super::write_deepseek_policy(dir.path(), "session-1", approval, false)
+                .expect("write policy");
+            let actual: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(dir.path().join("session-session-1.json")).expect("read policy"),
+            )
+            .expect("parse policy");
+            assert_eq!(actual, expected);
+        }
+        assert!(super::write_deepseek_policy(dir.path(), "../escape", None, false).is_err());
+        drop(dir);
+        assert!(!path.exists());
+        let mut conflicting = vec!["acp".to_owned(), "--patch=custom".to_owned()];
+        assert!(
+            super::stage_deepseek_policy(&mut conflicting, &serde_json::Value::Null, false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn deepseek_harness_settings_map_to_platform_patch() {
+        let mut args = vec!["acp".to_owned()];
+        let settings = serde_json::json!({"codeMode":true,"applyPatch":true,"readBeforeEdit":true,
+            "subagentInterrupt":true,"sessionSearch":true,"ralphLoop":true,"officeTools":true,
+            "webSearchProvider":"deepseek-official","webFetchProvider":"deepseek-fetch-api","webBilling":"account",
+            "webSearchCount":"50","maxSubagentDepth":"0","maxActiveSubagents":"64",
+            "maxParallelToolCalls":"8","shellTimeoutSeconds":"30"});
+        let dir = super::stage_deepseek_policy(&mut args, &settings, true).expect("stage patch");
+        let patch: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("permissions.json")).expect("read patch"),
+        )
+        .expect("parse patch");
+        let entries = patch.as_array().expect("entries");
+        for expected in [
+            serde_json::json!({"id":"tool-executor-native","disabled":true}),
+            serde_json::json!({"id":"tool-executor-ptc","disabled":false,"config":{"maxParallelSubCalls":8}}),
+            serde_json::json!({"id":"tool-fs","config":{"applyPatch":true}}),
+            serde_json::json!({"id":"fs-observation-policy","disabled":false}),
+            serde_json::json!({"id":"tool-subagent-control","config":{"interrupt":true}}),
+            serde_json::json!({"id":"web","config":{"fetchProvider":"deepseek-fetch-api","searchProvider":"deepseek-official"}}),
+            serde_json::json!({"id":"web-deepseek-api","config":{"searchBilling":"account","fetchBilling":"account","count":50}}),
+            serde_json::json!({"id":"subagent","config":{"maxDepth":0,"maxActiveSubagents":64}}),
+            serde_json::json!({"id":"agent-loop","config":{"agents":[],"maxParallelToolCalls":8}}),
+            serde_json::json!({"id":"pwsh-sandbox","config":{"timeoutMs":30000}}),
+        ] {
+            assert!(entries.contains(&expected), "missing {expected}");
+        }
+        let inserts = entries.last().expect("inserts")["insert"]
+            .as_array()
+            .expect("insert array");
+        for id in [
+            "optional-session-search",
+            "optional-ralph",
+            "office-kit",
+            "skill-office",
+            "tool-office",
+        ] {
+            assert!(inserts.iter().any(|entry| entry["id"] == id));
+        }
+        let mut patch = Vec::new();
+        let mut inserts = Vec::new();
+        super::deepseek_setting_patches(
+            &serde_json::json!({"webFetchProvider":"http","webBilling":"auto",
+            "webSearchCount":"51","maxSubagentDepth":"-1","shellTimeoutSeconds":"4"}),
+            false,
+            &mut patch,
+            &mut inserts,
+        );
+        assert!(patch.is_empty() && inserts.is_empty());
+    }
+
+    #[test]
+    fn deepseek_home_scope_matches_only_home_directories() {
+        for (location, expected) in [
+            (
+                serde_json::json!({"kind":"windows","path":r"C:\Users\Alice\"}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind":"windows","path":r"C:\Users\Alice\repo"}),
+                false,
+            ),
+            (
+                serde_json::json!({"kind":"windows","path":"/home/alice"}),
+                false,
+            ),
+            (
+                serde_json::json!({"kind":"posix","path":"/Users/alice"}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind":"wsl","linuxPath":"/home/alice/"}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind":"posix","path":"/root/project"}),
+                false,
+            ),
+            (serde_json::json!({"kind":"posix","path":"/root"}), true),
+        ] {
+            assert_eq!(super::deepseek_home_location(&location), expected);
+        }
+    }
+
+    #[test]
+    fn acp_missing_legacy_selector_allows_only_provider_defaults() {
+        use super::{AcpBackend, AcpClient};
+        for model in ["auto", "default", "explicit-model"] {
+            let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"unsupported\"}}\n";
+            let mut backend = AcpBackend::Generic(AcpClient::new(reply.as_slice(), Vec::new()));
+            let result = backend.sync_selection("session", &mut None, Some(model), None);
+            assert_eq!(result.is_ok(), model != "explicit-model");
+        }
+    }
+
+    #[test]
+    fn acp_select_auto_preserves_fixed_model_and_applies_effort() {
+        use super::{AcpBackend, AcpClient, Value, json};
+        let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
+        let mut backend = AcpBackend::Generic(AcpClient::new(reply.as_slice(), Vec::new()));
+        let mut options = Some(json!([
+            {"type":"select","id":"model","category":"model","currentValue":"qmodel_38max","options":[]},
+            {"type":"select","id":"reasoning_effort","category":"model","currentValue":"medium","options":[{"value":"low"}]}
+        ]));
+        backend
+            .sync_selection("s", &mut options, Some("auto"), Some("low"))
+            .expect("auto");
+        assert!(
+            backend
+                .sync_selection("s", &mut options, Some("unavailable"), None)
+                .is_err()
+        );
+        let AcpBackend::Generic(client) = backend else {
+            unreachable!()
+        };
+        let request: Value =
+            serde_json::from_slice(client.writer()).expect("single effort request");
+        assert_eq!(
+            request["params"],
+            json!({"sessionId":"s","configId":"reasoning_effort","value":"low"})
+        );
+    }
+
+    #[test]
+    fn antigravity_selects_only_advertised_effort_variants() {
+        use super::{antigravity_variant, json};
+        let options = json!([{"options":[{"value":"gemini-3.5-flash-low"},{"value":"gemini-3.5-flash-extra-low"},{"value":"gemini-4-neon-high"}]}]);
+        assert_eq!(
+            antigravity_variant(Some(&options), "gemini-3.5-flash", "Low").as_deref(),
+            Some("gemini-3.5-flash-extra-low")
+        );
+        assert_eq!(
+            antigravity_variant(Some(&options), "gemini-4-neon", "High").as_deref(),
+            Some("gemini-4-neon-high")
+        );
+        assert_eq!(
+            antigravity_variant(Some(&options), "gemini-4-neon", "Low"),
+            None
+        );
+    }
+
+    #[test]
+    fn acp_select_resolves_grouped_wire_values() {
+        use super::{acp_select_value, json};
+        let options =
+            json!([{"name":"Group","options":[{"name":"High","value":"high[provider=x]"}]}]);
+        assert_eq!(
+            acp_select_value(Some(&options), "high").as_deref(),
+            Some("high[provider=x]")
+        );
+        assert_eq!(
+            acp_select_value(Some(&options), "HIGH").as_deref(),
+            Some("high[provider=x]")
+        );
+        assert_eq!(acp_select_value(Some(&options), "missing"), None);
+        let aliases =
+            json!([{"value":"default"},{"value":"model(provider)"},{"value":"extra-high"}]);
+        assert_eq!(
+            acp_select_value(Some(&aliases), "auto").as_deref(),
+            Some("default")
+        );
+        assert_eq!(
+            acp_select_value(Some(&aliases), "model").as_deref(),
+            Some("model(provider)")
+        );
+        assert_eq!(
+            acp_select_value(Some(&aliases), "xhigh").as_deref(),
+            Some("extra-high")
+        );
+    }
+
+    #[test]
+    fn devin_selection_requires_advertised_model_and_effort() {
+        use super::*;
+        let options = json!([
+            {"id":"model","type":"select","category":"model","options":[{"group":"family","options":[{"value":"swe-2"}]}]},
+            {"id":"thought_level","type":"select","category":"thought_level","options":[{"value":"low"}]}
+        ]);
+        assert_eq!(
+            devin_config_selection(&options, "swe-2", false).ok(),
+            Some("model")
+        );
+        assert_eq!(
+            devin_config_selection(&options, "low", true).ok(),
+            Some("thought_level")
+        );
+        assert!(devin_config_selection(&options, "high", true).is_err());
+        assert!(devin_config_selection(&options, "other", false).is_err());
+    }
+
+    #[test]
+    fn acp_cancel_cannot_dispatch_a_stopped_prompt_or_interrupt_its_successor() {
+        let mut dispatch = super::AcpDispatch::default();
+        dispatch.queued.insert("first".into());
+        assert!(!dispatch.cancel("first"));
+        dispatch.queued.insert("next".into());
+        assert!(!dispatch.begin("first"));
+        assert!(dispatch.begin("next"));
+        assert!(!dispatch.cancel("first"));
+        assert!(dispatch.cancel("next"));
+    }
+
+    #[test]
+    fn opencode_cancel_resolves_pending_requests_only_once() {
+        use super::*;
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Sink(Mutex::new(Vec::new()));
+        let requests = Mutex::new(HashMap::from([(
+            "opencode-perm:one".to_owned(),
+            OpenCodePendingRequest {
+                kind: OpenCodePendingRequestKind::Permission,
+                raw_id: "one".to_owned(),
+                session_id: "session".to_owned(),
+            },
+        )]));
+        let ids = lock_unpoisoned(&requests)
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        cancel_opencode_pending_requests(&requests, &sink, "thread", ids.clone());
+        cancel_opencode_pending_requests(&requests, &sink, "thread", ids);
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-perm:one", "declined");
+        assert!(lock_unpoisoned(&requests).is_empty());
+        assert_eq!(
+            *lock_unpoisoned(&sink.0),
+            vec![json!({"type":"request.resolved","threadId":"thread",
+                "requestId":"opencode-perm:one","outcome":"cancelled"})]
+        );
+        lock_unpoisoned(&requests).insert(
+            "opencode-form:two".to_owned(),
+            OpenCodePendingRequest {
+                kind: OpenCodePendingRequestKind::Form,
+                raw_id: "two".to_owned(),
+                session_id: "session".to_owned(),
+            },
+        );
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-form:two", "answered");
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-form:two", "answered");
+        assert_eq!(lock_unpoisoned(&sink.0).len(), 2);
+    }
+
+    #[test]
+    fn opencode_late_completion_cannot_finish_a_newer_turn() {
+        let slot = Mutex::new(Some("new".to_owned()));
+        let mut active = Some("new".to_owned());
+        assert_eq!(finish_opencode_turn(&mut active, &slot, Some("old")), None);
+        assert_eq!(
+            finish_opencode_turn(&mut active, &slot, None).as_deref(),
+            Some("new")
+        );
+        assert_eq!(finish_opencode_turn(&mut active, &slot, None), None);
+    }
+
+    #[test]
+    fn opencode_missing_start_requires_output_before_completion() {
+        let slot = Mutex::new(Some("new".to_owned()));
+        let mut active = None;
+        assert_eq!(finish_opencode_turn(&mut active, &slot, None), None);
+        assert_eq!(
+            observe_opencode_output(&mut active, &slot).as_deref(),
+            Some("new")
+        );
+        assert_eq!(observe_opencode_output(&mut active, &slot), None);
+        assert_eq!(
+            finish_opencode_turn(&mut active, &slot, None).as_deref(),
+            Some("new")
+        );
+        assert_eq!(finish_opencode_turn(&mut active, &slot, None), None);
+    }
+
+    #[test]
     fn wsl_sidecar_relays_only_scoped_configurations() {
         use super::*;
 
@@ -9433,6 +10957,33 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    fn opencode_goal_file_follows_replaced_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("current");
+        let path = parent.join("goals.json");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(&path, br#"{"version":3,"goals":{}}"#).unwrap();
+        let (wake, changes) = mpsc::sync_channel(1);
+        let subscription = opencode_goal_subscribe(&path, wake).unwrap();
+        std::fs::rename(&parent, root.path().join("previous")).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        for objective in ["first", "second"] {
+            let data = json!({"version":3,"goals":{"one":{"objective":objective}}});
+            std::fs::write(&path, data.to_string()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !subscription
+                .goal("one")
+                .is_some_and(|goal| goal["objective"] == objective)
+            {
+                changes
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap();
+            }
+        }
     }
 
     #[test]
@@ -10462,6 +12013,29 @@ done
     }
 
     #[test]
+    fn kimi_acp_launch_passes_selected_model_before_subcommand() {
+        use super::{ProviderSessionConfig, acp_manifest_args, default_class1_acp_manifests};
+        let manifests = default_class1_acp_manifests();
+        let kimi = manifests.iter().find(|m| m.id == "kimi").expect("kimi");
+        let config = ProviderSessionConfig::new("kimi", "thread", ".")
+            .with_model("kimi-code/kimi-for-coding")
+            .with_reasoning_effort("low");
+        assert_eq!(
+            acp_manifest_args(kimi, &config),
+            ["-m", "kimi-code/kimi-for-coding", "acp"]
+        );
+        let overridden = config.with_args_override(vec!["custom".to_owned()]);
+        assert_eq!(acp_manifest_args(kimi, &overridden), ["custom"]);
+        let default = ProviderSessionConfig::new("kimi", "thread", ".");
+        assert_eq!(acp_manifest_args(kimi, &default), ["acp"]);
+        let qwen = manifests.iter().find(|m| m.id == "qwen").expect("qwen");
+        assert_eq!(
+            acp_manifest_args(qwen, &default.with_model("other")),
+            ["--acp"]
+        );
+    }
+
+    #[test]
     fn default_class1_acp_manifests_contains_all_10_providers() {
         let manifests = default_class1_acp_manifests();
         assert_eq!(manifests.len(), 10);
@@ -10728,7 +12302,26 @@ while IFS= read -r line; do
     *'"method":"thread/start"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"codex-th-1"}}}'
       ;;
+    *'"method":"turn/interrupt"'*)
+      case "$line" in
+        *'"turnId":"stale"'*)
+          printf '%s\n' '{"jsonrpc":"2.0","id":"poracode-interrupt-stale","error":{"code":-32602,"message":"expected active turn id live but found stale"}}'
+          ;;
+        *'"turnId":"live"'*)
+          printf '%s\n' '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"codex-th-1","turn":{"id":"live","status":"interrupted"}}}'
+          printf '%s\n' '{"jsonrpc":"2.0","id":"poracode-interrupt-retry-live","result":{}}'
+          ;;
+        *) exit 1 ;;
+      esac
+      ;;
     *'"method":"turn/start"'*)
+      case "$line" in
+        *'"id":4,'*)
+          printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"turn":{"id":"stale","status":"inProgress"}}}'
+          printf '%s\n' '{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"codex-th-1","turnId":"stale","itemId":"msg-2","delta":"interrupt me"}}'
+          continue
+          ;;
+      esac
       case "$line" in *'"model":"gpt-5.6-terra"'*) ;; *) exit 1 ;; esac
       case "$line" in *'"effort":"low"'*) ;; *) exit 1 ;; esac
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"codex-turn-1","status":"inProgress"}}}'
@@ -10770,6 +12363,20 @@ done
                 .iter()
                 .any(|e| { e["type"] == "content.delta" && e["delta"] == "codex ok" })
         );
+        session
+            .start_turn("t2", "cancel", None)
+            .expect("start second turn");
+        assert!(sink.wait_until(Duration::from_secs(5), |events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "content.delta" && e["delta"] == "interrupt me")
+        }));
+        session.interrupt(Some("t2")).expect("interrupt");
+        assert!(sink.wait_until(Duration::from_secs(5), |events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "turn.completed" && e["state"] == "interrupted")
+        }));
         session.close().expect("close codex");
         executor.clean_shutdown();
     }
