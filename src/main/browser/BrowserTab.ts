@@ -196,7 +196,9 @@ export class BrowserTab {
     wc.on("did-navigate", onDidNavigate);
     this.wcCleanups.push(() => wc.removeListener("did-navigate", onDidNavigate));
 
-    const onDidNavigateInPage = (_e: unknown, url: string) => {
+    const onDidNavigateInPage = (_e: unknown, url: string, isMainFrame: boolean) => {
+      // Embedded widgets have their own history and cannot change the tab identity.
+      if (!isMainFrame) return;
       this.currentUrl = url;
       this.emit();
     };
