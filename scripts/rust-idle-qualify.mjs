@@ -5,17 +5,31 @@ import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 
-export function parsePsCounters(output) {
-  const fields = output.trim().split(/\s+/);
-  if (
-    fields.length !== 4 ||
-    !/^\d+(?::\d+){1,2}(?:\.\d+)?$/.test(fields[0]) ||
-    fields.slice(1).some((field) => !/^\d+$/.test(field))
-  ) {
-    throw new Error("Missing macOS process counters");
+let macBinary;
+
+function macCounterBinary() {
+  if (macBinary) return macBinary;
+  const build = execFileSync(
+    "cargo",
+    [
+      "build",
+      "--locked",
+      "--manifest-path",
+      "quality/Cargo.toml",
+      "--bin",
+      "macos-counters",
+      "--message-format=json",
+    ],
+    { cwd: resolvePath(import.meta.dirname, "../native"), encoding: "utf8", timeout: 120000 },
+  );
+  for (const line of build.trim().split("\n")) {
+    const message = JSON.parse(line);
+    if (message.target?.name === "macos-counters" && message.executable) {
+      macBinary = message.executable;
+      return macBinary;
+    }
   }
-  const cpu = fields[0].split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000;
-  return { cpu, memory: Number(fields[1]) * 1024, io: Number(fields[2]) + Number(fields[3]) };
+  throw new Error("Missing macOS counter binary");
 }
 
 export function parseLinuxCounters(stat, status, counters, ticks) {
@@ -45,13 +59,14 @@ export function parseLinuxCounters(stat, status, counters, ticks) {
   };
 }
 
-export function parseWindowsCounters(output) {
+export function parseProcessCounters(output, platform) {
   const fields = output.trim().split(",");
   if (fields.length !== 4 || fields.some((field) => !/^\d+$/.test(field))) {
-    throw new Error("Missing Windows counters");
+    throw new Error(`Missing ${platform} process counters`);
   }
   const [ticks, memory, read, write] = fields.map(Number);
-  return { cpu: ticks / 10000, memory, io: read + write };
+  // Windows supplies 100 ns ticks. The Darwin sampler converts Mach ticks to ns.
+  return { cpu: ticks / (platform === "darwin" ? 1_000_000 : 10_000), memory, io: read + write };
 }
 
 export function sample(pid) {
@@ -74,11 +89,12 @@ public static class ProcessCounters {
       if (![ProcessCounters]::GetProcessIoCounters($p.Handle, [ref]$c)) { throw 'GetProcessIoCounters failed' }
       "$($p.TotalProcessorTime.Ticks),$($p.WorkingSet64),$($c.ReadBytes),$($c.WriteBytes)"
     `;
-    return parseWindowsCounters(
+    return parseProcessCounters(
       execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
         encoding: "utf8",
         timeout: 30000,
       }),
+      "win32",
     );
   }
   if (process.platform === "linux") {
@@ -91,11 +107,9 @@ public static class ProcessCounters {
     );
   }
   if (process.platform === "darwin") {
-    return parsePsCounters(
-      execFileSync("ps", ["-p", String(pid), "-o", "time=,rss=,inblk=,oublk="], {
-        encoding: "utf8",
-        timeout: 5000,
-      }),
+    return parseProcessCounters(
+      execFileSync(macCounterBinary(), [String(pid)], { encoding: "utf8", timeout: 5000 }),
+      "darwin",
     );
   }
   throw new Error(`Unsupported platform: ${process.platform}`);
@@ -106,8 +120,7 @@ export function checkIdleBudget(first, last, duration) {
   const io = last.io - first.io;
   // Allow 5% of one core in a cold smoke sample and 1% in a settled soak.
   const cpuLimit = duration * (duration === 5_000 ? 0.05 : 0.01);
-  // macOS reports block counts. Windows and Linux report bytes.
-  const ioLimit = process.platform === "darwin" ? 256 : 1024 * 1024;
+  const ioLimit = 1024 * 1024;
   const memoryGrowthLimit = duration === 5_000 ? 32 * 1024 * 1024 : 64 * 1024 * 1024;
   if (
     ![cpuMs, io, first.memory, last.memory].every(Number.isFinite) ||
@@ -136,6 +149,7 @@ async function main() {
   }
   if (process.argv.slice(3).some((arg) => arg !== "--soak")) throw new Error("Unknown option");
   const duration = process.argv.includes("--soak") ? 300_000 : 5_000;
+  if (process.platform === "darwin") macCounterBinary();
   const root = mkdtempSync(join(tmpdir(), "poracode-idle-"));
   const execd =
     process.env.PORACODE_EXECD_PATH ??

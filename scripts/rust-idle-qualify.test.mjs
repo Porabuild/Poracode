@@ -4,8 +4,7 @@ import { test } from "node:test";
 import {
   checkIdleBudget,
   parseLinuxCounters,
-  parsePsCounters,
-  parseWindowsCounters,
+  parseProcessCounters,
   sample,
 } from "./rust-idle-qualify.mjs";
 
@@ -28,13 +27,22 @@ void test("idle qualification rejects missing, regressing and excessive counters
 });
 
 void test("Windows counters reject absent values and convert 100ns ticks", () => {
-  assert.deepEqual(parseWindowsCounters("250000,4096,10,20"), { cpu: 25, memory: 4096, io: 30 });
-  assert.throws(() => parseWindowsCounters("250000,,10,20"));
+  assert.deepEqual(parseProcessCounters("250000,4096,10,20", "win32"), {
+    cpu: 25,
+    memory: 4096,
+    io: 30,
+  });
+  assert.throws(() => parseProcessCounters("250000,,10,20", "win32"));
 });
 
-void test("macOS counters preserve block units and parse CPU time", () => {
-  assert.deepEqual(parsePsCounters("1:02.50 8 3 4"), { cpu: 62500, memory: 8192, io: 7 });
-  assert.throws(() => parsePsCounters("1:02.50 8 - 4"));
+void test("macOS counters convert nanoseconds and require disk byte counts", () => {
+  assert.deepEqual(parseProcessCounters("25000000,8192,3,4\n", "darwin"), {
+    cpu: 25,
+    memory: 8192,
+    io: 7,
+  });
+  assert.throws(() => parseProcessCounters("25000000,8192,-,4", "darwin"));
+  assert.throws(() => parseProcessCounters("0:00.03 8 - -", "darwin"));
 });
 
 void test("Linux counters handle process names containing parentheses", () => {

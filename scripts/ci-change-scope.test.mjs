@@ -425,6 +425,7 @@ void test("Rust development guidance and stable CI track the native toolchain", 
 void test("host service source and preparation changes run only the host services lane", () => {
   for (const path of [
     "scripts/rust-idle-qualify.mjs",
+    "native/quality/src/bin/macos-counters.rs",
     "native/hostdb-writer/src/main.rs",
     "native/hostdb-writer/src/writer/cluster2.rs",
     "native/hostd/src/http.rs",

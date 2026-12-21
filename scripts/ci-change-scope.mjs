@@ -58,6 +58,7 @@ function classifyKnownChanges(changed) {
     changed.some(
       (path) =>
         HOST_SERVICES_PATH.test(path) ||
+        path === "native/quality/src/bin/macos-counters.rs" ||
         /^src\/shared\/(?:sshRemoteShell\.ts|sshRemoteScripts\.ts|remote\/protocol\/core\.ts)$/u.test(
           path,
         ),

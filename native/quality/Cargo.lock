@@ -406,6 +406,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mach2"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173eb56ebc9c6be115dcacdefc557bd5f7d3692ea44e98dcfc0bd257c6292ab9"
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -541,7 +547,9 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "dhat",
+ "libc",
  "loom",
+ "mach2",
  "poracode-framing",
  "proptest",
 ]
