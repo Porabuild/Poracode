@@ -59,6 +59,7 @@ export interface NativeShellHostServices {
 }
 
 export interface ComposedHostServices {
+  readonly listeners: ShellListenerControl;
   readonly agentVision: AgentVisionService;
   readonly chromeBridgeServer: ChromeBridgeServer;
   readonly chromeMcpIngress: ChromeMcpIngress;
@@ -81,7 +82,7 @@ export interface ComposedHostServices {
   /**
    * Disposes the composed MCP ingresses and the Chrome bridge.
    */
-  dispose(): Promise<void>;
+  dispose(adoption?: { dispose(): Promise<void> } | null): Promise<void>;
 }
 
 import type { ManagedLoopbackBootstrap } from "@/shared/managedLoopback";
@@ -196,6 +197,7 @@ export function composeHostServices(
   let disposal: Promise<void> | null = null;
 
   return {
+    listeners: listenerScope,
     agentVision,
     chromeBridgeServer,
     chromeMcpIngress,
@@ -217,7 +219,7 @@ export function composeHostServices(
     },
     applyBrowserAllowFlags,
     start: () => startSettled.then(() => undefined),
-    dispose: () => {
+    dispose: (adoption) => {
       agentVision.dispose();
       disposal ??= (async () => {
         try {
@@ -226,11 +228,12 @@ export function composeHostServices(
               () => browserMcpIngress?.dispose(),
               () => chromeMcpIngress.dispose(),
               () => chromeBridgeServer.dispose(),
+              () => adoption?.dispose(),
             ],
             "Host service shutdown did not complete cleanly.",
           );
         } finally {
-          await (nativeShell?.listeners ?? fallbackListeners)?.close();
+          await listenerScope.close();
         }
       })();
       return disposal;

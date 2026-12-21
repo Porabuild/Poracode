@@ -11,7 +11,7 @@
 mod execd_recovery;
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -25,6 +25,7 @@ use poracode_hostd::auth::{
 };
 use poracode_hostd::child_media::ChildMedia;
 use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::desktop_helpers;
 use poracode_hostd::desktop_ipc::protocol::BackendBrowserEvent;
 use poracode_hostd::desktop_ipc::protocol::NativeRequestManager;
 #[cfg(unix)]
@@ -162,39 +163,7 @@ fn install_signal_handlers() -> Result<(), String> {
 
 #[cfg(windows)]
 fn install_signal_handlers() -> Result<(), String> {
-    const CTRL_C_EVENT: u32 = 0;
-    const CTRL_BREAK_EVENT: u32 = 1;
-    const CTRL_CLOSE_EVENT: u32 = 2;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetConsoleCtrlHandler(
-            handler: Option<unsafe extern "system" fn(u32) -> i32>,
-            add: i32,
-        ) -> i32;
-    }
-
-    unsafe extern "system" fn console_control(event: u32) -> i32 {
-        if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
-            request_shutdown();
-            return 1;
-        }
-        0
-    }
-
-    static CONSOLE_INIT: std::sync::Once = std::sync::Once::new();
-    let mut init_err: Option<String> = None;
-    CONSOLE_INIT.call_once(|| {
-        // SAFETY: `console_control` is a 'static handler matching the Win32 ABI.
-        let installed = unsafe { SetConsoleCtrlHandler(Some(console_control), 1) };
-        if installed == 0 {
-            init_err = Some(std::io::Error::last_os_error().to_string());
-        }
-    });
-    match init_err {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
+    desktop_helpers::install_console_handler(request_shutdown)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -3103,32 +3072,16 @@ fn own_profile(
     desktop: bool,
     desktop_requests: bool,
 ) -> Result<(), String> {
-    use poracode_hostd::ownership::ProfileAdmission;
     install_signal_handlers()?;
-    let profile = match ProfileAdmission::acquire(root) {
-        Ok(profile) => profile,
-        Err(error) => {
-            let message = error.to_string();
-            let code = if message.contains("data custody held") {
-                "data-busy"
-            } else if message.contains("held by another owner") {
-                "owner-busy"
-            } else {
-                "invalid-profile"
-            };
-            println!("{}", serde_json::json!({"code":code,"message":message}));
-            return Err(message);
-        }
-    };
+    let profile = desktop_helpers::acquire_profile(root)?;
+    if desktop_requests {
+        return desktop_helpers::serve_desktop_owner(root, profile);
+    }
     let generation = profile.generation().to_owned();
     if desktop {
         let _namespace = profile.into_desktop_namespace();
         println!("{}", serde_json::json!({"generation": generation}));
-        return if desktop_requests {
-            serve_desktop_owner(root, &generation)
-        } else {
-            wait_for_owner_close()
-        };
+        return wait_for_owner_close();
     }
     if !confirm_admission(
         &generation,
@@ -3139,47 +3092,6 @@ fn own_profile(
     let (lease, _fence) = profile.open().map_err(|e| e.to_string())?;
     serve_managed(root, &generation, &lease)?;
     wait_for_owner_close()
-}
-
-const DESKTOP_OWNER_REQUEST_MAX_BYTES: u64 = 16 * 1024;
-
-/// Keep the desktop namespace lease while serving a deliberately tiny private
-/// request surface. No source path crosses this pipe: the operation derives
-/// it from the owned root and can only checkpoint the legacy sibling database.
-fn serve_desktop_owner(root: &std::path::Path, generation: &str) -> Result<(), String> {
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
-    let stdout = std::io::stdout();
-    let mut output = stdout.lock();
-    loop {
-        let mut line = Vec::new();
-        let count = (&mut input)
-            .take(DESKTOP_OWNER_REQUEST_MAX_BYTES + 1)
-            .read_until(b'\n', &mut line)
-            .map_err(|error| error.to_string())?;
-        if count == 0 {
-            return Ok(());
-        }
-        if line.len() as u64 > DESKTOP_OWNER_REQUEST_MAX_BYTES || !line.ends_with(b"\n") {
-            return Err("desktop owner request exceeds its size limit".into());
-        }
-        let request: Value = serde_json::from_slice(&line)
-            .map_err(|_| "invalid desktop owner request".to_owned())?;
-        let result = if request.get("generation").and_then(Value::as_str) != Some(generation) {
-            Err("desktop owner generation mismatch".to_owned())
-        } else if request.get("op").and_then(Value::as_str) == Some("checkpointPlainRootDatabase") {
-            poracode_hostd::promotion::checkpoint_plain_root_database(root)
-        } else {
-            Err("unknown desktop owner operation".to_owned())
-        };
-        let reply = match result {
-            Ok(()) => json!({ "ok": true }),
-            Err(error) => json!({ "ok": false, "error": error }),
-        };
-        serde_json::to_writer(&mut output, &reply).map_err(|error| error.to_string())?;
-        output.write_all(b"\n").map_err(|error| error.to_string())?;
-        output.flush().map_err(|error| error.to_string())?;
-    }
 }
 
 fn confirm_admission(generation: &str, ports: serde_json::Value) -> Result<bool, String> {
@@ -3489,10 +3401,7 @@ fn run() -> Result<(), String> {
             "--own-headless-v1" | "--own-desktop-v1" | "--own-desktop-v2"
         )
     {
-        use poracode_hostdb_writer::migrations::{LATEST_SCHEMA_VERSION, registry_digest};
-        if *version != LATEST_SCHEMA_VERSION.to_string() || *digest != registry_digest() {
-            return Err("managed host database registry mismatch".into());
-        }
+        desktop_helpers::validate_registry(version, digest)?;
         let desktop = mode != "--own-headless-v1";
         return own_profile(
             std::path::Path::new(root),
@@ -3510,10 +3419,7 @@ fn run() -> Result<(), String> {
                     .into(),
             );
         };
-        use poracode_hostdb_writer::migrations::{LATEST_SCHEMA_VERSION, registry_digest};
-        if *version != LATEST_SCHEMA_VERSION.to_string() || *digest != registry_digest() {
-            return Err("managed host database registry mismatch".into());
-        }
+        desktop_helpers::validate_registry(version, digest)?;
         // A terminal interrupt or service stop can reach the whole process
         // group. The launcher still has final writes to send. In managed mode
         // only its shutdown frame or pipe EOF ends the request loop. Keep the
@@ -4102,18 +4008,8 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
 fn main() -> ExitCode {
     poracode_hostd::managed_secret::capture_storage_key();
     LazyLock::force(&HOST_SECRETS);
-    // SAFETY: this is the single-threaded entry point, before any service,
-    // signal handler or worker starts reading the process environment.
-    unsafe {
-        for (key, _) in std::env::vars_os() {
-            if key
-                .to_str()
-                .is_some_and(poracode_hostd::native_supervisor::host_only_env)
-            {
-                std::env::remove_var(key);
-            }
-        }
-    }
+    // SAFETY: the process is still single-threaded before installing signal handlers.
+    unsafe { desktop_helpers::clear_host_environment() };
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [mode, flag, raw_port] = args.as_slice()
         && mode == "--ssh-probe"

@@ -42,7 +42,7 @@ export class NativeProfile {
     kind: "desktop" | "headless" | { ownerGeneration: string },
     busy: () => Error,
   ) {
-    const binary = tryResolveHostdBinary();
+    const binary = tryResolveHostdBinary(kind === "desktop" ? "profile-owner" : undefined);
     if (!binary) throw new Error("poracode-hostd is required for profile ownership.");
     const child = spawn(
       binary,

@@ -1,6 +1,14 @@
 fn main() -> std::io::Result<()> {
     generate_ssh_scripts()?;
-    poracode_winres::embed("Poracode Host Daemon")
+    poracode_winres::embed_bin(Some("poracode-hostd"), "Poracode Backend")?;
+    if cfg!(feature = "windows-desktop") {
+        poracode_winres::embed_bin(Some("poracode-profile-owner"), "Poracode Profile Lock")?;
+        poracode_winres::embed_bin(
+            Some("poracode-shell-listener"),
+            "Poracode Desktop Connections",
+        )?;
+    }
+    Ok(())
 }
 
 fn generate_ssh_scripts() -> std::io::Result<()> {

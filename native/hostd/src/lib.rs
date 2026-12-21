@@ -11,6 +11,7 @@ pub mod auth;
 pub mod child_media;
 pub mod computer_use;
 pub mod db;
+pub mod desktop_helpers;
 pub mod desktop_ipc;
 pub mod desktop_remote_access;
 pub mod dev_servers;

@@ -141,7 +141,7 @@ it("captures native owner source and generator inputs and refuses a stale staged
   bytes.writeUInt16LE(240, 84);
   bytes.writeUInt16LE(0x20b, 88);
   bytes.writeUInt16LE(2, 156);
-  await writeFile(join(nativeRoot, "win32-x64/pty-job-owner-v1.exe"), bytes);
+  await writeFile(join(nativeRoot, "win32-x64/poracode-pty-job-owner.exe"), bytes);
   await writeFile(
     join(nativeRoot, "manifest.json"),
     JSON.stringify({
@@ -151,7 +151,7 @@ it("captures native owner source and generator inputs and refuses a stale staged
       sourceSha256: nativeLauncherSourceFingerprint(root, "pty-job-owner"),
       targets: {
         "win32-x64": {
-          relativePath: "win32-x64/pty-job-owner-v1.exe",
+          relativePath: "win32-x64/poracode-pty-job-owner.exe",
           bytes: bytes.length,
           sha256: createHash("sha256").update(bytes).digest("hex"),
         },

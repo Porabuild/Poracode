@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import { readBoundedNodeRequestBody } from "@/shared/http";
+import type { ShellListenerControl } from "@/shared/host/remote/managedListener";
 import { LocalOwnerListener } from "./localOwnerListener";
 import {
   authenticateHostControlRequest,
@@ -205,6 +206,7 @@ const adoptionRefusalSchema = z.strictObject({
 
 export interface HostCredentialAdoptionServiceOptions {
   lease: HostOwnerLease;
+  listeners: ShellListenerControl;
   /**
    * The native unseal engine (Electron safeStorage in production). It receives
    * the sealed blob and the owner generation to transform; never a file path.
@@ -239,7 +241,7 @@ export class HostCredentialAdoptionService {
   constructor(private readonly options: HostCredentialAdoptionServiceOptions) {
     options.lease.assertActive();
     this.generation = options.lease.generation;
-    this.connections = new LocalOwnerListener(this.server, "adoption");
+    this.connections = new LocalOwnerListener(this.server, "adoption", options.listeners);
   }
 
   start(): Promise<void> {

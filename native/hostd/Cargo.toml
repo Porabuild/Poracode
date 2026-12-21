@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "poracode-hostd"
+
+[features]
+windows-desktop = []
 
 [lib]
 name = "poracode_hostd"
@@ -13,6 +17,14 @@ path = "src/lib.rs"
 [[bin]]
 name = "poracode-hostd"
 path = "src/main.rs"
+
+[[bin]]
+name = "poracode-profile-owner"
+required-features = ["windows-desktop"]
+
+[[bin]]
+name = "poracode-shell-listener"
+required-features = ["windows-desktop"]
 
 [dependencies]
 socket2 = "0.6.7"
