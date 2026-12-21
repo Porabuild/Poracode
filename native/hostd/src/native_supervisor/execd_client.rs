@@ -1165,7 +1165,7 @@ impl DirectProcessExecution {
                 .envs(&params.env)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+                .stderr(Stdio::null());
             // SAFETY: `pre_exec` puts the child in its own session so group
             // signaling works cleanly.
             unsafe {
@@ -1180,7 +1180,6 @@ impl DirectProcessExecution {
             let pid = child.id();
             let stdin = child.stdin.take();
             let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
             #[cfg(unix)]
             let writer_file = stdin.map(|s| {
                 use std::os::unix::io::{FromRawFd, IntoRawFd};
@@ -1222,17 +1221,6 @@ impl DirectProcessExecution {
                     reader_handles.push(h);
                 }
             }
-            if let Some(err) = stderr {
-                let cb = callbacks.clone();
-                let c = Arc::clone(&cursor);
-                if let Ok(h) = thread::Builder::new()
-                    .name("direct-pipe-stderr".to_owned())
-                    .spawn(move || pump_pipe_reader(err, cb, c))
-                {
-                    reader_handles.push(h);
-                }
-            }
-
             let wait_state = Arc::clone(&state);
             let wait_callbacks = callbacks;
             let wait_handle = thread::Builder::new()
@@ -1273,7 +1261,11 @@ impl DirectProcessExecution {
             .envs(&params.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(if params.mode == StartMode::Pipe {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            });
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -4784,7 +4776,7 @@ mod tests {
         let mut params =
             ExecdStartParams::new("thread:test-pipe", "/bin/sh", temp.path().to_string_lossy());
         params.mode = StartMode::Pipe;
-        params.args = vec!["-c".to_owned(), "cat".to_owned()];
+        params.args = vec!["-c".to_owned(), "echo diagnostic >&2; exec cat".to_owned()];
 
         let handle = client
             .open_execution(params, callbacks)
@@ -4796,6 +4788,7 @@ mod tests {
         loop {
             let text = String::from_utf8_lossy(&lock_unpoisoned(&output)).into_owned();
             if text.contains("hello_pipe") {
+                assert!(!text.contains("diagnostic"));
                 break;
             }
             assert!(Instant::now() < deadline, "timed out waiting for pipe echo");

@@ -2078,6 +2078,7 @@ msgid "Allow camera access for this site in your browser settings and try again,
 msgstr "Tarayıcı ayarlarında bu site için kamera erişimine izin verip tekrar deneyin ya da bunun yerine eşleştirme bağlantısını yapıştırın."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
 msgstr "Yerel ağınızdaki bağlantılara izin verir. Ağdaki diğer kişiler HTTP bağlantılarını okuyabilir. Yalnızca güvenilir ağlarda kullanın veya HTTPS yapılandırın."
 
@@ -10844,6 +10845,7 @@ msgid "Local model profile"
 msgstr "Yerel model profili"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Local network access"
 msgstr "Yerel ağ erişimi"
 
@@ -15850,6 +15852,7 @@ msgstr "Uzaktan erişim"
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Remote Access"
 msgstr "Uzaktan Erişim"
 

@@ -154,6 +154,26 @@ pub struct PiAgentEnd {
     pub raw: Value,
 }
 
+impl PiAgentEnd {
+    /// Authentication failures may arrive only in the final assistant message,
+    /// without a streaming error event.
+    pub fn final_error(&self) -> Option<&str> {
+        if self.will_retry {
+            return None;
+        }
+        let last = self.messages.as_ref()?.as_array()?.last()?;
+        if last["role"] != "assistant" || last["stopReason"] != "error" {
+            return None;
+        }
+        Some(
+            last["errorMessage"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Pi model request failed"),
+        )
+    }
+}
+
 /// One parsed Pi RPC event.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PiEvent {
@@ -824,6 +844,22 @@ mod tests {
             }
             other => panic!("expected a rejected prompt, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn final_error_only_reports_the_last_failed_assistant_response() {
+        let failure = json!({"role":"assistant","stopReason":"error","errorMessage":"Authentication required"});
+        let mut end = PiAgentEnd {
+            messages: Some(json!([failure])),
+            will_retry: false,
+            raw: Value::Null,
+        };
+        assert_eq!(end.final_error(), Some("Authentication required"));
+        end.will_retry = true;
+        assert_eq!(end.final_error(), None);
+        end.will_retry = false;
+        end.messages = Some(json!([failure,{"role":"assistant","stopReason":"stop"}]));
+        assert_eq!(end.final_error(), None);
     }
 
     #[test]

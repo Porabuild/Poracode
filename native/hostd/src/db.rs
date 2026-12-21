@@ -2491,10 +2491,18 @@ impl EmbeddedDb {
         .is_ok()
     }
 
-    /// Project notes for one project: the stored row rendered like the
-    /// writer's notes value, or an empty document when none was saved yet.
-    /// `None` when the project row is absent.
+    /// Legacy HTTP and app controls expose an empty document before first save.
     pub fn project_notes(&self, project_id: &str) -> Result<Option<Value>, String> {
+        self.stored_project_notes(project_id).map(|notes| match notes {
+            Some(Value::Null) => Some(json!({"projectId":project_id,"doc":null,"todos":[],"updatedAt":"","revision":null})),
+            other => other,
+        })
+    }
+
+    /// Project notes for one project: the stored row rendered like the
+    /// writer's notes value, or null when none was saved yet.
+    /// `None` when the project row is absent.
+    pub fn stored_project_notes(&self, project_id: &str) -> Result<Option<Value>, String> {
         let conn = self.lock();
         if !project_row_exists_locked(&conn, project_id)? {
             return Ok(None);
@@ -3468,11 +3476,8 @@ fn memory_entry_row_locked(conn: &Connection, entry_id: &str) -> Value {
 fn project_notes_locked(conn: &Connection, project_id: &str) -> Result<Value, String> {
     let notes = execute_op(conn, "read_project_notes", &json!({"projectId":project_id}))
         .map_err(|error| error.message)?;
-    if notes.is_null() {
-        return Ok(
-            json!({"projectId":project_id,"doc":null,"todos":[],"updatedAt":"","revision":null}),
-        );
-    }
+    // An absent row has no revision. Keep it null so clients can perform a
+    // guarded first save using a null base revision.
     Ok(notes)
 }
 
@@ -3967,6 +3972,59 @@ mod tests {
                 .is_none()
         );
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn new_project_notes_allow_one_guarded_first_save() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+        db.execute_op(
+            "upsert_project",
+            &json!({ "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0 }),
+        ).expect("create project");
+        assert_eq!(
+            db.stored_project_notes("p1").expect("read"),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            db.project_notes("p1")
+                .expect("legacy read")
+                .expect("project")["todos"],
+            json!([])
+        );
+        assert_eq!(db.project_notes("missing").expect("read missing"), None);
+        let replacement = json!({"doc": {"text": "first"}, "todos": []});
+        let saved = db
+            .compare_and_set_project_notes(
+                "p1",
+                Some(Value::Null),
+                &replacement,
+                "2026-01-02T00:00:00.000Z",
+                &bus,
+            )
+            .expect("first save");
+        let ProjectNotesSave::Saved(notes) = saved else {
+            panic!("expected first save")
+        };
+        assert!(
+            notes["revision"]
+                .as_str()
+                .is_some_and(|revision| !revision.is_empty())
+        );
+        assert_eq!(db.project_notes("p1").expect("read saved"), Some(notes));
+        assert!(matches!(
+            db.compare_and_set_project_notes(
+                "p1",
+                Some(Value::Null),
+                &replacement,
+                "2026-01-03T00:00:00.000Z",
+                &bus,
+            )
+            .expect("stale save"),
+            ProjectNotesSave::Conflict
+        ));
+        assert_eq!(bus.current_seq(), 1);
     }
 
     #[test]

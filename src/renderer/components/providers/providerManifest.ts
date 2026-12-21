@@ -1,4 +1,5 @@
 import type { MessageDescriptor } from "@lingui/core";
+import type { UsageSnapshot } from "@poracode/agents-usage/types";
 import { i18n } from "@/renderer/i18n/i18n";
 import type { SplitHtmlVisualFileReferences } from "../thread/ChatPane/parts/items/htmlVisualFileReference";
 import {
@@ -59,6 +60,8 @@ export interface RendererProviderManifest {
   profileUsageLabel?: (instance: AgentInstanceConfig) => string | undefined;
   /** Billing collector shared by this provider's default account; otherwise its own kind. */
   usageProviderId?: string;
+  /** Optional account-specific heading for usage supplied by another service. */
+  usageLabel?: (snapshot: UsageSnapshot) => string | undefined;
   /** Provider-owned roots for relative image paths emitted in transcript markdown. */
   resolveMarkdownImageRoots?: (
     input: ProviderMarkdownImageRootsInput,

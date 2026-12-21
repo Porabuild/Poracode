@@ -938,6 +938,27 @@ fn resolve_unpacked_asar_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+// Electron's Node loader understands app.asar and redirects unpacked files
+// itself. Starting from the physical unpacked file loses access to sibling
+// chunks that remain in the archive.
+fn electron_asar_path(path: &Path) -> PathBuf {
+    let mut virtual_path = PathBuf::new();
+    let mut archive = None;
+    for component in path.components() {
+        if archive.is_none() && component.as_os_str() == "app.asar.unpacked" {
+            virtual_path.push("app.asar");
+            archive = Some(virtual_path.clone());
+        } else {
+            virtual_path.push(component.as_os_str());
+        }
+    }
+    if archive.is_some_and(|archive| archive.is_file()) {
+        virtual_path
+    } else {
+        path.to_path_buf()
+    }
+}
+
 fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     let mut command = sidecar_command(config)?;
     super::remove_host_only_env(&mut command, std::env::vars_os().map(|(key, _)| key));
@@ -966,7 +987,11 @@ fn sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
 
     if let Some(node) = &config.node_executable {
         let mut command = super::binary_exec::hidden_command(node);
-        command.arg(script);
+        command.arg(if config.electron_run_as_node {
+            electron_asar_path(&script)
+        } else {
+            script
+        });
         if config.electron_run_as_node {
             command.env("ELECTRON_RUN_AS_NODE", "1");
         }
@@ -1731,7 +1756,14 @@ done
                 .any(|(k, v)| *k == "ELECTRON_RUN_AS_NODE" && *v == Some(std::ffi::OsStr::new("1")))
         );
         let args: Vec<_> = cmd.get_args().collect();
+        // A real archive is required before switching to its virtual path.
         assert_eq!(args, vec![unpacked_entry.as_os_str()]);
+        fs::write(dir.path().join("app.asar"), "archive").expect("write archive");
+        let cmd = build_sidecar_command(&cfg).expect("build Electron cmd");
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            vec![asar_entry.as_os_str()]
+        );
     }
 
     #[test]

@@ -71,6 +71,7 @@ use super::sidecar_host::{SidecarManager, SidecarSessionSink};
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
 mod acp_selection;
+mod claude_terminal;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 mod codex_usage;
@@ -4366,6 +4367,7 @@ fn open_acp_session(
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
+            let mut exit_reason: Option<String> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
@@ -4523,6 +4525,7 @@ fn open_acp_session(
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
+                                exit_reason = Some(err.clone());
                                 mapper.emit_error(worker_sink.as_ref(), &err);
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
@@ -4549,7 +4552,7 @@ fn open_acp_session(
                 &worker_exited,
                 worker_sink.as_ref(),
                 &worker_thread_id,
-                None,
+                exit_reason.as_deref(),
             );
         })
         .map_err(|err| {
@@ -4821,6 +4824,7 @@ fn open_devin_session(
     let worker = thread::Builder::new()
         .name(format!("provider-devin-{}", config.thread_id))
         .spawn(move || {
+            let mut exit_reason: Option<String> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
@@ -4896,6 +4900,7 @@ fn open_devin_session(
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
+                                exit_reason = Some(err.to_string());
                                 if !saw_error {
                                     mapper.emit_error(worker_sink.as_ref(), &err.to_string());
                                 }
@@ -4922,7 +4927,7 @@ fn open_devin_session(
                 &worker_exited,
                 worker_sink.as_ref(),
                 &worker_thread_id,
-                None,
+                exit_reason.as_deref(),
             );
         })
         .map_err(|err| {
@@ -7247,13 +7252,14 @@ fn open_pi_session(
         .name(format!("provider-pi-{}", config.thread_id))
         .spawn(move || {
             let _mcp_files = mcp_files;
+            let mut exit_reason: Option<String> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
                         turn_id, prompt, ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        let mut saw_error = false;
+                        let mut streamed_error = None;
                         let mut on_event = |event: &PiEvent| match event {
                             PiEvent::MessageUpdate(update) => {
                                 match &update.assistant_message_event {
@@ -7264,7 +7270,7 @@ fn open_pi_session(
                                         mapper.emit_reasoning_delta(worker_sink.as_ref(), delta);
                                     }
                                     PiAssistantMessageEvent::Error { message, .. } => {
-                                        saw_error = true;
+                                        streamed_error = Some(message.clone());
                                         mapper.emit_error(worker_sink.as_ref(), message);
                                     }
                                     PiAssistantMessageEvent::Other { .. } => {}
@@ -7294,18 +7300,28 @@ fn open_pi_session(
                             PiEvent::AgentEnd(_) | PiEvent::Other { .. } => {}
                         };
                         match client.prompt(&prompt, &mut on_event) {
-                            Ok(_end) => {
+                            Ok(end) => {
                                 let state = if worker_cancel.load(Ordering::Acquire) {
                                     "cancelled"
-                                } else if saw_error {
+                                } else if let Some(reason) =
+                                    end.final_error().or(streamed_error.as_deref())
+                                {
+                                    if streamed_error.is_none() {
+                                        mapper.emit_error(worker_sink.as_ref(), reason);
+                                    }
+                                    exit_reason = Some(reason.to_owned());
                                     "failed"
                                 } else {
                                     "completed"
                                 };
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                                if exit_reason.is_some() {
+                                    break;
+                                }
                             }
                             Err(err) => {
-                                if !saw_error {
+                                exit_reason = Some(err.to_string());
+                                if streamed_error.is_none() {
                                     mapper.emit_error(worker_sink.as_ref(), &err.to_string());
                                 }
                                 mapper.emit_turn_completed(
@@ -7328,7 +7344,7 @@ fn open_pi_session(
                 &worker_exited,
                 worker_sink.as_ref(),
                 &worker_thread_id,
-                None,
+                exit_reason.as_deref(),
             );
         })
         .map_err(|err| {
@@ -10129,6 +10145,24 @@ fn open_sidecar_session(
     }))
 }
 
+/// Apply provider-specific interactive CLI options before the terminal starts.
+pub(super) fn append_terminal_config(provider: &str, args: &mut Vec<String>, config: &Value) {
+    if provider == "claude" {
+        claude_terminal::append_config(args, config);
+    }
+}
+
+pub(super) fn terminal_waits_for_composer(provider: &str) -> bool {
+    provider == "claude"
+}
+
+pub(super) fn terminal_composer_ready(provider: &str, output: &str) -> bool {
+    match provider {
+        "claude" => claude_terminal::ready(output),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
@@ -12667,6 +12701,47 @@ done
         assert_eq!(bytes.last(), Some(&b'\n'));
         assert!(lock_unpoisoned(&writer.core.state).buf.capacity() <= 1024 * 1024);
         let _ = writer.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acp_prompt_failure_preserves_exit_reason() {
+        struct ExitReasonSink(mpsc::Sender<Option<String>>);
+        impl ProviderEventSink for ExitReasonSink {
+            fn on_runtime_event(&self, _: Value) {}
+            fn on_exit(&self, _: Option<i32>, reason: Option<&str>) {
+                let _ = self.0.send(reason.map(str::to_owned));
+            }
+        }
+
+        let dir = TempDir::new().expect("tempdir");
+        let script = write_exec_script(
+            &dir,
+            "failed-acp.sh",
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}}' ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-sess-1"}}' ;;
+    *'"method":"session/prompt"'*) exit 1 ;;
+  esac
+done
+"#,
+        );
+        let executor = make_executor(&dir, SidecarHostConfig::new(), false);
+        let (tx, rx) = mpsc::channel();
+        let config =
+            ProviderSessionConfig::new("qwen", "failed-acp", dir.path().to_string_lossy().as_ref())
+                .with_command_override(&script)
+                .with_args_override(Vec::new());
+        let session = executor
+            .open_session(config, Arc::new(ExitReasonSink(tx)))
+            .expect("open");
+        session.send_prompt("turn-1", "hello").expect("enqueue");
+        let reason = rx.recv_timeout(Duration::from_secs(5)).expect("exit");
+        assert!(reason.is_some_and(|message| !message.is_empty()));
     }
 
     #[cfg(unix)]

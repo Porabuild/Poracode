@@ -275,7 +275,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         mcp_scope_gui: "launch",
         default_models: &[
             ("gemini-2.5-pro", "2.5 Pro"),
-            ("gemini-2.5-flash", "2.5 Flash"),
+            ("gemini-3.5-flash-lite", "3.5 Flash Lite"),
+            ("gemini-3.8-flash", "3.8 Flash"),
         ],
         default_efforts: &[],
         default_effort: None,

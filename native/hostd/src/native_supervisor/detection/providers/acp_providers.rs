@@ -120,6 +120,35 @@ fn gemini_cloud_auth_state(
     }
 }
 
+// Query item metadata only. Reading the secret can prompt for Keychain access.
+fn gemini_keychain_item_present() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        run_command_with_timeout(
+            Path::new("/usr/bin/security"),
+            &[
+                "find-generic-password",
+                "-s",
+                "gemini-cli-api-key",
+                "-a",
+                "default-api-key",
+            ],
+            &BTreeMap::new(),
+            None,
+            Duration::from_secs(2),
+        )
+        .ok
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+fn gemini_api_key_configured(env_key: bool, selected: Option<&str>, stored_key: bool) -> bool {
+    env_key || (selected == Some("gemini-api-key") && stored_key)
+}
+
 fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Value>, bool) {
     let env_value = |key: &str| extra.get(key).cloned().or_else(|| env::var(key).ok());
     let cli_home = env_value("GEMINI_CLI_HOME");
@@ -182,8 +211,13 @@ fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Val
         }
     }
 
+    let stored_key = file_keychain_present
+        || (selected_type.as_deref() == Some("gemini-api-key")
+            && cli_home.is_none()
+            && legacy_home.is_none()
+            && gemini_keychain_item_present());
     let api_key_configured =
-        api_key || (file_keychain_present && selected_type.as_deref() == Some("gemini-api-key"));
+        gemini_api_key_configured(api_key, selected_type.as_deref(), stored_key);
     let authed = api_key_configured
         || service_acct
         || oauth_present
@@ -215,6 +249,30 @@ fn reconcile_gemini_auth<'a>(
     }
 }
 
+fn parse_gemini_models_list(output: &str) -> Vec<Value> {
+    let mut models = Vec::new();
+    for line in output.lines() {
+        let Some(id) = line.split_whitespace().next() else {
+            continue;
+        };
+        if !id.starts_with("gemini-")
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.'))
+            || models.iter().any(|model: &Value| model["id"] == id)
+        {
+            continue;
+        }
+        models.push(make_model_option(
+            id,
+            &humanize_gemini_model_id(id),
+            None,
+            None,
+        ));
+    }
+    models
+}
+
 pub fn probe_gemini(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -236,7 +294,7 @@ pub fn probe_gemini(
     if let Some(exe) = bin {
         let opts = AcpProbeOptions {
             args: &["--acp", "--skip-trust"],
-            env,
+            env: env.clone(),
             timeout: Duration::from_secs(20),
             model_label_fn: Some(humanize_gemini_model_id),
             ..AcpProbeOptions::default()
@@ -288,6 +346,43 @@ pub fn probe_gemini(
                     reconcile_gemini_auth(&auth_state, &ast, api_key_configured, has_models)
                         .to_owned();
             }
+        }
+    }
+
+    // Some CLI releases advertise only legacy models through ACP. Ask the
+    // installed CLI for its catalog when ACP has no current Gemini models.
+    let stale = !caps.models.iter().any(|m| {
+        m["id"].as_str().is_some_and(|id| {
+            id.starts_with("gemini-")
+                && !id.starts_with("gemini-2.")
+                && !id.starts_with("gemini-1.")
+        })
+    });
+    if let Some(exe) = bin
+        && auth_state == "authenticated"
+        && stale
+    {
+        let out =
+            run_command_with_timeout(exe, &["models", "list"], &env, None, Duration::from_secs(5));
+        let models = if out.ok {
+            parse_gemini_models_list(&out.stdout)
+        } else {
+            Vec::new()
+        };
+        if !models.is_empty() {
+            caps.models = models;
+        }
+        let tokens = caps
+            .models
+            .iter()
+            .filter_map(|m| {
+                let id = m["id"].as_str()?;
+                Some((id.to_owned(), gemini_context_tokens(id)?))
+            })
+            .collect();
+        if let Some((cs, mcs)) = build_context_size_capabilities(&tokens) {
+            caps.context_sizes = Some(cs);
+            caps.model_context_sizes = Some(mcs);
         }
     }
 
@@ -2162,6 +2257,37 @@ mod tests {
             assert_eq!(labeled[1], json!({"id":"never","label":label}));
             assert_eq!(labeled[2], policies[2]);
         }
+    }
+
+    #[test]
+    fn gemini_models_list_preserves_cli_ids_and_ignores_noise() {
+        let models = parse_gemini_models_list(
+            "Available models:\n  gemini-3.1-pro-preview-customtools (gemini-3.1-pro-preview)\n  gemini-3.5-flash-lite (gemini-3.5-flash-lite)\n  gemini-3.5-flash-lite (duplicate)\n  gemini-invalid/other\n",
+        );
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["id"], "gemini-3.1-pro-preview-customtools");
+        assert_eq!(models[1]["id"], "gemini-3.5-flash-lite");
+    }
+
+    #[test]
+    fn gemini_api_key_requires_credential_evidence() {
+        assert!(gemini_api_key_configured(true, None, false));
+        assert!(gemini_api_key_configured(
+            false,
+            Some("gemini-api-key"),
+            true
+        ));
+        assert!(!gemini_api_key_configured(
+            false,
+            Some("gemini-api-key"),
+            false
+        ));
+        assert!(!gemini_api_key_configured(false, None, true));
+        assert!(!gemini_api_key_configured(
+            false,
+            Some("oauth-personal"),
+            true
+        ));
     }
 
     #[test]

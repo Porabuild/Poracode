@@ -1,3 +1,4 @@
+import { usageDisplayLabel } from "./usageDisplayLabel";
 import { useState } from "react";
 import { msg } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -47,7 +48,8 @@ export function UsageTooltipBody(props: {
   snapshot: UsageSnapshot | undefined;
   swappable?: boolean;
 }) {
-  const { id, label, snapshot, swappable } = props;
+  const { id, snapshot, swappable } = props;
+  const label = usageDisplayLabel(id, props.label, snapshot);
   const { t } = useLingui();
   const displayMode = useSharedSettings((s) => s.usageDisplayMode);
   // Snapshot once per mount: the reset/pace labels below are relative to this
@@ -59,7 +61,9 @@ export function UsageTooltipBody(props: {
     <div className="min-w-[140px] space-y-1">
       <div className="flex items-center justify-between gap-3">
         <span className="font-semibold text-foreground">{label}</span>
-        {snapshot?.plan ? <span className="text-[10px] text-muted">{snapshot.plan}</span> : null}
+        {snapshot?.plan && snapshot.plan !== label ? (
+          <span className="text-[10px] text-muted">{snapshot.plan}</span>
+        ) : null}
       </div>
       {snapshot?.status === "ok" && snapshot.windows.length > 0 ? (
         <div className="space-y-0.5">

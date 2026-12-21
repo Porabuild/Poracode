@@ -2147,6 +2147,16 @@ fn run_device_command_with_timeout(
     })
 }
 
+// A failed simctl invocation can mean an incomplete first launch, a runtime
+// mismatch, or a timeout even when Xcode is installed.
+#[cfg(any(target_os = "macos", test))]
+fn ios_inventory_response(result: Result<Vec<u8>, String>) -> Option<Value> {
+    result
+        .ok()
+        .and_then(|out| serde_json::from_slice::<Value>(&out).ok())
+        .filter(|parsed| parsed.get("devices").is_some_and(Value::is_object))
+}
+
 fn discover_host_devices(starting: &[String]) -> (Vec<Value>, Vec<Value>) {
     let mut devices = Vec::new();
     let mut platforms = Vec::new();
@@ -2175,10 +2185,7 @@ fn discover_host_devices(starting: &[String]) -> (Vec<Value>, Vec<Value>) {
     {
         let mut xcrun = Command::new("/usr/bin/xcrun");
         xcrun.args(["simctl", "list", "devices", "available", "-j"]);
-        match run_device_command(xcrun, 4 * 1024 * 1024)
-            .ok()
-            .and_then(|out| serde_json::from_slice::<Value>(&out).ok())
-        {
+        match ios_inventory_response(run_device_command(xcrun, 4 * 1024 * 1024)) {
             Some(parsed) => {
                 if let Some(runtimes) = parsed.get("devices").and_then(Value::as_object) {
                     let input = ios::IosDevice::available();
@@ -2211,7 +2218,7 @@ fn discover_host_devices(starting: &[String]) -> (Vec<Value>, Vec<Value>) {
                 }
                 platforms.push(platform);
             }
-            None => platforms.push(json!({"platform": "ios", "status": "missing_xcode"})),
+            None => platforms.push(json!({"platform": "ios", "status": "unavailable"})),
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -3088,6 +3095,15 @@ mod tests {
                 let _ = h.join();
             }
         }
+    }
+
+    #[test]
+    fn ios_inventory_failures_are_unavailable_even_with_xcode_installed() {
+        assert!(ios_inventory_response(Err("Device tool timed out".to_owned())).is_none());
+        assert!(ios_inventory_response(Err("Device tool failed".to_owned())).is_none());
+        assert!(ios_inventory_response(Ok(b"{}".to_vec())).is_none());
+        assert!(ios_inventory_response(Ok(b"invalid".to_vec())).is_none());
+        assert!(ios_inventory_response(Ok(br#"{"devices":{}}"#.to_vec())).is_some());
     }
 
     #[test]

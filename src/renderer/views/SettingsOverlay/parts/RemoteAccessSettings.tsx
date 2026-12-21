@@ -560,76 +560,79 @@ export function RemoteAccessSettings() {
   };
 
   return (
-    <SettingsPage
-      title={t`Remote Access`}
-      description={<RemoteAccessHeaderDescription status={state.info?.status ?? null} />}
-      actions={
-        state.info || isToggling ? (
-          <RemoteAccessSwitch
-            status={state.info?.status ?? null}
-            isDisabled={isToggling || isTogglingLan || state.info?.status === "starting"}
-            onChange={(enabled) => void toggleRemoteAccess(enabled)}
-          />
-        ) : null
-      }
-    >
-      {isLoading ? (
-        <div className="flex items-center gap-3 text-sm text-muted">
-          <PixelLoader size="sm" />
-          <Trans>Loading remote access…</Trans>
-        </div>
-      ) : state.error ? (
-        <div className="rounded-lg border border-danger/30 px-4 py-3 text-sm text-danger">
-          {state.error}
-        </div>
-      ) : (
-        <div className="space-y-10">
-          <SettingRow
-            title={t`Local network access`}
-            description={
-              <Trans>
-                Allow connections on your local network. HTTP connections can be read by others on
-                the network. Use only on trusted networks or configure HTTPS.
-              </Trans>
-            }
-          >
-            <ToggleSwitch
-              isSelected={lanAllowed}
-              isDisabled={isTogglingLan || isToggling || state.info?.status === "starting"}
-              aria-label={t`Local network access`}
-              onChange={(enabled) => void toggleLan(enabled)}
+    <div data-settings-anchor="remoteAccess.enabled">
+      <SettingsPage
+        title={t`Remote Access`}
+        description={<RemoteAccessHeaderDescription status={state.info?.status ?? null} />}
+        actions={
+          state.info || isToggling ? (
+            <RemoteAccessSwitch
+              status={state.info?.status ?? null}
+              isDisabled={isToggling || isTogglingLan || state.info?.status === "starting"}
+              onChange={(enabled) => void toggleRemoteAccess(enabled)}
             />
-          </SettingRow>
-          {state.info?.status === "ready" ? (
-            <>
-              <PairingReady
-                key={`${state.info.lanHttpBaseUrl ?? "local"}:${state.info.tailscaleHttpBaseUrl ?? state.info.tailnetHttpBaseUrl ?? ""}`}
-                info={state.info}
-                isRefreshing={isRefreshing}
-                revokingSessionId={revokingSessionId}
-                pairingPreset={pairingPreset}
-                onPairingPresetChange={(preset) => {
-                  setPairingPreset(preset);
-                  void refresh(preset);
-                }}
-                onRefresh={() => void refresh()}
-                onRevoke={(sessionId) => void revokeSession(sessionId)}
+          ) : null
+        }
+      >
+        {isLoading ? (
+          <div className="flex items-center gap-3 text-sm text-muted">
+            <PixelLoader size="sm" />
+            <Trans>Loading remote access…</Trans>
+          </div>
+        ) : state.error ? (
+          <div className="rounded-lg border border-danger/30 px-4 py-3 text-sm text-danger">
+            {state.error}
+          </div>
+        ) : (
+          <div className="space-y-10">
+            <SettingRow
+              anchorId="remoteAccess.lan"
+              title={t`Local network access`}
+              description={
+                <Trans>
+                  Allow connections on your local network. HTTP connections can be read by others on
+                  the network. Use only on trusted networks or configure HTTPS.
+                </Trans>
+              }
+            >
+              <ToggleSwitch
+                isSelected={lanAllowed}
+                isDisabled={isTogglingLan || isToggling || state.info?.status === "starting"}
+                aria-label={t`Local network access`}
+                onChange={(enabled) => void toggleLan(enabled)}
               />
-              <RemoteAccessAdvanced
-                onPairingChanged={(info) => setState(pairingViewStateFromInfo(info))}
-              />
-              <RemotePushSection />
-            </>
-          ) : null}
-          {/*
+            </SettingRow>
+            {state.info?.status === "ready" ? (
+              <>
+                <PairingReady
+                  key={`${state.info.lanHttpBaseUrl ?? "local"}:${state.info.tailscaleHttpBaseUrl ?? state.info.tailnetHttpBaseUrl ?? ""}`}
+                  info={state.info}
+                  isRefreshing={isRefreshing}
+                  revokingSessionId={revokingSessionId}
+                  pairingPreset={pairingPreset}
+                  onPairingPresetChange={(preset) => {
+                    setPairingPreset(preset);
+                    void refresh(preset);
+                  }}
+                  onRefresh={() => void refresh()}
+                  onRevoke={(sessionId) => void revokeSession(sessionId)}
+                />
+                <RemoteAccessAdvanced
+                  onPairingChanged={(info) => setState(pairingViewStateFromInfo(info))}
+                />
+                <RemotePushSection />
+              </>
+            ) : null}
+            {/*
             The desktop's own host-owned environments are managed through the
             live loopback authority, independent of whether remote access is
             advertised — so this exists in the OFF state too (managed-parent
             integration).
           */}
-          <ManagedHostEnvironmentsSection />
-        </div>
-      )}
-    </SettingsPage>
+            <ManagedHostEnvironmentsSection />
+          </div>
+        )}
+      </SettingsPage>
+    </div>
   );
 }
