@@ -48,6 +48,7 @@ import kotlinx.serialization.json.JsonPrimitive
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AutomationResultsSheet(
+    revision: Long,
     controller: AutomationsController,
     threads: List<ScheduleRunThreadTarget>,
     canOperate: Boolean,
@@ -61,27 +62,19 @@ internal fun AutomationResultsSheet(
     var search by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ScheduleRun?>(null) }
 
-    LaunchedEffect(lifecycleOwner, selected?.id) {
-        val run = selected ?: return@LaunchedEffect
+    LaunchedEffect(lifecycleOwner, filter, search, state.busy, revision) {
+        if (state.busy) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (controller.state.value.latestRunStates[run.id]?.canCancel ?: run.canCancel) {
-                delay(2_000)
-                controller.refreshRun(run)
-            }
-        }
-    }
-    LaunchedEffect(filter, search, state.busy) {
-        if (!state.busy) {
             delay(250)
             controller.load(filter, search)
         }
     }
-    LaunchedEffect(lifecycleOwner, filter, search) {
+    LaunchedEffect(lifecycleOwner, selected?.id, revision, state.busy) {
+        val run = selected ?: return@LaunchedEffect
+        if (state.busy || !run.canCancel) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                delay(if (controller.state.value.runs.any(ScheduleRun::canCancel)) 2_000 else 15_000)
-                controller.load(filter, search)
-            }
+            delay(100)
+            controller.refreshRun(run)
         }
     }
 

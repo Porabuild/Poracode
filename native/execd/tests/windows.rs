@@ -2973,6 +2973,25 @@ fn executor_creation_time_matches_bootstrap_and_challenge() {
 }
 
 #[test]
+fn disconnected_empty_executor_releases_its_store_after_the_reconnect_window() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.disconnect();
+    service.open(1);
+    service.disconnect();
+    let process = HANDLE(service.child.as_raw_handle());
+    assert_eq!(
+        unsafe { WaitForSingleObject(process, 40_000) },
+        WAIT_OBJECT_0
+    );
+    assert!(service.wait().success());
+    let mut next = Service::new(&dir, "open");
+    next.open(1);
+    next.shutdown();
+}
+
+#[test]
 fn expired_orphan_is_retired_with_kernel_proof() {
     let dir = Dir::new();
     let mut service = Service::new(&dir, "create");

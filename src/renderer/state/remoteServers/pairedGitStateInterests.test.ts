@@ -1,3 +1,5 @@
+import { useFileEditorStore } from "../fileEditorStore";
+import { syncRemoteGitStatePatch, clearRemoteGitState } from "./gitState";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { RemoteSocketReconnectPolicy } from "@/shared/remote/socketPolicy";
@@ -7,7 +9,11 @@ import {
   __resetEventSocketRegistryForTest,
   setRemoteServerEventSocketEntry,
 } from "./eventSocketRegistry";
-import { installPairedGitStateInterests, pairedGitStateInterests } from "./pairedGitStateInterests";
+import {
+  setPairedGitWatch,
+  installPairedGitStateInterests,
+  pairedGitStateInterests,
+} from "./pairedGitStateInterests";
 
 const hostProject: Project = {
   id: "project-1",
@@ -50,6 +56,42 @@ afterEach(() => {
 });
 
 describe("pairedGitStateInterests", () => {
+  it("deduplicates main and linked watches with selected targets, scoped to one host", async () => {
+    const selected = projectRemoteThread(
+      "pc",
+      hostThread("selected", { worktreePath: "/repo/wt" }),
+    );
+    useAppStore.setState({
+      projects: [projectRemoteProject("pc", hostProject)],
+      threads: [selected],
+      view: { kind: "thread", panes: [selected.id] },
+    });
+    setPairedGitWatch("pc", hostProject.id, []);
+    setPairedGitWatch("pc", hostProject.id, ["/repo/wt", "/repo/other"]);
+    await Promise.resolve();
+    expect(pairedGitStateInterests("pc")).toEqual([
+      {
+        kind: "target",
+        projectId: hostProject.id,
+        worktreePath: "/repo/wt",
+        includePrDetails: true,
+      },
+      { kind: "target", projectId: hostProject.id },
+      { kind: "target", projectId: hostProject.id, worktreePath: "/repo/other" },
+    ]);
+    expect(pairedGitStateInterests("other")).toEqual([]);
+    setPairedGitWatch("pc", hostProject.id, null);
+    await Promise.resolve();
+    expect(pairedGitStateInterests("pc")).toEqual([
+      {
+        kind: "target",
+        projectId: hostProject.id,
+        worktreePath: "/repo/wt",
+        includePrDetails: true,
+      },
+    ]);
+  });
+
   it("projects selected and turn-active remote threads to host git targets", () => {
     const selected = projectRemoteThread(
       "pc",
@@ -179,4 +221,36 @@ describe("pairedGitStateInterests", () => {
       JSON.stringify({ type: "git-state-interests", interests: [] }),
     );
   });
+});
+
+it("keeps a paired editor live without a selected thread and ignores unrelated or replayed signals", () => {
+  const previous = useFileEditorStore.getState();
+  const project = projectRemoteProject("pc", hostProject);
+  const refreshOpenBuffers = vi.fn<() => Promise<void>>(async () => {});
+  try {
+    useFileEditorStore.setState({
+      rootContext: {
+        projectId: project.id,
+        remoteServerId: "pc",
+        projectName: "Repo",
+        rootLabel: "Files",
+        projectLocation: project.location,
+      },
+      refreshOpenBuffers,
+    });
+    expect(pairedGitStateInterests("pc")).toEqual([{ kind: "target", projectId: hostProject.id }]);
+    const treeChanged = { hostId: "host", projectId: hostProject.id };
+    syncRemoteGitStatePatch("other", { revision: 1, treeChanged });
+    syncRemoteGitStatePatch("pc", {
+      revision: 1,
+      treeChanged: { ...treeChanged, worktreePath: "/other" },
+    });
+    expect(refreshOpenBuffers).not.toHaveBeenCalled();
+    syncRemoteGitStatePatch("pc", { revision: 2, treeChanged });
+    syncRemoteGitStatePatch("pc", { revision: 2, treeChanged });
+    expect(refreshOpenBuffers).toHaveBeenCalledOnce();
+  } finally {
+    clearRemoteGitState();
+    useFileEditorStore.setState(previous);
+  }
 });

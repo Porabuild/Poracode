@@ -47,6 +47,8 @@ class RemoteIntegrationsComposition(
     private val activeJobs = ConcurrentHashMap.newKeySet<Job>()
     private val leaseSource = IntegrationHostLeaseSource(bindingOf(appState.value))
     val hostLease: StateFlow<IntegrationHostLease?> = leaseSource.state
+    private val mutableScheduleRevision = MutableStateFlow(appState.value.scheduleRevision)
+    val scheduleRevision = mutableScheduleRevision.asStateFlow()
     private val mutableHostLabel = MutableStateFlow(hostLabelOf(appState.value))
     val hostLabel: StateFlow<String?> = mutableHostLabel.asStateFlow()
     private val provider = RepositoryRemoteIntegrationsProvider(
@@ -62,6 +64,7 @@ class RemoteIntegrationsComposition(
         appState.collect { state ->
             val previous = hostLease.value?.key
             leaseSource.update(bindingOf(state))
+            mutableScheduleRevision.value = state.scheduleRevision
             mutableHostLabel.value = hostLabelOf(state)
             if (previous != hostLease.value?.key) {
                 controller.onLeaseChanged()

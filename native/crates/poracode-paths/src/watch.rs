@@ -53,22 +53,56 @@ pub fn ignored_tree(name: &str) -> bool {
 }
 
 pub fn git_noise(name: &str) -> bool {
-    if matches!(name, "FETCH_HEAD" | "index.lock")
-        || name.starts_with(".watchman-cookie-")
-        || name.starts_with("logs/")
-        || name.starts_with("objects/")
-    {
-        return true;
-    }
-    let parts: Vec<_> = name.split('/').collect();
-    parts.first() == Some(&"worktrees")
-        && parts.get(1).is_some_and(|name| !name.is_empty())
-        && (parts.len() == 2 || (parts.len() == 3 && matches!(parts[2], "index" | "index.lock")))
+    // A read-only Git command can create and unlink fsmonitor cookies. The
+    // main checkout also sees each linked checkout's private Git directory.
+    let relative = match name.strip_prefix("worktrees/") {
+        Some(path) if !path.is_empty() => match path.split_once('/') {
+            None | Some((_, "index")) => return true,
+            Some((_, rest)) => rest,
+        },
+        _ => name,
+    };
+    matches!(
+        relative,
+        "FETCH_HEAD"
+            | "FETCH_HEAD.lock"
+            | "index.lock"
+            | "fsmonitor--daemon"
+            | "fsmonitor--daemon.ipc"
+    ) || relative.starts_with("fsmonitor--daemon/")
+        || relative.starts_with(".watchman-cookie-")
+        || relative.starts_with("logs/")
+        || relative.starts_with("objects/")
 }
 
 #[cfg(test)]
 mod tests {
     use super::git_noise;
+
+    #[test]
+    fn read_only_git_activity_is_quiet_in_both_git_directories() {
+        for prefix in ["", "worktrees/topic/"] {
+            for name in [
+                "fsmonitor--daemon/cookies/123-4",
+                "fsmonitor--daemon.ipc",
+                "FETCH_HEAD.lock",
+                "FETCH_HEAD",
+                "logs/HEAD",
+                "index.lock",
+            ] {
+                assert!(git_noise(&format!("{prefix}{name}")), "{prefix}{name}");
+            }
+            for name in [
+                "refs/heads/fsmonitor--daemon",
+                "HEAD",
+                "config",
+                "packed-refs",
+                "refs/remotes/origin/main",
+            ] {
+                assert!(!git_noise(&format!("{prefix}{name}")), "{prefix}{name}");
+            }
+        }
+    }
 
     #[test]
     fn index_changes_are_observable_but_lock_files_are_noise() {

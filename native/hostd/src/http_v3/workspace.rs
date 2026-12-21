@@ -1874,10 +1874,14 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
                 return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
             };
             let now = format_iso_ms(now_ms());
-            let _ = db.execute_op(
+            let advanced = db.execute_op(
                 "patch_schedule_runtime",
                 &json!({ "id": id, "patch": { "nextRunAt": now, "updatedAt": now } }),
             );
+            if advanced.is_ok() {
+                ctx.events
+                    .publish(json!({"type":"schedule-updated","scheduleId":id}));
+            }
             if let Some(durable) = ctx.durable {
                 let _ = durable.tick_schedules_once(now_ms());
             }
@@ -1959,12 +1963,15 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
                         }
                     }),
                 );
+                if res.is_ok() {
+                    ctx.events.publish(json!({"type":"schedule-run-updated","kind":"schedule-run-updated","runId":id,"status":"cancelled"}));
+                }
                 V3Response::json(200, json!({ "cancelled": res.is_ok() }))
             }
         }
         Some(_) => {
             let payload = body.get("payload").unwrap_or(&body);
-            match db.execute_op("update_schedule_run_state", payload) {
+            match db.update_schedule_run_state(payload, ctx.events) {
                 Ok(run) => V3Response::json(200, json!({ "run": run })),
                 Err(err) => V3Response::error(400, &err.code, &err.message),
             }

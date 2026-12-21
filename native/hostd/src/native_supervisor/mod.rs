@@ -112,7 +112,7 @@ pub struct NativeSupervisor {
     executor: Arc<ProviderExecutor>,
     terminal: TerminalAndCoreService,
     subagent_runs: Arc<subagent_runs::SubagentRuns>,
-    git_workspace: GitWorkspaceService,
+    git_workspace: Arc<GitWorkspaceService>,
     forges: ForgeService,
     mcp: Arc<McpService>,
     app_controls: Mutex<Option<Arc<crate::app_controls::AppControlsMcpServer>>>,
@@ -239,7 +239,11 @@ impl NativeSupervisor {
         if let Some(auth) = &settings {
             terminal = terminal.with_settings(Arc::clone(auth));
         }
-        let git_workspace = GitWorkspaceService::new(base_dir.clone(), Arc::clone(&events));
+        let git_workspace = Arc::new(GitWorkspaceService::new(
+            base_dir.clone(),
+            Arc::clone(&events),
+        ));
+        git_workspace.enable_live_git(Arc::clone(&db));
         let forges = ForgeService::new(base_dir.clone(), Arc::clone(&events));
         let mut mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {

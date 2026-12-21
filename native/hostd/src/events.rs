@@ -228,8 +228,23 @@ struct Inner {
     replay_total_bytes: usize,
 }
 
-/// The shared event bus: one per process (one per `ServerState`).
+fn git_target(item: &Value) -> Option<(String, Option<String>)> {
+    if item["kind"] != "target" {
+        return None;
+    }
+    Some((
+        item["projectId"].as_str()?.to_owned(),
+        item["worktreePath"].as_str().map(str::to_owned),
+    ))
+}
+
+pub(crate) trait GitObserver: Send + Sync {
+    fn reconcile(&self, added: HashSet<(String, Option<String>)>);
+    fn changed(&self, event: &Value);
+}
+
 pub struct EventBus {
+    git: std::sync::OnceLock<std::sync::Weak<dyn GitObserver>>,
     inner: Mutex<Inner>,
     pub(crate) browser: crate::ws::BrowserWatches,
     pub(crate) relay: crate::cross_host::ReadRelay,
@@ -247,6 +262,7 @@ impl EventBus {
         EventBus {
             browser: Default::default(),
             relay: Default::default(),
+            git: Default::default(),
             inner: Mutex::new(Inner {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 seq: 0,
@@ -336,6 +352,24 @@ impl EventBus {
         ) {
             self.browser.publish(&event);
             return 0;
+        }
+        if matches!(
+            event["type"].as_str(),
+            Some(
+                "remote-projects-changed"
+                    | "remote-threads-changed"
+                    | "git-changed"
+                    | "project-tree-changed"
+            )
+        ) && let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade)
+        {
+            match event["type"].as_str() {
+                Some("remote-projects-changed" | "remote-threads-changed") => {
+                    observer.reconcile(HashSet::new())
+                }
+                Some("git-changed" | "project-tree-changed") => observer.changed(&event),
+                _ => {}
+            }
         }
         if matches!(
             event.get("type").and_then(Value::as_str),
@@ -720,7 +754,11 @@ impl EventBus {
             Arc::make_mut(&mut inner.v3_sinks).remove(connection_id);
         }
         inner.thread_interests.remove(connection_id);
-        inner.git_interests.remove(connection_id);
+        let removed = inner.git_interests.remove(connection_id).is_some();
+        drop(inner);
+        if removed && let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade) {
+            observer.reconcile(HashSet::new());
+        }
     }
 
     /// Record a `thread-item-interests` frame for a connection.
@@ -734,9 +772,34 @@ impl EventBus {
     /// Record a `git-state-interests` frame for a connection.
     pub fn record_git_interests(&self, connection_id: &str, interests: Vec<Value>) {
         let mut inner = self.lock();
-        inner
+        let mut added: HashSet<_> = interests.iter().filter_map(git_target).collect();
+        if let Some(old) = inner
             .git_interests
-            .insert(connection_id.to_owned(), interests);
+            .insert(connection_id.to_owned(), interests)
+        {
+            let previous: HashSet<_> = old.iter().filter_map(git_target).collect();
+            if previous == added {
+                return;
+            }
+            added.retain(|key| !previous.contains(key));
+        }
+        drop(inner);
+        if let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade) {
+            observer.reconcile(added);
+        }
+    }
+
+    pub(crate) fn watch_git(&self, observer: std::sync::Weak<dyn GitObserver>) {
+        let _ = self.git.set(observer);
+    }
+
+    pub(crate) fn git_targets(&self) -> HashSet<(String, Option<String>)> {
+        self.lock()
+            .git_interests
+            .values()
+            .flatten()
+            .filter_map(git_target)
+            .collect()
     }
 
     /// Declared `thread-item-interests`, `None` if the client never declared any.

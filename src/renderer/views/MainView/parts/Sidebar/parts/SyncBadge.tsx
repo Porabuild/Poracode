@@ -165,8 +165,6 @@ export function SyncBadge(props: {
       }
 
       // Eagerly refresh git status so the badge updates immediately.
-      // The file watcher is disabled for WSL projects, so without this
-      // the badge would stay stale until the next periodic fetch.
       await refreshStatus();
     } catch (error) {
       showGitActionError(error, {

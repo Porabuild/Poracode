@@ -392,7 +392,7 @@ impl EmbeddedServiceSupport {
     /// Update schedule run state via `update_schedule_run_state`.
     pub fn update_schedule_run_state(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
         self.db
-            .execute_op("update_schedule_run_state", payload)
+            .update_schedule_run_state(payload, &self.events)
             .map_err(|e| ServiceRpcError::Failed(e.message))
     }
 

@@ -235,7 +235,7 @@ void test("the release SSH archive preserves the declared native resource", () =
   bytes.writeUInt16LE(240, 84);
   bytes.writeUInt16LE(0x20b, 88);
   bytes.writeUInt16LE(2, 156);
-  writeFileSync(join(root, "win32-x64/pty-job-owner-v1.exe"), bytes);
+  writeFileSync(join(root, "win32-x64/poracode-pty-job-owner.exe"), bytes);
   writeFileSync(
     join(root, "manifest.json"),
     JSON.stringify({
@@ -245,7 +245,7 @@ void test("the release SSH archive preserves the declared native resource", () =
       sourceSha256: "a".repeat(64),
       targets: {
         "win32-x64": {
-          relativePath: "win32-x64/pty-job-owner-v1.exe",
+          relativePath: "win32-x64/poracode-pty-job-owner.exe",
           bytes: bytes.length,
           sha256: sha256(bytes),
         },

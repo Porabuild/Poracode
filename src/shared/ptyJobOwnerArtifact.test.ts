@@ -30,7 +30,7 @@ function fixture() {
   bytes.writeUInt16LE(240, 84);
   bytes.writeUInt16LE(0x20b, 88);
   bytes.writeUInt16LE(2, 156);
-  const file = join(folder, "pty-job-owner-v1.exe"),
+  const file = join(folder, "poracode-pty-job-owner.exe"),
     manifestPath = join(root, "manifest.json");
   const manifest = {
     formatVersion: 1,
@@ -39,7 +39,7 @@ function fixture() {
     sourceSha256: "a".repeat(64),
     targets: {
       "win32-x64": {
-        relativePath: "win32-x64/pty-job-owner-v1.exe",
+        relativePath: "win32-x64/poracode-pty-job-owner.exe",
         bytes: bytes.length,
         sha256: createHash("sha256").update(bytes).digest("hex"),
       },

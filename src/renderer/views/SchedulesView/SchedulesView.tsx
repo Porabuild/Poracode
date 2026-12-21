@@ -187,11 +187,13 @@ export function SchedulesView(
       callHostProcedure(hostKey, "getScheduleRunInbox", inboxQuery),
     [hostKey],
   );
+  const eventHost = hostKey ?? props.remoteDesktopId;
   const automation = useAutomationSnapshot(
     `${machineId}:${props.remoteDesktopId ?? ""}`,
     { filter: resultFilter, ...(debouncedResultQuery ? { search: debouncedResultQuery } : {}) },
     loadSnapshot,
     loadInbox,
+    eventHost,
   );
   const { schedules: tasks, setTasks, loading, loadError, refresh, runs, unreadCount } = automation;
   const resultOps = {
@@ -216,6 +218,7 @@ export function SchedulesView(
     selectedRun,
     runs.find((run) => run.id === selectedRun?.id),
     fetchRuns,
+    eventHost,
   );
   const workspaceTasks = tasks.filter(
     (task) => !task.projectId || !hiddenProjectIds.has(task.projectId),
@@ -935,6 +938,7 @@ export function SchedulesView(
       ) : null}
 
       <PreviousRunsModal
+        host={eventHost}
         task={runsTask}
         formatDateTime={(iso) => dateTimeFormatter.format(new Date(iso))}
         onViewRun={openResult}

@@ -1891,6 +1891,19 @@ impl EmbeddedDb {
         Ok(ProjectNotesSave::Saved(notes))
     }
 
+    pub(crate) fn update_schedule_run_state(
+        &self,
+        payload: &Value,
+        events: &EventBus,
+    ) -> Result<Value, OpError> {
+        let run = self.execute_op("update_schedule_run_state", payload)?;
+        events.publish(json!({
+            "type":"schedule-run-updated", "kind":"schedule-run-updated",
+            "scheduleId": run["scheduleId"], "runId":run["id"], "status":run["status"]
+        }));
+        Ok(run)
+    }
+
     /// Upsert one scheduled task through the writer's `upsert_schedule` op,
     /// then publish `schedule-upserted` with the stored row under the same
     /// lock (commit order = event order).

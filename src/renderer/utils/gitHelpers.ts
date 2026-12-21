@@ -22,8 +22,6 @@ type OpenFileInEditorOptions =
   | number
   | { lineNumber?: number; markdownPreview?: boolean; gitDiff?: GitDiffEditorRequest };
 
-export const GIT_FETCH_PRIORITY_INTERVAL_MS = 180_000;
-export const GIT_FETCH_BACKGROUND_INTERVAL_MS = 720_000;
 export const STALE_THREAD_SWEEP_INTERVAL_MS = 5 * 60_000;
 
 export function resolveWorktreeBranch(
