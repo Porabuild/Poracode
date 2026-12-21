@@ -2139,6 +2139,24 @@ fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Resp
         .map_err(|msg| V3Response::error(500, "session_import_failed", &msg))
 }
 
+fn close_worktree_threads(ctx: &V3DispatchContext<'_>, ids: &[String]) -> Result<(), String> {
+    let mut result = Ok(());
+    for id in ids {
+        let request = json!({ "threadId": id, "waitForStart": true });
+        match ctx.call_supervisor_opt("closeThreadConfirmed", request) {
+            Some(Ok(reply)) if reply["confirmed"] == true => {}
+            Some(Err(resp)) => {
+                result = Err(resp
+                    .error_message()
+                    .unwrap_or_else(|| format!("Failed to stop thread {id}.")));
+            }
+            None if !ctx.has_supervisor() => {}
+            _ => result = Err(format!("Could not confirm thread {id} stopped.")),
+        }
+    }
+    result
+}
+
 fn handle_thread_command(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -2501,11 +2519,11 @@ fn handle_thread_command(
                         let sibling_ids: Vec<String> =
                             siblings.iter().map(|(sid, _)| sid.clone()).collect();
                         let branch = siblings.iter().find_map(|(_, b)| b.clone());
-                        for sid in &sibling_ids {
-                            let _ =
-                                ctx.call_supervisor_opt("closeThread", json!({ "threadId": sid }));
-                        }
-                        let removal_res: Result<(), String> = if ctx.has_supervisor() {
+                        let removal_res = if let Err(err) =
+                            close_worktree_threads(ctx, &sibling_ids)
+                        {
+                            Err(err)
+                        } else if ctx.has_supervisor() {
                             let project = db
                                 .execute_op("read_project", &json!({ "id": proj_id }))
                                 .ok()
@@ -2656,8 +2674,8 @@ fn handle_thread_command(
                     );
                 }
             }
-            for id in &ids {
-                let _ = ctx.call_supervisor_opt("closeThread", json!({ "threadId": id }));
+            if let Err(msg) = close_worktree_threads(ctx, &ids) {
+                return V3Response::error(500, "worktree_remove_failed", &msg);
             }
             if ctx.has_supervisor() {
                 let project = db

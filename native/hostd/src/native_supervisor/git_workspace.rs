@@ -30,6 +30,7 @@ use super::git_admission::{
     global_git_admission, is_git_admission_error,
 };
 use crate::events::EventBus;
+use crate::upgrade_backup::directory_identity;
 
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const GIT_DIFF_TIMEOUT: Duration = Duration::from_secs(15);
@@ -4263,11 +4264,20 @@ fn same_repository_identity(host_a: &str, repo_a: &str, host_b: &str, repo_b: &s
 // Service Struct, Constructor, Dispatch & Shutdown
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
+const PENDING_WORKTREE_REMOVALS: &str = "pending-worktree-removals.v1";
+
+type BeforeWorktreeRemove = dyn Fn(&str) -> Result<(), String> + Send + Sync;
+
 mod live;
+
 pub struct GitWorkspaceService {
     live: OnceLock<Arc<live::LiveGit>>,
     watches: Mutex<live::Watches>,
     base_dir: PathBuf,
+    before_worktree_remove: Box<BeforeWorktreeRemove>,
+    #[cfg(windows)]
+    removal_worker: Mutex<Option<mpsc::Sender<()>>>,
     helper: Arc<HelperManager>,
     config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -4278,9 +4288,16 @@ pub struct GitWorkspaceService {
 }
 
 impl GitWorkspaceService {
-    pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
-        Self {
+    pub fn new(
+        base_dir: PathBuf,
+        events: Arc<EventBus>,
+        before_worktree_remove: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        let service = Self {
             base_dir,
+            before_worktree_remove: Box::new(before_worktree_remove),
+            #[cfg(windows)]
+            removal_worker: Mutex::new(None),
             live: OnceLock::new(),
             watches: Mutex::default(),
             helper: HelperManager::new(),
@@ -4290,7 +4307,14 @@ impl GitWorkspaceService {
             untracked_stats_cache: Mutex::new(HashMap::new()),
             watcher: WatcherCoordinator::new(events),
             shutdown: AtomicBool::new(false),
+        };
+        #[cfg(windows)]
+        if service.base_dir.is_absolute()
+            && service.base_dir.join(PENDING_WORKTREE_REMOVALS).is_dir()
+        {
+            let _ = service.wake_removal_worker();
         }
+        service
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
@@ -4301,6 +4325,11 @@ impl GitWorkspaceService {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
+        #[cfg(windows)]
+        self.removal_worker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
         if let Some(live) = self.live.get() {
             live.stop();
         }
@@ -4841,6 +4870,23 @@ fn count_porcelain_v1_z_entries(output: &str) -> usize {
     count
 }
 
+pub(super) fn worktree_contains(root: &str, cwd: &str) -> bool {
+    if !Path::new(cwd).is_absolute() {
+        return false;
+    }
+    if cfg!(windows) {
+        is_path_under_root(
+            &lexical_normalize(cwd).to_lowercase(),
+            &lexical_normalize(root).to_lowercase(),
+        )
+    } else {
+        Path::new(cwd).starts_with(root)
+            && !Path::new(cwd)
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+    }
+}
+
 fn is_path_under_root(path: &str, root: &str) -> bool {
     if path == root {
         return true;
@@ -5343,36 +5389,195 @@ impl GitWorkspaceService {
         })
     }
 
-    fn remove_worktree_directory(
-        &self,
-        location: &ProjectLocation,
-        path: &str,
-    ) -> Result<(), String> {
-        if location.is_wsl() {
-            return Err(format!("WSL bridge unavailable to delete \"{path}\""));
+    #[cfg(windows)]
+    fn wake_removal_worker(&self) -> Result<(), String> {
+        let mut worker = self
+            .removal_worker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(tx) = worker.as_ref()
+            && tx.send(()).is_ok()
+        {
+            return Ok(());
         }
-        let p = Path::new(path);
-        if p.exists() {
-            fs::remove_dir_all(p)
-                .map_err(|err| format!("Failed to delete worktree directory {path}: {err}"))?;
-        }
+        let root = self.base_dir.join(PENDING_WORKTREE_REMOVALS);
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("worktree-removal".into())
+            .spawn(move || {
+                let mut delay = Duration::from_millis(250);
+                loop {
+                    if Self::retry_worktree_removals(&root) {
+                        match rx.recv_timeout(delay) {
+                            Err(RecvTimeoutError::Disconnected) => return,
+                            Err(RecvTimeoutError::Timeout) => {
+                                delay = (delay * 2).min(Duration::from_secs(30));
+                                continue;
+                            }
+                            Ok(()) => {}
+                        }
+                    } else if rx.recv().is_err() {
+                        return;
+                    }
+                    delay = Duration::from_millis(250);
+                }
+            })
+            .map_err(|err| err.to_string())?;
+        *worker = Some(tx);
         Ok(())
     }
 
-    fn remove_worktree_registration(
+    #[cfg(windows)]
+    fn remove_windows_remnants(path: &Path, original: (u64, u64)) -> std::io::Result<bool> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        // Deny renames until all recursive operations are done. Only the final,
+        // nonrecursive rmdir needs to run without this handle.
+        let pin = fs::OpenOptions::new()
+            .read(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+            .open(path)?;
+        if directory_identity(path).map_err(std::io::Error::other)? != original {
+            return Ok(false);
+        }
+        match fs::symlink_metadata(path.join(".git")) {
+            Ok(_) => return Ok(false),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        for item in fs::read_dir(path)? {
+            let item = item?;
+            let attrs = item.metadata()?.file_attributes();
+            if attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+                fs::remove_file(item.path())?;
+            } else if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                fs::remove_dir(item.path())?;
+            } else {
+                fs::remove_dir_all(item.path())?;
+            }
+        }
+        drop(pin);
+        fs::remove_dir(path)?;
+        Ok(true)
+    }
+
+    #[cfg(windows)]
+    fn retry_worktree_removals(root: &Path) -> bool {
+        if directory_identity(root).is_err() {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            return true;
+        };
+        let mut pending = false;
+        for entry in entries.flatten() {
+            let record = entry.path();
+            if record.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(bytes) = crate::windows_file::at_path(&record).and_then(|_| fs::read(&record))
+            else {
+                pending = true;
+                continue;
+            };
+            let Ok((path, original)) = serde_json::from_slice::<(PathBuf, (u64, u64))>(&bytes)
+            else {
+                continue;
+            };
+            // Only finish the exact directory authorized by the original request.
+            // A new checkout can reuse the same name while the host is down.
+            if path.is_absolute()
+                && path.file_name().is_some()
+                && path.try_exists().unwrap_or(true)
+                && Self::remove_windows_remnants(&path, original).is_err()
+            {
+                pending = true;
+                continue;
+            }
+            pending |= fs::remove_file(record).is_err();
+        }
+        pending
+    }
+
+    #[cfg(windows)]
+    fn defer_worktree_removal(&self, path: &Path, original: (u64, u64)) -> Result<(), String> {
+        let root = self.base_dir.join(PENDING_WORKTREE_REMOVALS);
+        if !root.is_absolute()
+            || !matches!(fs::symlink_metadata(path.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(format!(
+                "Cannot defer worktree removal at {}.",
+                path.display()
+            ));
+        }
+        if !root.exists()
+            && let Err(err) = crate::windows_file::create_owner_only_directory(&root)
+            && !root.is_dir()
+        {
+            return Err(err.to_string());
+        }
+        directory_identity(&root)?;
+        let record = root.join(format!("{}.json", Uuid::new_v4()));
+        let tmp = record.with_extension("tmp");
+        let bytes = serde_json::to_vec(&(path, original)).map_err(|err| err.to_string())?;
+        fs::write(&tmp, bytes)
+            .and_then(|()| fs::rename(&tmp, &record))
+            .map_err(|err| err.to_string())?;
+        self.wake_removal_worker()
+    }
+
+    fn remove_worktree_directory(
         &self,
-        location: &ProjectLocation,
-        worktree: &GitWorktreeInfo,
-    ) -> bool {
-        let _ = self.remove_worktree_directory(location, &worktree.path);
-        let _ = exec_git(location, &["worktree", "prune"]);
-        let target_norm = comparable_worktree_path(location, &worktree.path);
-        self.list_worktrees_internal(location)
-            .map(|wts| {
-                !wts.iter()
-                    .any(|w| comparable_worktree_path(location, &w.path) == target_norm)
-            })
-            .unwrap_or(false)
+        path: &str,
+        original: Option<(u64, u64)>,
+    ) -> Result<(), String> {
+        let directory = Path::new(path);
+        let exists = || {
+            directory
+                .try_exists()
+                .map_err(|err| format!("Cannot inspect {path}: {err}"))
+        };
+        if !exists()? {
+            return Ok(());
+        }
+        // Git can unregister the worktree before a locked file is released.
+        // Never retry a recursive delete against a replacement directory.
+        let id = original.ok_or_else(|| format!("Unexpected directory at {path}."))?;
+        #[cfg(not(windows))]
+        {
+            if directory_identity(directory)? != id {
+                return Err(format!("Worktree directory changed at {path}."));
+            }
+            fs::remove_dir_all(directory)
+                .map_err(|err| format!("Failed to delete worktree directory {path}: {err}"))?;
+        }
+        #[cfg(windows)]
+        let started = Instant::now();
+        #[cfg(windows)]
+        loop {
+            match Self::remove_windows_remnants(directory, id) {
+                Ok(true) => break,
+                Ok(false) => return Err(format!("Worktree directory changed at {path}.")),
+                Err(err) if matches!(err.raw_os_error(), Some(5 | 32 | 33 | 145)) => {
+                    if started.elapsed() >= Duration::from_millis(500) {
+                        return self.defer_worktree_removal(directory, id);
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                    if !exists()? {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    return Err(format!("Failed to delete worktree directory {path}: {err}"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn remove_worktree_internal(
@@ -5420,44 +5625,71 @@ impl GitWorkspaceService {
                 }
             }
             Err(err) => {
-                if expected_branch.is_some() || expected_owner_token.is_some() || !delete_branch {
+                if force
+                    || expected_branch.is_some()
+                    || expected_owner_token.is_some()
+                    || !delete_branch
+                {
                     return Err(err);
                 }
             }
         }
 
         if force && listed_ok && registered.is_none() {
+            if !location.is_wsl()
+                && Path::new(path)
+                    .try_exists()
+                    .map_err(|err| err.to_string())?
+            {
+                return Err(format!("Cannot remove unregistered directory {path}."));
+            }
             exec_git(location, &["worktree", "prune"])?;
             return Ok(());
         }
 
+        let local = registered.as_ref().filter(|_| force && !location.is_wsl());
+        let mut original = None;
+        if let Some(wt) = local {
+            let directory = Path::new(&wt.path);
+            if directory.try_exists().map_err(|err| err.to_string())? {
+                if !directory.join(".git").is_file() {
+                    return Err(format!("Missing worktree marker at {}.", wt.path));
+                }
+                original = Some(directory_identity(directory)?);
+                (self.before_worktree_remove)(&wt.path)?;
+                if directory_identity(directory).ok() != original {
+                    return Err(format!("Worktree directory changed at {}.", wt.path));
+                }
+            }
+        }
         let mut remove_args = vec!["worktree", "remove"];
         if force {
             remove_args.extend(["--force", "--force"]);
         }
-        remove_args.push(path);
+        remove_args.extend([
+            "--",
+            registered.as_ref().map_or(path, |wt| wt.path.as_str()),
+        ]);
         let opts = GitExecOptions {
             timeout: GIT_WORKTREE_REMOVE_TIMEOUT,
             ..GitExecOptions::default()
         };
 
-        if let Err(err) = exec_git_opts(location, &remove_args, &opts) {
-            if !force || registered.as_ref().is_some_and(|w| w.is_main) {
+        let result = exec_git_opts(location, &remove_args, &opts);
+        if let Some(wt) = local {
+            self.remove_worktree_directory(&wt.path, original)?;
+        }
+        if let Err(err) = result {
+            if !force || registered.is_none() {
                 return Err(err);
             }
-            if let Some(ref wt) = registered {
-                if !self.remove_worktree_registration(location, wt) {
-                    return Err(err);
-                }
-            } else {
-                let _ = exec_git(location, &["worktree", "prune"]);
-                let remaining = self.list_worktrees_internal(location).unwrap_or_default();
-                if remaining
-                    .iter()
-                    .any(|w| comparable_worktree_path(location, &w.path) == target_norm)
-                {
-                    return Err(err);
-                }
+            exec_git(location, &["worktree", "prune"])?;
+            if self
+                .list_worktrees_internal(location)?
+                .iter()
+                .any(|w| comparable_worktree_path(location, &w.path) == target_norm)
+            {
+                return Err(err);
             }
         }
 
@@ -5539,6 +5771,7 @@ impl GitWorkspaceService {
 
         exec_git(&location, &["worktree", "prune"])?;
         let worktrees = self.list_worktrees_internal(&location)?;
+        let mut failures = Vec::new();
         for wt in worktrees {
             if wt.is_main {
                 continue;
@@ -5549,8 +5782,16 @@ impl GitWorkspaceService {
                 .any(|root| is_path_under_root(&norm_wt, root));
             let is_active = active_paths.iter().any(|p| p == &norm_wt);
             if is_managed && !is_active {
-                let _ = self.remove_worktree_internal(&location, &wt.path, true, false, None, None);
+                self.watcher.unwatch_worktree(&wt.path);
+                if let Err(err) = self.with_repo_lock(&location, || {
+                    self.remove_worktree_internal(&location, &wt.path, true, false, None, None)
+                }) {
+                    failures.push(err);
+                }
             }
+        }
+        if !failures.is_empty() {
+            return Err(failures.join("\n"));
         }
         Ok(Value::Null)
     }
@@ -7493,6 +7734,7 @@ enum WatcherCommand {
     },
     UnwatchWorktree {
         path: String,
+        ack: mpsc::SyncSender<()>,
     },
     Shutdown,
 }
@@ -7963,7 +8205,7 @@ impl WatcherActor {
                 }
                 None
             }
-            WatcherCommand::UnwatchWorktree { path } => {
+            WatcherCommand::UnwatchWorktree { path, ack } => {
                 let target_norm = to_forward_slash(&path).to_lowercase();
                 let to_remove: Vec<WatchTargetKey> = self
                     .targets
@@ -7978,7 +8220,7 @@ impl WatcherActor {
                 for k in to_remove {
                     self.remove_target(&k);
                 }
-                None
+                Some(ack)
             }
             WatcherCommand::Shutdown => return true,
         };
@@ -8614,9 +8856,12 @@ impl WatcherCoordinator {
             .unwrap_or_else(|p| p.into_inner())
             .is_some()
         {
+            let (ack, done) = mpsc::sync_channel(1);
             self.enqueue(WatcherCommand::UnwatchWorktree {
                 path: path.to_owned(),
+                ack,
             });
+            let _ = done.recv_timeout(Duration::from_secs(2));
         }
     }
 
@@ -10380,7 +10625,7 @@ mod tests {
 
     fn make_service(base: &Path) -> (GitWorkspaceService, Arc<EventBus>) {
         let bus = Arc::new(EventBus::new());
-        let svc = GitWorkspaceService::new(base.to_path_buf(), Arc::clone(&bus));
+        let svc = GitWorkspaceService::new(base.to_path_buf(), Arc::clone(&bus), |_| Ok(()));
         (svc, bus)
     }
 
@@ -10682,6 +10927,226 @@ mod tests {
             .dispatch("gitListWorktrees", &json!({ "projectLocation": loc }))
             .unwrap();
         assert_eq!(listed_after["worktrees"].as_array().unwrap().len(), 1);
+        assert!(!Path::new(&wt_path).exists());
+
+        fs::create_dir(&wt_path).unwrap();
+        let unrelated = Path::new(&wt_path).join("unrelated");
+        fs::write(&unrelated, "keep").unwrap();
+        assert!(
+            svc.dispatch(
+                "gitRemoveWorktree",
+                &json!({ "projectLocation": loc, "path": wt_path, "force": true }),
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "keep");
+        svc.clean_shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_removal_stops_only_owned_terminals_before_git() {
+        use super::super::execd_client::{ExecdClient, ExecdClientConfig, ExecdStartParams};
+        use super::super::terminal::{ProjectLocation as TerminalLocation, TerminalAndCoreService};
+
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let bus = Arc::new(EventBus::new());
+        let execd = Arc::new(ExecdClient::new(ExecdClientConfig::direct_only(tmp.path())).unwrap());
+        let terminals = Arc::new(TerminalAndCoreService::new(
+            Arc::clone(&execd),
+            Arc::clone(&bus),
+            None,
+            None,
+        ));
+        let svc = GitWorkspaceService::new(tmp.path().to_owned(), bus, {
+            let terminals = Arc::clone(&terminals);
+            move |path| {
+                assert!(Path::new(path).join(".git").is_file());
+                terminals.close_worktree_terminals(path)
+            }
+        });
+        let loc = json!({ "kind": "windows", "path": repo });
+        let added = svc.dispatch("gitAddWorktree", &json!({
+            "projectLocation": loc, "branch": "owned", "createBranch": true, "startPoint": "main",
+        })).unwrap();
+        let path = added["path"].as_str().unwrap();
+        for (id, cwd) in [("owned", path), ("other", repo.to_str().unwrap())] {
+            let mut params = ExecdStartParams::new(id, "cmd.exe", cwd);
+            params.args = vec!["/d".into(), "/q".into()];
+            terminals
+                .start_thread_terminal(
+                    id,
+                    params,
+                    Some(TerminalLocation::Windows {
+                        path: cwd.to_owned(),
+                        remote_server_id: None,
+                    }),
+                    None,
+                )
+                .unwrap();
+            assert!(!execd.thread_scopes_clear(id));
+        }
+        let mut remove = json!({ "projectLocation": loc, "path": path, "force": true, "expectedBranch": "wrong" });
+        assert!(svc.dispatch("gitRemoveWorktree", &remove).is_err());
+        assert!(!execd.thread_scopes_clear("owned"));
+        remove["expectedBranch"] = json!("owned");
+        svc.dispatch("gitRemoveWorktree", &remove).unwrap();
+        assert!(!Path::new(path).exists());
+        assert!(execd.thread_scopes_clear("owned"));
+        assert!(!execd.thread_scopes_clear("other"));
+        terminals.clean_shutdown();
+        svc.clean_shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_removal_skips_reused_paths_after_restart() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join(PENDING_WORKTREE_REMOVALS);
+        fs::create_dir(&root).unwrap();
+        for name in ["replacement", "new-checkout", "original"] {
+            let path = tmp.path().join(name);
+            fs::create_dir(&path).unwrap();
+            let id = directory_identity(&path).unwrap();
+            fs::write(
+                root.join(format!("{name}.json")),
+                serde_json::to_vec(&(&path, id)).unwrap(),
+            )
+            .unwrap();
+            if name == "replacement" {
+                fs::rename(&path, tmp.path().join("old")).unwrap();
+                fs::create_dir(&path).unwrap();
+            } else if name == "new-checkout" {
+                fs::write(path.join(".git"), "new").unwrap();
+            }
+            fs::write(path.join("data"), "keep").unwrap();
+        }
+        assert!(!GitWorkspaceService::retry_worktree_removals(&root));
+        assert!(tmp.path().join("replacement/data").exists());
+        assert!(tmp.path().join("new-checkout/data").exists());
+        assert!(!tmp.path().join("original").exists());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_removal_cleans_dangling_skill_junctions() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = json!({ "kind": "windows", "path": repo });
+        let added = svc.dispatch("gitAddWorktree", &json!({
+            "projectLocation": loc, "branch": "skills", "createBranch": true, "startPoint": "main",
+        })).unwrap();
+        let path = PathBuf::from(added["path"].as_str().unwrap());
+        let skills = path.join(".factory/skills");
+        fs::create_dir_all(&skills).unwrap();
+        for name in ["dangling", "live"] {
+            let target = tmp.path().join(name);
+            fs::create_dir(&target).unwrap();
+            assert!(
+                Command::new("cmd.exe")
+                    .current_dir(&skills)
+                    .args(["/d", "/c", "mklink", "/J", name])
+                    .arg(&target)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            if name == "dangling" {
+                fs::remove_dir(&target).unwrap();
+            } else {
+                fs::write(target.join("sentinel"), "keep").unwrap();
+            }
+        }
+        svc.watcher
+            .watch_worktrees("project", vec![path.to_string_lossy().into_owned()]);
+        svc.dispatch(
+            "gitRemoveWorktree",
+            &json!({
+                "projectLocation": loc, "path": path, "force": true,
+            }),
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("live/sentinel")).unwrap(),
+            "keep"
+        );
+        svc.clean_shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_removal_handles_locked_files_in_one_request() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = json!({ "kind": "windows", "path": repo });
+        for branch in ["temporary-lock", "persistent-lock", "host-restart"] {
+            let added = svc.dispatch(
+                "gitAddWorktree",
+                &json!({ "projectLocation": loc, "branch": branch, "createBranch": true, "startPoint": "main" }),
+            ).unwrap();
+            let path = PathBuf::from(added["path"].as_str().unwrap());
+            let lock = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(path.join("locked.txt"))
+                .unwrap();
+            let request = json!({ "projectLocation": loc, "path": path, "force": true, "deleteBranch": true });
+            let remove = || svc.dispatch("gitRemoveWorktree", &request);
+            if branch == "temporary-lock" {
+                let marker = path.join(".git");
+                let release = thread::spawn(move || {
+                    let start = Instant::now();
+                    while marker.exists() && start.elapsed() < Duration::from_secs(10) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    thread::sleep(Duration::from_millis(350));
+                    drop(lock);
+                });
+                let result = remove();
+                release.join().unwrap();
+                result.unwrap();
+                assert!(!path.exists());
+                let listed = svc
+                    .dispatch("gitListWorktrees", &json!({ "projectLocation": loc }))
+                    .unwrap();
+                assert_eq!(listed["worktrees"].as_array().unwrap().len(), 1);
+            } else {
+                remove().unwrap();
+                assert!(path.join("locked.txt").exists());
+                assert!(
+                    !svc.branch_exists(&serde_json::from_value(loc.clone()).unwrap(), branch)
+                        .unwrap()
+                );
+                let restarted = (branch == "host-restart").then(|| {
+                    svc.clean_shutdown();
+                    make_service(tmp.path()).0
+                });
+                drop(lock);
+                let start = Instant::now();
+                while path.exists() && start.elapsed() < Duration::from_secs(10) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                assert!(!path.exists(), "{branch} left the directory behind");
+                if let Some(restarted) = restarted {
+                    restarted.clean_shutdown();
+                }
+            }
+        }
         svc.clean_shutdown();
     }
 

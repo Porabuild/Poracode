@@ -110,7 +110,7 @@ pub struct NativeSupervisor {
     execd: Arc<ExecdClient>,
     sidecar: Arc<SidecarManager>,
     executor: Arc<ProviderExecutor>,
-    terminal: TerminalAndCoreService,
+    terminal: Arc<TerminalAndCoreService>,
     subagent_runs: Arc<subagent_runs::SubagentRuns>,
     git_workspace: Arc<GitWorkspaceService>,
     forges: ForgeService,
@@ -118,7 +118,7 @@ pub struct NativeSupervisor {
     app_controls: Mutex<Option<Arc<crate::app_controls::AppControlsMcpServer>>>,
     skills_plugins: Arc<SkillsPluginsService>,
     detection_usage: DetectionUsageService,
-    sessions_service: ThreadSessionService,
+    sessions_service: Arc<ThreadSessionService>,
     generation_service: GenerationService,
     sessions: Arc<SupervisorSessionRegistry>,
     event_buffer: Mutex<RuntimeEventBuffer>,
@@ -239,11 +239,6 @@ impl NativeSupervisor {
         if let Some(auth) = &settings {
             terminal = terminal.with_settings(Arc::clone(auth));
         }
-        let git_workspace = Arc::new(GitWorkspaceService::new(
-            base_dir.clone(),
-            Arc::clone(&events),
-        ));
-        git_workspace.enable_live_git(Arc::clone(&db));
         let forges = ForgeService::new(base_dir.clone(), Arc::clone(&events));
         let mut mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {
@@ -259,7 +254,7 @@ impl NativeSupervisor {
         if let Some(auth) = &settings {
             detection_usage = detection_usage.with_settings(Arc::clone(auth));
         }
-        terminal = terminal.with_routing_statuses(detection_usage.routing_statuses());
+        let terminal = Arc::new(terminal.with_routing_statuses(detection_usage.routing_statuses()));
 
         let claude_spike = matches!(
             std::env::var("PORACODE_CLAUDE_RUST_SPIKE").as_deref(),
@@ -291,8 +286,8 @@ impl NativeSupervisor {
         let generation_db = Arc::clone(&db);
         let generation_settings = settings.clone();
         let generation_events = Arc::clone(&events);
-        let sessions_service = ThreadSessionService::with_settings(
-            base_dir,
+        let sessions_service = Arc::new(ThreadSessionService::with_settings(
+            base_dir.clone(),
             db,
             settings,
             events,
@@ -300,7 +295,23 @@ impl NativeSupervisor {
             Arc::clone(&sessions),
             Arc::clone(&hook_coordinator),
             Arc::clone(&executor),
-        );
+        ));
+        let git_workspace = Arc::new(GitWorkspaceService::new(
+            base_dir,
+            Arc::clone(&generation_events),
+            {
+                let sessions = Arc::clone(&sessions_service);
+                let terminal = Arc::clone(&terminal);
+                let executor = Arc::clone(&executor);
+                move |path| {
+                    let agents = sessions.close_worktree_sessions(path);
+                    let shells = terminal.close_worktree_terminals(path);
+                    let providers = executor.close_worktree_providers(path);
+                    agents.and(shells).and(providers)
+                }
+            },
+        ));
+        git_workspace.enable_live_git(Arc::clone(&generation_db));
         sessions_service.set_mcp(Arc::clone(&mcp));
         sessions_service.set_plugins(Arc::clone(&skills_plugins));
         let generation_service = GenerationService::new(Arc::clone(&executor), scrollback)

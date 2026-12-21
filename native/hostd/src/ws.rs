@@ -3482,6 +3482,7 @@ mod tests {
             crate::native_supervisor::git_workspace::GitWorkspaceService::new(
                 dir.path().into(),
                 bus.clone(),
+                |_| Ok(()),
             ),
         );
         service.enable_live_git(db);
