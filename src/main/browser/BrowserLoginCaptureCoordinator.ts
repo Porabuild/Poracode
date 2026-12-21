@@ -235,6 +235,8 @@ export class BrowserLoginCaptureCoordinator {
     requiredKey: string;
     read: (tab: BrowserTab) => Promise<Record<string, string>>;
     revalidate?: boolean;
+    /** Transfer a confirmed page to a bounded, read-only observer. */
+    retainConfirmed?: (tabId: string, values: Record<string, string>) => boolean;
     timeoutMs: number;
     providerLabel?: string;
   }): Promise<{
@@ -267,7 +269,13 @@ export class BrowserLoginCaptureCoordinator {
         this.cancelLoginConfirmations();
         clearInterval(timer);
         clearTimeout(timeout);
-        if (this.host.findTab(tabId)) void this.host.closeTab(tabId).catch(() => {});
+        let retained = false;
+        try {
+          retained = !!(result.ok && result.values && opts.retainConfirmed?.(tabId, result.values));
+        } catch {
+          // A failed handoff must not leave a login page running.
+        }
+        if (!retained && this.host.findTab(tabId)) void this.host.closeTab(tabId).catch(() => {});
         resolve(result);
       };
       this.activeLoginCancel = () => finish({ ok: false, cancelled: true });

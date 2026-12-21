@@ -298,6 +298,55 @@ describe("billing snapshot storage", () => {
 });
 
 describe("visible balance updates", () => {
+  it("keeps an approved page off-screen for the configured interval and releases it on sign-out", async () => {
+    const { accountTag, observeVisibleBalances } = await import("./visibleBalance");
+    const config = PROVIDER_CONFIGS.gemini;
+    if (config?.kind !== "balance") throw Error("missing billing config");
+    const account = "ABCDEF-123456-ABCDEF";
+    const tab = {
+      tabId: "billing",
+      isAttached: () => true,
+      isDestroyed: () => false,
+      webContents: {
+        isFocused: () => false,
+        getURL: () => config.loginUrl + "?billing=" + account,
+      },
+    };
+    const panel = {
+      ...makePanel(),
+      linkedLoginObserver:
+        undefined as import("../browser").BrowserPanelManager["linkedLoginObserver"],
+      getTab: () => tab,
+      addEventListener: () => () => {},
+      setAutomationSession: vi.fn<(key: string, active: boolean) => void>(),
+    };
+    const read = vi.spyOn(config, "read").mockResolvedValue({ account, cents: 3, gcpCents: 4 });
+    const publish = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
+    const stop = observeVisibleBalances(panel as never, cacheDir, (_, minutes) => minutes, publish);
+    expect(panel.linkedLoginObserver?.retain("gemini", tab.tabId)).toBe(true);
+    setUsageSecret(
+      cacheDir,
+      "gemini",
+      config.secretKey,
+      JSON.stringify({ accountTag: accountTag(account), cents: 1, gcpCents: 2 }),
+    );
+    expect(panel.setAutomationSession).toHaveBeenCalledWith("usage:billing", true);
+    await vi.advanceTimersByTimeAsync(30 * 60_000 - 1);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(publish).toHaveBeenCalledWith("gemini");
+    expect(JSON.parse(getUsageSecret(cacheDir, "gemini", config.secretKey)!)).toMatchObject({
+      cents: 3,
+      gcpCents: 4,
+    });
+    await newManager(panel).clearLogin("gemini");
+    expect(panel.closeTab).toHaveBeenCalledWith("billing");
+    expect(panel.setAutomationSession).toHaveBeenLastCalledWith("usage:billing", false);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(read).toHaveBeenCalledOnce();
+    stop();
+  });
+
   it("requires a linked matching account, focus and enabled usage, and stops on unlink", async () => {
     const { accountTag, observeVisibleBalances } = await import("./visibleBalance");
     const config = PROVIDER_CONFIGS.gemini;

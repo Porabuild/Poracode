@@ -7,8 +7,7 @@ export function accountTag(account: string): string {
   return createHash("sha256").update(account).digest("hex");
 }
 
-// Only arm a background read after a focused, linked page has been verified.
-// Never navigate, reload or focus a tab. An unchanged DOM is not a new reading.
+// Only observe user-opened pages. Never navigate, reload or focus a tab.
 export function observeVisibleBalances(
   panel: BrowserPanelManager,
   cacheDir: string,
@@ -18,72 +17,116 @@ export function observeVisibleBalances(
   const targets = Object.entries(PROVIDER_CONFIGS).filter(
     ([, config]) => config.kind === "balance",
   );
-  let pending: ReturnType<typeof setTimeout> | undefined;
-  let generation = 0;
+  let current:
+    | { id: string; tabId: string; url: string; owned: boolean; stop: (close: boolean) => void }
+    | undefined;
+
+  function watch(id: string, tabId: string, owned: boolean): boolean {
+    const config = PROVIDER_CONFIGS[id];
+    const tab = panel.getTab(tabId);
+    if (config?.kind !== "balance" || !tab || tab.isDestroyed() || !tab.isAttached()) return false;
+    const url = tab.webContents.getURL();
+    const minutes = () =>
+      intervalMinutes(
+        id,
+        USAGE_PROVIDER_BY_ID.get(id)?.refreshPolicy?.defaultIntervalMinutes ?? 30,
+      );
+    const initial = minutes();
+    if (!config.matches(url) || !initial) return false;
+    current?.stop(current.tabId !== tabId);
+    const sessionId = "usage:" + tabId;
+    const expires = Date.now() + 86_400_000;
+    let pending: ReturnType<typeof setTimeout>;
+    const stop = (close: boolean) => {
+      if (current?.stop !== stop) return;
+      current = undefined;
+      clearTimeout(pending);
+      if (owned) {
+        if (close && panel.getTab(tabId) === tab) void panel.closeTab(tabId).catch(() => {});
+        panel.setAutomationSession(sessionId, false);
+      }
+    };
+    const attached = () =>
+      current?.stop === stop &&
+      panel.getTab(tabId) === tab &&
+      tab.isAttached() &&
+      !tab.isDestroyed() &&
+      tab.webContents.getURL() === url;
+    const check = async (background: boolean) => {
+      if (!attached() || (!background && !tab.webContents.isFocused())) return stop(false);
+      if (Date.now() >= expires || !minutes()) return stop(true);
+      const original = getUsageSecret(cacheDir, id, config.secretKey);
+      if (!original) return stop(true);
+      const saved = JSON.parse(original) as {
+        accountTag?: string;
+        cents?: number;
+        gcpCents?: number;
+      };
+      if (!saved.accountTag) return stop(true);
+      const reading = await config.read(tab.webContents);
+      const interval = minutes();
+      if (!attached()) return stop(false);
+      if (
+        !reading ||
+        accountTag(reading.account) !== saved.accountTag ||
+        !interval ||
+        original !== getUsageSecret(cacheDir, id, config.secretKey)
+      )
+        return stop(true);
+      pending = setTimeout(tick, Math.min(interval * 60_000, Math.max(0, expires - Date.now())));
+      // An unchanged DOM is not evidence of a fresh server reading.
+      if (background && reading.cents === saved.cents && reading.gcpCents === saved.gcpCents)
+        return;
+      setUsageSecret(
+        cacheDir,
+        id,
+        config.secretKey,
+        JSON.stringify({
+          accountTag: saved.accountTag,
+          cents: reading.cents,
+          gcpCents: reading.gcpCents,
+          capturedAt: Date.now(),
+        }),
+      );
+      await publish(id);
+    };
+    const tick = () => void check(true).catch(() => stop(true));
+    current = { id, tabId, url, owned, stop };
+    if (owned) {
+      panel.setAutomationSession(sessionId, true);
+      pending = setTimeout(tick, initial * 60_000);
+    } else {
+      pending = setTimeout(() => void check(false).catch(() => stop(false)), 1500);
+    }
+    return true;
+  }
+
+  panel.linkedLoginObserver = {
+    retain: (id, tabId) => watch(id, tabId, true),
+    release: (id) => {
+      if (current?.id === id) current.stop(true);
+    },
+  };
   const unsubscribe = panel.addEventListener((event) => {
-    if (event.type !== "tab-updated" || event.tab.loading) return;
+    if (event.type === "state" && current && !panel.getTab(current.tabId)) current.stop(false);
+    if (event.type !== "tab-updated") return;
+    if (current?.tabId === event.tab.tabId && event.tab.url !== current.url) current.stop(false);
+    if (event.tab.loading || current?.owned) return;
     for (const [id, config] of targets) {
       if (config.kind !== "balance" || !config.matches(event.tab.url)) continue;
       const tab = panel.getActiveTab();
-      if (!tab || tab.tabId !== event.tab.tabId) continue;
-      if (!tab.isAttached() || tab.isDestroyed() || !tab.webContents.isFocused()) continue;
-      const current = ++generation;
-      const defaultMinutes =
-        USAGE_PROVIDER_BY_ID.get(id)?.refreshPolicy?.defaultIntervalMinutes ?? 30;
-      const attached = () =>
-        current === generation &&
-        panel.getTab(tab.tabId) === tab &&
+      if (
+        tab?.tabId === event.tab.tabId &&
         tab.isAttached() &&
         !tab.isDestroyed() &&
-        tab.webContents.getURL() === event.tab.url;
-      const update = async (background: boolean) => {
-        if (
-          !attached() ||
-          (!background && !tab.webContents.isFocused()) ||
-          !intervalMinutes(id, defaultMinutes)
-        )
-          return;
-        const original = getUsageSecret(cacheDir, id, config.secretKey);
-        if (!original) return;
-        const saved = JSON.parse(original) as {
-          accountTag?: string;
-          cents?: number;
-          gcpCents?: number;
-        };
-        if (!saved.accountTag) return;
-        const reading = await config.read(tab.webContents);
-        const minutes = intervalMinutes(id, defaultMinutes);
-        if (
-          !reading ||
-          accountTag(reading.account) !== saved.accountTag ||
-          !attached() ||
-          !minutes ||
-          original !== getUsageSecret(cacheDir, id, config.secretKey)
-        )
-          return;
-        pending = setTimeout(() => void update(true).catch(() => {}), minutes * 60_000);
-        if (background && reading.cents === saved.cents && reading.gcpCents === saved.gcpCents)
-          return;
-        setUsageSecret(
-          cacheDir,
-          id,
-          config.secretKey,
-          JSON.stringify({
-            accountTag: saved.accountTag,
-            cents: reading.cents,
-            gcpCents: reading.gcpCents,
-            capturedAt: Date.now(),
-          }),
-        );
-        await publish(id);
-      };
-      clearTimeout(pending);
-      pending = setTimeout(() => void update(false).catch(() => {}), 1500);
+        tab.webContents.isFocused()
+      )
+        watch(id, tab.tabId, false);
     }
   });
   return () => {
-    generation++;
-    clearTimeout(pending);
     unsubscribe();
+    delete panel.linkedLoginObserver;
+    current?.stop(true);
   };
 }

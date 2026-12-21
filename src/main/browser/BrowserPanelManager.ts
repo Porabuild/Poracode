@@ -112,8 +112,17 @@ export class BrowserPanelManager {
   private readonly automationSessions = new Set<string>();
   private automationTimer: ReturnType<typeof setTimeout> | null = null;
   private pickerKeyCleanup: (() => void) | null = null;
+  private readonly transientLoginTabs = new Set<string>();
+  /** The usage observer owns the lifetime of a confirmed, non-restorable login tab. */
+  linkedLoginObserver?: {
+    retain: (id: string, tabId: string) => boolean;
+    release: (id: string) => void;
+  };
   private readonly loginCoordinator = new BrowserLoginCaptureCoordinator({
-    createTab: (payload) => this.createTab(payload),
+    createTab: async (payload) => {
+      const tab = await this.createTab(payload, { transientLogin: true });
+      return tab;
+    },
     closeTab: (tabId) => this.closeTab(tabId),
     findTab: (tabId) => this.findTab(tabId),
     emit: (event) => this.emit(event),
@@ -155,7 +164,9 @@ export class BrowserPanelManager {
       try {
         const groups = this.tabGroups.serialize();
         const persistentTabs = this.tabs.filter(
-          (tab) => !this.isClientPdfPreview(tab.tabId, this.toInfo(tab).url),
+          (tab) =>
+            !this.transientLoginTabs.has(tab.tabId) &&
+            !this.isClientPdfPreview(tab.tabId, this.toInfo(tab).url),
         );
         const state: PersistedTabsState = {
           tabs: persistentTabs.map((t) => {
@@ -265,6 +276,7 @@ export class BrowserPanelManager {
     }
     for (const tabId of closedPdfTabs) void this.releaseClientPdf(tabId);
     this.tabs = [];
+    this.transientLoginTabs.clear();
     this.internalPages.clear();
     this.navigationOwners.clear();
     this.activeTabId = null;
@@ -586,6 +598,7 @@ export class BrowserPanelManager {
       threadTitle?: string;
       /** Tab-owned device resources must not be persisted as restorable URLs. */
       releaseResource?: () => Promise<void>;
+      transientLogin?: boolean;
     } = {},
   ): Promise<BrowserTabInfo> {
     // Creating a tab is agent activity (mounts the headless host). Restore
@@ -624,6 +637,7 @@ export class BrowserPanelManager {
         url: payload.url ?? "about:blank",
         release: opts.releaseResource,
       });
+    if (opts.transientLogin) this.transientLoginTabs.add(tabId);
     this.tabs.push(tab);
     // Agent-created tabs auto-join a group (parity with the external extension)
     // so they're visually distinct from the user's tabs. Tabs carrying a thread
@@ -712,6 +726,7 @@ export class BrowserPanelManager {
     if (idx < 0) return;
     const [tab] = this.tabs.splice(idx, 1);
     if (!tab) return;
+    this.transientLoginTabs.delete(tabId);
     this.internalPages.delete(tabId);
     this.navigationOwners.delete(tabId);
     this.tabGroups.removeTab(tabId);

@@ -206,6 +206,28 @@ describe("BrowserLoginCaptureCoordinator.captureLoginCookies validateTabUrl gate
 });
 
 describe("confirmed billing page readings", () => {
+  it.each([true, false])(
+    "keeps a confirmed tab only on accepted handoff (%s)",
+    async (accepted) => {
+      const { coordinator, host, pendingRequestId } = setup({});
+      const retain = vi.fn<(id: string) => boolean>(() => accepted);
+      const result = coordinator.captureLoginValues({
+        loginUrl: "https://example.org/billing",
+        requiredKey: "amounts",
+        read: async () => ({ amounts: "{}" }),
+        revalidate: true,
+        retainConfirmed: retain,
+        timeoutMs: 60_000,
+      });
+      await flush();
+      expect(retain).not.toHaveBeenCalled();
+      coordinator.resolveUsageLoginConfirmation({ requestId: pendingRequestId()!, action: "use" });
+      await expect(result).resolves.toMatchObject({ ok: true });
+      expect(retain).toHaveBeenCalledOnce();
+      expect(host.closeTab).toHaveBeenCalledTimes(accepted ? 0 : 1);
+    },
+  );
+
   it("requires the same account and amounts after confirmation", async () => {
     const { coordinator, pendingRequestId } = setup({});
     let account = "initial";
