@@ -167,24 +167,11 @@ fn reserve_delivery_bytes(counter: &AtomicUsize, bytes: usize, limit: usize) -> 
 }
 
 fn delivery_message_bytes(message: &BusMessage) -> usize {
-    struct Counter(usize);
-    impl Write for Counter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(buf.len());
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let value = match message {
-        BusMessage::Shared(_, value)
-        | BusMessage::Desktop(_, value)
-        | BusMessage::TerminalOutput(value) => value,
+        BusMessage::Shared(_, value) | BusMessage::Desktop(_, value) => value.as_ref(),
+        BusMessage::TerminalOutput(value) => value,
     };
-    let mut counter = Counter(64);
-    let _ = serde_json::to_writer(&mut counter, value);
-    counter.0
+    crate::events::serialized_json_len(value).saturating_add(64)
 }
 
 #[derive(Clone)]
@@ -1469,7 +1456,7 @@ impl WsOutbound {
                         "type": "desktop-event",
                         "seq": next_dseq,
                         "space": "ipc",
-                        "event": next_event,
+                        "event": next_event.as_ref(),
                     })
                     .to_string();
                     if !self.enqueue_text(&frame) {
@@ -2797,7 +2784,7 @@ mod tests {
     #[test]
     fn delivery_budget_rejects_overflow_and_releases_on_drop() {
         let queued = Arc::new(AtomicUsize::new(0));
-        let message = BusMessage::Shared(1, json!({"type": "test"}));
+        let message = BusMessage::Shared(1, Arc::new(json!({"type": "test"})));
         let bytes = delivery_message_bytes(&message);
         assert!(reserve_delivery_bytes(&queued, bytes, bytes));
         assert!(!reserve_delivery_bytes(&queued, 1, bytes));
@@ -3762,7 +3749,7 @@ mod tests {
         let batch = vec![
             mk_out("t1", "g1", 0, 5, "hello", 80),
             mk_out("t2", "g2", 0, 3, "foo", 80),
-            BusMessage::Shared(10, json!({ "type": "runtime.truncated" })),
+            BusMessage::Shared(10, Arc::new(json!({ "type": "runtime.truncated" }))),
             mk_out("t1", "g1", 5, 11, " world", 80),
             // Gap -> must not merge.
             mk_out("t1", "g1", 12, 14, "!!", 80),
@@ -3852,7 +3839,7 @@ mod tests {
         let send = |out: &mut WsOutbound, seq| {
             let message = BusMessage::Shared(
                 seq,
-                json!({"type":"thread-state","threadId":"t","status":"working"}),
+                Arc::new(json!({"type":"thread-state","threadId":"t","status":"working"})),
             );
             let bytes = delivery_message_bytes(&message);
             assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));

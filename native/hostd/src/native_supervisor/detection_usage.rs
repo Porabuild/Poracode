@@ -1244,6 +1244,7 @@ pub struct DetectionUsageService {
     discovery_epoch: Arc<AtomicU64>,
     startup_state: Arc<Mutex<StartupDiscoveryState>>,
     accepted_statuses: AcceptedStatuses,
+    status_cache_complete: Arc<AtomicBool>,
     // Retain the discovery row only while a live quota read supplies auth.
     usage_auth_sources: Mutex<HashMap<String, (Value, Value)>>,
     sweep_commit_lock: Arc<Mutex<()>>,
@@ -1293,6 +1294,7 @@ impl DetectionUsageService {
             discovery_epoch: Arc::new(AtomicU64::new(0)),
             startup_state: Arc::new(Mutex::new(StartupDiscoveryState::default())),
             accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
+            status_cache_complete: Arc::new(AtomicBool::new(false)),
             usage_auth_sources: Mutex::new(HashMap::new()),
             sweep_commit_lock: Arc::new(Mutex::new(())),
             probe_slots: Arc::new(DiscoveryProbeSlots::default()),
@@ -1321,6 +1323,8 @@ impl DetectionUsageService {
             && !decoded.future_version
             && let Ok(mut guard) = self.accepted_statuses.lock()
         {
+            self.status_cache_complete
+                .store(decoded.from_cache, Ordering::Release);
             *guard = (decoded.windows, decoded.wsl);
         }
     }
@@ -1507,25 +1511,7 @@ impl DetectionUsageService {
 
     fn get_agent_statuses(&self, params: &Value) -> Result<Value, String> {
         let wsl_distros = Self::parse_wsl_distros(params);
-        let result = if let Some(decoded) = self.read_status_cache_from_disk() {
-            if decoded.future_version {
-                json!({
-                    "windows": [],
-                    "wsl": [],
-                    "fromCache": false,
-                })
-            } else {
-                if let Ok(mut guard) = self.accepted_statuses.lock() {
-                    *guard = (decoded.windows.clone(), decoded.wsl.clone());
-                }
-                let filtered_wsl = filter_wsl_statuses(&decoded.wsl, wsl_distros.as_deref());
-                json!({
-                    "windows": decoded.windows,
-                    "wsl": filtered_wsl,
-                    "fromCache": decoded.from_cache,
-                })
-            }
-        } else {
+        let result = {
             let guard = self
                 .accepted_statuses
                 .lock()
@@ -1534,7 +1520,7 @@ impl DetectionUsageService {
             json!({
                 "windows": guard.0,
                 "wsl": filtered_wsl,
-                "fromCache": !guard.0.is_empty() || !filtered_wsl.is_empty(),
+                "fromCache": self.status_cache_complete.load(Ordering::Acquire),
             })
         };
 
@@ -1591,6 +1577,7 @@ impl DetectionUsageService {
             let discovery_cancelled = Arc::clone(&self.discovery_cancelled);
             let discovery_epoch = Arc::clone(&self.discovery_epoch);
             let accepted_statuses = Arc::clone(&self.accepted_statuses);
+            let status_cache_complete = Arc::clone(&self.status_cache_complete);
             let sweep_commit_lock = Arc::clone(&self.sweep_commit_lock);
             let probe_slots = Arc::clone(&self.probe_slots);
             let search_path_override = self.search_path_override.clone();
@@ -1605,6 +1592,7 @@ impl DetectionUsageService {
                         &discovery_cancelled,
                         &discovery_epoch,
                         &accepted_statuses,
+                        &status_cache_complete,
                         &sweep_commit_lock,
                         &probe_slots,
                         start_native,
@@ -1761,6 +1749,7 @@ impl DetectionUsageService {
             &self.discovery_cancelled,
             &self.discovery_epoch,
             &self.accepted_statuses,
+            &self.status_cache_complete,
             &self.sweep_commit_lock,
             &self.probe_slots,
             scope.include_native,
@@ -3967,6 +3956,7 @@ fn run_native_discovery_sweep(
     discovery_cancelled: &AtomicBool,
     discovery_epoch: &AtomicU64,
     accepted_statuses: &Mutex<(Vec<Value>, Vec<Value>)>,
+    status_cache_complete: &AtomicBool,
     sweep_commit_lock: &Mutex<()>,
     probe_slots: &DiscoveryProbeSlots,
     include_native: bool,
@@ -4178,6 +4168,7 @@ fn run_native_discovery_sweep(
                 || (!include_native && had_windows_before);
             if should_persist_cache {
                 write_status_cache_atomic(base_dir, &guard.0, &guard.1);
+                status_cache_complete.store(true, Ordering::Release);
             }
         }
         (guard.0.clone(), guard.1.clone())
@@ -5640,6 +5631,7 @@ mod tests {
             &svc.discovery_cancelled,
             &svc.discovery_epoch,
             &svc.accepted_statuses,
+            &svc.status_cache_complete,
             &svc.sweep_commit_lock,
             &svc.probe_slots,
             true,
@@ -6156,7 +6148,7 @@ mod tests {
 
     #[test]
     fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
-        let (dir, svc) = test_service();
+        let (dir, mut svc) = test_service();
         let ubuntu_status = json!({
             "kind": "claude",
             "label": "Claude Code",
@@ -6176,6 +6168,8 @@ mod tests {
             "wslDistro": "Debian",
         });
         write_status_cache_atomic(dir.path(), &[], &[ubuntu_status, legacy_debian_status]);
+        svc.preload_caches();
+        svc.discovery_cancelled.store(true, Ordering::Release);
 
         let ubuntu_only = svc
             .dispatch("getAgentStatuses", &json!({ "wslDistros": ["Ubuntu"] }))
@@ -6193,6 +6187,24 @@ mod tests {
             .find_cached_status("codex", "wsl", Some("Debian"))
             .expect("legacy normalized debian entry");
         assert_eq!(cached_debian["envDistro"], json!("Debian"));
+    }
+
+    #[test]
+    fn get_agent_statuses_preserves_live_status_over_disk_snapshot() {
+        let (dir, mut svc) = test_service();
+        let cached = json!({"kind": "claude", "authState": "unknown"});
+        write_status_cache_atomic(dir.path(), std::slice::from_ref(&cached), &[]);
+        svc.preload_caches();
+        svc.discovery_cancelled.store(true, Ordering::Release);
+        let live = json!({"kind": "claude", "authState": "authenticated"});
+        svc.accepted_statuses.lock().unwrap().0 = vec![live.clone()];
+        let response = svc.get_agent_statuses(&json!({"wslDistros": []})).unwrap();
+        assert_eq!(response["windows"], json!([live]));
+        assert_eq!(response["fromCache"], true);
+        assert_eq!(
+            svc.accepted_statuses.lock().unwrap().0[0]["authState"],
+            "authenticated"
+        );
     }
 
     #[test]
@@ -6365,6 +6377,7 @@ mod tests {
             &svc.discovery_cancelled,
             &svc.discovery_epoch,
             &svc.accepted_statuses,
+            &svc.status_cache_complete,
             &svc.sweep_commit_lock,
             &svc.probe_slots,
             false,

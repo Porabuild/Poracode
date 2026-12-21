@@ -37,7 +37,9 @@ fn drain_bus_events(rx: &mpsc::Receiver<BusMessage>) -> Vec<Value> {
     let mut out = Vec::new();
     while let Ok(msg) = rx.try_recv() {
         match msg {
-            BusMessage::Shared(_, val) | BusMessage::Desktop(_, val) => out.push(val),
+            BusMessage::Shared(_, val) | BusMessage::Desktop(_, val) => {
+                out.push(Arc::unwrap_or_clone(val))
+            }
             BusMessage::TerminalOutput(val) => out.push(val),
         }
     }
@@ -64,7 +66,7 @@ where
             Ok(msg) => {
                 match msg {
                     BusMessage::Shared(_, val) | BusMessage::Desktop(_, val) => {
-                        collected.push(val);
+                        collected.push(Arc::unwrap_or_clone(val));
                     }
                     BusMessage::TerminalOutput(val) => collected.push(val),
                 }

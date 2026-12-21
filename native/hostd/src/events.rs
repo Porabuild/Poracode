@@ -56,7 +56,7 @@ pub(crate) fn serialized_json_len<T: serde::Serialize + ?Sized>(value: &T) -> us
 
 struct LogEntry {
     seq: u64,
-    event: Value,
+    event: Arc<Value>,
     bytes: usize,
 }
 
@@ -67,8 +67,8 @@ struct BoundedEventLog {
 }
 
 impl BoundedEventLog {
-    fn push(&mut self, seq: u64, event: Value) {
-        let bytes = serialized_json_len(&event);
+    fn push(&mut self, seq: u64, event: Arc<Value>) {
+        let bytes = serialized_json_len(event.as_ref());
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.entries.push_back(LogEntry { seq, event, bytes });
         while self.entries.len() > EVENT_LOG_CAPACITY || self.total_bytes > EVENT_LOG_MAX_BYTES {
@@ -167,8 +167,8 @@ pub enum ReplayPlan {
 /// Event item delivered to a Remote-v3 WebSocket subscriber.
 #[derive(Debug, Clone)]
 pub enum BusMessage {
-    Shared(u64, Value),
-    Desktop(u64, Value),
+    Shared(u64, Arc<Value>),
+    Desktop(u64, Arc<Value>),
     TerminalOutput(Value),
 }
 
@@ -364,7 +364,8 @@ impl EventBus {
         if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
             inner.desktop_seq += 1;
             let dseq = inner.desktop_seq;
-            inner.desktop_log.push(dseq, event.clone());
+            let event = Arc::new(event);
+            inner.desktop_log.push(dseq, Arc::clone(&event));
             let msg = BusMessage::Desktop(dseq, event);
             let Inner {
                 v3_subscribers,
@@ -398,7 +399,8 @@ impl EventBus {
         inner.seq += 1;
         let seq = inner.seq;
         observe_thread_history(&mut inner, &event, seq);
-        inner.log.push(seq, event.clone());
+        let event = Arc::new(event);
+        inner.log.push(seq, Arc::clone(&event));
         let Inner {
             subscribers,
             v3_subscribers,
@@ -411,7 +413,7 @@ impl EventBus {
             let frame = serde_json::json!({
                 "type": "event",
                 "seq": seq,
-                "event": event,
+                "event": event.as_ref(),
             })
             .to_string();
             subscribers.retain(|conn_id, sender| {
@@ -964,7 +966,7 @@ fn compute_log_replay_plan(
         log.entries
             .iter()
             .filter(|entry| entry.seq > after)
-            .map(|entry| (entry.seq, entry.event.clone()))
+            .map(|entry| (entry.seq, entry.event.as_ref().clone()))
             .collect(),
     )
 }
@@ -998,6 +1000,26 @@ mod tests {
             rx.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Closed)
         ));
+    }
+
+    #[test]
+    fn shared_and_desktop_subscribers_share_payload_allocations() {
+        let bus = EventBus::new();
+        let (_, first) = bus.subscribe_v3(true);
+        let (_, second) = bus.subscribe_v3(true);
+        for event_type in ["test", "provider-usage-all"] {
+            bus.publish(json!({"type": event_type, "data": "x".repeat(32_000)}));
+            let first = first.try_recv().expect("first");
+            let second = second.try_recv().expect("second");
+            match (first, second) {
+                (BusMessage::Shared(a, left), BusMessage::Shared(b, right))
+                | (BusMessage::Desktop(a, left), BusMessage::Desktop(b, right)) => {
+                    assert_eq!(a, b);
+                    assert!(Arc::ptr_eq(&left, &right));
+                }
+                _ => panic!("expected matching event kinds"),
+            }
+        }
     }
 
     #[test]
