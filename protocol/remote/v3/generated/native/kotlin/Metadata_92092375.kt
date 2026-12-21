@@ -13,7 +13,7 @@ object RemoteContractMetadata {
     const val protocolVersion = 17
     const val bindingFormatVersion = 2
     const val generatorVersion = 9
-    const val sourceHash = "sha256:f45704399d48b49a35c633f7dd8864177ad7ecc2d23793c72788d2954821227e"
+    const val sourceHash = "sha256:46e1746148a1d7f528e6734feef21fab8c224243ea5cd20b5bcd202d664975a5"
     const val manifestHash = "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
@@ -313,9 +313,9 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("pluginCatalog", "session:operate", "desktop", "json", "ProcedurepluginCatalogRequest_ded6409c4e", "ProcedurepluginCatalogResult_e5c9a0e5d2"),
         RemoteProcedureDescriptor("probeMcpServer", "session:operate", "optionalProjectLocation", "json", "ProcedurebeginMcpServerOauthRequest_338293a42e", "ProcedureprobeMcpServerResult_bea1bdef18"),
         RemoteProcedureDescriptor("queueThreadFollowUp", "session:operate", "thread", "omitted", "ProcedurequeueThreadFollowUpRequest_c46e0cc357", "RemoteUnit"),
-        RemoteProcedureDescriptor("readAbsoluteFile", "projects:manage", "projectLocation", "json", "ProcedurereadAbsoluteFileRequest_f6983a322f", "ProcedurereadAbsoluteFileResult_eaf8a91849"),
-        RemoteProcedureDescriptor("readExternalFile", "projects:manage", "projectLocation", "json", "ProcedurereadAbsoluteFileRequest_f6983a322f", "ProcedurereadExternalFileResult_9ba1e93599"),
-        RemoteProcedureDescriptor("readProjectFile", "session:read", "projectLocation", "json", "ProceduredeleteProjectEntryRequest_56df8e6416", "ProcedurereadProjectFileResult_891e9ab241"),
+        RemoteProcedureDescriptor("readAbsoluteFile", "projects:manage", "projectLocation", "json", "ProcedurereadAbsoluteFileRequest_f6983a322f", "ProcedurereadAbsoluteFileResult_4698b2874c"),
+        RemoteProcedureDescriptor("readExternalFile", "projects:manage", "projectLocation", "json", "ProcedurereadAbsoluteFileRequest_f6983a322f", "ProcedurereadExternalFileResult_451e163996"),
+        RemoteProcedureDescriptor("readProjectFile", "session:read", "projectLocation", "json", "ProceduredeleteProjectEntryRequest_56df8e6416", "ProcedurereadProjectFileResult_2c04349b1d"),
         RemoteProcedureDescriptor("readTerminalScrollback", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b"),
         RemoteProcedureDescriptor("readTerminalSize", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadTerminalSizeResult_2d2a48957e"),
         RemoteProcedureDescriptor("readTerminalSnapshot", "session:read", "thread", "json", "ProcedurecancelExtractContextRequest_09b78d9c1d", "ProcedurereadTerminalSnapshotResult_979d193c97"),

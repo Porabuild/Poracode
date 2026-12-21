@@ -129,7 +129,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EReadAbsoluteFileU2EResult: RemoteRootCodec<ProcedurereadAbsoluteFileResult_eaf8a91849> = .init(id: "procedure.readAbsoluteFile.result", schema: RemoteSchemas.schema_eaf8a91849801b20)
+  static let procedureU2EReadAbsoluteFileU2EResult: RemoteRootCodec<ProcedurereadAbsoluteFileResult_4698b2874c> = .init(id: "procedure.readAbsoluteFile.result", schema: RemoteSchemas.schema_4698b2874c553d5d)
 }
 
 public extension RemoteRootCodecs {
@@ -137,7 +137,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EReadExternalFileU2EResult: RemoteRootCodec<ProcedurereadExternalFileResult_9ba1e93599> = .init(id: "procedure.readExternalFile.result", schema: RemoteSchemas.schema_9ba1e93599d271dc)
+  static let procedureU2EReadExternalFileU2EResult: RemoteRootCodec<ProcedurereadExternalFileResult_451e163996> = .init(id: "procedure.readExternalFile.result", schema: RemoteSchemas.schema_451e163996f61727)
 }
 
 public extension RemoteRootCodecs {
@@ -145,7 +145,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EReadProjectFileU2EResult: RemoteRootCodec<ProcedurereadProjectFileResult_891e9ab241> = .init(id: "procedure.readProjectFile.result", schema: RemoteSchemas.schema_891e9ab2413a4e77)
+  static let procedureU2EReadProjectFileU2EResult: RemoteRootCodec<ProcedurereadProjectFileResult_2c04349b1d> = .init(id: "procedure.readProjectFile.result", schema: RemoteSchemas.schema_2c04349b1d081165)
 }
 
 public extension RemoteRootCodecs {

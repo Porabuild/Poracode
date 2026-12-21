@@ -49,10 +49,6 @@ internal val schema_eaee1dd372e116d3: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("agentKinds", "folders"), properties = mapOf("agentKinds" to schema_0f732b9fceb2c6ac, "folders" to schema_0f732b9fceb2c6ac), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_eaf8a91849801b20: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("status"), properties = mapOf("content" to schema_bf0b727f7b1c6d07, "modifiedAtMs" to schema_f696f11685898ba7, "status" to schema_949f0ec1c2b67829), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_eb004d9898978907: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_2e344365c844d4fa, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

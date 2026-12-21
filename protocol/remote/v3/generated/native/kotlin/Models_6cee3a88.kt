@@ -15,15 +15,17 @@ enum class ProcedurereadAbsoluteFileResultU2DStatus_949f0ec1c2 {
 }
 
 @Serializable
-data class ProcedurereadAbsoluteFileResult_eaf8a91849(
+data class ProcedurereadAbsoluteFileResult_4698b2874c(
     @SerialName("content") val content: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
     @SerialName("modifiedAtMs") val modifiedAtMs: RemoteField<Double> = RemoteField.Missing,
+    @SerialName("sizeBytes") val sizeBytes: RemoteField<Long> = RemoteField.Missing,
     @SerialName("status") val status: ProcedurereadAbsoluteFileResultU2DStatus_949f0ec1c2,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("content", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("modifiedAtMs", "Double", false, false, 0.0, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("sizeBytes", "Long", false, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("status", "ProcedurereadAbsoluteFileResultU2DStatus_949f0ec1c2", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
@@ -36,13 +38,14 @@ enum class ProcedurereadExternalFileResultU2DLineEnding_6d6f1fde73 {
 }
 
 @Serializable
-data class ProcedurereadExternalFileResult_9ba1e93599(
+data class ProcedurereadExternalFileResult_451e163996(
     @SerialName("content") val content: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
     @SerialName("contentBase64") val contentBase64: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
     @SerialName("hasBom") val hasBom: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("lineEnding") val lineEnding: RemoteField<ProcedurereadExternalFileResultU2DLineEnding_6d6f1fde73> = RemoteField.Missing,
     @SerialName("modifiedAtMs") val modifiedAtMs: Double,
     @SerialName("path") val path: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
+    @SerialName("sizeBytes") val sizeBytes: RemoteField<Long> = RemoteField.Missing,
     @SerialName("status") val status: ProcedurereadAbsoluteFileResultU2DStatus_949f0ec1c2,
 ) {
     companion object {
@@ -53,6 +56,7 @@ data class ProcedurereadExternalFileResult_9ba1e93599(
             RemoteFieldDescriptor("lineEnding", "ProcedurereadExternalFileResultU2DLineEnding_6d6f1fde73", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("modifiedAtMs", "Double", true, false, 0.0, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("path", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("sizeBytes", "Long", false, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("status", "ProcedurereadAbsoluteFileResultU2DStatus_949f0ec1c2", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
@@ -67,13 +71,14 @@ enum class ProcedurereadProjectFileResultU2DStatus_620971ca17 {
 }
 
 @Serializable
-data class ProcedurereadProjectFileResult_891e9ab241(
+data class ProcedurereadProjectFileResult_2c04349b1d(
     @SerialName("content") val content: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
     @SerialName("contentBase64") val contentBase64: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
     @SerialName("hasBom") val hasBom: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("lineEnding") val lineEnding: RemoteField<ProcedurereadExternalFileResultU2DLineEnding_6d6f1fde73> = RemoteField.Missing,
     @SerialName("modifiedAtMs") val modifiedAtMs: Double,
     @SerialName("path") val path: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
+    @SerialName("sizeBytes") val sizeBytes: RemoteField<Long> = RemoteField.Missing,
     @SerialName("status") val status: ProcedurereadProjectFileResultU2DStatus_620971ca17,
 ) {
     companion object {
@@ -84,6 +89,7 @@ data class ProcedurereadProjectFileResult_891e9ab241(
             RemoteFieldDescriptor("lineEnding", "ProcedurereadExternalFileResultU2DLineEnding_6d6f1fde73", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("modifiedAtMs", "Double", true, false, 0.0, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("path", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("sizeBytes", "Long", false, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("status", "ProcedurereadProjectFileResultU2DStatus_620971ca17", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
