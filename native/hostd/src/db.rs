@@ -2749,6 +2749,19 @@ impl EmbeddedDb {
         )
     }
 
+    pub fn catalog_shell_with_git(
+        &self,
+        params: &Value,
+        git_for_ids: poracode_hostdb_writer::reader::CatalogGitLookup<'_>,
+    ) -> Result<Value, OpError> {
+        let conn = self.lock();
+        poracode_hostdb_writer::reader::read_catalog_shell_with_git(
+            &conn,
+            params,
+            Some(git_for_ids),
+        )
+    }
+
     /// Append durable usage events through the writer's `append_usage_events`
     /// op, then publish `usage-events-appended` with the accepted count under
     /// the same lock. Returns the number of events submitted.

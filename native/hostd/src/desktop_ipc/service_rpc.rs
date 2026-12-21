@@ -286,14 +286,6 @@ impl EmbeddedServiceSupport {
         self.renderer_window_present.load(Ordering::SeqCst)
     }
 
-    /// Current supplemental git summaries pushed by the renderer.
-    pub fn git_summaries(&self) -> Option<Value> {
-        self.git_summaries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
     pub fn git_summaries_for(&self, ids: &[&str]) -> Option<Value> {
         let summaries = self
             .git_summaries
@@ -303,6 +295,21 @@ impl EmbeddedServiceSupport {
         Some(Value::Object(
             ids.iter()
                 .filter_map(|id| map.get(*id).map(|value| ((*id).to_owned(), value.clone())))
+                .collect(),
+        ))
+    }
+
+    pub fn git_summaries_in_order(&self, ids: &[&str]) -> Option<Value> {
+        let ids: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        let summaries = self
+            .git_summaries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = summaries.as_ref()?.as_object()?;
+        Some(Value::Object(
+            map.iter()
+                .filter(|(id, _)| ids.contains(id.as_str()))
+                .map(|(id, summary)| (id.clone(), summary.clone()))
                 .collect(),
         ))
     }
@@ -2361,12 +2368,15 @@ mod tests {
         support
             .publish_remote_git_summaries(&json!({ "p1": { "branch": "main" } }))
             .expect("publish git summaries");
-        assert!(support.git_summaries().is_some());
+        assert_eq!(
+            support.git_summaries_for(&["p1", "missing"]),
+            Some(json!({ "p1": { "branch": "main" } }))
+        );
         support
             .set_renderer_window_present(false)
             .expect("clear window present");
         assert!(!support.renderer_window_present());
-        assert!(support.git_summaries().is_none());
+        assert!(support.git_summaries_for(&["p1"]).is_none());
 
         let revoked = support
             .revoke_remote_access_session("missing-session")

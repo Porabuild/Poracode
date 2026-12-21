@@ -652,14 +652,13 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         let projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
-            "gitSummaries": ctx.all_git_summaries(),
         });
-        return match db.execute_op(
-            "read_catalog_shell",
+        return match db.catalog_shell_with_git(
             &json!({
                 "projection": projection,
                 "negotiation": negotiation,
             }),
+            &|ids| ctx.ordered_git_summaries(ids),
         ) {
             Ok(val) => map_catalog_read_result(val, true, req.header("if-none-match")),
             Err(err) => V3Response::error(400, &err.code, &err.message),

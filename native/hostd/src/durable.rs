@@ -432,14 +432,17 @@ impl DurableServices {
         cache.summaries_for_threads(thread_ids)
     }
 
-    /// Read all cached thread git summaries as a map.
-    pub fn all_git_summaries(&self) -> Value {
+    pub fn git_summaries_in_order(&self, thread_ids: &[&str]) -> Value {
+        let ids: std::collections::HashSet<&str> = thread_ids.iter().copied().collect();
         let cache = lock_unpoisoned(&self.git_cache);
-        let mut map = Map::new();
-        for (k, v) in &cache.thread_summaries {
-            map.insert(k.clone(), v.clone());
-        }
-        Value::Object(map)
+        Value::Object(
+            cache
+                .thread_summaries
+                .iter()
+                .filter(|(id, _)| ids.contains(id.as_str()))
+                .map(|(id, summary)| (id.clone(), summary.clone()))
+                .collect(),
+        )
     }
 
     pub fn set_upgrade_configuration(&self, digest: Option<String>) {

@@ -2412,7 +2412,6 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           budgetVerdicts.noRoutineTaskOver50Ms === true &&
           (runtimeBulkEventsObserved === 0 || offscreenBulkZeroForInterestedClients === true) &&
           (spec.memoryBudgets === undefined || memoryBudgetVerdicts.passed === true));
-      expect(budgetGatePassed, `budget verdicts: ${JSON.stringify(budgetVerdicts)}`).toBe(true);
 
       const hostLoadSummary = hostLoad ? await hostLoad.summary() : null;
       const contamination = buildContaminationRecord(hostLoadSummary);
@@ -2670,6 +2669,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           `offscreenBulk=${String(clientAccounting["v2q-c01"]?.offscreenBulkBytes ?? 0)}B -> ${manifestPath}`,
       );
 
+      expect(budgetGatePassed, `budget verdicts: ${JSON.stringify(budgetVerdicts)}`).toBe(true);
       expect(finalProducerCheck.verified).toBe(spec.producers);
       for (const client of [...clients, ...retiredClients]) {
         expect(client.metrics.eventSeqGaps).toBe(0);

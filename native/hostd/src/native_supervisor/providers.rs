@@ -1192,6 +1192,7 @@ struct CanonicalTurnMapper {
     goal: Option<CodexGoalIdentity>,
     goal_seen: bool,
     open_tools: HashMap<String, (String, String)>, // provider_tool_id -> (canonical_item_id, name)
+    acp_tool_terminals: HashMap<String, String>,
     codex_typed_items: HashMap<String, (String, &'static str, bool)>,
 }
 
@@ -1207,6 +1208,7 @@ impl CanonicalTurnMapper {
             goal: None,
             goal_seen: false,
             open_tools: HashMap::new(),
+            acp_tool_terminals: HashMap::new(),
             codex_typed_items: HashMap::new(),
         }
     }
@@ -1446,6 +1448,7 @@ impl CanonicalTurnMapper {
     }
 
     fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
+        self.acp_tool_terminals.clear();
         self.close_assistant(sink);
         self.close_reasoning(sink);
         self.close_plan(sink);
@@ -1647,13 +1650,27 @@ impl PendingRequestBroker {
 
 struct AcpTerminalState {
     output: VecDeque<u8>,
+    released: bool,
     truncated: bool,
     exit_code: Option<i32>,
     exited: bool,
 }
 
 impl AcpTerminalState {
+    fn release(&mut self, limit: usize) {
+        self.released = true;
+        self.append_output(&[], limit);
+        if self.output.capacity() > DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT {
+            self.output.shrink_to_fit();
+        }
+    }
+
     fn append_output(&mut self, data: &[u8], limit: usize) {
+        let limit = if self.released {
+            limit.min(DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT)
+        } else {
+            limit
+        };
         let tail = &data[data.len().saturating_sub(limit)..];
         let discard = self.output.len().saturating_sub(limit - tail.len());
         self.truncated |= discard > 0 || tail.len() != data.len();
@@ -1683,6 +1700,7 @@ struct AcpTerminalRegistry {
 #[derive(Default)]
 struct AcpTerminalRegistryState {
     terminals: HashMap<String, Arc<AcpManagedTerminal>>,
+    released: VecDeque<(String, Arc<AcpManagedTerminal>)>,
     generation: u64,
     creating: usize,
     interrupted: bool,
@@ -1788,6 +1806,7 @@ impl AcpTerminalRegistry {
         let term = Arc::new(AcpManagedTerminal {
             state: Mutex::new(AcpTerminalState {
                 output: VecDeque::new(),
+                released: false,
                 truncated: false,
                 exit_code: None,
                 exited: false,
@@ -1904,7 +1923,20 @@ impl AcpTerminalRegistry {
             .get("terminalId")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(-32602, "missing terminalId"))?;
-        let term = lock_unpoisoned(&self.state).terminals.remove(id);
+        let term = {
+            let mut state = lock_unpoisoned(&self.state);
+            let term = state.terminals.remove(id);
+            if let Some(term) = &term {
+                let mut terminal = lock_unpoisoned(&term.state);
+                terminal.release(term.output_limit);
+                drop(terminal);
+                if state.released.len() >= MAX_ACP_TERMINALS_PER_SESSION {
+                    state.released.pop_front();
+                }
+                state.released.push_back((id.to_owned(), Arc::clone(term)));
+            }
+            term
+        };
         if let Some(term) = term {
             let handle = lock_unpoisoned(&term.handle).take();
             if let Some(handle) = handle {
@@ -1914,11 +1946,35 @@ impl AcpTerminalRegistry {
         Ok(json!({}))
     }
 
+    fn terminal_text(&self, id: &str) -> Option<String> {
+        let term = {
+            let state = lock_unpoisoned(&self.state);
+            state.terminals.get(id).cloned().or_else(|| {
+                state
+                    .released
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| key == id)
+                    .map(|(_, term)| Arc::clone(term))
+            })?
+        };
+        let mut state = lock_unpoisoned(&term.state);
+        if state.output.is_empty() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(state.output.make_contiguous()).into_owned())
+    }
+
+    fn clear_released(&self) {
+        lock_unpoisoned(&self.state).released.clear();
+    }
+
     fn close_all(&self) {
         let drained: Vec<_> = {
             let mut state = lock_unpoisoned(&self.state);
             state.closed = true;
             state.generation = state.generation.wrapping_add(1);
+            state.released.clear();
             state.terminals.drain().map(|(_, term)| term).collect()
         };
         Self::stop_terminals(drained);
@@ -2113,10 +2169,53 @@ fn classify_acp_request_type(
     "tool_call_approval"
 }
 
+fn acp_terminal_result(
+    content: Option<&Value>,
+    hint: Option<&str>,
+    resolve: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut resolved = false;
+    if let Some(entries) = content.and_then(Value::as_array) {
+        for entry in entries {
+            if entry["type"] == "terminal"
+                && let Some(id) = entry["terminalId"].as_str()
+            {
+                if !seen.insert(id) {
+                    continue;
+                }
+                if let Some(output) = resolve(id)
+                    && !output.is_empty()
+                {
+                    parts.push(output);
+                    resolved = true;
+                }
+            } else if entry["type"] == "content"
+                && entry["content"]["type"] == "text"
+                && let Some(text) = entry["content"]["text"].as_str()
+                && !text.is_empty()
+            {
+                parts.push(text.to_owned());
+            }
+        }
+    }
+    if let Some(id) = hint
+        && seen.insert(id)
+        && let Some(output) = resolve(id)
+        && !output.is_empty()
+    {
+        parts.push(output);
+        resolved = true;
+    }
+    resolved.then(|| parts.join("\n"))
+}
+
 fn map_acp_session_update(
     update: &SessionUpdate,
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
+    terminals: &AcpTerminalRegistry,
 ) {
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
@@ -2159,12 +2258,44 @@ fn map_acp_session_update(
                 _ => "running",
             };
             let args = update.payload.get("rawInput").cloned();
+            if let Some(id) = update
+                .payload
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|entries| {
+                    entries.iter().find_map(|entry| {
+                        (entry["type"] == "terminal")
+                            .then(|| entry["terminalId"].as_str())
+                            .flatten()
+                            .filter(|id| !id.is_empty())
+                    })
+                })
+            {
+                mapper
+                    .acp_tool_terminals
+                    .insert(tool_call_id.clone(), id.to_owned());
+            }
             let result = update
                 .payload
                 .get("rawOutput")
+                .filter(|value| !value.is_null())
                 .cloned()
+                .or_else(|| {
+                    acp_terminal_result(
+                        update.payload.get("content"),
+                        mapper
+                            .acp_tool_terminals
+                            .get(tool_call_id)
+                            .map(String::as_str),
+                        |id| terminals.terminal_text(id),
+                    )
+                    .map(Value::String)
+                })
                 .or_else(|| update.payload.get("content").cloned());
             mapper.emit_tool_call(sink, tool_call_id, name, status, args, result);
+            if matches!(status, "success" | "error") {
+                mapper.acp_tool_terminals.remove(tool_call_id);
+            }
         }
         SessionUpdateKind::Other(kind) => {
             if kind == "plan"
@@ -3672,14 +3803,22 @@ impl ProviderSessionHandle for StdioSessionHandle {
             .acp_terminals
             .as_ref()
             .map(|registry| registry.interrupt());
-        let result = (self.cancel_fn)(
+        let mut result = (self.cancel_fn)(
             &self.pipe_writer,
             session_id.as_deref(),
             active_turn.as_deref(),
         );
         drop(dispatch);
         if let Some(terminals) = terminals {
-            AcpTerminalRegistry::stop_terminals(terminals);
+            // Keep each handle until release so a failed enqueue can be retried.
+            for term in terminals {
+                let handle = lock_unpoisoned(&term.handle).clone();
+                if let Some(handle) = handle
+                    && let Err(error) = handle.request_close()
+                {
+                    result = result.and(Err(error));
+                }
+            }
         }
         result
     }
@@ -4362,7 +4501,12 @@ fn open_acp_session(
                         let mut dispatch = Some(gate);
                         let mut on_sent = || drop(dispatch.take());
                         let mut on_update = |update: &SessionUpdate| {
-                            map_acp_session_update(update, &mut mapper, worker_sink.as_ref());
+                            map_acp_session_update(
+                                update,
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                                &worker_terminals,
+                            );
                         };
                         let result = backend.send_prompt_with_handler(
                             &worker_sid,
@@ -4388,6 +4532,7 @@ fn open_acp_session(
                                 break;
                             }
                         }
+                        worker_terminals.clear_released();
                     }
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("ACP rollback is unsupported.".to_owned()));
@@ -9988,6 +10133,31 @@ fn open_sidecar_session(
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     #[test]
+    fn acp_terminal_results_resolve_references_and_later_hints() {
+        use super::*;
+
+        let content = json!([
+            {"type":"content", "content":{"type":"text", "text":"status"}},
+            {"type":"terminal", "terminalId":"live"},
+            {"type":"terminal", "terminalId":"live"}
+        ]);
+        let resolve = |id: &str| match id {
+            "live" => Some("live output".to_owned()),
+            "released" => Some("released output".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            acp_terminal_result(Some(&content), Some("live"), resolve).as_deref(),
+            Some("status\nlive output")
+        );
+        assert_eq!(
+            acp_terminal_result(None, Some("released"), resolve).as_deref(),
+            Some("released output")
+        );
+        assert_eq!(acp_terminal_result(None, Some("missing"), resolve), None);
+    }
+
+    #[test]
     fn acp_terminal_creation_is_fenced_across_interrupt_and_resume() {
         use super::*;
 
@@ -10015,6 +10185,7 @@ mod tests {
 
         let mut state = AcpTerminalState {
             output: VecDeque::new(),
+            released: false,
             truncated: false,
             exit_code: None,
             exited: false,
@@ -10035,6 +10206,14 @@ mod tests {
         assert_eq!(state.output.make_contiguous(), "abc\u{e9}".as_bytes());
         state.append_output(b"discarded", 0);
         assert!(state.output.is_empty());
+
+        let cap = DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT;
+        state.append_output(&vec![b'a'; cap + 1], cap + 1);
+        state.release(cap + 1);
+        assert_eq!(state.output.len(), cap);
+        state.append_output(b"b", cap + 1);
+        assert_eq!(state.output.len(), cap);
+        assert_eq!(state.output.back(), Some(&b'b'));
     }
 
     #[test]

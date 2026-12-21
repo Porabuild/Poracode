@@ -257,7 +257,7 @@ try {
       const insert = db.prepare(`INSERT INTO threads (
         id, project_id, title, agent_kind, config, status, attention,
         sort_order, presentation_mode, created_at, updated_at
-      ) VALUES (?, ?, ?, 'codex', '{}', 'inactive', 'none', ?, 'gui', ?, ?)`);
+      ) VALUES (?, ?, ?, 'codex', '{"model":"v2q-fixed-content"}', 'inactive', 'none', ?, 'gui', ?, ?)`);
       for (let i = 1; i <= catalogCount; i++) {
         insert.run(`v2q-inactive-${i}`, projectId, `Inactive ${i}`, i, createdAt, createdAt);
       }

@@ -66,6 +66,8 @@ const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
 const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
+// Includes the trailing newline, matching git-helper's MAX_LINE_BYTES.
+const GIT_HELPER_MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 // FSEvents delivers batches. Keep a short fixed coalescing window for
 // related paths without adding another full delivery interval on macOS.
 #[cfg(target_os = "macos")]
@@ -1097,10 +1099,7 @@ impl HelperDaemon {
         })
     }
 
-    fn request(&mut self, mut payload: Value) -> Result<Value, String> {
-        self.last_used = Instant::now();
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+    fn request_line(mut payload: Value, id: u64) -> Option<String> {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
                 "protocolVersion".to_owned(),
@@ -1109,6 +1108,16 @@ impl HelperDaemon {
             obj.insert("id".to_owned(), json!(id));
         }
         let line = format!("{payload}\n");
+        (line.len() <= GIT_HELPER_MAX_LINE_BYTES).then_some(line)
+    }
+
+    fn request(&mut self, payload: Value) -> Result<Option<Value>, String> {
+        let id = self.next_id;
+        let Some(line) = Self::request_line(payload, id) else {
+            return Ok(None);
+        };
+        self.last_used = Instant::now();
+        self.next_id = self.next_id.saturating_add(1);
         self.stdin
             .write_all(line.as_bytes())
             .map_err(|err| format!("git-helper write failed: {err}"))?;
@@ -1140,7 +1149,7 @@ impl HelperDaemon {
             return Err(msg.to_owned());
         }
         self.last_used = Instant::now();
-        Ok(parsed)
+        Ok(Some(parsed))
     }
 
     fn shutdown(mut self) {
@@ -1320,7 +1329,7 @@ impl HelperManager {
                 return None;
             };
             match daemon.request(payload) {
-                Ok(resp) => (Some(resp), stale_daemon, None, spawned_new),
+                Ok(resp) => (resp, stale_daemon, None, spawned_new),
                 Err(_) => (None, stale_daemon, st.daemon.take(), spawned_new),
             }
         };
@@ -10323,6 +10332,17 @@ mod tests {
     }
 
     #[test]
+    fn oversized_git_batch_falls_back_before_writing_a_frame() {
+        let batch = |path: &str| json!({"kind":"statusBatch","paths":[path]});
+        let envelope = HelperDaemon::request_line(batch(""), 1).unwrap();
+        let boundary = "a".repeat(GIT_HELPER_MAX_LINE_BYTES - envelope.len());
+        let line = HelperDaemon::request_line(batch(&boundary), 1).unwrap();
+        assert_eq!(line.len(), GIT_HELPER_MAX_LINE_BYTES);
+        assert!(line.ends_with('\n'));
+        assert!(HelperDaemon::request_line(batch(&boundary), 10).is_none());
+    }
+
+    #[test]
     fn worktree_status_batch_queries_once_and_falls_back_per_missing_path() {
         let tmp = TempDir::new().unwrap();
         let (svc, _) = make_service(tmp.path());
@@ -10928,42 +10948,22 @@ mod tests {
     #[test]
     fn concurrent_cold_searches_share_one_build() {
         let cache = Mutex::new(SearchIndexCache::<u8>::new(Duration::from_secs(60)));
-        let (started_tx, started_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        thread::scope(|scope| {
-            let cache = &cache;
-            let first = scope.spawn(move || {
-                SearchIndexCache::get_or_build(cache, "project|files".into(), || {
-                    started_tx.send(()).unwrap();
-                    release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-                    vec![1]
-                })
-            });
-            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            let second = scope.spawn(move || {
-                SearchIndexCache::get_or_build(cache, "project|files".into(), || {
-                    panic!("duplicate search build")
-                })
-            });
-            let deadline = Instant::now() + Duration::from_secs(4);
-            let shared = loop {
-                let count = cache.lock().unwrap().in_flight["project|files"].strong_count();
-                if count >= 2 {
-                    break true;
-                }
-                if Instant::now() >= deadline {
-                    break false;
-                }
-                thread::yield_now();
-            };
-            let other = SearchIndexCache::get_or_build(cache, "other|files".into(), || vec![2]);
-            release_tx.send(()).unwrap();
-            let first = first.join().unwrap();
-            let second = second.join().unwrap();
-            assert!(shared);
-            assert!(Arc::ptr_eq(&first, &second));
-            assert_eq!(&*other, &[2]);
+        let key = "project|files".to_owned();
+        // Another caller finished scanning, but has yet to publish the shared result.
+        let first = Arc::new(OnceLock::new());
+        cache
+            .lock()
+            .unwrap()
+            .in_flight
+            .insert(key.clone(), Arc::downgrade(&first));
+        let snapshot = first.get_or_init(|| Arc::from([1_u8]));
+        let second = SearchIndexCache::get_or_build(&cache, key.clone(), || {
+            panic!("duplicate search build")
         });
+        assert!(Arc::ptr_eq(snapshot, &second));
+        let mut index = cache.lock().unwrap();
+        assert!(index.in_flight.is_empty());
+        assert!(Arc::ptr_eq(snapshot, &index.get(&key).unwrap()));
     }
 
     #[test]

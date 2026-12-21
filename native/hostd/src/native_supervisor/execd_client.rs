@@ -1502,6 +1502,13 @@ impl ExecdExecutionHandle {
         }
     }
 
+    pub fn request_close(&self) -> Result<(), String> {
+        match &self.backend {
+            ExecutionBackend::Execd(e) => e.request_close(),
+            ExecutionBackend::Direct(d) => d.close().map(|_| ()),
+        }
+    }
+
     pub fn close(&self) -> Result<bool, String> {
         match &self.backend {
             ExecutionBackend::Execd(e) => e.close(),
@@ -5599,6 +5606,22 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
         execution.mark_retired();
         assert!(execution.close().expect("confirmed close"));
+    }
+
+    #[test]
+    fn terminal_interrupt_requests_close_without_waiting_for_retirement() {
+        let (conn, mut rx) = managed_test_connection();
+        let execution = managed_test_execution(&conn, 1);
+        let handle = ExecdExecutionHandle {
+            backend: ExecutionBackend::Execd(Arc::clone(&execution)),
+        };
+        handle.request_close().unwrap();
+        handle.request_close().unwrap();
+        assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
+        assert!(rx.try_recv().is_err());
+        assert!(!execution.retired.load(Ordering::Acquire));
+        execution.mark_retired();
+        assert!(handle.close().unwrap());
     }
 
     #[test]

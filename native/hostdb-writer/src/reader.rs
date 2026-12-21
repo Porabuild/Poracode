@@ -4970,15 +4970,15 @@ fn catalog_runtime_summaries_for(conn: &Connection, threads: &[Value]) -> OpResu
 }
 
 fn catalog_git_summaries_for(all: Option<&Value>, threads: &[Value]) -> Value {
-    let ids: Vec<&str> = threads
+    let ids: std::collections::HashSet<&str> = threads
         .iter()
         .filter_map(|thread| thread.get("id").and_then(Value::as_str))
         .collect();
     let mut sliced = Map::new();
     if let Some(Value::Object(summaries)) = all {
-        for (thread_id, summary) in summaries {
-            if ids.contains(&thread_id.as_str()) {
-                sliced.insert(thread_id.clone(), summary.clone());
+        for (id, summary) in summaries {
+            if ids.contains(id.as_str()) {
+                sliced.insert(id.clone(), summary.clone());
             }
         }
     }
@@ -5261,6 +5261,7 @@ fn catalog_shell_page_body(
     conn: &Connection,
     projection: &Value,
     negotiation: &Value,
+    git_for_ids: Option<CatalogGitLookup<'_>>,
 ) -> OpResult<Option<Value>> {
     let Some(projection) = projection.as_object() else {
         return Ok(None);
@@ -5286,9 +5287,10 @@ fn catalog_shell_page_body(
     let Some(seq) = projection.get("seq").and_then(Value::as_i64) else {
         return Ok(None);
     };
-    let Some(git_summaries) = projection.get("gitSummaries") else {
+    let git_summaries = projection.get("gitSummaries");
+    if git_summaries.is_none() && git_for_ids.is_none() {
         return Ok(None);
-    };
+    }
     let Some(thread_phase1) = catalog_thread_phase1(conn, "page", order, limit, None)? else {
         return Ok(None);
     };
@@ -5350,7 +5352,12 @@ fn catalog_shell_page_body(
     } else {
         Value::Object(Map::new())
     };
-    let git_summaries = catalog_git_summaries_for(Some(git_summaries), &threads);
+    let git_summaries = if let Some(get) = git_for_ids {
+        let ids: Vec<&str> = threads.iter().filter_map(|t| t["id"].as_str()).collect();
+        get(&ids)
+    } else {
+        catalog_git_summaries_for(git_summaries, &threads)
+    };
     let mut content = Map::new();
     content.insert("snapshotSeq".into(), Value::from(seq));
     if let Some(epoch) = projection.get("snapshotEpoch").and_then(Value::as_str) {
@@ -5577,8 +5584,21 @@ pub fn op_read_catalog_project_page(conn: &Connection, params: &Value) -> OpResu
 }
 
 pub fn op_read_catalog_shell(conn: &Connection, params: &Value) -> OpResult<Value> {
+    read_catalog_shell_with_git(conn, params, None)
+}
+
+pub fn read_catalog_shell_with_git(
+    conn: &Connection,
+    params: &Value,
+    git_for_ids: Option<CatalogGitLookup<'_>>,
+) -> OpResult<Value> {
     catalog_snapshot(conn, |tx| {
-        catalog_shell_page_body(tx, &params["projection"], &params["negotiation"])
+        catalog_shell_page_body(
+            tx,
+            &params["projection"],
+            &params["negotiation"],
+            git_for_ids,
+        )
     })
 }
 
@@ -9800,6 +9820,47 @@ mod tests {
         assert_eq!(measure(Some(0))?, base);
         assert_eq!(measure(Some(1))?, base + 10);
         assert_eq!(measure(None)?, base + 20);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_shell_scoped_git_preserves_prefix_and_hash() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        seed_thread_with_order(&conn, "t2", 1)?;
+        seed_thread_with_order(&conn, "t3", 2)?;
+        let git: Map<String, Value> = serde_json::from_str(
+            r#"{"t3":{"branch":"other"},"t2":{"branch":"dev"},"t1":{"branch":"main"}}"#,
+        )
+        .map_err(|error| error.to_string())?;
+        let negotiation = json!({
+            "mode": "page", "order": "manual", "limit": 2, "projectLimit": 10,
+            "summaries": true, "caps": caps_value()
+        });
+        let params = json!({"projection": {"seq": 3, "snapshotEpoch": "epoch", "gitSummaries": git},
+            "negotiation": negotiation});
+        let expected = op_read_catalog_shell(&conn, &params).map_err(|error| error.message)?;
+        let scoped = read_catalog_shell_with_git(
+            &conn,
+            &params,
+            Some(&|ids| {
+                assert_eq!(ids, &["t1", "t2"]);
+                let mut selected = Map::new();
+                for (id, value) in &git {
+                    if ids.contains(&id.as_str()) {
+                        selected.insert(id.clone(), value.clone());
+                    }
+                }
+                Value::Object(selected)
+            }),
+        )
+        .map_err(|error| error.message)?;
+        assert_eq!(scoped, expected);
+        assert!(
+            scoped["jsonPrefix"]
+                .as_str()
+                .is_some_and(|s| s.contains(r#""t2":{"branch":"dev"},"t1":"#))
+        );
         Ok(())
     }
 
