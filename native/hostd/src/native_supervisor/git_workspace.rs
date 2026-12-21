@@ -12104,8 +12104,49 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
         fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
-        init_git_repo(&repo);
+        // An initial commit can start background Git maintenance and lock
+        // refs while the test is measuring the absence of metadata changes.
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
         fs::create_dir_all(repo.join(".git/worktrees/topic")).unwrap();
+        // FSEvents can replay setup on the first mutation and can batch
+        // delivery past the idle window. Observe a sibling marker before
+        // registration and after the ignored writes, without draining the
+        // project's event receiver or introducing changes under its root.
+        #[cfg(target_os = "macos")]
+        let sync_events = {
+            let (tx, rx) = mpsc::channel();
+            let mut fence = notify::recommended_watcher(move |event: notify::Result<Event>| {
+                let _ = tx.send(event);
+            })
+            .unwrap();
+            fence
+                .watch(tmp.path(), RecursiveMode::NonRecursive)
+                .unwrap();
+            let parent = tmp.path();
+            move |marker: &str| {
+                let _keep_watching = &fence;
+                fs::write(parent.join(marker), "ready").unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    let event = rx
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .expect("missing filesystem marker")
+                        .unwrap();
+                    if event.paths.iter().any(|p| p.ends_with(marker)) {
+                        break;
+                    }
+                }
+            }
+        };
+        #[cfg(target_os = "macos")]
+        sync_events("setup-complete");
         let (svc, bus) = make_service(tmp.path());
         let (_conn_id, rx) = bus.subscribe_v3(true);
         let loc = posix_loc(&repo);
@@ -12116,9 +12157,30 @@ mod tests {
         )
         .unwrap();
 
-        // FSEvents can replay git init and readiness writes in a later batch.
-        // Require both scopes and a quiet baseline within the readiness budget.
-        // A single empty receive shorter than the debounce proves neither.
+        fs::write(repo.join("node_modules/pkg/index.js"), "console.log(1);").unwrap();
+        fs::write(repo.join(".git/index.lock"), "lock").unwrap();
+        for dir in [".git", ".git/worktrees/topic"] {
+            let cookies = repo.join(dir).join("fsmonitor--daemon/cookies");
+            fs::create_dir_all(&cookies).unwrap();
+            fs::write(cookies.join("123-4"), "").unwrap();
+            fs::remove_file(cookies.join("123-4")).unwrap();
+        }
+
+        #[cfg(target_os = "macos")]
+        sync_events("writes-complete");
+        let idle_deadline = Instant::now() + Duration::from_millis(450);
+        while Instant::now() < idle_deadline {
+            if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(50)) {
+                let kind = ev["type"].as_str().unwrap_or("");
+                assert!(
+                    kind != "project-tree-changed" && kind != "git-changed",
+                    "unexpected watcher event for ignored/idle repo: {ev}"
+                );
+            }
+        }
+
+        // gitWatchProject acknowledges registration. Exercise both scopes
+        // after the quiet assertion so marker writes cannot pollute it.
         fs::write(repo.join("ready.txt"), "ready").unwrap();
         fs::write(repo.join(".git/ORIG_HEAD"), "ready").unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -12131,38 +12193,6 @@ mod tests {
             if let BusMessage::Desktop(_, ev) = event {
                 tree |= ev["type"] == "project-tree-changed";
                 git |= ev["type"] == "git-changed";
-            }
-        }
-        let idle_window = Duration::from_millis(450);
-        loop {
-            assert!(
-                deadline.saturating_duration_since(Instant::now()) >= idle_window,
-                "watcher did not settle after setup"
-            );
-            match rx.recv_timeout(idle_window) {
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => panic!("watcher disconnected"),
-                Ok(_) => {}
-            }
-        }
-
-        fs::write(repo.join("node_modules/pkg/index.js"), "console.log(1);").unwrap();
-        fs::write(repo.join(".git/index.lock"), "lock").unwrap();
-        for dir in [".git", ".git/worktrees/topic"] {
-            let cookies = repo.join(dir).join("fsmonitor--daemon/cookies");
-            fs::create_dir_all(&cookies).unwrap();
-            fs::write(cookies.join("123-4"), "").unwrap();
-            fs::remove_file(cookies.join("123-4")).unwrap();
-        }
-
-        let idle_deadline = Instant::now() + idle_window;
-        while Instant::now() < idle_deadline {
-            if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(50)) {
-                let kind = ev["type"].as_str().unwrap_or("");
-                assert!(
-                    kind != "project-tree-changed" && kind != "git-changed",
-                    "unexpected watcher event for ignored/idle repo: {ev}"
-                );
             }
         }
 
