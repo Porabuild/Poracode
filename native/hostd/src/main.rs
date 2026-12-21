@@ -2484,6 +2484,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             Some(fence.environment_write_permit()),
         )
     });
+    if options.host_mode != "desktop"
+        && let Some(execd) = &serve_execd
+    {
+        let all_clear = execd.startup_scopes_clear();
+        if let Err(error) =
+            db.reconcile_headless_threads(|id| all_clear || execd.thread_scopes_clear(id))
+        {
+            let _ = execd.clean_shutdown();
+            db.clean_shutdown();
+            fence.release();
+            lease.release();
+            return Err(format!("headless thread reconciliation failed: {error}"));
+        }
+    }
     let scrollback = build_scrollback_with_execd_acks(&db, serve_execd.as_ref());
     let scrollback_worker = scrollback.spawn_flush_worker();
     if options.exit_on_stdin_eof {

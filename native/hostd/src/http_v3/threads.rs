@@ -1163,11 +1163,10 @@ fn handle_thread_history(
                     .unwrap_or_default()
             ),
         );
-        if !is_terminal {
-            out.insert(
-                "followUpQueue".to_owned(),
-                read_live_follow_up_queue(ctx, thread_id),
-            );
+        if is_terminal {
+            out.insert("followUpQueue".to_owned(), Value::Null);
+        } else if let Some(queue) = read_live_follow_up_queue(ctx, thread_id) {
+            out.insert("followUpQueue".to_owned(), queue);
         }
         if let Some(notice) = runtime_notice {
             out.insert("runtimeNotice".to_owned(), notice);
@@ -1327,11 +1326,10 @@ fn handle_thread_history(
                 .unwrap_or_default()
         ),
     );
-    if !is_terminal {
-        out.insert(
-            "followUpQueue".to_owned(),
-            read_live_follow_up_queue(ctx, thread_id),
-        );
+    if is_terminal {
+        out.insert("followUpQueue".to_owned(), Value::Null);
+    } else if let Some(queue) = read_live_follow_up_queue(ctx, thread_id) {
+        out.insert("followUpQueue".to_owned(), queue);
     }
     if let Some(scrollback) = val
         .get("terminalScrollback")
@@ -3308,14 +3306,10 @@ fn run_receipted_supervisor_call(
     }
 }
 
-fn read_live_follow_up_queue(ctx: &V3DispatchContext<'_>, thread_id: &str) -> Value {
-    ctx.native_supervisor
-        .map(|n| {
-            n.dispatch("getThreadFollowUpQueue", &json!({"threadId": thread_id}))
-                .and_then(Result::ok)
-                .unwrap_or(Value::Null)
-        })
-        .unwrap_or(Value::Null)
+fn read_live_follow_up_queue(ctx: &V3DispatchContext<'_>, thread_id: &str) -> Option<Value> {
+    ctx.native_supervisor?
+        .dispatch("getThreadFollowUpQueue", &json!({"threadId": thread_id}))?
+        .ok()
 }
 
 #[cfg(test)]
@@ -3621,6 +3615,7 @@ mod tests {
         let hist_json: Value = serde_json::from_slice(&hist.body).expect("hist json");
         assert_eq!(hist_json["reads"], json!("bounded-v1"));
         assert_eq!(hist_json["historyProjection"], json!("details-v1"));
+        assert!(hist_json.get("followUpQueue").is_none());
         assert_eq!(
             hist_json["runtimeItems"]
                 .as_array()

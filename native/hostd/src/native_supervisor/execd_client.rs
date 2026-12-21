@@ -2507,6 +2507,31 @@ impl ExecdClient {
         }
     }
 
+    /// Only valid before the new supervisor can admit executions.
+    pub fn startup_scopes_clear(&self) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        match &self.backend {
+            ClientBackend::Unavailable(_) => false,
+            ClientBackend::Direct { executions } => lock_unpoisoned(executions).is_empty(),
+            ClientBackend::Execd(conn) => {
+                let _admission = lock_unpoisoned(&conn.admission_order);
+                !conn.failed.load(Ordering::Acquire)
+                    && conn.recovery.as_ref().is_some_and(|owner| {
+                        owner
+                            .read(
+                                "allExecutionScopesClear",
+                                json!({
+                                    "authority": recovery::authority(conn)
+                                }),
+                            )
+                            .is_ok_and(|clear| clear == true)
+                    })
+            }
+        }
+    }
+
     pub fn thread_scopes_clear(&self, thread_id: &str) -> bool {
         // Shells and terminal threads use the raw ID. Structured providers
         // retain their launch prefix even when the host session is gone.

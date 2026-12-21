@@ -456,6 +456,38 @@ impl EmbeddedDb {
             .ok_or_else(|| "invalid runtime epoch".into())
     }
 
+    /// Reset stale headless state before admitting work. Never infer retirement
+    /// from a missing supervisor or overwrite an unresolved custody error.
+    pub fn reconcile_headless_threads(
+        &self,
+        scopes_clear: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        let mut ids = {
+            let conn = self.lock();
+            let mut query = conn
+                .prepare("SELECT id FROM threads WHERE status NOT IN ('inactive', 'error')")
+                .map_err(|e| e.to_string())?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        ids.retain(|id| scopes_clear(id));
+        if !ids.is_empty() {
+            self.execute_op(
+                "mark_live_threads_inactive",
+                &json!({
+                    "onlyThreadIds": ids,
+                    "pendingStopThreadIds": [],
+                    "custodyBlockedThreadIds": [],
+                }),
+            )
+            .map_err(|error| error.message)?;
+        }
+        Ok(())
+    }
+
     /// Touch each durable thread before admitting its first event in this boot.
     pub(crate) fn touch_runtime_thread(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.lock();
@@ -4792,6 +4824,37 @@ mod tests {
         assert_eq!(status, "working");
         drop(conn);
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn headless_recovery_only_resets_cleared_threads_and_preserves_stop_intent() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,interrupted_turn)
+              VALUES ('active','p','test','test','{}','working','working','2026-01-01','2026-01-01',NULL),
+                     ('blocked','p','test','test','{}','working','working','2026-01-01','2026-01-01',NULL),
+                     ('stopped','p','test','test','{}','working','working','2026-01-01','2026-01-01','stopped'),
+                     ('failed','p','test','test','{}','error','error','2026-01-01','2026-01-01',NULL);
+        ").expect("seed");
+        db.reconcile_headless_threads(|id| id != "blocked")
+            .expect("reconcile");
+        let read = |id| {
+            db.execute_op("read_thread", &json!({"id":id}))
+                .expect("read")
+        };
+        let active = read("active");
+        assert_eq!(active["status"], "inactive");
+        assert_eq!(active["attention"], "none");
+        assert_eq!(active["interruptedTurn"], "restart");
+        assert_eq!(active["updatedAt"], "2026-01-01");
+        assert_eq!(read("blocked")["status"], "working");
+        assert_eq!(read("failed")["status"], "error");
+        let stopped = read("stopped");
+        assert_eq!(stopped["status"], "inactive");
+        assert!(stopped["interruptedTurn"].is_null());
     }
 
     #[test]

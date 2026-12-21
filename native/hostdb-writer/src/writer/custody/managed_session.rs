@@ -137,7 +137,25 @@ impl ManagedCustodySession {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_failed)?;
         refresh_retirement_index(&tx)?;
-        let result = if params["query"] == "executionScopesClear" {
+        let result = if params["query"] == "allExecutionScopesClear" {
+            check_authority(&tx, params)?;
+            // Before headless admission, one empty-set check can cover every
+            // thread. Any claim or quarantine requires individual scope checks.
+            let clear: bool = tx
+                .query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM execution_claims WHERE state <> 'retired')
+                   AND NOT EXISTS(SELECT 1 FROM executor_quarantined_scopes)
+                   AND NOT EXISTS(SELECT 1 FROM inventory_v6_quarantine)
+                   AND NOT EXISTS(SELECT 1 FROM executor_rejected_constraints)
+                   AND NOT EXISTS(SELECT 1 FROM executor_contradictions)
+                   AND NOT EXISTS(SELECT 1 FROM executor_contradiction_scopes)
+                   AND NOT EXISTS(SELECT 1 FROM temp.managed_unproven_retirements)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sql_failed)?;
+            json!(clear)
+        } else if params["query"] == "executionScopesClear" {
             check_authority(&tx, params)?;
             let scopes = params["scopeKeys"]
                 .as_array()
@@ -578,6 +596,14 @@ mod tests {
             "query":"executionScopesClear","scopeKeys":keys})
         };
         let clear = |keys: Value| session.read(&query(keys)).map_err(|e| e.message);
+        let all_clear = || {
+            session
+                .read(
+                    &json!({"path":path, "authority":authority, "query":"allExecutionScopesClear"}),
+                )
+                .map_err(|e| e.message)
+        };
+        assert_eq!(all_clear()?, false);
         assert_eq!(clear(json!(["worker"]))?, false);
         assert_eq!(clear(json!(["other"]))?, true);
         assert_eq!(clear(json!(["other", "worker"]))?, false);
@@ -590,12 +616,15 @@ mod tests {
             [&generation]
         )?;
         assert_eq!(clear(json!(["worker"]))?, false);
+        assert_eq!(all_clear()?, false);
         foreign.execute(
             "UPDATE execution_operations SET state='rejected',operation_seq=NULL WHERE operation_id=?1",
             [&generation]
         )?;
         assert_eq!(clear(json!(["worker", "other"]))?, true);
+        assert_eq!(all_clear()?, true);
         open(&owner, &request(&path)).map_err(|e| e.message)?;
+        assert!(all_clear().is_err());
         assert!(clear(json!(["other"])).is_err());
         Ok(())
     }
