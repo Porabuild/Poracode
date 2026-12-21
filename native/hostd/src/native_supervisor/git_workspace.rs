@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -4192,7 +4192,6 @@ pub struct GitWorkspaceService {
     helper: Arc<HelperManager>,
     config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    file_write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     fetch_problems: Mutex<HashMap<String, GitRemoteFetchProblem>>,
     untracked_stats_cache: Mutex<HashMap<String, (String, usize)>>,
     tree_search_cache: Mutex<SearchIndexCache<ProjectTreeEntry>>,
@@ -4208,7 +4207,6 @@ impl GitWorkspaceService {
             helper: HelperManager::new(),
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),
-            file_write_locks: Mutex::new(HashMap::new()),
             fetch_problems: Mutex::new(HashMap::new()),
             untracked_stats_cache: Mutex::new(HashMap::new()),
             tree_search_cache: Mutex::new(SearchIndexCache::new(TREE_SEARCH_CACHE_TTL)),
@@ -4233,10 +4231,6 @@ impl GitWorkspaceService {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         self.repo_locks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
-        self.file_write_locks
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
@@ -4364,12 +4358,6 @@ impl GitWorkspaceService {
     fn with_repo_lock<T>(&self, location: &ProjectLocation, op: impl FnOnce() -> T) -> T {
         let key = location.identity();
         let lock = acquire_keyed_lock(&self.repo_locks, key);
-        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-        op()
-    }
-
-    fn with_file_write_lock<T>(&self, key: &str, op: impl FnOnce() -> T) -> T {
-        let lock = acquire_keyed_lock(&self.file_write_locks, key.to_owned());
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         op()
     }
@@ -9371,6 +9359,13 @@ fn read_text_file_payload(
     Ok(Value::Object(obj))
 }
 
+fn editor_file_lock(identity: (u64, u64)) -> Arc<Mutex<()>> {
+    // All project and external editors in this host share the same write queue.
+    static LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        std::sync::LazyLock::new(Mutex::default);
+    acquire_keyed_lock(&LOCKS, format!("{}:{}", identity.0, identity.1))
+}
+
 impl GitWorkspaceService {
     fn write_editor_file_native(
         &self,
@@ -9379,16 +9374,29 @@ impl GitWorkspaceService {
         base_modified_at_ms: f64,
         invalidate_loc: Option<&ProjectLocation>,
     ) -> Result<Value, String> {
-        let lock_key = fs::canonicalize(full_path)
-            .unwrap_or_else(|_| full_path.to_path_buf())
-            .to_string_lossy()
-            .into_owned();
-        self.with_file_write_lock(&lock_key, || {
-            let meta = fs::metadata(full_path)
-                .map_err(|err| format!("Failed to stat {}: {err}", full_path.display()))?;
-            if !meta.is_file() {
-                return Err("Only files can be saved from the editor.".to_owned());
+        use crate::managed_listener::file_media::identity;
+
+        let stat_error = |err| format!("Failed to stat {}: {err}", full_path.display());
+        let write_error = |err| format!("Failed to write {}: {err}", full_path.display());
+        if !fs::metadata(full_path).map_err(stat_error)?.is_file() {
+            return Err("Only files can be saved from the editor.".to_owned());
+        }
+        let original = fs::File::open(full_path).map_err(stat_error)?;
+        let expected =
+            identity(&original, &original.metadata().map_err(stat_error)?).map_err(stat_error)?;
+        let lock = editor_file_lock(expected);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(full_path)
+                .map_err(write_error)?;
+            let meta = file.metadata().map_err(stat_error)?;
+            if !meta.is_file() || identity(&file, &meta).map_err(stat_error)? != expected {
+                return Err(FILE_SAVE_CONFLICT_MESSAGE.to_owned());
             }
+            drop(original);
             let current_mtime = metadata_mtime_ms(&meta);
             if (current_mtime - base_modified_at_ms).abs() > 1.0 {
                 return Err(FILE_SAVE_CONFLICT_MESSAGE.to_owned());
@@ -9396,21 +9404,27 @@ impl GitWorkspaceService {
             if meta.len() > MAX_EDITABLE_FILE_SIZE as u64 {
                 return Err("This file is too large to save from the editor.".to_owned());
             }
-            let existing = fs::read(full_path)
+            let mut existing = Vec::with_capacity(meta.len() as usize);
+            (&mut file)
+                .take(MAX_EDITABLE_FILE_SIZE as u64 + 1)
+                .read_to_end(&mut existing)
                 .map_err(|err| format!("Failed to read {}: {err}", full_path.display()))?;
+            if existing.len() > MAX_EDITABLE_FILE_SIZE {
+                return Err("This file is too large to save from the editor.".to_owned());
+            }
             if existing.contains(&0) {
                 return Err("Binary files cannot be saved from the editor.".to_owned());
             }
             let next_bytes = build_editor_write_bytes(&existing, content)?;
-            fs::write(full_path, &next_bytes)
-                .map_err(|err| format!("Failed to write {}: {err}", full_path.display()))?;
-            if let Some(loc) = invalidate_loc {
-                self.invalidate_caches_for_location(loc);
-            }
-            let after_meta = fs::metadata(full_path)
-                .map_err(|err| format!("Failed to stat {}: {err}", full_path.display()))?;
-            Ok(json!({ "modifiedAtMs": metadata_mtime_ms(&after_meta) }))
-        })
+            file.rewind().map_err(write_error)?;
+            file.write_all(&next_bytes).map_err(write_error)?;
+            file.set_len(next_bytes.len() as u64).map_err(write_error)?;
+        }
+        if let Some(loc) = invalidate_loc {
+            self.invalidate_caches_for_location(loc);
+        }
+        let after_meta = fs::metadata(full_path).map_err(stat_error)?;
+        Ok(json!({ "modifiedAtMs": metadata_mtime_ms(&after_meta) }))
     }
 
     fn handle_list_project_tree(&self, payload: &Value) -> Result<Value, String> {
@@ -10769,6 +10783,44 @@ mod tests {
         }
         let shared = start.elapsed();
         eprintln!("20 acquisitions of 100k entries: deep clone {deep_clone:?}, shared {shared:?}");
+    }
+
+    #[test]
+    fn concurrent_editor_saves_share_a_baseline_across_hard_links() {
+        let tmp = TempDir::new().unwrap();
+        let file = tmp.path().join("shared.txt");
+        let alias = tmp.path().join("alias.txt");
+        fs::write(&file, "original content").unwrap();
+        fs::hard_link(&file, &alias).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(946684800))
+            .unwrap();
+        let baseline = metadata_mtime_ms(&fs::metadata(&file).unwrap());
+        let (first, _) = make_service(tmp.path());
+        let (second, _) = make_service(tmp.path());
+        let barrier = std::sync::Barrier::new(2);
+        let (a, b) = thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                first.write_editor_file_native(&file, "A", baseline, None)
+            });
+            barrier.wait();
+            let b = second.write_editor_file_native(&alias, "B", baseline, None);
+            (a.join().unwrap(), b)
+        });
+        let (winner, loser) = if a.is_ok() { ("A", b) } else { ("B", a) };
+        assert_eq!(loser.unwrap_err(), FILE_SAVE_CONFLICT_MESSAGE);
+        assert_eq!(fs::read_to_string(&file).unwrap(), winner);
+        let refreshed = metadata_mtime_ms(&fs::metadata(&alias).unwrap());
+        second
+            .write_editor_file_native(&alias, "retry", refreshed, None)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "retry");
+        first.clean_shutdown();
+        second.clean_shutdown();
     }
 
     #[test]

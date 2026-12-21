@@ -1573,15 +1573,15 @@ pub fn op_read_threads_page(conn: &Connection, params: &Value) -> OpResult<Value
 /// `dbReadThreadRuntimeSummaries`: item count, latest item metadata, and the
 /// parsed context usage for every requested thread.
 fn runtime_summaries(conn: &Connection, thread_ids: &[String]) -> OpResult<Value> {
-    let mut unique: Vec<String> = Vec::new();
-    for id in thread_ids {
-        if !id.is_empty() && !unique.contains(id) {
-            unique.push(id.clone());
-        }
-    }
+    let mut seen = std::collections::HashSet::with_capacity(thread_ids.len());
+    let unique: Vec<&str> = thread_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .collect();
     let mut summaries = Map::new();
     for id in &unique {
-        summaries.insert(id.clone(), serde_json::json!({"itemCount": 0}));
+        summaries.insert((*id).to_owned(), serde_json::json!({"itemCount": 0}));
     }
     if unique.is_empty() {
         return Ok(Value::Object(summaries));

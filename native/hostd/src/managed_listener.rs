@@ -3,7 +3,7 @@
 //! authenticated before parsing any user-controlled HTTP bytes.
 use aws_lc_rs::hmac;
 mod compression;
-mod file_media;
+pub(crate) mod file_media;
 mod handshake;
 mod http1;
 mod ingress;

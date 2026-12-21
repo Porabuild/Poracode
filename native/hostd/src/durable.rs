@@ -311,6 +311,7 @@ pub struct DurableServices {
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     git_cache: Mutex<GitStateCache>,
     memory_state: Mutex<MemoryLoopState>,
+    memory_wakeup: Arc<(Mutex<u64>, Condvar)>,
     schedule_state: Mutex<ScheduleLoopState>,
     schedule_tick: Mutex<()>,
     schedule_observer_subscription: Mutex<Option<String>>,
@@ -355,6 +356,7 @@ impl DurableServices {
                 MAX_GIT_SUMMARY_THREADS,
             )),
             memory_state: Mutex::new(MemoryLoopState::default()),
+            memory_wakeup: Arc::new((Mutex::new(0), Condvar::new())),
             schedule_state: Mutex::new(ScheduleLoopState::default()),
             schedule_tick: Mutex::new(()),
             schedule_observer_subscription: Mutex::new(None),
@@ -374,6 +376,20 @@ impl DurableServices {
 
     /// Attach the transactional settings authority used by `"admin"` commands.
     pub fn with_settings(mut self, settings: Arc<SettingsAuthority>) -> Self {
+        let wakeup = Arc::downgrade(&self.memory_wakeup);
+        settings.add_commit_listener(Arc::new(move |commit| {
+            if commit
+                .changes
+                .iter()
+                .any(|change| change.subject.top_level_field() == "memory")
+                && let Some(wakeup) = wakeup.upgrade()
+            {
+                let (revision, changed) = &*wakeup;
+                let mut revision = lock_unpoisoned(revision);
+                *revision = revision.wrapping_add(1);
+                changed.notify_all();
+            }
+        }));
         self.settings = Some(settings);
         self
     }
@@ -515,20 +531,17 @@ impl DurableServices {
                 let _ = svc.tick_pr_watches_once(now_ms());
             },
         )?);
-        workers.push(spawn_loop(
-            "hostd-memory-capture",
-            Arc::clone(self),
-            MEMORY_TICK_INTERVAL,
-            |svc| {
-                let _ = svc.run_memory_capture_pass(now_ms());
-            },
-        )?);
+        workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
         Ok(())
     }
 
     /// Stop background loops and shut down `HostControlServer`, removing `host-control.json`.
     pub fn shutdown(&self) {
         self.shutdown.trigger();
+        {
+            let _revision = lock_unpoisoned(&self.memory_wakeup.0);
+            self.memory_wakeup.1.notify_all();
+        }
         self.db.wake_schedules();
         if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
             self.events.unsubscribe(&id);
@@ -1143,22 +1156,22 @@ impl DurableServices {
         if self.shutdown.is_triggered() {
             return Ok(MemoryCaptureStats::default());
         }
-        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
-            self.settings.as_deref(),
-            Some(&self.db),
-        )?;
-        let memory_cfg = shared_settings
-            .get("memory")
-            .cloned()
-            .unwrap_or(Value::Null);
-        let enabled = memory_cfg
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && memory_cfg
-                .get("learning")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+        let shared_settings = match self
+            .settings
+            .as_ref()
+            .and_then(|s| s.persisted_settings_for_keys(&["memory"]))
+        {
+            Some(settings) => settings,
+            None => {
+                crate::settings_authority::read_compat_shared_object(
+                    self.settings.as_deref(),
+                    Some(&self.db),
+                )?
+                .0
+            }
+        };
+        let memory_cfg = shared_settings.get("memory").unwrap_or(&Value::Null);
+        let enabled = memory_capture_enabled(&shared_settings);
         let activating = {
             let mut st = lock_unpoisoned(&self.memory_state);
             let act = st.was_enabled == Some(false) && enabled;
@@ -2380,6 +2393,47 @@ fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, Str
         .map_err(|e| format!("failed to spawn hostd-schedules: {e}"))
 }
 
+fn memory_capture_enabled(settings: &Value) -> bool {
+    settings.pointer("/memory/enabled").and_then(Value::as_bool) == Some(true)
+        && settings
+            .pointer("/memory/learning")
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+fn spawn_memory_capture_loop(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
+    thread::Builder::new()
+        .name("hostd-memory-capture".to_owned())
+        .spawn(move || {
+            let (revision, changed) = &*svc.memory_wakeup;
+            while !svc.shutdown.is_triggered() {
+                // Capture before reading settings so a concurrent commit cannot be missed.
+                let observed = *lock_unpoisoned(revision);
+                let settings = svc
+                    .settings
+                    .as_ref()
+                    .and_then(|settings| settings.persisted_settings_for_keys(&["memory"]));
+                let legacy = settings.is_none();
+                let enabled = settings.as_ref().is_some_and(memory_capture_enabled);
+                if legacy || enabled {
+                    let _ = svc.run_memory_capture_pass(now_ms());
+                } else {
+                    // Re-enabling must start a fresh admission boundary.
+                    lock_unpoisoned(&svc.memory_state).was_enabled = Some(false);
+                }
+                let guard = lock_unpoisoned(revision);
+                let unchanged =
+                    |current: &mut u64| *current == observed && !svc.shutdown.is_triggered();
+                if legacy || enabled {
+                    drop(changed.wait_timeout_while(guard, MEMORY_TICK_INTERVAL, unchanged));
+                } else {
+                    drop(changed.wait_while(guard, unchanged));
+                }
+            }
+        })
+        .map_err(|e| format!("failed to spawn hostd-memory-capture: {e}"))
+}
+
 fn spawn_loop(
     name: &str,
     svc: Arc<DurableServices>,
@@ -2723,6 +2777,27 @@ mod tests {
 
     fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
         test_services_with_options(dir, false)
+    }
+
+    #[test]
+    fn memory_capture_wakes_on_settings_commit_and_shutdown() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let worker = spawn_memory_capture_loop(Arc::clone(&svc)).expect("memory worker");
+        let revision = *lock_unpoisoned(&svc.memory_wakeup.0);
+        crate::settings_authority::write_compat_settings_patch(
+            svc.settings.as_deref(),
+            Some(&svc.db),
+            &svc.events,
+            &json!({"memory": {"enabled": false, "learning": true}}),
+            None,
+            true,
+            true,
+        )
+        .expect("commit memory settings");
+        assert_ne!(*lock_unpoisoned(&svc.memory_wakeup.0), revision);
+        svc.shutdown();
+        worker.join().expect("memory worker shutdown");
     }
 
     #[test]
