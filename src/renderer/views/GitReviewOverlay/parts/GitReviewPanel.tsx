@@ -157,9 +157,7 @@ export function GitReviewPanel(props: {
       }
       // Manual refresh runs a full sync: git fetch + snapshot (status,
       // branches, worktrees, gh check) + per-worktree status + source-branch
-      // info + PR data. Matches the periodic fetchRemotes path in
-      // useGitRefresh so the button surface and the background loop converge
-      // on the same state.
+      // info + PR data.
       await refreshGitProject({ id: project.id, location: project.location }, "manual", "full", {
         fetchRemote: true,
       });

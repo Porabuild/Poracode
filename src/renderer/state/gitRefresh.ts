@@ -48,6 +48,8 @@ export interface GitRefreshOptions {
   isActive?: () => boolean;
   /** If true, runs `git fetch origin` before the snapshot refresh. */
   fetchRemote?: boolean;
+  /** A successful background fetch on a locally watched checkout. */
+  statusWatched?: boolean;
   /**
    * Watcher scope override when only specific worktrees changed (skipping
    * main-checkout status and untouched sibling worktrees). `includeMainStatus`
@@ -969,12 +971,23 @@ export async function refreshGitProject(
         // stay lightweight outside the visible review root.
         const cachedGhAvailable = useGitStore.getState().ghAvailable[project.id] === true;
         const mainDetail = reason === "watcher" ? getWatcherStatusDetail(project.id) : "full";
+        // Fetch still updates remote metadata and PRs. The watch reports ref
+        // changes, including those arriving while this request is in flight.
+        // Never write the cached status back over a concurrent manual edit.
+        const cachedStatus = useGitStore.getState().statuses[project.id];
+        const metadataOnly =
+          reason === "fetch" &&
+          options.statusWatched &&
+          cachedStatus?.isRepo &&
+          !cachedStatus.remoteFetchProblem;
         const snapshotPromise = (
-          reason === "watcher"
+          reason === "watcher" || metadataOnly
             ? Promise.all([
-                readBridge()
-                  .getGitStatus({ projectLocation: project.location, detail: mainDetail })
-                  .catch(() => null),
+                metadataOnly
+                  ? null
+                  : readBridge()
+                      .getGitStatus({ projectLocation: project.location, detail: mainDetail })
+                      .catch(() => null),
                 readBridge()
                   .gitListBranches({ projectLocation: project.location, includeRemote: true })
                   .catch(() => null),
@@ -1015,7 +1028,9 @@ export async function refreshGitProject(
             return null;
           });
 
-        const statusPromise = snapshotPromise.then((snap) => snap?.status ?? undefined);
+        const statusPromise = snapshotPromise.then((snap) =>
+          metadataOnly ? useGitStore.getState().statuses[project.id] : (snap?.status ?? undefined),
+        );
         const worktreesPromise = snapshotPromise.then((snap) => snap?.worktrees ?? undefined);
 
         // Once the snapshot has set gh availability + remote platform, bulk-prefetch
@@ -1048,7 +1063,7 @@ export async function refreshGitProject(
           );
 
           const statusesPromise =
-            (reason === "fetch" && project.location.kind !== "wsl") ||
+            (reason === "fetch" && (project.location.kind !== "wsl" || metadataOnly)) ||
             watchWorktreePaths.length === 0
               ? Promise.resolve()
               : refreshWorktreeStatuses(project, reason, watchWorktreePaths, () =>

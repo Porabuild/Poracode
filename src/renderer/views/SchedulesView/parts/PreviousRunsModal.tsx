@@ -1,3 +1,4 @@
+import { subscribeScheduleChanges } from "@/renderer/state/remoteServers/scheduleChanges";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useEffect, useState } from "react";
 import { Button, Modal } from "@heroui/react";
@@ -12,6 +13,7 @@ import { scheduleRunStatusMessages } from "./scheduleRunStatus";
 import { useThread } from "@/renderer/state/useThread";
 
 interface PreviousRunsModalProps {
+  host?: string | undefined;
   /** The schedule whose runs are shown; `null` keeps the modal closed. */
   task: ScheduledTask | null;
   formatDateTime: (iso: string) => string;
@@ -118,6 +120,7 @@ function RunRow({
 }
 
 export function PreviousRunsModal({
+  host,
   task,
   formatDateTime,
   onOpenRunThread,
@@ -131,13 +134,8 @@ export function PreviousRunsModal({
   const [runsError, setRunsError] = useState("");
 
   const taskId = task?.id ?? null;
-  const isRunning = task?.lastStatus === "running" || task?.lastStatus === "waiting-for-approval";
-
-  // Reset the list whenever the shown schedule (or its running state, which
-  // controls the live poll) changes — during render rather than
-  // synchronously on effect entry, so switching schedules never paints the
-  // previous schedule's runs.
-  const runsRequestKey = `${taskId ?? ""}\0${isRunning ? "1" : "0"}`;
+  // Clear the previous machine's rows before painting a new selection.
+  const runsRequestKey = JSON.stringify([host, taskId]);
   const [prevRunsRequestKey, setPrevRunsRequestKey] = useState<string | null>(null);
   if (prevRunsRequestKey !== runsRequestKey) {
     setPrevRunsRequestKey(runsRequestKey);
@@ -150,32 +148,27 @@ export function PreviousRunsModal({
   useEffect(() => {
     if (!taskId) return;
     let cancelled = false;
+    let generation = 0;
     const load = () => {
-      void (fetchRuns ? fetchRuns(taskId) : readBridge().getScheduleRuns({ id: taskId }))
+      const request = ++generation;
+      return (fetchRuns ? fetchRuns(taskId) : readBridge().getScheduleRuns({ id: taskId }))
         .then((next) => {
-          if (cancelled) return;
+          if (cancelled || request !== generation) return;
           setRuns(next);
           setRunsError("");
         })
         .catch((loadError: unknown) => {
-          if (cancelled) return;
+          if (cancelled || request !== generation) return;
           setRunsError(loadError instanceof Error ? loadError.message : String(loadError));
         });
     };
-    load();
-    if (!isRunning) {
-      return () => {
-        cancelled = true;
-      };
-    }
-    // Keep the list live while the schedule is running (matches the 2s cadence
-    // the list itself polls at).
-    const timer = window.setInterval(load, 2_000);
+    const unsubscribe = subscribeScheduleChanges(host, load, taskId);
+    void load();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      unsubscribe();
     };
-  }, [taskId, isRunning, fetchRuns]);
+  }, [taskId, host, fetchRuns]);
 
   function openRun(threadId: string) {
     // Close before navigating: opening the thread routes away from this page.

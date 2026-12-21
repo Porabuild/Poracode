@@ -1,3 +1,4 @@
+import { subscribeScheduleChanges } from "@/renderer/state/remoteServers/scheduleChanges";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AutomationsSnapshot,
@@ -16,6 +17,7 @@ export function useAutomationSnapshot(
   query: ScheduleRunInboxQuery,
   load: (query: ScheduleRunInboxQuery) => Promise<AutomationsSnapshot>,
   loadInbox?: (query: ScheduleRunInboxQuery) => Promise<ScheduledTaskRun[]>,
+  host?: string,
 ) {
   const { filter, search } = query;
   const key = JSON.stringify([machine, filter, search ?? ""]);
@@ -30,7 +32,6 @@ export function useAutomationSnapshot(
   });
   const pageCount = pages.key === key ? pages.count : 1;
   const generation = useRef(0);
-  const polling = useRef(false);
   const latest = useRef({ machine, key, filter, search, pageCount, load, loadInbox });
   useEffect(() => {
     latest.current = { machine, key, filter, search, pageCount, load, loadInbox };
@@ -115,24 +116,10 @@ export function useAutomationSnapshot(
 
   const data = result.machine === machine ? result.data : EMPTY;
   const ownsResults = result.key === key;
-  const active = data.schedules.some(
-    (task) => task.lastStatus === "running" || task.lastStatus === "waiting-for-approval",
+  useEffect(
+    () => subscribeScheduleChanges(host, () => refresh().catch(() => undefined)),
+    [host, refresh],
   );
-  useEffect(() => {
-    const timer = window.setInterval(
-      () => {
-        if (polling.current) return;
-        polling.current = true;
-        void refresh()
-          .catch(() => undefined)
-          .finally(() => {
-            polling.current = false;
-          });
-      },
-      active ? 2_000 : 15_000,
-    );
-    return () => window.clearInterval(timer);
-  }, [active, refresh]);
 
   const setTasks = (update: ScheduledTask[] | ((tasks: ScheduledTask[]) => ScheduledTask[])) => {
     if (latest.current.machine !== machine) return;

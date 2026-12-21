@@ -2,8 +2,8 @@
 name = "poracode-git-helper"
 # helperVersion reported by the hello handshake. Bump on any behavior change so
 # stale staged binaries are detectable (see .agents/docs/versioning.md).
-# Same wire protocol. Restage helpers for bounded search ordering and watcher latency.
-version = "0.8.4"
+# Same wire protocol. Restage helpers to suppress fsmonitor cookie events.
+version = "0.8.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
