@@ -2011,7 +2011,26 @@ fn prepare_worktree(ctx: &V3DispatchContext<'_>, body: &Value) -> Result<(), V3R
         .filter(|w| w["isMain"] == false)
         .filter_map(|w| w["path"].as_str())
         .collect();
-    let Some(registered) = paths.iter().copied().find(|p| normalize(p) == key) else {
+    let registered = paths
+        .iter()
+        .copied()
+        .find(|p| normalize(p) == key)
+        .or_else(|| {
+            // Git reports physical paths even when the checkout was created through
+            // a symlinked parent such as /var on macOS. Keep the client's PTY key.
+            if !cfg!(unix)
+                || location["kind"] != "posix"
+                || !std::path::Path::new(path).is_absolute()
+            {
+                return None;
+            }
+            let resolved = std::fs::canonicalize(path).ok()?;
+            paths
+                .iter()
+                .copied()
+                .find(|p| std::path::Path::new(p) == resolved)
+        });
+    let Some(registered) = registered else {
         return Err(V3Response::error(
             400,
             "invalid_worktree",

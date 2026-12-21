@@ -2353,6 +2353,15 @@ mod tests {
         assert_eq!(prepare(&checkout, "linked"), 200);
         assert_eq!(prepare(&checkout, "linked"), 200);
         assert_eq!(prepare(&repo, "linked"), 409);
+        #[cfg(unix)]
+        {
+            let aliases = tempfile::tempdir().unwrap();
+            let alias = aliases.path().join("via-link");
+            std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+            assert_eq!(prepare(&alias.join("repo"), "alias-main"), 400);
+            assert_eq!(prepare(&alias, "alias-outside"), 400);
+            assert_eq!(prepare(&alias.join("checkout"), "alias-linked"), 200);
+        }
     }
 
     #[test]
