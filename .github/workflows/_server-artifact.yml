@@ -112,7 +112,7 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: linux-arm64-helpers-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/prepare-hostd.mjs', 'scripts/prepare-cli.mjs', 'scripts/prepare-relay.mjs', 'scripts/prepare-usage-scanner.mjs', 'scripts/prepare-hook.mjs', 'scripts/prepare-chrome-native-host.mjs', 'scripts/prepare-mcp-relay.mjs', 'scripts/prepare-git-helper.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          shared-key: release-host
 
       - name: Cache prebuilt linux-arm64 helpers
         id: prebuilt-arm64-helpers-master
@@ -275,10 +275,10 @@ jobs:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: ${{ inputs.qualification_mode == 'fast' && 'server-fast-ci' || 'v0-rust' }}
-          add-job-id-key: ${{ inputs.qualification_mode != 'fast' }}
+          add-job-id-key: false
           # Match warm-ci-caches across source edits. rust-cache already keys
           # dependencies on the toolchain, manifests, Cargo config and lockfile.
-          key: ${{ inputs.qualification_mode == 'fast' && 'server-host' || format('execd-{0}', hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts')) }}
+          key: ${{ inputs.qualification_mode == 'fast' && 'server-host' || 'release-host' }}
 
       - name: Cache prebuilt server helpers
         id: prebuilt-server-helpers-master

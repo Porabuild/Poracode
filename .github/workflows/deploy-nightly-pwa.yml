@@ -101,7 +101,8 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          prefix-key: pwa-build-ci
+          prefix-key: web-build-ci
+          shared-key: typecheck
       - name: Build
         env:
           # The pinned CLI gates Node 26 (package.json engines) behind this flag.

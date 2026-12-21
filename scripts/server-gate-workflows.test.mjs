@@ -442,14 +442,25 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     assert.ok(!cache.with.key.includes("!native/**/target/**"));
     assert.equal(cache.with["restore-keys"], undefined);
   }
-  for (const workflow of [build, await readWorkflow("_server-artifact.yml")]) {
+  const server = await readWorkflow("_server-artifact.yml");
+  for (const workflow of [build, server]) {
     for (const job of Object.values(workflow.jobs)) {
       for (const step of job.steps ?? []) {
+        // Cargo validates workspace inputs. Only the dependency archive can span source edits.
+        if (step.uses?.startsWith("Swatinem/rust-cache@")) {
+          assert.equal(step.with.workspaces, "native");
+          assert.equal(step.with["cache-workspace-crates"] ?? false, false);
+          assert.doesNotMatch(step.with.key ?? "", /hashFiles/u);
+        }
         const key = step.with?.key;
-        if (typeof key !== "string" || !/prebuilt-|linux-arm64-helpers/u.test(key)) {
+        if (typeof key !== "string" || !key.startsWith("prebuilt-")) {
           continue;
         }
         for (const input of [
+          "native/**",
+          "!native/target/**",
+          "native/**/.cargo/config.toml",
+          "scripts/lib/native-helper-prepare.mjs",
           "src/shared/sshRemoteShell.ts",
           "src/shared/sshRemoteScripts.ts",
           "src/shared/remote/protocol/core.ts",
@@ -458,34 +469,17 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
         }
       }
     }
-    const rustCaches = workflow.jobs.build.steps.filter((step) =>
-      step.uses?.startsWith("Swatinem/rust-cache@"),
-    );
-    assert.equal(rustCaches.length, 1);
-    assert.equal(rustCaches[0].with.workspaces, "native");
-    for (const input of [
-      "native/**",
-      "!native/target/**",
-      "native/.cargo/**",
-      "native/**/.cargo/config.toml",
-      "scripts/prepare-execd.mjs",
-      "scripts/lib/native-helper-prepare.mjs",
-      "src/build/nativeLauncherIdentity.ts",
-      "src/shared/contracts/execd*.ts",
-      "src/shared/execdArtifact.ts",
-    ])
-      assert.ok(rustCaches[0].with.key.includes(input), `workspace cache must include ${input}`);
   }
 
   const macArtifactCaches = build.jobs.mac_prepare.steps.filter((step) =>
     ["helper-artifact", "mcp-relay-artifact", "git-helper-artifact"].includes(step.id),
   );
   assert.equal(macArtifactCaches.length, 3);
-  const macRustCaches = build.jobs.mac_prepare.steps.filter((step) =>
-    step.uses?.startsWith("Swatinem/rust-cache@"),
-  );
-  assert.equal(macRustCaches.length, 1);
-  assert.equal(macRustCaches[0].with.workspaces, "native");
+  for (const job of [build.jobs.build, build.jobs.mac_prepare, server.jobs.linux_arm64_helpers]) {
+    const caches = job.steps.filter((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    assert.equal(caches.length, 1);
+    assert.equal(caches[0].with["shared-key"], "release-host");
+  }
 
   const ci = await readWorkflow("ci.yml");
   assert.match(
@@ -543,8 +537,9 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     "cargo fmt --all -- --check",
   );
   const helperCache = ci.jobs.rust_helper.steps.find((step) => step.name === "Cache Rust build");
-  assert.match(helperCache.with.key, /scripts\/prepare-execd\.mjs/u);
-  assert.match(helperCache.with.key, /native\/\.cargo\/\*\*/u);
+  assert.equal(helperCache.with["prefix-key"], "rust-helper-ci");
+  assert.equal(helperCache.with.key, undefined);
+  assert.equal(helperCache.with["cache-workspace-crates"] ?? false, false);
   const linuxTest = ci.jobs.rust_helper.steps.find(
     (step) => step.name === "Test (Linux X11 and D-Bus)",
   );
@@ -1459,6 +1454,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     "_build.yml",
     "deploy-nightly-pwa.yml",
     "release-pwa.yml",
+    "windows-wsl-qualification.yml",
     "warm-ci-caches.yml",
   ]) {
     const workflow = await readWorkflow(workflowName);
@@ -1530,10 +1526,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     serverRustCache.with["prefix-key"],
     "${{ inputs.qualification_mode == 'fast' && 'server-fast-ci' || 'v0-rust' }}",
   );
-  assert.equal(
-    serverRustCache.with["add-job-id-key"],
-    "${{ inputs.qualification_mode != 'fast' }}",
-  );
+  assert.equal(serverRustCache.with["add-job-id-key"], false);
   const warmWorkflow = await readWorkflow("warm-ci-caches.yml");
   const warmRustCache = warmWorkflow.jobs.warm_bun_and_fast_rust.steps.find((step) =>
     step.uses?.startsWith("Swatinem/rust-cache@"),
@@ -1541,10 +1534,9 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   assert.equal(warmRustCache.with["prefix-key"], "server-fast-ci");
   assert.equal(warmRustCache.with["add-job-id-key"], false);
   assert.equal(warmRustCache.with.key, "server-host");
-  assert.ok(
-    serverRustCache.with.key.startsWith(
-      "${{ inputs.qualification_mode == 'fast' && 'server-host' || format('execd-{0}', hashFiles(",
-    ),
+  assert.equal(
+    serverRustCache.with.key,
+    "${{ inputs.qualification_mode == 'fast' && 'server-host' || 'release-host' }}",
   );
   const warmHelpers = warmWorkflow.jobs.warm_bun_and_fast_rust.steps.find(
     (step) => step.name === "Warm ci-release native helper dependencies",
@@ -1586,14 +1578,26 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   );
 
   const nativeCi = await readWorkflow("native-ci.yml");
-  const webCache = (await readWorkflow("ci.yml")).jobs.typecheck.steps.find((step) =>
-    step.uses?.startsWith("Swatinem/rust-cache@"),
-  );
-  for (const job of [nativeCi.jobs.android_api37_runtime, nativeCi.jobs.native_e2e_foundation]) {
-    const hostCache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    assert.equal(hostCache.with["prefix-key"], webCache.with["prefix-key"]);
-    assert.equal(hostCache.with["shared-key"], webCache.with["shared-key"] ?? "typecheck");
+  const ci = await readWorkflow("ci.yml");
+  const rustCache = (job) =>
+    job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@")).with;
+  const webCache = rustCache(ci.jobs.typecheck);
+  for (const job of [
+    nativeCi.jobs.android_api37_runtime,
+    nativeCi.jobs.native_e2e_foundation,
+    (await readWorkflow("deploy-nightly-pwa.yml")).jobs.web,
+    (await readWorkflow("release-pwa.yml")).jobs.web,
+  ]) {
+    const hostCache = rustCache(job);
+    assert.equal(hostCache["prefix-key"], webCache["prefix-key"]);
+    assert.equal(hostCache["shared-key"], webCache["shared-key"] ?? "typecheck");
   }
+  const wsl = (await readWorkflow("windows-wsl-qualification.yml")).jobs.hosted_nat;
+  const host = ci.jobs.host_services;
+  assert.equal(host.env.CARGO_PROFILE_DEV_DEBUG, "0");
+  assert.equal(wsl.env.CARGO_PROFILE_DEV_DEBUG, host.env.CARGO_PROFILE_DEV_DEBUG);
+  assert.equal(rustCache(wsl)["prefix-key"], rustCache(host)["prefix-key"]);
+  assert.equal(rustCache(wsl)["shared-key"], rustCache(host)["shared-key"] ?? "host_services");
   assert.equal(
     nativeCi.jobs.server_install_qualification.with.qualification_mode,
     "${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 'fast' || 'full' }}",
@@ -1692,6 +1696,14 @@ void test("release builds use ThinLTO, skip per-helper clean, parallelize Window
     /\[profile\.release\][\s\S]*?(?=\n\[profile\.)/u.exec(cargoToml)?.[0] ?? "";
   assert.match(releaseProfile, /^lto\s*=\s*"thin"/mu);
   assert.match(releaseProfile, /^codegen-units\s*=\s*16/mu);
+  assert.match(releaseProfile, /^opt-level\s*=\s*"s"/mu);
+  for (const name of ["hostd", "hostdb-writer", "supervisor", "computer-use"]) {
+    assert.ok(
+      cargoToml
+        .replaceAll("\r\n", "\n")
+        .includes(`[profile.ci-release.package.poracode-${name}]\nopt-level = 0`),
+    );
+  }
 
   const build = await readWorkflow("_build.yml");
   assert.equal(build.jobs.build.env?.PORACODE_NATIVE_SKIP_CLEAN, "1");
