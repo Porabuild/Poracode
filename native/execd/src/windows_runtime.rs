@@ -28,6 +28,7 @@ use uuid::Uuid;
 use workers::{Control, WriteItem, join_finished, pipe_writer_thread};
 
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
+const IDLE_RECONNECT_GRACE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(5);
 const MAX_DEFERRED_ACTIONS: usize = 4096;
 const MAX_DEFERRED_REFUSALS: usize = 4096;
@@ -2244,6 +2245,27 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                     Some(at) => pipe_rx
                         .recv_timeout(at.saturating_duration_since(Instant::now()))
                         .ok(),
+                    // No controller lease or recovery deadline remains. Keep uncollected
+                    // terminal output available, but don't hold an empty store forever.
+                    None if current_connection.is_none() && finals.is_empty() => {
+                        match pipe_rx.recv_timeout(IDLE_RECONNECT_GRACE) {
+                            Ok(event) => Some(event),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                // Serialize with the pipe handshake so a newly authenticated
+                                // connection wins even if its Connected event is still queued.
+                                let _gate =
+                                    authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                                if active_connection.load(Ordering::Acquire) == 0 {
+                                    listener_stop.store(true, Ordering::Release);
+                                    listener_cancel.signal();
+                                    ending = true;
+                                    deadline = Some(Instant::now() + DRAIN_LIMIT);
+                                }
+                                None
+                            }
+                        }
+                    }
                     None => pipe_rx.recv().ok(),
                 };
             }

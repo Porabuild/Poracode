@@ -1628,7 +1628,9 @@ async function runMockGate(client, gate, fixture) {
         outDir,
         fixture,
       });
+    case "terminal-pty":
     case "provider-live": {
+      // Mock discovery reports no installed CLIs. Each gate must work in isolation.
       const state = await evaluate(
         client,
         `(() => {
@@ -1666,6 +1668,26 @@ async function runMockGate(client, gate, fixture) {
         })()`,
       );
       assert(state.hydrated, `provider fixture hydration failed: ${state.reason ?? "unknown"}`);
+      if (gate === "terminal-pty") {
+        assert(fixture.bridgeKeys.includes("startThread"), "thread launch bridge is missing");
+        await waitForValue(
+          () =>
+            evaluate(
+              client,
+              `(() => {
+                const tab = document.querySelector('[data-draft-controls] [role="tab"][data-tab-id="terminal"]');
+                if (!tab) return false;
+                const rect = tab.getBoundingClientRect();
+                const style = getComputedStyle(tab);
+                return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden"
+                  && !tab.disabled && tab.getAttribute("aria-disabled") !== "true";
+              })()`,
+            ),
+          (visible) => visible === true,
+          "visible, enabled terminal presentation control in the fixture draft",
+        );
+        return "terminal launch contract and entry point were checked without spawning a real provider";
+      }
       const controls = await waitForValue(
         () =>
           evaluate(
@@ -1727,30 +1749,6 @@ async function runMockGate(client, gate, fixture) {
     }
     case "delegated-agent-recovery":
       return mockDelegatedAgentRecoveryGate({ client, evaluate, fixture });
-    case "terminal-pty": {
-      assert(fixture.bridgeKeys.includes("startThread"), "thread launch bridge is missing");
-      await evaluate(
-        client,
-        `window.__poracodeDev.stores.app.getState().openDraft(${JSON.stringify(fixture.project.id)})`,
-      );
-      await waitForValue(
-        () =>
-          evaluate(
-            client,
-            `(() => {
-              const tab = document.querySelector('[data-draft-controls] [role="tab"][data-tab-id="terminal"]');
-              if (!tab) return false;
-              const rect = tab.getBoundingClientRect();
-              const style = getComputedStyle(tab);
-              return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden"
-                && !tab.disabled && tab.getAttribute("aria-disabled") !== "true";
-            })()`,
-          ),
-        (visible) => visible === true,
-        "visible, enabled terminal presentation control in the fixture draft",
-      );
-      return "terminal launch contract and entry point were checked without spawning a real provider";
-    }
     case "visual-a11y": {
       const result = await evaluate(
         client,

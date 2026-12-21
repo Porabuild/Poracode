@@ -358,7 +358,7 @@ describe("createWindowsJobObjectOwner", () => {
   });
 
   it("uses the bundled native helper for each supported architecture", () => {
-    readPtyJobOwnerArtifactMock.mockReturnValue({ path: "C:/helpers/pty-job-owner-v1.exe" });
+    readPtyJobOwnerArtifactMock.mockReturnValue({ path: "C:/helpers/poracode-pty-job-owner.exe" });
 
     const x64 = createWindowsJobObjectOwner("resource-root", "x64");
     expect(x64).toBeInstanceOf(NativeWindowsJobObjectManager);

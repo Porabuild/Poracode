@@ -93,7 +93,7 @@ export class NativeShellListeners {
     if (this.terminalError) throw this.terminalError;
     if (this.child) return this.child;
     if (this.startFlight) return this.startFlight;
-    const binaryPath = this.options.binaryPath ?? tryResolveHostdBinary();
+    const binaryPath = this.options.binaryPath ?? tryResolveHostdBinary("shell-listener");
     if (!binaryPath) {
       const error = new Error(
         "Could not resolve the poracode-hostd executable for shell listeners.",

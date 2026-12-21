@@ -185,7 +185,7 @@ void test("required members include Windows server native and host helper paths"
       "resources/service-launcher/manifest.json",
       "resources/service-launcher/win32-x64/service-launcher-v1.exe",
       "resources/pty-job-owner/manifest.json",
-      "resources/pty-job-owner/win32-x64/pty-job-owner-v1.exe",
+      "resources/pty-job-owner/win32-x64/poracode-pty-job-owner.exe",
       "resources/execd/manifest.json",
       "resources/execd/win32-x64/execd-v1.exe",
       "resources/credstore/manifest.json",

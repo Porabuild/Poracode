@@ -58,7 +58,7 @@ void test("Windows packaging requires the exact helper for every selected archit
   bytes.writeUInt16LE(240, 84);
   bytes.writeUInt16LE(0x20b, 88);
   bytes.writeUInt16LE(2, 156);
-  writeFileSync(join(ownerRoot, "win32-x64/pty-job-owner-v1.exe"), bytes);
+  writeFileSync(join(ownerRoot, "win32-x64/poracode-pty-job-owner.exe"), bytes);
   const manifest = {
     formatVersion: 1,
     protocolVersion: 1,
@@ -66,7 +66,7 @@ void test("Windows packaging requires the exact helper for every selected archit
     sourceSha256: "a".repeat(64),
     targets: {
       "win32-x64": {
-        relativePath: "win32-x64/pty-job-owner-v1.exe",
+        relativePath: "win32-x64/poracode-pty-job-owner.exe",
         bytes: bytes.length,
         sha256: createHash("sha256").update(bytes).digest("hex"),
       },
@@ -80,9 +80,9 @@ void test("Windows packaging requires the exact helper for every selected archit
   mkdirSync(join(ownerRoot, "win32-arm64"));
   const arm = Buffer.from(bytes);
   arm.writeUInt16LE(0xaa64, 68);
-  writeFileSync(join(ownerRoot, "win32-arm64/pty-job-owner-v1.exe"), arm);
+  writeFileSync(join(ownerRoot, "win32-arm64/poracode-pty-job-owner.exe"), arm);
   manifest.targets["win32-arm64"] = {
-    relativePath: "win32-arm64/pty-job-owner-v1.exe",
+    relativePath: "win32-arm64/poracode-pty-job-owner.exe",
     bytes: arm.length,
     sha256: createHash("sha256").update(arm).digest("hex"),
   };

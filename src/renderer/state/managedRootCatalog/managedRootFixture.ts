@@ -136,8 +136,15 @@ export function dbGetThread(threadId: string): Thread | null {
   return dbGetThreads().find((thread) => thread.id === threadId) ?? null;
 }
 
-export function dbUpsertProject(project: Project, sortOrder: number): void {
-  runRustWriterBatchSync(getDbPath(), [{ op: "upsert_project", params: { project, sortOrder } }]);
+export function dbUpsertProjects(projects: readonly Project[]): void {
+  const results = runRustWriterBatchSync(
+    getDbPath(),
+    projects.map((project, sortOrder) => ({
+      op: "upsert_project",
+      params: { project, sortOrder },
+    })),
+  );
+  expect(results).toHaveLength(projects.length);
 }
 
 export function dbDeleteThread(threadId: string): void {

@@ -194,3 +194,33 @@ await test("device smoke refuses absent negotiation and incorrect lease denial i
     await assert.rejects(() => gate({}, fixture.evaluate, assert), /unattached device leases/);
   }
 });
+
+await test("terminal smoke opens a supported draft even when provider discovery found nothing", async () => {
+  const source = await readFile(
+    new URL("./poracode-integration-smoke.mjs", import.meta.url),
+    "utf8",
+  );
+  const start = source.indexOf("async function runMockGate(");
+  const end = source.indexOf("async function bridgeInvoke(", start);
+  assert.ok(start >= 0 && end > start);
+  let agents = [];
+  let opened;
+  const stores = {
+    agentStatuses: { getState: () => ({ hydrateFromCache: ({ windows }) => (agents = windows) }) },
+    app: { getState: () => ({ openDraft: (id) => (opened = id) }) },
+  };
+  const gate = vm.runInNewContext(`(${source.slice(start, end)})`, {
+    assert,
+    evaluate: (_, expression) =>
+      vm.runInNewContext(expression, { window: { __poracodeDev: { stores } } }),
+    waitForValue: async () => {
+      assert.equal(opened, "fixture");
+      assert.ok(
+        agents.some(
+          (agent) => agent.installed && agent.capabilities.presentationModes.includes("terminal"),
+        ),
+      );
+    },
+  });
+  await gate({}, "terminal-pty", { project: { id: "fixture" }, bridgeKeys: ["startThread"] });
+});
