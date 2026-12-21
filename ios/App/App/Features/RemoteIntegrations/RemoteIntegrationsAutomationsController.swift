@@ -36,10 +36,10 @@ final class RemoteIntegrationsAutomationsController {
     readingQuery = nil; retainedRunId = nil
   }
 
-  func load(reset: Bool = false, more: Bool = false) async {
+  func load(reset: Bool = false, more: Bool = false, supersede: Bool = false) async {
     guard let lease, !busy else { return }
     let requestedQuery = [filter, search]
-    if readingQuery == requestedQuery, !more, !reset { return }
+    if readingQuery == requestedQuery, !more, !reset, !supersede { return }
     ordinal &+= 1
     let request = ordinal
     let pages = reset ? 1 : pageCount + (more ? 1 : 0)

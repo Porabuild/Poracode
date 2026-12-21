@@ -1,3 +1,4 @@
+import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
 import { writerResponseLines } from "./writerResponseLines";
 /**
  * Drive the Rust `native/hostdb-writer` child process: one-shot `--migrate`
@@ -364,14 +365,23 @@ export class RustHostDbWriterClient {
   #nextId = 1;
   #exitPromise: Promise<{ readonly code: number | null; readonly signal: string | null }>;
   #stderr = "";
-  #shuttingDown = false;
+  #shutdownPromise?: Promise<void>;
 
   constructor(dbPath: string, dataDir?: string, options?: { readonly binaryPath?: string }) {
     const binary = options?.binaryPath ?? resolveHostDbWriterBinary();
     const args = ["--serve", "--database", dbPath];
     if (dataDir !== undefined) args.push("--data-dir", dataDir);
     this.#child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"] });
+    // A writer exiting between write and EOF can emit EPIPE in addition to
+    // the per-write callback. The exit handler rejects outstanding requests.
+    this.#child.stdin.on("error", () => undefined);
     this.#exitPromise = new Promise((resolveExit) => {
+      this.#child.once("error", (error) => {
+        if (this.#child.pid !== undefined) return;
+        resolveExit({ code: null, signal: null });
+        for (const pending of this.#pending.values()) pending.reject(error);
+        this.#pending.clear();
+      });
       this.#child.once("exit", (code, signal) => {
         resolveExit({ code, signal });
         for (const [id, pending] of this.#pending) {
@@ -425,7 +435,13 @@ export class RustHostDbWriterClient {
 
   /** Send one typed RPC request and await its result. */
   exec(op: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    if (this.#child.exitCode !== null || this.#child.killed) {
+    if (
+      this.#shutdownPromise ||
+      this.#child.pid === undefined ||
+      this.#child.exitCode !== null ||
+      this.#child.signalCode !== null ||
+      this.#child.killed
+    ) {
       return Promise.reject(new Error("poracode-hostdb-writer process is not running"));
     }
     const id = this.#nextId;
@@ -447,16 +463,26 @@ export class RustHostDbWriterClient {
   }
 
   /** Ask the process to shut down and await its clean exit. */
-  async shutdown(): Promise<void> {
-    if (this.#child.exitCode !== null) return;
-    if (!this.#shuttingDown) {
-      this.#shuttingDown = true;
-      try {
-        await this.exec("shutdown", {});
-      } catch {
-        // The process may already be exiting; the exit promise is the truth.
-      }
+  shutdown(): Promise<void> {
+    return (this.#shutdownPromise ??= this.#shutdown());
+  }
+
+  async #shutdown(): Promise<void> {
+    if (this.#child.exitCode !== null || this.#child.signalCode !== null) return;
+    // EOF also requests a clean checkpoint. Queue it immediately so a lost
+    // reply cannot keep both sides waiting forever.
+    void this.exec("shutdown", {}).catch(() => undefined);
+    this.#child.stdin.end();
+    const exited = await new Promise<boolean>((resolveExit) => {
+      const timer = setTimeout(() => resolveExit(false), 15_000);
+      void this.#exitPromise.then(() => {
+        clearTimeout(timer);
+        resolveExit(true);
+      });
+    });
+    if (!exited) {
+      await awaitProcessTermination(this.#child);
+      throw new Error("poracode-hostdb-writer did not exit after shutdown");
     }
-    await this.#exitPromise;
   }
 }

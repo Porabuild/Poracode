@@ -1,3 +1,4 @@
+import { subscribeScheduleChanges } from "@/renderer/state/remoteServers/scheduleChanges";
 import { useEffect, useRef, useState } from "react";
 import type { ScheduledTaskRun } from "@/shared/contracts";
 import { toErrorMessage } from "@/shared/errorMessage";
@@ -17,6 +18,7 @@ export function useScheduleRunDetails(
   selected: ScheduledTaskRun | null,
   inboxRun: ScheduledTaskRun | undefined,
   fetchRuns: (scheduleId: string) => Promise<ScheduledTaskRun[]>,
+  host?: string,
 ) {
   const key = JSON.stringify([machine, selected?.id]);
   const [detail, setDetail] = useState<{
@@ -40,27 +42,28 @@ export function useScheduleRunDetails(
   useEffect(() => {
     if (!scheduleId || !runId) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let generation = 0;
     const load = async () => {
+      const request = ++generation;
       try {
         const rows = await fetchRuns(scheduleId);
         const next = rows.find((row) => row.id === runId);
-        if (cancelled) return;
+        if (cancelled || generation !== request) return;
         if (next) {
           latest.current = next;
           setDetail({ key, run: next, error: "" });
         }
       } catch (error) {
-        if (!cancelled && latest.current)
+        if (!cancelled && generation === request && latest.current)
           setDetail({ key, run: latest.current, error: toErrorMessage(error) });
       }
-      if (!cancelled && isActive(latest.current)) timer = setTimeout(() => void load(), 2_000);
     };
+    const unsubscribe = subscribeScheduleChanges(host, load, scheduleId);
     void load();
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      unsubscribe();
     };
-  }, [key, scheduleId, runId, fetchRuns]);
+  }, [key, scheduleId, runId, fetchRuns, host]);
   return { run, loadError: saved?.error ?? "" };
 }

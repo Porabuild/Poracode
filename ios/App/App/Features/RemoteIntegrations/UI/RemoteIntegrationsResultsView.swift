@@ -5,6 +5,7 @@ struct RemoteIntegrationsResultsView: View {
   @Bindable var session: AppSession
   @Bindable var controller: RemoteIntegrationsAutomationsController
   let canOperate: Bool
+  @State private var loadedQuery: [String]?
 
   var body: some View {
     NavigationStack {
@@ -30,15 +31,12 @@ struct RemoteIntegrationsResultsView: View {
       .refreshable { await controller.load() }
     }
     .tint(Color.primary)
-    .task(id: "\(controller.filter)|\(controller.search)") {
+    .task(id: [controller.filter, controller.search, String(session.scheduleRevision), String(controller.busy)]) {
+      guard !controller.busy else { return }
+      let query = [controller.filter, controller.search]
       do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-      await controller.load(reset: true)
-    }
-    .task {
-      while !Task.isCancelled {
-        do { try await Task.sleep(for: .seconds(controller.runs.contains(where: \.canCancel) ? 2 : 15)) } catch { return }
-        await controller.load()
-      }
+      await controller.load(reset: loadedQuery != query, supersede: true)
+      if !Task.isCancelled { loadedQuery = query }
     }
   }
 
@@ -174,10 +172,11 @@ struct RemoteIntegrationsResultDetails: View {
     .navigationBarTitleDisplayMode(.inline)
     .task(id: run.id) {
       if run.unread, canOperate, let controller { await controller.mark(run, unread: false) }
-      while !Task.isCancelled, currentRun.canCancel, let controller {
-        do { try await Task.sleep(for: .seconds(2)) } catch { return }
-        await controller.refreshRun(run)
-      }
+    }
+    .task(id: session.scheduleRevision) {
+      guard currentRun.canCancel, let controller else { return }
+      do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+      await controller.refreshRun(run)
     }
   }
 }

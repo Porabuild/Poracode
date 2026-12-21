@@ -51,20 +51,13 @@ struct RemoteIntegrationsSchedulesView: View {
     }
     .navigationTitle(RemoteIntegrationsStrings.schedules)
     .navigationBarTitleDisplayMode(.inline)
-    .task(id: loadIdentity) {
-      guard isPresentationActive else { return }
+    .task(id: refreshIdentity) {
+      guard refreshIdentity.shouldRefresh else { return }
       composition.activate(selection)
       guard composition.gate(.sessionRead) == nil else { return }
+      do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
       await composition.schedules.load()
-      await composition.automations.load()
-    }
-    .task(id: pollingIdentity) {
-      guard pollingIdentity.shouldPoll else { return }
-      while !Task.isCancelled {
-        do { try await Task.sleep(for: .seconds(pollingIdentity.intervalSeconds)) } catch { return }
-        await composition.schedules.load()
-        if !showResults { await composition.automations.load() }
-      }
+      if !Task.isCancelled && !showResults { await composition.automations.load() }
     }
     .refreshable { await composition.schedules.load() }
     .searchable(text: $query, prompt: RemoteIntegrationsStrings.searchSchedules)
@@ -315,15 +308,10 @@ struct RemoteIntegrationsSchedulesView: View {
     composition.gate(.sessionOperate) != nil || composition.schedules.isMutating
   }
 
-  private var hasRunningSchedule: Bool {
-    composition.schedules.schedules.contains { $0.lastStatus == .running || $0.lastStatus == .waiting }
-  }
-
-  private var pollingIdentity: RemoteIntegrationsSchedulePollingIdentity {
-    RemoteIntegrationsSchedulePollingIdentity(
-      lease: selection?.access.gate(.sessionRead) == nil ? selection?.lease : nil,
-      isPresentationActive: isPresentationActive,
-      hasRunningSchedule: hasRunningSchedule,
+  private var refreshIdentity: RemoteIntegrationsScheduleRefreshIdentity {
+    RemoteIntegrationsScheduleRefreshIdentity(
+      load: loadIdentity,
+      revision: session.scheduleRevision,
       isMutating: composition.schedules.isMutating
     )
   }

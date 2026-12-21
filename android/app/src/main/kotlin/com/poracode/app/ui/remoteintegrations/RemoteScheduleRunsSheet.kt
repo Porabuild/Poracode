@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun RemoteScheduleRunsSheet(
+    revision: Long,
     task: ScheduledTask,
     controller: ScheduleRunsController,
     threads: List<ScheduleRunThreadTarget>,
@@ -53,15 +54,10 @@ internal fun RemoteScheduleRunsSheet(
     val state by controller.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(lifecycleOwner, task.id) {
+    LaunchedEffect(lifecycleOwner, task.id, revision) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            do {
-                controller.load(task.id)
-                val running = controller.state.value.runs.any {
-                    it.status == ScheduleHistoryStatus.Running || it.status == ScheduleHistoryStatus.Waiting
-                }
-                if (running) delay(2_000)
-            } while (running)
+            delay(100)
+            controller.load(task.id)
         }
     }
     PoracodeSheet(

@@ -57,13 +57,13 @@ internal fun RemoteSchedulesPane(
     val lifecycleOwner = LocalLifecycleOwner.current
     var showResults by remember(hostLease?.key) { mutableStateOf(false) }
     val automations by composition.automations.state.collectAsStateWithLifecycle()
-    LaunchedEffect(lifecycleOwner, access.canRead, hostLease?.key) {
+    val revision by composition.scheduleRevision.collectAsStateWithLifecycle()
+    LaunchedEffect(lifecycleOwner, access.canRead, hostLease?.key, revision) {
         if (!access.canRead) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                composition.automations.load()
-                delay(15_000)
-            }
+            delay(100) // Collapse bursts from the same write or reconnect.
+            composition.controller.refreshSchedules()
+            if (!showResults) composition.automations.load()
         }
     }
     var editor by remember(hostLease?.key) { mutableStateOf<ScheduleEditorDraft?>(null) }
@@ -127,6 +127,7 @@ internal fun RemoteSchedulesPane(
 
     if (showResults) {
         AutomationResultsSheet(
+            revision = revision,
             controller = composition.automations,
             threads = threads,
             canOperate = access.canOperate,
@@ -198,6 +199,7 @@ internal fun RemoteSchedulesPane(
     }
     history?.let { task ->
         RemoteScheduleRunsSheet(
+            revision = revision,
             task = task,
             controller = composition.scheduleRuns,
             threads = threads,

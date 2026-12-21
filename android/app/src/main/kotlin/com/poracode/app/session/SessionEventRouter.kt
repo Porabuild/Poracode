@@ -80,7 +80,10 @@ class SessionEventRouter(
             return
         }
         when (message) {
-            is RemoteWebSocketServerMessage.Ready -> notificationReplay.noteReady(message.seq)
+            is RemoteWebSocketServerMessage.Ready -> {
+                notificationReplay.noteReady(message.seq)
+                invalidateSchedules()
+            }
             is RemoteWebSocketServerMessage.Event -> {
                 val notification = try {
                     RemoteUserNotificationEvent.decodeIfPresent(message.event)
@@ -146,6 +149,7 @@ class SessionEventRouter(
                 setLastSeenSeq(message.seq)
             }
             is RemoteWebSocketServerMessage.ResyncRequired -> {
+                invalidateSchedules()
                 setLastSeenSeq(message.seq)
             }
             is RemoteWebSocketServerMessage.Pong,
@@ -155,6 +159,10 @@ class SessionEventRouter(
         }
     }
 
+    private fun invalidateSchedules() {
+        updateState { it.copy(scheduleRevision = it.scheduleRevision + 1) }
+    }
+
     fun applyLiveEvent(event: JsonElement, seq: Long = 0L) {
         val objectMap = event.asObjectOrNull() ?: return
         val type = objectMap.string("type")
@@ -162,6 +170,10 @@ class SessionEventRouter(
         // Catalog-scoped events: membership schedules bounded passes; thread
         // state/exit update the row in place so no full catalog refetch runs.
         when (type) {
+            "schedule-upserted", "schedule-updated", "schedule-deleted", "schedule-run-updated" -> {
+                invalidateSchedules()
+                return
+            }
             "remote-threads-changed" -> {
                 if (catalog != null) {
                     if (objectMap["deleted"]?.booleanOrNull() == true) {

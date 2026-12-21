@@ -112,7 +112,7 @@ pub struct NativeSupervisor {
     executor: Arc<ProviderExecutor>,
     terminal: Arc<TerminalAndCoreService>,
     subagent_runs: Arc<subagent_runs::SubagentRuns>,
-    git_workspace: GitWorkspaceService,
+    git_workspace: Arc<GitWorkspaceService>,
     forges: ForgeService,
     mcp: Arc<McpService>,
     app_controls: Mutex<Option<Arc<crate::app_controls::AppControlsMcpServer>>>,
@@ -296,17 +296,22 @@ impl NativeSupervisor {
             Arc::clone(&hook_coordinator),
             Arc::clone(&executor),
         ));
-        let git_workspace = GitWorkspaceService::new(base_dir, Arc::clone(&generation_events), {
-            let sessions = Arc::clone(&sessions_service);
-            let terminal = Arc::clone(&terminal);
-            let executor = Arc::clone(&executor);
-            move |path| {
-                let agents = sessions.close_worktree_sessions(path);
-                let shells = terminal.close_worktree_terminals(path);
-                let providers = executor.close_worktree_providers(path);
-                agents.and(shells).and(providers)
-            }
-        });
+        let git_workspace = Arc::new(GitWorkspaceService::new(
+            base_dir,
+            Arc::clone(&generation_events),
+            {
+                let sessions = Arc::clone(&sessions_service);
+                let terminal = Arc::clone(&terminal);
+                let executor = Arc::clone(&executor);
+                move |path| {
+                    let agents = sessions.close_worktree_sessions(path);
+                    let shells = terminal.close_worktree_terminals(path);
+                    let providers = executor.close_worktree_providers(path);
+                    agents.and(shells).and(providers)
+                }
+            },
+        ));
+        git_workspace.enable_live_git(Arc::clone(&generation_db));
         sessions_service.set_mcp(Arc::clone(&mcp));
         sessions_service.set_plugins(Arc::clone(&skills_plugins));
         let generation_service = GenerationService::new(Arc::clone(&executor), scrollback)

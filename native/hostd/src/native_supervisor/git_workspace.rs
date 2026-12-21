@@ -4269,7 +4269,11 @@ const PENDING_WORKTREE_REMOVALS: &str = "pending-worktree-removals.v1";
 
 type BeforeWorktreeRemove = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
+mod live;
+
 pub struct GitWorkspaceService {
+    live: OnceLock<Arc<live::LiveGit>>,
+    watches: Mutex<live::Watches>,
     base_dir: PathBuf,
     before_worktree_remove: Box<BeforeWorktreeRemove>,
     #[cfg(windows)]
@@ -4294,6 +4298,8 @@ impl GitWorkspaceService {
             before_worktree_remove: Box::new(before_worktree_remove),
             #[cfg(windows)]
             removal_worker: Mutex::new(None),
+            live: OnceLock::new(),
+            watches: Mutex::default(),
             helper: HelperManager::new(),
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),
@@ -4324,6 +4330,9 @@ impl GitWorkspaceService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
+        if let Some(live) = self.live.get() {
+            live.stop();
+        }
         self.watcher.shutdown();
         self.helper.shutdown();
         self.config_locks
@@ -7193,7 +7202,9 @@ impl GitWorkspaceService {
         let worktrees = self.list_worktrees_internal(&new_location)?;
         let repaired_worktrees = worktrees.into_iter().filter(|w| !w.is_main).count();
         self.watcher.search.invalidate_prefix("");
-        self.watcher.watch_project(project_id, new_location);
+        self.handle_git_watch_project(
+            &json!({"projectId":project_id,"projectLocation":new_location}),
+        )?;
         Ok(json!({ "repairedWorktrees": repaired_worktrees }))
     }
 
@@ -8125,6 +8136,7 @@ impl WatcherActor {
     }
 
     fn handle_command(&mut self, cmd: WatcherCommand) -> bool {
+        let mut project_watch = None;
         let ack = match cmd {
             WatcherCommand::WatchProject {
                 project_id,
@@ -8141,6 +8153,7 @@ impl WatcherActor {
                         target.search_prefix = format!("{}|", location.identity());
                     }
                 }
+                project_watch = Some(key);
                 Some(ack)
             }
             WatcherCommand::WatchWorktrees {
@@ -8214,7 +8227,30 @@ impl WatcherActor {
         if self.paths_dirty {
             self.sync_paths();
         }
-        if let Some(ack) = ack {
+        // Acknowledge only after the checkout and any external Git dirs
+        // are covered. A dropped ack keeps the caller's recovery path active.
+        if let Some(ack) = ack
+            && project_watch.is_none_or(|key| {
+                self.targets.get(&key).is_some_and(|target| {
+                    // Status can discover a parent repository. Watching only a
+                    // subdirectory misses its index, refs and sibling changes.
+                    if target.git_dirs.is_empty()
+                        && target
+                            .root
+                            .ancestors()
+                            .skip(1)
+                            .any(|parent| parent.join(".git").exists())
+                    {
+                        return false;
+                    }
+                    target.paths.iter().all(|path| {
+                        self.registered
+                            .iter()
+                            .any(|root| path_starts_with_norm(path, root))
+                    })
+                })
+            })
+        {
             let _ = ack.send(());
         }
         false
@@ -8697,13 +8733,13 @@ impl WatcherCoordinator {
         }
     }
 
-    fn watch_project(self: &Arc<Self>, project_id: &str, location: ProjectLocation) {
+    fn watch_project(self: &Arc<Self>, project_id: &str, location: ProjectLocation) -> bool {
         if let ProjectLocation::Wsl {
             distro, linux_path, ..
         } = location
         {
             if !cfg!(windows) {
-                return;
+                return false;
             }
             self.unwatch_project(project_id);
             let watch = WslProjectWatch::start(
@@ -8718,7 +8754,7 @@ impl WatcherCoordinator {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(project_id.to_owned(), watch);
-            return;
+            return true;
         }
         if self.ensure_started().is_some() {
             let (ack_tx, ack_rx) = mpsc::sync_channel(1);
@@ -8727,8 +8763,9 @@ impl WatcherCoordinator {
                 location,
                 ack: ack_tx,
             });
-            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+            return ack_rx.recv_timeout(Duration::from_secs(2)).is_ok();
         }
+        false
     }
 
     fn watch_worktrees(self: &Arc<Self>, project_id: &str, worktree_paths: Vec<String>) {
@@ -8895,7 +8932,11 @@ impl GitWorkspaceService {
     fn handle_git_watch_project(&self, payload: &Value) -> Result<Value, String> {
         let project_id = required_str(payload, "projectId")?;
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
-        self.watcher.watch_project(project_id, location);
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.local.insert(project_id.to_owned(), location);
+        if !watches.apply(&self.watcher, project_id) {
+            return Err("Git project watch unavailable".into());
+        }
         Ok(Value::Null)
     }
 
@@ -8909,13 +8950,20 @@ impl GitWorkspaceService {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        self.watcher.watch_worktrees(project_id, worktree_paths);
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches
+            .local_paths
+            .insert(project_id.to_owned(), worktree_paths);
+        watches.apply_paths(&self.watcher, project_id);
         Ok(Value::Null)
     }
 
     fn handle_git_unwatch_project(&self, payload: &Value) -> Result<Value, String> {
         let project_id = required_str(payload, "projectId")?;
-        self.watcher.unwatch_project(project_id);
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.local.remove(project_id);
+        watches.local_paths.remove(project_id);
+        watches.apply(&self.watcher, project_id);
         Ok(Value::Null)
     }
 }
@@ -12408,11 +12456,162 @@ mod tests {
     }
 
     #[test]
+    fn watcher_shares_live_status_until_last_remote_disconnects() {
+        use crate::events::BusMessage;
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, bus) = make_service(tmp.path());
+        let svc = Arc::new(svc);
+        let db = Arc::new(crate::db::EmbeddedDb::open(&tmp.path().join("db.sqlite")).unwrap());
+        db.upsert_project(&json!({"id":"p","name":"Project","location":posix_loc(&repo),"createdAt":"2026-01-01T00:00:00.000Z"}),0,&bus).unwrap();
+        svc.enable_live_git(db);
+        let (a, first) = bus.subscribe_v3(false);
+        let (b, second) = bus.subscribe_v3(false);
+        let (_, desktop) = bus.subscribe_v3(true);
+        let interest = vec![json!({"kind":"target","projectId":"p"})];
+        let next = |rx: &Receiver<BusMessage>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let BusMessage::Shared(_, e) = rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap()
+                    && e["type"] == "remote-git-state"
+                {
+                    return e;
+                }
+            }
+        };
+        let host = crate::remote_profile::identity(tmp.path(), "test").unwrap()["desktopId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let key = format!("target\0{}:{host}\x001:p\x000:", host.len());
+        let status = |e: &Value| e["patch"]["targets"][&key]["status"].clone();
+        bus.record_git_interests(&a, interest.clone());
+        bus.record_git_interests(&b, interest.clone());
+        let initial = next(&first);
+        assert_eq!(status(&initial)["branch"], "main");
+        assert!(Arc::ptr_eq(&initial, &next(&second)));
+        assert!(Arc::ptr_eq(&initial, &next(&desktop)));
+        fs::write(repo.join("README.md"), "edit\n").unwrap();
+        let edit = next(&first);
+        assert!(Arc::ptr_eq(&edit, &next(&second)));
+        assert_eq!(status(&edit)["unstaged"][0]["path"], "README.md");
+        assert!(edit["patch"]["revision"].as_u64() > initial["patch"]["revision"].as_u64());
+        // A file-only update never retransmits the Git list.
+        bus.publish(json!({"type":"project-tree-changed","projectId":"p","gitChanged":false}));
+        let files = next(&first);
+        assert_eq!(files["patch"]["treeChanged"]["projectId"], "p");
+        assert!(files["patch"].get("targets").is_none());
+        assert!(Arc::ptr_eq(&files, &next(&second)));
+        bus.publish(json!({"type":"git-changed","projectId":"p"}));
+        assert!(first.recv_timeout(Duration::from_millis(500)).is_err());
+        bus.unsubscribe(&a);
+        assert!(
+            Command::new("git")
+                .args(["add", "README.md"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let stage = next(&second);
+        assert_eq!(status(&stage)["staged"][0]["path"], "README.md");
+        let local = json!({"projectId":"p","projectLocation":posix_loc(&repo)});
+        svc.dispatch("gitWatchProject", &local).unwrap();
+        bus.unsubscribe(&b);
+        let until = Instant::now() + Duration::from_secs(3);
+        while !svc.watches.lock().unwrap().remote.is_empty() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(svc.watches.lock().unwrap().registered.contains_key("p"));
+        svc.dispatch("gitUnwatchProject", &local).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while !svc.watches.lock().unwrap().registered.is_empty() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::write(repo.join("README.md"), "unobserved\n").unwrap();
+        assert!(second.recv_timeout(Duration::from_millis(500)).is_err());
+        let (c, reconnected) = bus.subscribe_v3(false);
+        bus.record_git_interests(&c, interest);
+        let latest = next(&reconnected);
+        assert_eq!(status(&latest)["unstaged"][0]["path"], "README.md");
+        bus.unsubscribe(&c);
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn watcher_does_not_confirm_missing_roots_or_partial_checkouts() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("nested")).unwrap();
+        init_git_repo(&repo);
+        for name in ["missing", "nested"] {
+            let location = posix_loc(&repo.join(name));
+            assert!(
+                svc.dispatch(
+                    "gitWatchProject",
+                    &json!({"projectId":name, "projectLocation":location})
+                )
+                .is_err()
+            );
+        }
+        svc.clean_shutdown();
+    }
+
+    #[test]
     fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
         fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
-        init_git_repo(&repo);
+        // An initial commit can start background Git maintenance and lock
+        // refs while the test is measuring the absence of metadata changes.
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::create_dir_all(repo.join(".git/worktrees/topic")).unwrap();
+        // FSEvents can replay setup on the first mutation and can batch
+        // delivery past the idle window. Observe a sibling marker before
+        // registration and after the ignored writes, without draining the
+        // project's event receiver or introducing changes under its root.
+        #[cfg(target_os = "macos")]
+        let sync_events = {
+            let (tx, rx) = mpsc::channel();
+            let mut fence = notify::recommended_watcher(move |event: notify::Result<Event>| {
+                let _ = tx.send(event);
+            })
+            .unwrap();
+            fence
+                .watch(tmp.path(), RecursiveMode::NonRecursive)
+                .unwrap();
+            let parent = tmp.path();
+            move |marker: &str| {
+                let _keep_watching = &fence;
+                fs::write(parent.join(marker), "ready").unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    let event = rx
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .expect("missing filesystem marker")
+                        .unwrap();
+                    if event.paths.iter().any(|p| p.ends_with(marker)) {
+                        break;
+                    }
+                }
+            }
+        };
+        #[cfg(target_os = "macos")]
+        sync_events("setup-complete");
         let (svc, bus) = make_service(tmp.path());
         let (_conn_id, rx) = bus.subscribe_v3(true);
         let loc = posix_loc(&repo);
@@ -12423,12 +12622,17 @@ mod tests {
         )
         .unwrap();
 
-        // Drain any initial events from gitWatchProject setup if any.
-        while rx.recv_timeout(Duration::from_millis(50)).is_ok() {}
-
         fs::write(repo.join("node_modules/pkg/index.js"), "console.log(1);").unwrap();
         fs::write(repo.join(".git/index.lock"), "lock").unwrap();
+        for dir in [".git", ".git/worktrees/topic"] {
+            let cookies = repo.join(dir).join("fsmonitor--daemon/cookies");
+            fs::create_dir_all(&cookies).unwrap();
+            fs::write(cookies.join("123-4"), "").unwrap();
+            fs::remove_file(cookies.join("123-4")).unwrap();
+        }
 
+        #[cfg(target_os = "macos")]
+        sync_events("writes-complete");
         let idle_deadline = Instant::now() + Duration::from_millis(450);
         while Instant::now() < idle_deadline {
             if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(50)) {
@@ -12437,6 +12641,23 @@ mod tests {
                     kind != "project-tree-changed" && kind != "git-changed",
                     "unexpected watcher event for ignored/idle repo: {ev}"
                 );
+            }
+        }
+
+        // gitWatchProject acknowledges registration. Exercise both scopes
+        // after the quiet assertion so marker writes cannot pollute it.
+        fs::write(repo.join("ready.txt"), "ready").unwrap();
+        fs::write(repo.join(".git/ORIG_HEAD"), "ready").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut tree = false;
+        let mut git = false;
+        while !(tree && git) {
+            let event = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("watcher did not publish both readiness events");
+            if let BusMessage::Desktop(_, ev) = event {
+                tree |= ev["type"] == "project-tree-changed";
+                git |= ev["type"] == "git-changed";
             }
         }
 
