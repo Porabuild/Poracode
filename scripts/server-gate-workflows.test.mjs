@@ -501,6 +501,7 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
   ]) {
     const job = ci.jobs[name];
     assert.equal(job.defaults.run["working-directory"], "native");
+    assert.equal(job.env.CARGO_PROFILE_DEV_DEBUG, "0", name);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     assert.equal(cache.with.workspaces, "native");
     for (const stepName of ["Lint", "Test", "Check documentation"]) {
@@ -570,6 +571,37 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     const step = ci.jobs[name].steps.find((candidate) => candidate.name === stepName);
     assert.ok(step.env[variable].endsWith(`/native/target/debug/${binary}`));
   }
+});
+
+void test("Windows fast builds report Cargo rebuild reasons and propagate a failed build", async () => {
+  const { steps } = (await readWorkflow("_server-artifact.yml")).jobs.build_windows;
+  const { run } = steps.find((step) => step.name === "Build and assemble the server artifact");
+  const beforeWebBuild = run.slice(0, run.indexOf("bun run build:web"));
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `
+    RUNNER_OS=Windows
+    PORACODE_NATIVE_CARGO_PROFILE=ci-release
+    bun() { :; }
+    node() {
+      [[ "$CARGO_TERM_VERBOSE" == true && "$CARGO_TERM_COLOR" == never ]] || return 1
+      echo '       Fresh unchanged'
+      echo '       Dirty native-dep: the env variable CC changed' >&2
+      echo '     Running \`rustc --crate-name native_dep\`' >&2
+      echo 'error: build failed' >&2
+      return 42
+    }
+    ${beforeWebBuild}
+  `,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 42, result.stderr);
+  assert.match(result.stdout, /Dirty native-dep: the env variable CC changed/u);
+  assert.match(result.stdout, /error: build failed/u);
+  assert.doesNotMatch(result.stdout, /Fresh|Running/u);
 });
 
 void test("qualification and release share one server-artifact workflow (plan D3)", async () => {

@@ -263,6 +263,8 @@ jobs:
     name: Rust helper (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.rust_helper == 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -382,6 +384,8 @@ jobs:
     name: MCP relay (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.mcp_relay == 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -449,6 +453,8 @@ jobs:
     name: Git helper (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.git_helper == 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
