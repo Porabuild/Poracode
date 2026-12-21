@@ -523,14 +523,7 @@ impl DurableServices {
         }
         workers.push(spawn_schedule_observer(Arc::clone(self))?);
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
-        workers.push(spawn_loop(
-            "hostd-pr-watches",
-            Arc::clone(self),
-            PR_WATCH_TICK_INTERVAL,
-            |svc| {
-                let _ = svc.tick_pr_watches_once(now_ms());
-            },
-        )?);
+        workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
         workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
         Ok(())
     }
@@ -543,6 +536,7 @@ impl DurableServices {
             self.memory_wakeup.1.notify_all();
         }
         self.db.wake_schedules();
+        self.db.wake_pr_watches();
         if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
             self.events.unsubscribe(&id);
         }
@@ -1129,12 +1123,9 @@ impl DurableServices {
         if self.shutdown.is_triggered() {
             return Ok(PrWatchTickStats::default());
         }
-        let doc = self.db.pr_watches()?;
-        let Some(watches) = doc.get("prWatches").and_then(Value::as_array) else {
-            return Ok(PrWatchTickStats::default());
-        };
+        let watches = self.db.enabled_pr_watches()?;
         let mut stats = PrWatchTickStats::default();
-        for watch in watches {
+        for watch in &watches {
             if self.shutdown.is_triggered() {
                 break;
             }
@@ -2434,23 +2425,20 @@ fn spawn_memory_capture_loop(svc: Arc<DurableServices>) -> Result<JoinHandle<()>
         .map_err(|e| format!("failed to spawn hostd-memory-capture: {e}"))
 }
 
-fn spawn_loop(
-    name: &str,
-    svc: Arc<DurableServices>,
-    interval: Duration,
-    tick: impl Fn(&DurableServices) + Send + 'static,
-) -> Result<JoinHandle<()>, String> {
+fn spawn_pr_watch_loop(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
     thread::Builder::new()
-        .name(name.to_owned())
+        .name("hostd-pr-watches".to_owned())
         .spawn(move || {
             while !svc.shutdown.is_triggered() {
-                tick(&svc);
-                if svc.shutdown.wait_timeout(interval) {
-                    break;
-                }
+                // Only remote changes and transient read failures need a timer.
+                let interval = match svc.tick_pr_watches_once(now_ms()) {
+                    Ok(stats) if stats.evaluated == 0 => None,
+                    _ => Some(PR_WATCH_TICK_INTERVAL),
+                };
+                svc.db.wait_for_pr_watches(interval, svc.shutdown.flag());
             }
         })
-        .map_err(|e| format!("failed to spawn {name}: {e}"))
+        .map_err(|e| format!("failed to spawn hostd-pr-watches: {e}"))
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -2777,6 +2765,15 @@ mod tests {
 
     fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
         test_services_with_options(dir, false)
+    }
+
+    #[test]
+    fn idle_pr_watch_loop_wakes_for_shutdown() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let worker = spawn_pr_watch_loop(Arc::clone(&svc)).expect("watch worker");
+        svc.shutdown();
+        worker.join().expect("watch worker shutdown");
     }
 
     #[test]

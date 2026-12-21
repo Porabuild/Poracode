@@ -337,6 +337,7 @@ pub struct EmbeddedDb {
     pending_states: Mutex<PendingStates>,
     schedule_revision: Mutex<u64>,
     schedule_wakeup: std::sync::Condvar,
+    pr_watch_wakeup: (Mutex<bool>, std::sync::Condvar),
     notice_generation: std::sync::atomic::AtomicU64,
     // Always acquired after the connection lock.
     runtime: Mutex<RuntimeEvidence>,
@@ -353,6 +354,7 @@ impl EmbeddedDb {
             pending_states: Mutex::default(),
             schedule_revision: Mutex::default(),
             schedule_wakeup: std::sync::Condvar::new(),
+            pr_watch_wakeup: Default::default(),
             notice_generation: std::sync::atomic::AtomicU64::new(0),
             runtime: Mutex::default(),
             profile: Mutex::default(),
@@ -593,6 +595,14 @@ impl EmbeddedDb {
             self.drain_states(&conn, false).map_err(OpError::err)?;
         }
         let result = execute_op(&conn, op, params);
+        if result.is_ok()
+            && matches!(
+                op,
+                "upsert_pr_watch" | "upsert_pr_watch_reviewed" | "delete_pr_watch"
+            )
+        {
+            self.wake_pr_watches();
+        }
         if result.is_ok()
             && matches!(
                 op,
@@ -1926,6 +1936,7 @@ impl EmbeddedDb {
         let conn = self.lock();
         execute_op(&conn, "upsert_pr_watch", &json!({ "watch": watch }))
             .map_err(|error| error.message)?;
+        self.wake_pr_watches();
         let stored = pr_watch_row_locked(&conn, project_id, pr_number);
         events.publish(json!({
             "type": "pr-watch-upserted",
@@ -1955,6 +1966,7 @@ impl EmbeddedDb {
         )
         .map_err(|error| error.message)?;
         if existed {
+            self.wake_pr_watches();
             events.publish(json!({
                 "type": "pr-watch-deleted",
                 "kind": "pr-watch-deleted",
@@ -2530,6 +2542,44 @@ impl EmbeddedDb {
         )
         .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?;
         Ok(true)
+    }
+
+    pub(crate) fn enabled_pr_watches(&self) -> Result<Vec<Value>, String> {
+        query_rows(
+            &self.lock(),
+            "SELECT project_id AS projectId, pr_number AS prNumber, watch_enabled AS watchEnabled,
+                    last_check_key AS lastCheckKey FROM pr_watches WHERE watch_enabled <> 0
+             ORDER BY project_id, pr_number",
+            &[],
+        )
+    }
+
+    pub(crate) fn wake_pr_watches(&self) {
+        let (dirty, wake) = &self.pr_watch_wakeup;
+        *dirty.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        wake.notify_one();
+    }
+
+    pub(crate) fn wait_for_pr_watches(
+        &self,
+        interval: Option<std::time::Duration>,
+        shutdown: &std::sync::atomic::AtomicBool,
+    ) {
+        let (dirty, wake) = &self.pr_watch_wakeup;
+        let guard = dirty.lock().unwrap_or_else(|e| e.into_inner());
+        let unchanged =
+            |pending: &mut bool| !*pending && !shutdown.load(std::sync::atomic::Ordering::Acquire);
+        let mut guard = match interval {
+            Some(delay) => {
+                wake.wait_timeout_while(guard, delay, unchanged)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => wake
+                .wait_while(guard, unchanged)
+                .unwrap_or_else(|e| e.into_inner()),
+        };
+        *guard = false;
     }
 
     /// PR watches (`pr_watches`, project/pr order).
@@ -3988,6 +4038,48 @@ mod tests {
             .expect("proj row");
         assert_eq!(proj_listed["projectId"], json!("p1"));
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn pr_watch_changes_wake_idle_reconciliation_without_runtime_feedback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+        let bus = EventBus::new();
+        db.upsert_project(
+            &json!({"id":"p","name":"Project","location":{"kind":"posix","path":"/tmp/p"},
+            "createdAt":"2026-01-01T00:00:00.000Z"}),
+            0,
+            &bus,
+        )
+        .expect("project");
+        let mut watch = json!({"projectId":"p","prNumber":7,"headBranch":"feat/test","agentKind":"codex","watchEnabled":false});
+        db.upsert_pr_watch(&watch, &bus).expect("disabled");
+        assert!(db.enabled_pr_watches().expect("disabled query").is_empty());
+        let pending = || *db.pr_watch_wakeup.0.lock().expect("pending");
+        let shutdown = std::sync::atomic::AtomicBool::new(false);
+        assert!(pending());
+        db.wait_for_pr_watches(None, &shutdown);
+        assert!(!pending());
+        watch["watchEnabled"] = json!(true);
+        db.execute_op("upsert_pr_watch", &json!({"watch":watch}))
+            .expect("enable");
+        assert!(pending());
+        db.wait_for_pr_watches(None, &shutdown);
+        db.execute_op(
+            "patch_pr_watch_runtime",
+            &json!({"projectId":"p","prNumber":7,
+            "patch":{"lastCheckKey":"seen"}}),
+        )
+        .expect("status");
+        assert!(!pending());
+        assert_eq!(
+            db.enabled_pr_watches().expect("query"),
+            vec![json!({
+            "projectId":"p","prNumber":7,"watchEnabled":1,"lastCheckKey":"seen"})]
+        );
+        db.delete_pr_watch("p", 7, &bus).expect("delete");
+        assert!(pending());
+        assert!(db.enabled_pr_watches().expect("deleted query").is_empty());
     }
 
     #[test]
