@@ -9,8 +9,9 @@ on:
     branches: [master]
     paths:
       - native/Cargo.lock
-      - native/Cargo.toml
-      - native/rust-toolchain.toml
+      - native/**/Cargo.toml
+      - native/**/.cargo/config.toml
+      - native/**/rust-toolchain.toml
       - .github/workflows/warm-ci-caches.yml
       - android/settings.gradle.kts
       - android/build.gradle.kts
