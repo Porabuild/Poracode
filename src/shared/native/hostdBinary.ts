@@ -1,9 +1,12 @@
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// A Node -e bootstrap exposes "." as a global __dirname, even to imported modules.
 const thisDirectory =
-  typeof __dirname !== "undefined" ? __dirname : dirname(fileURLToPath(import.meta.url));
+  typeof __dirname !== "undefined" && isAbsolute(__dirname)
+    ? __dirname
+    : dirname(fileURLToPath(import.meta.url));
 
 function executableName(): string {
   return process.platform === "win32" ? "poracode-hostd.exe" : "poracode-hostd";
@@ -52,11 +55,18 @@ function candidateBinaryPaths(): string[] {
  * running cargo. `PORACODE_HOSTD_BIN` wins; a missing override returns
  * `undefined` rather than falling through to a different binary.
  */
-export function tryResolveHostdBinary(): string | undefined {
+export function tryResolveHostdBinary(
+  role?: "profile-owner" | "shell-listener",
+): string | undefined {
   const override = process.env.PORACODE_HOSTD_BIN?.trim();
   if (override) return existsSync(override) ? override : undefined;
   for (const candidate of candidateBinaryPaths()) {
-    if (existsSync(candidate)) return candidate;
+    if (!existsSync(candidate)) continue;
+    if (role && process.platform === "win32") {
+      const helper = join(dirname(candidate), `poracode-${role}.exe`);
+      if (existsSync(helper)) return helper;
+    }
+    return candidate;
   }
   return undefined;
 }

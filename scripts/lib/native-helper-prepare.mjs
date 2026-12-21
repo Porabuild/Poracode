@@ -152,6 +152,14 @@ export function nativeSourceFingerprint(
   return digest.digest("hex");
 }
 
+export const WINDOWS_HOSTD_ROLES = ["poracode-profile-owner", "poracode-shell-listener"];
+
+export function helperBinaries(binaryName, targetId) {
+  return binaryName === "poracode-hostd" && targetId.startsWith("win32-")
+    ? [binaryName, ...WINDOWS_HOSTD_ROLES]
+    : [binaryName];
+}
+
 export function hostdScriptInputs(repoRoot) {
   return [
     join(repoRoot, "src/shared/sshRemoteShell.ts"),
@@ -367,8 +375,12 @@ export function prepareWindowsOrLinux(
 ) {
   let built = false;
   for (const target of targets) {
-    const destination = stagedBinary(ctx.resourcesRoot, ctx.binaryName, target.id);
-    if (!force && isCurrent(destination, fingerprint, targetDirectory, ctx.profile)) {
+    const binaries = helperBinaries(ctx.binaryName, target.id);
+    const destinations = binaries.map((name) => stagedBinary(ctx.resourcesRoot, name, target.id));
+    if (
+      !force &&
+      destinations.every((path) => isCurrent(path, fingerprint, targetDirectory, ctx.profile))
+    ) {
       console.log(`[${ctx.scriptName}] ${target.id} is current, skipping`);
       continue;
     }
@@ -377,25 +389,39 @@ export function prepareWindowsOrLinux(
     run(
       ctx.crateRoot,
       "cargo",
-      ["build", "--profile", ctx.profile, "--locked", "--target", target.triple],
+      [
+        "build",
+        "--profile",
+        ctx.profile,
+        "--locked",
+        "--target",
+        target.triple,
+        ...(platform === "win" && ctx.binaryName === "poracode-hostd"
+          ? ["--features", "windows-desktop"]
+          : []),
+      ],
       { env: cargoBuildEnv(platform, target, env) },
     );
-    copyBuiltBinary(
-      builtBinary(
-        targetDirectory,
-        target.triple,
-        ctx.profile,
-        ctx.binaryName,
-        platform === "win" ? ".exe" : "",
-      ),
-      destination,
-    );
+    for (const [index, binary] of binaries.entries()) {
+      copyBuiltBinary(
+        builtBinary(
+          targetDirectory,
+          target.triple,
+          ctx.profile,
+          binary,
+          platform === "win" ? ".exe" : "",
+        ),
+        destinations[index],
+      );
+    }
     if (helperSourceFingerprint(ctx, targetDirectory, env) !== fingerprint)
       throw new Error(
         "Native workspace inputs changed during the helper build; rerun preparation.",
       );
-    recordFreshness(destination, fingerprint, targetDirectory, ctx.profile);
-    console.log(`[${ctx.scriptName}] staged ${target.id} -> ${destination}`);
+    for (const destination of destinations) {
+      recordFreshness(destination, fingerprint, targetDirectory, ctx.profile);
+      console.log(`[${ctx.scriptName}] staged ${target.id} -> ${destination}`);
+    }
     built = true;
   }
   return built;
@@ -560,9 +586,11 @@ export function verifyRequested(ctx, spec, expectedVersion, manifest, targets) {
     if (!manifest.targets.includes(target.id)) {
       throw new Error(`${ctx.label} target is missing from manifest: ${target.id}`);
     }
-    const path = stagedBinary(ctx.resourcesRoot, ctx.binaryName, target.id);
-    if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0) {
-      throw new Error(`${ctx.label} binary is missing or empty: ${path}`);
+    for (const binary of helperBinaries(ctx.binaryName, target.id)) {
+      const path = stagedBinary(ctx.resourcesRoot, binary, target.id);
+      if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0) {
+        throw new Error(`${ctx.label} binary is missing or empty: ${path}`);
+      }
     }
   }
 }

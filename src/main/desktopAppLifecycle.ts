@@ -52,10 +52,11 @@ export async function createDesktopTray(feed: DesktopTrayFeed): Promise<void> {
  * Main retains native key adoption on the same parent-owned lease.
  */
 export function publishDesktopOwnerServices(): void {
-  if (!desktopApp.desktopOwnerLease) return;
+  if (!desktopApp.desktopOwnerLease || !desktopApp.hostServices) return;
   // The native offer lives in the owned profile root and retires on dispose.
   desktopApp.hostCredentialAdoption = new HostCredentialAdoptionService({
     lease: desktopApp.desktopOwnerLease,
+    listeners: desktopApp.hostServices.listeners,
     unseal: async (sealedKey) => {
       // P3: refuse on the latched once-per-launch verdict instead of
       // attempting a decrypt the latched-off OS store cannot serve.
@@ -158,7 +159,7 @@ function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
       desktopApp.computerUseDesktopOverlay = null;
       // Disposal starts here (not in the join below) to match the previous
       // ingress shutdown timing relative to window/panel teardown.
-      ingressDispose = hostServicesToClose?.dispose();
+      ingressDispose = hostServicesToClose?.dispose(adoptionToDispose);
       desktopApp.browserExtractWindow?.close();
       desktopApp.browserExtractWindow = null;
       desktopApp.quickComposerWindow?.close();
@@ -189,8 +190,7 @@ function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
     };
     const cleanup = joinRuntimeShutdown(
       [
-        () => ingressDispose ?? Promise.resolve(),
-        () => adoptionToDispose?.dispose(),
+        () => ingressDispose ?? hostServicesToClose?.dispose(adoptionToDispose),
         () => closeDesktopBackend(deps.shellState, deps.backendHost, APP_QUIT_CLEANUP_TIMEOUT_MS),
       ],
       "Main shutdown did not complete cleanly.",

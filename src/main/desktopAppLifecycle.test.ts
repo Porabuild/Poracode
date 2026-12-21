@@ -135,6 +135,22 @@ describe("before-quit", () => {
     });
   });
 
+  it("retires the credential offer with its shared listeners even if UI teardown fails", async () => {
+    registerLifecycle();
+    const adoption = { dispose: async () => undefined };
+    const dispose = vi.fn<(offer: typeof adoption) => Promise<void>>(async () => undefined);
+    desktopApp.hostCredentialAdoption = adoption as typeof desktopApp.hostCredentialAdoption;
+    desktopApp.hostServices = { dispose } as unknown as typeof desktopApp.hostServices;
+    mocks.concealAppUiForQuit.mockImplementationOnce(() => {
+      throw new Error("could not conceal UI");
+    });
+
+    mocks.app.emit("before-quit", quitEvent());
+
+    await vi.waitFor(() => expect(mocks.app.quit).toHaveBeenCalledOnce());
+    expect(dispose).toHaveBeenCalledExactlyOnceWith(adoption);
+  });
+
   it("still exits when the last step before the exit fails", async () => {
     const { captureMainException } = await import("./diagnostics/sentry");
     registerLifecycle();

@@ -128,7 +128,7 @@ void test("Windows signing preserves both hash-verified helpers", async (t) => {
   const expected = new Map();
   for (const [directory, name] of [
     ["execd", "execd-v1.exe"],
-    ["pty-job-owner", "pty-job-owner-v1.exe"],
+    ["pty-job-owner", "poracode-pty-job-owner.exe"],
   ]) {
     for (const arch of ["x64", "arm64"]) {
       const relativePath = `${directory}/win32-${arch}/${name}`;
@@ -141,7 +141,7 @@ void test("Windows signing preserves both hash-verified helpers", async (t) => {
   writeFileSync(join(source, "other.exe"), "ordinary executable");
 
   const config = parse(buildElectronBuilderConfig("branded", "win"));
-  assert.deepEqual(config.win.signExts, ["!execd-v1.exe", "!pty-job-owner-v1.exe"]);
+  assert.deepEqual(config.win.signExts, ["!execd-v1.exe", "!poracode-pty-job-owner.exe"]);
   const packager = Object.create(WinPackager.prototype);
   packager.platformSpecificBuildOptions = config.win;
   packager.signingQueue = Promise.resolve();
@@ -470,6 +470,8 @@ void test("desktop packaging verifies every required native helper target includ
   for (const [dir, binary] of [
     ["credstore", "poracode-credstore"],
     ["hostd", "poracode-hostd"],
+    ["hostd", "poracode-profile-owner"],
+    ["hostd", "poracode-shell-listener"],
     ["hostdb-writer", "poracode-hostdb-writer"],
     ["chrome-native-host", "poracode-chrome-native-host"],
     ["wsl-helpers/usage-scanner", "poracode-usage-scanner"],
