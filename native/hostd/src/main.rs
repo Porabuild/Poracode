@@ -2040,6 +2040,13 @@ fn build_execd_client(
     Arc::new(connect().unwrap_or_else(ExecdClient::unavailable))
 }
 
+fn reconcile_startup_threads(db: &EmbeddedDb, execd: &ExecdClient) -> Result<(), String> {
+    if let Some(blocked) = execd.startup_blocked_threads() {
+        db.reconcile_startup_threads(&blocked, execd.is_execd_connected())?;
+    }
+    Ok(())
+}
+
 fn build_scrollback_with_execd_acks(
     db: &Arc<EmbeddedDb>,
     execd: Option<&Arc<ExecdClient>>,
@@ -2484,19 +2491,14 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             Some(fence.environment_write_permit()),
         )
     });
-    if options.host_mode != "desktop"
-        && let Some(execd) = &serve_execd
+    if let Some(execd) = &serve_execd
+        && let Err(error) = reconcile_startup_threads(&db, execd)
     {
-        let all_clear = execd.startup_scopes_clear();
-        if let Err(error) =
-            db.reconcile_headless_threads(|id| all_clear || execd.thread_scopes_clear(id))
-        {
-            let _ = execd.clean_shutdown();
-            db.clean_shutdown();
-            fence.release();
-            lease.release();
-            return Err(format!("headless thread reconciliation failed: {error}"));
-        }
+        let _ = execd.clean_shutdown();
+        db.clean_shutdown();
+        fence.release();
+        lease.release();
+        return Err(format!("thread reconciliation failed: {error}"));
     }
     let scrollback = build_scrollback_with_execd_acks(&db, serve_execd.as_ref());
     let scrollback_worker = scrollback.spawn_flush_worker();
@@ -3722,6 +3724,12 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         custody_holder.custody(),
         custody_holder.environment_write_permit(),
     );
+    if let Err(error) = reconcile_startup_threads(&db, &execd) {
+        let _ = execd.clean_shutdown();
+        db.clean_shutdown();
+        custody_holder.release();
+        return Err(format!("thread reconciliation failed: {error}"));
+    }
     let scrollback = build_scrollback_with_execd_acks(&db, Some(&execd));
     let scrollback_worker = scrollback.spawn_flush_worker();
     let explicit_dispatcher = options

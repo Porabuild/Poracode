@@ -458,35 +458,39 @@ impl EmbeddedDb {
             .ok_or_else(|| "invalid runtime epoch".into())
     }
 
-    /// Reset stale headless state before admitting work. Never infer retirement
-    /// from a missing supervisor or overwrite an unresolved custody error.
-    pub fn reconcile_headless_threads(
+    /// Reconcile the previous supervisor before admitting work. A direct host
+    /// lacks a journal and cannot release an existing custody error.
+    pub fn reconcile_startup_threads(
         &self,
-        scopes_clear: impl Fn(&str) -> bool,
+        blocked: &HashSet<String>,
+        managed: bool,
     ) -> Result<(), String> {
-        let mut ids = {
+        let only = if managed {
+            None
+        } else {
             let conn = self.lock();
             let mut query = conn
                 .prepare("SELECT id FROM threads WHERE status NOT IN ('inactive', 'error')")
                 .map_err(|e| e.to_string())?;
-            query
+            let ids = query
                 .query_map([], |row| row.get::<_, String>(0))
                 .map_err(|e| e.to_string())?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            if ids.is_empty() {
+                return Ok(());
+            }
+            Some(ids)
         };
-        ids.retain(|id| scopes_clear(id));
-        if !ids.is_empty() {
-            self.execute_op(
-                "mark_live_threads_inactive",
-                &json!({
-                    "onlyThreadIds": ids,
-                    "pendingStopThreadIds": [],
-                    "custodyBlockedThreadIds": [],
-                }),
-            )
-            .map_err(|error| error.message)?;
-        }
+        self.execute_op(
+            "mark_live_threads_inactive",
+            &json!({
+                "onlyThreadIds": only,
+                "pendingStopThreadIds": [],
+                "custodyBlockedThreadIds": blocked,
+            }),
+        )
+        .map_err(|error| error.message)?;
         Ok(())
     }
 
@@ -4927,7 +4931,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_recovery_only_resets_cleared_threads_and_preserves_stop_intent() {
+    fn startup_recovery_projects_scoped_errors_and_preserves_stop_intent() {
         let dir = tempfile::tempdir().expect("fixture");
         let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
         db.lock().execute_batch("
@@ -4939,8 +4943,11 @@ mod tests {
                      ('stopped','p','test','test','{}','working','working','2026-01-01','2026-01-01','stopped'),
                      ('failed','p','test','test','{}','error','error','2026-01-01','2026-01-01',NULL);
         ").expect("seed");
-        db.reconcile_headless_threads(|id| id != "blocked")
-            .expect("reconcile");
+        db.reconcile_startup_threads(
+            &HashSet::from(["blocked".to_owned(), "stopped".to_owned()]),
+            true,
+        )
+        .expect("reconcile");
         let read = |id| {
             db.execute_op("read_thread", &json!({"id":id}))
                 .expect("read")
@@ -4950,7 +4957,31 @@ mod tests {
         assert_eq!(active["attention"], "none");
         assert_eq!(active["interruptedTurn"], "restart");
         assert_eq!(active["updatedAt"], "2026-01-01");
-        assert_eq!(read("blocked")["status"], "working");
+        let blocked = read("blocked");
+        assert_eq!(blocked["status"], "error");
+        assert_eq!(blocked["attention"], "error");
+        assert_eq!(
+            blocked["errorMessage"],
+            poracode_hostdb_writer::writer::EXECUTION_CUSTODY_ERROR
+        );
+        assert_eq!(blocked["interruptedTurn"], "restart");
+        assert!(read("stopped")["interruptedTurn"].is_null());
+        let intent: String = db
+            .lock()
+            .query_row(
+                "SELECT interrupted_turn FROM threads WHERE id='stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("private stop intent");
+        assert_eq!(intent, "stopped");
+        db.reconcile_startup_threads(&HashSet::new(), false)
+            .expect("direct");
+        assert_eq!(read("blocked")["status"], "error");
+        db.reconcile_startup_threads(&HashSet::new(), true)
+            .expect("released");
+        assert_eq!(read("blocked")["status"], "inactive");
+        assert_eq!(read("blocked")["interruptedTurn"], "restart");
         assert_eq!(read("failed")["status"], "error");
         let stopped = read("stopped");
         assert_eq!(stopped["status"], "inactive");

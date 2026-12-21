@@ -473,6 +473,9 @@ mod tests {
         assert!(new.is_execd_connected());
         assert!(!new.thread_scopes_clear("survivor"));
         assert!(new.thread_scopes_clear("unrelated"));
+        let blocked = new.startup_blocked_threads().ok_or(CONFLICT)?;
+        assert!(blocked.contains("survivor"));
+        assert!(!blocked.contains("unrelated"));
         std::fs::write(root.join("finish"), []).map_err(|e| e.to_string())?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !new.thread_scopes_clear("survivor") {
@@ -483,6 +486,7 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        assert!(new.startup_blocked_threads().ok_or(CONFLICT)?.is_empty());
         new.clean_shutdown()?;
         drop(handle);
         drop(old);

@@ -2507,27 +2507,51 @@ impl ExecdClient {
         }
     }
 
-    /// Only valid before the new supervisor can admit executions.
-    pub fn startup_scopes_clear(&self) -> bool {
+    const THREAD_SCOPE_PREFIXES: [&'static str; 8] = [
+        "",
+        "acp:",
+        "codex:",
+        "devin:",
+        "muse:",
+        "pi:",
+        "claude-stream:",
+        "opencode:",
+    ];
+
+    /// Only valid before the new supervisor can admit executions. An unavailable
+    /// inventory must not be interpreted as an empty one.
+    pub fn startup_blocked_threads(&self) -> Option<HashSet<String>> {
         if self.closed.load(Ordering::Acquire) {
-            return false;
+            return None;
         }
         match &self.backend {
-            ClientBackend::Unavailable(_) => false,
-            ClientBackend::Direct { executions } => lock_unpoisoned(executions).is_empty(),
+            ClientBackend::Unavailable(_) => None,
+            ClientBackend::Direct { executions } => {
+                lock_unpoisoned(executions).is_empty().then(HashSet::new)
+            }
             ClientBackend::Execd(conn) => {
                 let _admission = lock_unpoisoned(&conn.admission_order);
-                !conn.failed.load(Ordering::Acquire)
-                    && conn.recovery.as_ref().is_some_and(|owner| {
-                        owner
-                            .read(
-                                "allExecutionScopesClear",
-                                json!({
-                                    "authority": recovery::authority(conn)
-                                }),
-                            )
-                            .is_ok_and(|clear| clear == true)
-                    })
+                if conn.failed.load(Ordering::Acquire) {
+                    return None;
+                }
+                let scopes = conn
+                    .recovery
+                    .as_ref()?
+                    .read(
+                        "startupBlockedScopes",
+                        json!({"authority":recovery::authority(conn)}),
+                    )
+                    .ok()?;
+                let mut blocked = HashSet::new();
+                for scope in scopes.as_array()? {
+                    let key = scope.as_str()?;
+                    for prefix in Self::THREAD_SCOPE_PREFIXES {
+                        if let Some(id) = key.strip_prefix(prefix) {
+                            blocked.insert(id.to_owned());
+                        }
+                    }
+                }
+                Some(blocked)
             }
         }
     }
@@ -2535,19 +2559,10 @@ impl ExecdClient {
     pub fn thread_scopes_clear(&self, thread_id: &str) -> bool {
         // Shells and terminal threads use the raw ID. Structured providers
         // retain their launch prefix even when the host session is gone.
-        let scopes: Vec<_> = [
-            "",
-            "acp:",
-            "codex:",
-            "devin:",
-            "muse:",
-            "pi:",
-            "claude-stream:",
-            "opencode:",
-        ]
-        .iter()
-        .map(|prefix| format!("{prefix}{thread_id}"))
-        .collect();
+        let scopes: Vec<_> = Self::THREAD_SCOPE_PREFIXES
+            .iter()
+            .map(|prefix| format!("{prefix}{thread_id}"))
+            .collect();
         match &self.backend {
             ClientBackend::Unavailable(_) => false,
             ClientBackend::Direct { executions } => {

@@ -307,6 +307,38 @@ fn closing_threads_retires_standalone_shells() {
 }
 
 #[test]
+fn desktop_ipc_reconciles_pending_approval_before_ready() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let path = root.join("state.sqlite");
+    let db = EmbeddedDb::open(&path).expect("open db");
+    db.clean_shutdown();
+    drop(db);
+    let conn = rusqlite::Connection::open(&path).expect("open seed");
+    conn.execute_batch("
+        INSERT INTO projects(id,name,location_kind,location_path,created_at)
+          VALUES ('p','test','posix','/tmp','2026-01-01');
+        INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+          VALUES ('t','p','test','test','{}','needs_approval','working','2026-01-01','2026-01-01');
+    ").expect("seed stale approval");
+    drop(conn);
+    let host = spawn_desktop_ipc(root);
+    let row: (String, String, Option<String>) = rusqlite::Connection::open(&path)
+        .expect("open")
+        .query_row(
+            "SELECT status,attention,interrupted_turn FROM threads WHERE id='t'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("read reconciled thread");
+    host.shutdown();
+    assert_eq!(
+        row,
+        ("inactive".into(), "none".into(), Some("restart".into()))
+    );
+}
+
+#[test]
 fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().join("desktop-root");
