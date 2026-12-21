@@ -5264,11 +5264,15 @@ mod tests {
 
     fn test_service() -> (tempfile::TempDir, DetectionUsageService) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db"));
-        let events = Arc::new(EventBus::new());
-        let svc = DetectionUsageService::new(dir.path().to_path_buf(), db, events)
-            .with_search_path_override(Vec::new());
+        let svc = test_service_in(dir.path());
         (dir, svc)
+    }
+
+    fn test_service_in(path: &Path) -> DetectionUsageService {
+        let db = Arc::new(EmbeddedDb::open(&path.join("state.sqlite")).expect("open db"));
+        let events = Arc::new(EventBus::new());
+        DetectionUsageService::new(path.to_path_buf(), db, events)
+            .with_search_path_override(Vec::new())
     }
 
     #[test]
@@ -5324,7 +5328,7 @@ mod tests {
 
     #[test]
     fn usage_scanner_reads_cached_snapshots() {
-        let (dir, svc) = test_service();
+        let dir = tempfile::tempdir().expect("tempdir");
         let cache_path = dir.path().join("cache/usage-cache.json");
         fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
         fs::write(
@@ -5350,6 +5354,11 @@ mod tests {
         )
         .unwrap();
 
+        let svc = test_service_in(dir.path());
+        svc.db
+            .update_shared_settings(&json!({"usage": {"autoRefresh": false}}), None, &svc.events)
+            .expect("disable background refresh");
+
         let all = svc
             .dispatch("getProviderUsage", &json!({}))
             .expect("getProviderUsage");
@@ -5361,6 +5370,7 @@ mod tests {
             .expect("filtered usage");
         assert_eq!(filtered["snapshots"].as_array().unwrap().len(), 1);
         assert_eq!(filtered["snapshots"][0]["providerId"], "claude");
+        svc.clean_shutdown();
     }
 
     #[test]
