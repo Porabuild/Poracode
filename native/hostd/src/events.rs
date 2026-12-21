@@ -203,7 +203,7 @@ struct Inner {
     subscribers: HashMap<String, SyncSender<(u64, String)>>,
     thread_states: HashMap<String, tokio::sync::broadcast::Sender<Value>>,
     v3_subscribers: HashMap<String, (bool, SyncSender<BusMessage>)>,
-    v3_sinks: HashMap<String, (bool, V3LiveSink)>,
+    v3_sinks: Arc<HashMap<String, (bool, V3LiveSink)>>,
     observed_ws_sessions: ObservedWsSessions,
     /// Per-connection declared `thread-item-interests` (`None` = never declared,
     /// `Some(vec)` = explicitly scoped, including empty list `[]`).
@@ -242,7 +242,7 @@ impl EventBus {
                 subscribers: HashMap::new(),
                 thread_states: HashMap::new(),
                 v3_subscribers: HashMap::new(),
-                v3_sinks: HashMap::new(),
+                v3_sinks: Arc::new(HashMap::new()),
                 observed_ws_sessions: ObservedWsSessions::default(),
                 thread_interests: HashMap::new(),
                 git_interests: HashMap::new(),
@@ -354,12 +354,9 @@ impl EventBus {
                     git_interests,
                 )
             });
-            let sinks: Vec<V3LiveSink> = v3_sinks
-                .values()
-                .map(|(_, sink)| Arc::clone(sink))
-                .collect();
+            let sinks = Arc::clone(v3_sinks);
             drop(inner);
-            for sink in sinks {
+            for (_, sink) in sinks.values() {
                 sink(&msg);
             }
             return 0;
@@ -389,14 +386,12 @@ impl EventBus {
                     true
                 }
             });
-            let sinks: Vec<V3LiveSink> = v3_sinks
-                .values()
-                .filter(|(desktop_internal, _)| *desktop_internal)
-                .map(|(_, sink)| Arc::clone(sink))
-                .collect();
+            let sinks = Arc::clone(v3_sinks);
             drop(inner);
-            for sink in sinks {
-                sink(&msg);
+            for (desktop_internal, sink) in sinks.values() {
+                if *desktop_internal {
+                    sink(&msg);
+                }
             }
             return dseq;
         }
@@ -439,12 +434,9 @@ impl EventBus {
                 git_interests,
             )
         });
-        let sinks: Vec<V3LiveSink> = v3_sinks
-            .values()
-            .map(|(_, sink)| Arc::clone(sink))
-            .collect();
+        let sinks = Arc::clone(v3_sinks);
         drop(inner);
-        for sink in sinks {
+        for (_, sink) in sinks.values() {
             sink(&msg);
         }
         seq
@@ -517,9 +509,7 @@ impl EventBus {
         } else {
             ReplayPlan::Replay(Vec::new())
         };
-        inner
-            .v3_sinks
-            .insert(connection_id.clone(), (desktop_internal, sink));
+        Arc::make_mut(&mut inner.v3_sinks).insert(connection_id.clone(), (desktop_internal, sink));
         V3SinkSnapshot {
             connection_id,
             epoch,
@@ -618,7 +608,9 @@ impl EventBus {
         inner.subscribers.remove(connection_id);
         inner.thread_states.remove(connection_id);
         inner.v3_subscribers.remove(connection_id);
-        inner.v3_sinks.remove(connection_id);
+        if inner.v3_sinks.contains_key(connection_id) {
+            Arc::make_mut(&mut inner.v3_sinks).remove(connection_id);
+        }
         inner.thread_interests.remove(connection_id);
         inner.git_interests.remove(connection_id);
     }
@@ -1006,6 +998,33 @@ mod tests {
             rx.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Closed)
         ));
+    }
+
+    #[test]
+    fn live_sink_changes_apply_after_the_current_publication() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let bus = Arc::new(EventBus::new());
+        let id = Arc::new(Mutex::new(None::<String>));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let weak_bus = Arc::downgrade(&bus);
+        let sink_id = Arc::clone(&id);
+        let sink_calls = Arc::clone(&calls);
+        let sink: V3LiveSink = Arc::new(move |_| {
+            let bus = weak_bus.upgrade().expect("bus");
+            bus.unsubscribe(&sink_id.lock().expect("id").take().expect("subscription"));
+            let calls = Arc::clone(&sink_calls);
+            let next: V3LiveSink = Arc::new(move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+            });
+            bus.subscribe_v3_sink_and_plan(false, None, None, None, next);
+        });
+        let sub = bus.subscribe_v3_sink_and_plan(false, None, None, None, sink);
+        *id.lock().expect("id") = Some(sub.connection_id);
+        bus.publish(json!({"type": "test"}));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        bus.publish(json!({"type": "test"}));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

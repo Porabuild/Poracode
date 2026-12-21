@@ -543,6 +543,20 @@ impl SettingsAuthority {
         self.lock_state().persisted_contents.clone()
     }
 
+    pub(crate) fn persisted_settings_for_keys(&self, keys: &[&str]) -> Option<Value> {
+        let state = self.lock_state();
+        if state.sequence == 0 && state.persisted_contents.is_none() {
+            return None;
+        }
+        let mut selected = Map::new();
+        for &key in keys {
+            if let Some(value) = state.settings.get(key) {
+                selected.insert(key.to_owned(), value.clone());
+            }
+        }
+        Some(Value::Object(selected))
+    }
+
     /// Monotonic per-subject write counter (`0` if untouched since `open`).
     pub fn subject_counter(&self, subject: &SettingsSubject) -> u64 {
         let state = self.lock_state();

@@ -6181,20 +6181,27 @@ fn bounded_snapshot(
     } else {
         String::new()
     };
-    let mut result = serde_json::json!({
-        "keptMeta": window.meta,
-        "projectedDesc": window.items,
-        "itemsOmitted": window.omitted,
-        "turnsMeta": turns_meta.iter().map(completed_turn_value).collect::<Vec<_>>(),
-        "turnsOmitted": turns_omitted,
-        "goal": goal,
-        "contextUsage": context_usage,
-        "terminalScrollback": terminal_scrollback,
-    });
-    if let Some(first) = window.meta.first() {
-        result["newestCandidatePosition"] = first["position"].clone();
+    let newest_position = window.meta.first().map(|first| first["position"].clone());
+    let mut result = Map::from_iter([
+        ("keptMeta".to_owned(), Value::Array(window.meta)),
+        ("projectedDesc".to_owned(), Value::Array(window.items)),
+        ("itemsOmitted".to_owned(), Value::Bool(window.omitted)),
+        (
+            "turnsMeta".to_owned(),
+            Value::Array(turns_meta.iter().map(completed_turn_value).collect()),
+        ),
+        ("turnsOmitted".to_owned(), Value::Bool(turns_omitted)),
+        ("goal".to_owned(), goal),
+        ("contextUsage".to_owned(), context_usage),
+        (
+            "terminalScrollback".to_owned(),
+            Value::String(terminal_scrollback),
+        ),
+    ]);
+    if let Some(position) = newest_position {
+        result.insert("newestCandidatePosition".to_owned(), position);
     }
-    Ok(result)
+    Ok(Value::Object(result))
 }
 
 pub fn op_read_bounded_history_items(conn: &Connection, params: &Value) -> OpResult<Value> {
@@ -10193,6 +10200,12 @@ mod tests {
         assert_eq!(snapshot["terminalScrollback"], json!(""));
 
         insert_item(&conn, "u1", 1, "user_message", Some("{}"), "{}")?;
+        let scrollback = "terminal output ".repeat(12_000);
+        conn.execute(
+            "INSERT INTO thread_terminal_scrollback (thread_id, transcript, output_length) VALUES ('t1', ?, ?)",
+            params![scrollback, scrollback.len() as i64],
+        )
+        .map_err(|error| error.to_string())?;
         let with_items = execute(
             &conn,
             "read_bounded_snapshot",
@@ -10208,6 +10221,10 @@ mod tests {
         assert_eq!(with_items["keptMeta"][0]["position"], 1);
         assert_eq!(with_items["newestCandidatePosition"], 1);
         assert_eq!(with_items["itemsOmitted"], false);
+        assert_eq!(
+            with_items["terminalScrollback"].as_str(),
+            Some(scrollback.as_str())
+        );
         Ok(())
     }
 

@@ -209,10 +209,14 @@ pub struct V3Response {
 impl V3Response {
     /// Construct a JSON response.
     pub fn json(status: u16, value: Value) -> Self {
+        Self::serialized_json(status, value.to_string())
+    }
+
+    fn serialized_json(status: u16, body: String) -> Self {
         Self {
             status,
             content_type: "application/json".to_owned(),
-            body: value.to_string().into_bytes(),
+            body: body.into_bytes(),
             file: None,
             content_length: None,
             cache_control: Some("no-store".into()),

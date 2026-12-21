@@ -449,6 +449,39 @@ fn metadata(
     }))
 }
 
+fn json_fits(value: &Value, limit: usize) -> bool {
+    fn consume_lower_bound(value: &Value, remaining: &mut usize) -> bool {
+        let bytes = match value {
+            Value::String(text) => text.len() + 2,
+            Value::Array(items) => 2 + items.len().saturating_sub(1),
+            Value::Object(map) => 2 + map.len().saturating_sub(1),
+            _ => 0,
+        };
+        let Some(left) = remaining.checked_sub(bytes) else {
+            return false;
+        };
+        *remaining = left;
+        match value {
+            Value::Array(items) => items
+                .iter()
+                .all(|item| consume_lower_bound(item, remaining)),
+            Value::Object(map) => map.iter().all(|(key, item)| {
+                let Some(left) = remaining.checked_sub(key.len() + 3) else {
+                    return false;
+                };
+                *remaining = left;
+                consume_lower_bound(item, remaining)
+            }),
+            _ => true,
+        }
+    }
+
+    // Escaping can only increase the byte count. Serialize only when the
+    // unescaped lower bound could fit, preserving the exact JSON size check.
+    let mut remaining = limit;
+    consume_lower_bound(value, &mut remaining) && json_string(value).len() <= limit
+}
+
 fn materialize(
     conn: &Connection,
     thread: &str,
@@ -514,7 +547,7 @@ fn materialize(
                     | "title" | "kind" => 16 * 1024,
                     _ => 2048,
                 };
-                let keep = json_string(value).len() <= limit;
+                let keep = json_fits(value, limit);
                 deferred |= !keep;
                 keep
             });
@@ -580,13 +613,81 @@ pub(crate) fn detail(conn: &Connection, params: &Value) -> OpResult<Value> {
     let mut previews = super::inline_images::Previews::new(params);
     let item = materialize(&tx, &thread, &row, false, false, &mut previews)?
         .ok_or_else(|| failed("Invalid history item identity or stream map."))?;
+    let body = Value::Object(serde_json::Map::from_iter([
+        ("item".to_owned(), item),
+        ("position".to_owned(), json!(row.position)),
+    ]));
+    let sizes = super::catalog_measure(&json_string(&body));
+    if sizes.0 > caps.max_wire || sizes.1 > caps.max_decode {
+        return Ok(super::refusal::too_large(
+            "runtime_item",
+            &id,
+            &caps,
+            sizes,
+            None,
+        ));
+    }
     tx.commit().map_err(sql_failed)?;
-    Ok(previews.finish(json!({"item":item,"position":row.position})))
+    Ok(previews.finish(body))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_enforces_negotiated_wire_and_decode_caps() -> Result<(), String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch(crate::base_schema::BASE_SCHEMA_DDL)
+            .map_err(|e| e.to_string())?;
+        crate::migrations::run_database_migrations(&conn, 0)?;
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, location_kind, location_path, created_at)
+             VALUES ('p1', 'P', 'posix', '/tmp/p1', '2026-01-01T00:00:00.000Z');
+             INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at)
+             VALUES ('t1', 'p1', 'T', 'claude', '{}', 'inactive', 'none', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+             INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams)
+             VALUES ('t1', 'u1', 0, 'user_message', 'completed', '{}', '{\"text\":\"é🙂\"}');",
+        )
+        .map_err(|e| e.to_string())?;
+        let read = |wire, decode| {
+            detail(
+                &conn,
+                &json!({"threadId":"t1", "itemId":"u1", "caps":{
+                    "maxWireBytes":wire, "maxDecodeBytes":decode, "softPackWireBytes":wire
+                }}),
+            )
+            .map_err(|e| e.message)
+        };
+        let body = read(100_000, 100_000)?;
+        let (wire, decode) = super::super::catalog_measure(&json_string(&body));
+        assert_eq!(read(wire, decode)?, body);
+        for (wire, decode) in [(wire - 1, decode), (wire, decode - 1)] {
+            let refusal = read(wire, decode)?;
+            let item = &refusal["$poracodeReadFailure"]["body"]["readItem"];
+            assert_eq!(item["resource"], "runtime_item");
+            assert_eq!(item["id"], "u1");
+            assert_eq!(item["measurement"], "serialized-exact");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn json_size_check_matches_serialized_bytes() {
+        for value in [
+            json!(""),
+            json!("é🙂\n\"\\\u{1}"),
+            json!({"é\n": [null, true, 0.000003, {"diff": "x".repeat(4096)}]}),
+            json!([{}, [], "\\", 1e21]),
+        ] {
+            let size = json_string(&value).len();
+            for limit in [0, size.saturating_sub(1), size, size + 1] {
+                assert_eq!(json_fits(&value, limit), size <= limit);
+            }
+        }
+    }
 
     #[test]
     fn borrowed_body_matches_page_serialization() {

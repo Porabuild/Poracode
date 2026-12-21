@@ -515,21 +515,35 @@ pub(crate) fn map_catalog_read_result(
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("Catalog read refused.");
-        let status = if kind == "catalog-cursor" { 400 } else { 503 };
-        let code = if kind == "catalog-cursor" {
-            "invalid_cursor"
-        } else {
-            "catalog_item_too_large"
-        };
-        let mut err = serde_json::Map::new();
-        err.insert(
-            "error".to_owned(),
-            json!({ "code": code, "message": message }),
-        );
-        err.insert("code".to_owned(), json!(code));
-        err.insert("message".to_owned(), json!(message));
-        err.insert("$poracodeReadFailure".to_owned(), failure.clone());
-        return V3Response::json(status, Value::Object(err));
+        match kind {
+            "history-too-large" | "catalog-too-large" | "legacy-too-large" => {
+                if let Some(body) = failure.get("body").filter(|body| body.is_object()) {
+                    if kind == "legacy-too-large" {
+                        let mut response = V3Response::json(503, body.clone());
+                        response.headers.push(("Retry-After".into(), "1".into()));
+                        return response;
+                    }
+                    return V3Response::json(422, body.clone());
+                }
+            }
+            "catalog-cursor" => {
+                let code = if failure["resource"] == "project" {
+                    "invalid_project_cursor"
+                } else {
+                    "invalid_thread_cursor"
+                };
+                return V3Response::error(400, code, message);
+            }
+            "http" => {
+                if let (Some(status @ 400..=599), Some(code)) =
+                    (failure["status"].as_u64(), failure["code"].as_str())
+                {
+                    return V3Response::error(status as u16, code, message);
+                }
+            }
+            _ => {}
+        }
+        return V3Response::error(503, "read_failure", message);
     }
 
     if !is_shell {
@@ -2193,6 +2207,41 @@ mod tests {
             computer_use: None,
         };
         (ctx, token)
+    }
+
+    #[test]
+    fn catalog_read_refusals_preserve_status_and_client_error_shape() {
+        let map = |failure| {
+            map_catalog_read_result(json!({"$poracodeReadFailure": failure}), false, None)
+        };
+        let body =
+            json!({"error":{"code":"legacy_read_too_large"},"legacyRead":{"resource":"catalog"}});
+        let legacy = map(json!({"kind":"legacy-too-large","body": body}));
+        assert_eq!(legacy.status, 503);
+        assert_eq!(
+            legacy.headers,
+            vec![("Retry-After".to_owned(), "1".to_owned())]
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&legacy.body).expect("legacy"),
+            body
+        );
+        let missing = map(
+            json!({"kind":"http","code":"thread_not_found","status":404,"message":"Thread not found."}),
+        );
+        assert_eq!(missing.status, 404);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&missing.body).expect("error")["error"]["code"],
+            "thread_not_found"
+        );
+        for resource in ["project", "thread"] {
+            let cursor = map(json!({"kind":"catalog-cursor","resource":resource}));
+            assert_eq!(cursor.status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&cursor.body).expect("cursor")["error"]["code"],
+                format!("invalid_{resource}_cursor")
+            );
+        }
     }
 
     #[test]

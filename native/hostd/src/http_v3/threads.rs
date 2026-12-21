@@ -17,12 +17,12 @@ use super::{
 
 const HISTORY_RESUME_REPLAY_MAX_WIRE_BYTES: usize = 1024 * 1024;
 
-fn history_projection(req: &V3Request<'_>) -> Result<(bool, bool), V3Response> {
+fn history_projection(req: &V3Request<'_>, detail: bool) -> Result<(bool, bool), V3Response> {
     let reads = req.query_param("reads");
     let projection = req.query_param("projection");
     let defer = req.query_param("deferBodies");
     if projection.is_some_and(|p| p != "details-v1")
-        || (projection.is_some() && reads != Some(REMOTE_BOUNDED_READS_DECLARATION))
+        || (projection.is_some() && !detail && reads != Some(REMOTE_BOUNDED_READS_DECLARATION))
     {
         return Err(V3Response::error(
             400,
@@ -72,15 +72,18 @@ fn encode_completed_turn_cursor(idx: i64) -> String {
 }
 
 fn decode_completed_turn_cursor(raw: &str) -> Option<i64> {
+    if raw.len() > 4096 {
+        return None;
+    }
     let rest = raw.strip_prefix("ct1.")?;
     if let Ok(decoded) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(rest.as_bytes())
         && let Ok(val) = serde_json::from_slice::<Value>(&decoded)
         && let Some(idx) = val.get("i").and_then(Value::as_i64)
-        && idx >= 0
+        && (0..=9_007_199_254_740_991).contains(&idx)
     {
         return Some(idx);
     }
-    rest.parse::<i64>().ok().filter(|idx| *idx >= 0)
+    None
 }
 
 /// Dispatch one route in the `Threads` group.
@@ -91,6 +94,43 @@ pub fn handle(
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
 ) -> V3Response {
+    if (route_id.starts_with("thread-history") || route_id == "thread-turns")
+        && (req.query_param("reads").is_some() || route_id == "thread-history-item")
+    {
+        if matches!(route_id, "thread-history-item" | "thread-turns")
+            && let Err(resp) = history_projection(req, route_id == "thread-history-item")
+        {
+            return resp;
+        }
+        const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+        for (name, code, max) in [
+            ("maxBytes", "invalid_max_bytes", MAX_SAFE_INTEGER),
+            (
+                "maxDecodeBytes",
+                "invalid_max_decode_bytes",
+                MAX_SAFE_INTEGER,
+            ),
+            ("completedTurnsLimit", "invalid_completed_turns_limit", 500),
+            ("targetTimelineEntryCount", "invalid_request", 100),
+        ] {
+            if name == "targetTimelineEntryCount"
+                && !matches!(route_id, "thread-history" | "thread-history-items")
+            {
+                continue;
+            }
+            if let Some(raw) = req.query_param(name)
+                && (raw.starts_with('0')
+                    || !raw.bytes().all(|b| b.is_ascii_digit())
+                    || !raw.parse::<u64>().is_ok_and(|n| (1..=max).contains(&n)))
+            {
+                return V3Response::error(
+                    400,
+                    code,
+                    &format!("{name} must be an integer between 1 and {max}."),
+                );
+            }
+        }
+    }
     match route_id {
         "thread-list" => handle_thread_list(req, ctx),
         "cross-host-read-relay-register" => handle_cross_host_relay_register(req, ctx, session),
@@ -399,7 +439,7 @@ fn handle_history_changes(
         Ok(flag) => flag,
         Err(resp) => return resp,
     };
-    if let Err(resp) = history_projection(req) {
+    if let Err(resp) = history_projection(req, false) {
         return resp;
     }
     if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) || !notices_declared {
@@ -528,12 +568,19 @@ fn handle_history_changes(
         }
     }
 
-    let snapshot_resp = handle_thread_history(req, ctx, params);
+    let mut snapshot_resp = handle_thread_history(req, ctx, params);
     if snapshot_resp.status != 200 {
         return snapshot_resp;
     }
-    let snapshot: Value = serde_json::from_slice(&snapshot_resp.body).unwrap_or(Value::Null);
-    V3Response::json(200, json!({ "kind": "snapshot", "snapshot": snapshot }))
+    // The history handler already serialized this JSON. Wrap it without
+    // materializing and serializing another copy of the transcript.
+    const PREFIX: &[u8] = br#"{"kind":"snapshot","snapshot":"#;
+    let body = &mut snapshot_resp.body;
+    let len = body.len();
+    body.resize(len + PREFIX.len() + 1, b'}');
+    body.copy_within(..len, PREFIX.len());
+    body[..PREFIX.len()].copy_from_slice(PREFIX);
+    snapshot_resp
 }
 
 fn handle_history_item(
@@ -576,13 +623,15 @@ fn handle_history_item(
             if !db.thread_exists(thread_id) {
                 V3Response::error(404, "thread_not_found", "Thread not found.")
             } else {
-                V3Response::error(404, "item_not_found", "History item not found.")
+                V3Response::error(404, "runtime_item_not_found", "History item not found.")
             }
         }
         Ok(val) if val.get("$poracodeReadFailure").is_some() => {
             map_catalog_read_result(val, false, None)
         }
-        Ok(val) => V3Response::json(200, val),
+        Ok(val) => {
+            V3Response::serialized_json(200, poracode_hostdb_writer::js_json::json_string(&val))
+        }
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
 }
@@ -637,7 +686,7 @@ fn handle_history_conversation(
         Ok(flag) => flag,
         Err(resp) => return resp,
     };
-    if let Err(resp) = history_projection(req) {
+    if let Err(resp) = history_projection(req, false) {
         return resp;
     }
     if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) {
@@ -691,7 +740,7 @@ fn handle_history_items(
         Ok(flag) => flag,
         Err(resp) => return resp,
     };
-    let (compact_details, defer_files) = match history_projection(req) {
+    let (compact_details, defer_files) = match history_projection(req, false) {
         Ok(projection) => projection,
         Err(resp) => return resp,
     };
@@ -722,7 +771,7 @@ fn handle_history_items(
         if reads != REMOTE_BOUNDED_READS_DECLARATION {
             return V3Response::error(
                 400,
-                "invalid_bounded_read",
+                "invalid_reads_capability",
                 "reads must be \"bounded-v1\" when present.",
             );
         }
@@ -788,6 +837,192 @@ fn map_completed_turns(raw: Option<&Value>) -> Vec<Value> {
         .collect()
 }
 
+fn history_sizes(body: &str) -> (i64, i64) {
+    (
+        body.len() as i64,
+        (body.encode_utf16().count() as i64).saturating_mul(2),
+    )
+}
+
+fn history_fits(body: &str, caps: &Value) -> bool {
+    body.len() as i64 <= caps["maxWireBytes"].as_i64().unwrap_or(0)
+        && (body.encode_utf16().count() as i64).saturating_mul(2)
+            <= caps["maxDecodeBytes"].as_i64().unwrap_or(0)
+}
+
+fn history_envelope_error(body: &str, caps: &Value) -> V3Response {
+    let (wire, decode) = history_sizes(body);
+    V3Response::error(
+        503,
+        "read_response_too_large",
+        &format!(
+            "The history response envelope cannot fit the negotiated caps (wire {wire}/{}, decode {decode}/{}).",
+            caps["maxWireBytes"], caps["maxDecodeBytes"]
+        ),
+    )
+}
+
+fn checked_history_envelope(out: Map<String, Value>, caps: &Value) -> V3Response {
+    let mut body = Value::Object(out).to_string();
+    body.push('\n');
+    if history_fits(&body, caps) {
+        V3Response::serialized_json(200, body)
+    } else {
+        history_envelope_error(&body, caps)
+    }
+}
+
+fn bounded_history_snapshot(
+    mut out: Map<String, Value>,
+    data: &Value,
+    extra_goal: bool,
+    caps: &Value,
+) -> V3Response {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Page<'a> {
+        #[serde(flatten)]
+        controls: &'a Map<String, Value>,
+        runtime_items: Vec<&'a Value>,
+        runtime_next_cursor: Value,
+        completed_turns: &'a [Value],
+        completed_turns_next_cursor: Value,
+    }
+    let items = match out.remove("runtimeItems") {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let turns = match out.remove("completedTurns") {
+        Some(Value::Array(turns)) => turns,
+        _ => Vec::new(),
+    };
+    out.remove("runtimeNextCursor");
+    out.remove("completedTurnsNextCursor");
+    let meta = data["keptMeta"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let turn_meta = data["turnsMeta"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let item_count = items.len().saturating_sub(usize::from(extra_goal));
+    let serialize = |count: usize, turn_count: usize| {
+        let mut selected = Vec::with_capacity(count + usize::from(extra_goal));
+        if extra_goal {
+            selected.push(&items[0]);
+        }
+        selected.extend(&items[items.len() - count..]);
+        let next_item = if data["itemsOmitted"] == true || count < item_count {
+            if count > 0 {
+                meta.get(count - 1)
+                    .and_then(|row| row.get("position"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            } else {
+                data["newestCandidatePosition"]
+                    .as_i64()
+                    .map(|pos| json!(pos + 1))
+                    .unwrap_or(Value::Null)
+            }
+        } else {
+            Value::Null
+        };
+        let next_turn = if data["turnsOmitted"] == true || turn_count < turns.len() {
+            let idx = if turn_count > 0 {
+                turn_meta
+                    .get(turn_count - 1)
+                    .and_then(|row| row.get("idx"))
+                    .and_then(Value::as_i64)
+            } else {
+                turn_meta
+                    .first()
+                    .and_then(|row| row.get("idx"))
+                    .and_then(Value::as_i64)
+                    .map(|idx| idx + 1)
+            };
+            idx.map(|idx| json!(encode_completed_turn_cursor(idx)))
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let page = Page {
+            controls: &out,
+            runtime_items: selected,
+            runtime_next_cursor: next_item,
+            completed_turns: &turns[turns.len() - turn_count..],
+            completed_turns_next_cursor: next_turn,
+        };
+        let mut body = serde_json::to_string(&page).unwrap_or_default();
+        body.push('\n');
+        body
+    };
+    let full = serialize(item_count, turns.len());
+    if history_fits(&full, caps) {
+        return V3Response::serialized_json(200, full);
+    }
+    drop(full);
+    let empty = serialize(0, 0);
+    if !history_fits(&empty, caps) {
+        return history_envelope_error(&empty, caps);
+    }
+    drop(empty);
+    let mut low = 0;
+    let mut high = item_count;
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if history_fits(&serialize(mid, 0), caps) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let mut count = low;
+    if count == 0 && item_count > 0 {
+        let body = serialize(1, 0);
+        let (wire, decode) = history_sizes(&body);
+        return V3Response::json(
+            422,
+            json!({
+                "error": { "code": "read_item_too_large", "message": "The history item exceeds the host byte budget for a single page; it is refused explicitly rather than truncated or dropped." },
+                "readItem": { "resource": "runtime_item", "id": meta.first().and_then(|row| row.get("itemId")).cloned().unwrap_or(Value::Null),
+                    "wireBytes": wire, "decodeBytes": decode, "maxBytes": caps["maxWireBytes"], "maxDecodeBytes": caps["maxDecodeBytes"],
+                    "measurement": "serialized-exact", "wireBytesMeaning": "utf8-serialized", "decodeBytesMeaning": "utf16-code-units-x2" }
+            }),
+        );
+    }
+    if count > 0
+        && count < item_count
+        && meta[count - 1]["kind"] == "group"
+        && meta[count]["kind"] == "group"
+    {
+        let mut end = count;
+        while end < item_count && meta[end]["kind"] == "group" {
+            end += 1;
+        }
+        if history_fits(&serialize(end, 0), caps) {
+            count = end;
+        } else {
+            let mut start = count - 1;
+            while start > 0 && meta[start - 1]["kind"] == "group" {
+                start -= 1;
+            }
+            count = if start == 0 { 1 } else { start };
+        }
+    }
+    let mut low = 0;
+    let mut high = turns.len();
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if history_fits(&serialize(count, mid), caps) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    V3Response::serialized_json(200, serialize(count, low))
+}
+
 fn handle_thread_history(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -808,7 +1043,7 @@ fn handle_thread_history(
         Ok(flag) => flag,
         Err(resp) => return resp,
     };
-    let (compact_details, defer_files) = match history_projection(req) {
+    let (compact_details, defer_files) = match history_projection(req, false) {
         Ok(projection) => projection,
         Err(resp) => return resp,
     };
@@ -838,7 +1073,7 @@ fn handle_thread_history(
         if reads != REMOTE_BOUNDED_READS_DECLARATION {
             return V3Response::error(
                 400,
-                "invalid_bounded_read",
+                "invalid_reads_capability",
                 "reads must be \"bounded-v1\" when present.",
             );
         }
@@ -853,7 +1088,19 @@ fn handle_thread_history(
                     "launching" | "working" | "needs_approval" | "needs_reply"
                 )
             });
-        let caps = resolve_catalog_caps(req);
+        let mut caps = resolve_catalog_caps(req);
+        if req.path.ends_with("/history/changes") {
+            for (key, reserve) in [("maxWireBytes", 64), ("maxDecodeBytes", 128)] {
+                let cap = caps[key].as_i64().unwrap_or(1);
+                caps[key] = json!((cap - reserve).max(1));
+            }
+            caps["softPackWireBytes"] = json!(
+                caps["softPackWireBytes"]
+                    .as_i64()
+                    .unwrap_or(1)
+                    .min(caps["maxWireBytes"].as_i64().unwrap_or(1))
+            );
+        }
         let history_cache = req.query_param("historyCache");
         let history_revision = req.query_param("historyRevision");
         if history_cache.is_some_and(|c| c != "v1")
@@ -938,7 +1185,7 @@ fn handle_thread_history(
             out.insert("completedTurnsNextCursor".to_owned(), Value::Null);
             out.insert("contextUsage".to_owned(), Value::Null);
             out.insert("updatedAt".to_owned(), json!(now_iso()));
-            return V3Response::json(200, Value::Object(out));
+            return checked_history_envelope(out, &caps);
         }
 
         let mut val = match db.execute_op(
@@ -957,6 +1204,7 @@ fn handle_thread_history(
             .map(std::mem::take)
             .unwrap_or_default();
         let mut runtime_items: Vec<Value> = projected_desc.into_iter().rev().collect();
+        let mut extra_goal = false;
         if let Some(goal) = val.get("goal").filter(|g| !g.is_null()) {
             let goal_id = goal.get("id").and_then(Value::as_str);
             let already = goal_id.is_some_and(|gid| {
@@ -966,63 +1214,26 @@ fn handle_thread_history(
             });
             if !already {
                 runtime_items.insert(0, goal.clone());
+                extra_goal = true;
             }
         }
         for item in &mut runtime_items {
             strip_null_keys(item);
         }
-        let items_omitted = val
-            .get("itemsOmitted")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let kept_meta = val.get("keptMeta").and_then(Value::as_array);
-        let runtime_next_cursor = if items_omitted {
-            kept_meta
-                .and_then(|rows| rows.last())
-                .and_then(|row| row.get("position"))
-                .cloned()
-                .or_else(|| {
-                    val.get("newestCandidatePosition")
-                        .and_then(Value::as_i64)
-                        .map(|pos| json!(pos + 1))
-                })
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
         let completed_turns = map_completed_turns(val.get("turnsMeta"));
-        let turns_omitted = val
-            .get("turnsOmitted")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let turns_next_cursor = if turns_omitted {
-            val.get("turnsMeta")
-                .and_then(Value::as_array)
-                .and_then(|rows| rows.last())
-                .and_then(|row| row.get("idx"))
-                .and_then(Value::as_i64)
-                .map(|idx| json!(encode_completed_turn_cursor(idx)))
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
-        if let Some(scrollback) = val
-            .get("terminalScrollback")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+        if let Some(scrollback) = val.get_mut("terminalScrollback")
+            && scrollback.as_str().is_some_and(|s| !s.is_empty())
         {
-            out.insert("terminalScrollback".to_owned(), json!(scrollback));
+            out.insert("terminalScrollback".to_owned(), scrollback.take());
         }
         out.insert("runtimeItems".to_owned(), Value::Array(runtime_items));
-        out.insert("runtimeNextCursor".to_owned(), runtime_next_cursor);
         out.insert("completedTurns".to_owned(), Value::Array(completed_turns));
-        out.insert("completedTurnsNextCursor".to_owned(), turns_next_cursor);
         out.insert(
             "contextUsage".to_owned(),
             val.get("contextUsage").cloned().unwrap_or(Value::Null),
         );
         out.insert("updatedAt".to_owned(), json!(now_iso()));
-        return V3Response::json(200, Value::Object(out));
+        return bounded_history_snapshot(out, &val, extra_goal, &caps);
     }
 
     let runtime_page = req
@@ -1170,7 +1381,20 @@ fn handle_thread_turns(
         Ok(notice) => notice,
         Err(resp) => return resp,
     };
-    let limit = req.query_i64("limit").unwrap_or(50);
+    let limit = if req.query_param("limit").is_some() {
+        match history_items_limit(req, true) {
+            Ok(limit) => limit,
+            Err(_) => {
+                return V3Response::error(
+                    400,
+                    "invalid_completed_turns_limit",
+                    "Invalid completed-turn limit.",
+                );
+            }
+        }
+    } else {
+        req.query_i64("completedTurnsLimit").unwrap_or(200)
+    };
     let cursor_idx = match req.query_param("cursor") {
         None => None,
         Some(raw) => match decode_completed_turn_cursor(raw) {
@@ -3107,6 +3331,47 @@ mod tests {
     };
 
     #[test]
+    fn bounded_snapshot_trims_and_preserves_cursors_under_exact_caps() {
+        let controls = |newest: &str| {
+            json!({
+                "thread": {"id": "t"},
+                "runtimeItems": [{"id": "old", "text": "x".repeat(4096)}, {"id": "new", "text": newest}],
+                "completedTurns": [],
+                "runtimeNextCursor": null,
+                "completedTurnsNextCursor": null
+            }).as_object().unwrap().clone()
+        };
+        let data = json!({
+            "keptMeta": [{"itemId": "new", "position": 2, "kind": "item"},
+                {"itemId": "old", "position": 1, "kind": "item"}],
+            "turnsMeta": [], "itemsOmitted": false, "turnsOmitted": false
+        });
+        let caps = json!({"maxWireBytes": 1024, "maxDecodeBytes": 2048});
+        let response = bounded_history_snapshot(controls("é🙂"), &data, false, &caps);
+        assert_eq!(response.status, 200);
+        let body = std::str::from_utf8(&response.body).unwrap();
+        assert!(history_fits(body, &caps));
+        let page: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(page["runtimeItems"], json!([{"id": "new", "text": "é🙂"}]));
+        assert_eq!(page["runtimeNextCursor"], 2);
+
+        assert_eq!(
+            bounded_history_snapshot(controls(&"🙂".repeat(1024)), &data, false, &caps).status,
+            422
+        );
+        assert_eq!(
+            bounded_history_snapshot(
+                controls("new"),
+                &data,
+                false,
+                &json!({"maxWireBytes": 2, "maxDecodeBytes": 4})
+            )
+            .status,
+            503
+        );
+    }
+
+    #[test]
     fn history_caps_cursor_detail_and_thread_commands_conform_to_remote_v3() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
@@ -3375,6 +3640,77 @@ mod tests {
                 .is_some_and(|c| c.starts_with("hr1."))
         );
 
+        for (id, name, value, status, code) in [
+            ("file-1", "maxBytes", "1", 422, "read_item_too_large"),
+            (
+                "file-1",
+                "projection",
+                "bad",
+                400,
+                "invalid_history_projection",
+            ),
+            (
+                "missing",
+                "projection",
+                "details-v1",
+                404,
+                "runtime_item_not_found",
+            ),
+        ] {
+            let response = dispatch_v3_api(
+                &V3Request {
+                    method: "GET",
+                    path: &format!("/api/threads/t1/history/items/{id}"),
+                    query: &[(name.to_owned(), value.to_owned())],
+                    headers: &headers,
+                    body: &[],
+                },
+                &ctx,
+            )
+            .expect("detail route");
+            assert_eq!(response.status, status);
+            let error: Value = serde_json::from_slice(&response.body).expect("detail error");
+            assert_eq!(error["error"]["code"], code);
+        }
+
+        for (name, raw, status, code) in [
+            ("maxBytes", "1", 422, "read_item_too_large"),
+            ("maxBytes", "01", 400, "invalid_max_bytes"),
+            (
+                "maxDecodeBytes",
+                "9007199254740992",
+                400,
+                "invalid_max_decode_bytes",
+            ),
+            (
+                "completedTurnsLimit",
+                "501",
+                400,
+                "invalid_completed_turns_limit",
+            ),
+        ] {
+            let mut query = history_query.clone();
+            query.push((name.to_owned(), raw.to_owned()));
+            let response = dispatch_v3_api(
+                &V3Request {
+                    method: "GET",
+                    path: "/api/threads/t1/history/items",
+                    query: &query,
+                    headers: &headers,
+                    body: &[],
+                },
+                &ctx,
+            )
+            .expect("items route");
+            assert_eq!(response.status, status, "{name}={raw}");
+            let refusal: Value = serde_json::from_slice(&response.body).expect("typed refusal");
+            assert_eq!(refusal["error"]["code"], code);
+            if status == 422 {
+                assert_eq!(refusal["readItem"]["id"], "file-1");
+                assert_eq!(refusal["readItem"]["maxBytes"], 1);
+            }
+        }
+
         for (limit, expected) in [("500", 200), ("501", 400), ("0", 400), ("bad", 400)] {
             let mut query = history_query.clone();
             query.push(("limit".to_owned(), limit.to_owned()));
@@ -3416,8 +3752,19 @@ mod tests {
             .execute_batch("ALTER TABLE unavailable_revisions RENAME TO thread_history_revisions")
             .unwrap();
         assert_eq!(changes.status, 200);
+        assert_eq!(changes.content_length, None);
         let body: Value = serde_json::from_slice(&changes.body).unwrap();
         assert_eq!(body["kind"], "snapshot");
+        assert_eq!(body["snapshot"]["thread"], hist_json["thread"]);
+        assert_eq!(body["snapshot"]["runtimeItems"], hist_json["runtimeItems"]);
+        assert_eq!(
+            body["snapshot"]["completedTurns"],
+            hist_json["completedTurns"]
+        );
+        assert_eq!(
+            body["snapshot"]["historyProjection"],
+            hist_json["historyProjection"]
+        );
         assert!(body["snapshot"].get("runtimeResumeCursor").is_none());
 
         // Item detail preserves item.streams object.
@@ -3551,7 +3898,15 @@ mod tests {
         let encoded = encode_completed_turn_cursor(250);
         assert!(encoded.starts_with("ct1."));
         assert_eq!(decode_completed_turn_cursor(&encoded), Some(250));
-        assert_eq!(decode_completed_turn_cursor("ct1.42"), Some(42));
+        assert_eq!(decode_completed_turn_cursor("ct1.42"), None);
+        assert_eq!(
+            decode_completed_turn_cursor(&encode_completed_turn_cursor(9_007_199_254_740_992)),
+            None
+        );
+        assert_eq!(
+            decode_completed_turn_cursor(&encode_completed_turn_cursor(-1)),
+            None
+        );
         assert_eq!(decode_completed_turn_cursor("bad"), None);
     }
 

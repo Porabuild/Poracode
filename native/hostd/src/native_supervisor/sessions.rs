@@ -101,6 +101,7 @@ const MAX_OFFER_SDP_BYTES: usize = 64_000;
 const SUBAGENT_VIEWER_LEASE_MS: u64 = 90_000;
 const MAX_LIVE_SUBAGENT_VIEWERS: usize = 512;
 const MAX_BUFFERED_SUBAGENT_EVENTS_PER_PARENT: usize = 2000;
+const MAX_CHILD_TO_PARENT_ENTRIES: usize = 10_000;
 const THREAD_EXECUTION_CONTROL_VERSION: u64 = 2;
 const THREAD_EXECUTION_RESERVATION_VERSION: u64 = 1;
 const CONTROLLED_THREAD_REQUEST_VERSION: u64 = 2;
@@ -411,6 +412,7 @@ struct SubagentSubscriptionState {
     buffers: HashMap<(String, String), Vec<Value>>,
     /// `(thread_id, child_item_id) -> parent_item_id`
     child_to_parent: HashMap<(String, String), String>,
+    child_order: VecDeque<(String, String)>,
 }
 
 impl SubagentSubscriptionState {
@@ -492,10 +494,20 @@ impl SubagentSubscriptionState {
             && let Some(item_id) = event.get("itemId").and_then(Value::as_str)
             && let Some(parent_id) = event.get("parentItemId").and_then(Value::as_str)
         {
-            self.child_to_parent.insert(
-                (thread_id.to_owned(), item_id.to_owned()),
-                parent_id.to_owned(),
-            );
+            let key = (thread_id.to_owned(), item_id.to_owned());
+            if self.child_to_parent.get(&key).map(String::as_str) != Some(parent_id) {
+                if self.child_to_parent.contains_key(&key) {
+                    self.child_order.retain(|entry| entry != &key);
+                    self.child_to_parent.remove(&key);
+                }
+                if self.child_to_parent.len() >= MAX_CHILD_TO_PARENT_ENTRIES
+                    && let Some(oldest) = self.child_order.pop_front()
+                {
+                    self.child_to_parent.remove(&oldest);
+                }
+                self.child_order.push_back(key.clone());
+                self.child_to_parent.insert(key, parent_id.to_owned());
+            }
         }
 
         let parent_for_child = event
@@ -535,6 +547,8 @@ impl SubagentSubscriptionState {
             let buffered = self.buffers.remove(&key).unwrap_or_default();
             self.child_to_parent
                 .retain(|(t, _), p| !(t == thread_id && p == item_id));
+            self.child_order
+                .retain(|key| self.child_to_parent.contains_key(key));
             if !buffered.is_empty() {
                 return SubagentRouteDecision::FlushPrefixThenEmit(buffered);
             }
@@ -547,6 +561,7 @@ impl SubagentSubscriptionState {
         self.viewers.retain(|(t, _), _| t != thread_id);
         self.buffers.retain(|(t, _), _| t != thread_id);
         self.child_to_parent.retain(|(t, _), _| t != thread_id);
+        self.child_order.retain(|(t, _)| t != thread_id);
     }
 }
 
@@ -1355,6 +1370,7 @@ impl ThreadSessionService {
             guard.subagents.subscribed.clear();
             guard.subagents.viewers.clear();
             guard.subagents.child_to_parent.clear();
+            guard.subagents.child_order.clear();
             out
         };
 
@@ -9621,6 +9637,35 @@ mod tests {
             .dispatch("reloadAgentMcpServers", &json!({ "agentKind": "mock-acp" }))
             .expect("reload mcp");
         assert_eq!(handle.calls().len(), before);
+    }
+
+    #[test]
+    fn subagent_child_index_evicts_oldest_without_retaining_closed_threads() {
+        let mut state = SubagentSubscriptionState::default();
+        state
+            .subscribed
+            .insert(("thread".to_owned(), "parent".to_owned()));
+        for i in 0..=MAX_CHILD_TO_PARENT_ENTRIES {
+            state.route_event(
+                "thread",
+                &json!({
+                    "type": "item.started",
+                    "itemId": format!("child-{i}"),
+                    "parentItemId": "parent"
+                }),
+                0,
+            );
+        }
+        assert_eq!(state.child_to_parent.len(), MAX_CHILD_TO_PARENT_ENTRIES);
+        assert!(
+            !state
+                .child_to_parent
+                .contains_key(&("thread".to_owned(), "child-0".to_owned()))
+        );
+        assert_eq!(state.child_order.len(), MAX_CHILD_TO_PARENT_ENTRIES);
+        state.clear_thread("thread");
+        assert!(state.child_to_parent.is_empty());
+        assert!(state.child_order.is_empty());
     }
 
     #[test]
