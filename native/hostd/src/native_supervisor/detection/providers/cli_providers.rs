@@ -30,25 +30,41 @@ use crate::native_supervisor::detection::capabilities::{
 const DEVIN_EFFORT_ORDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 fn devin_credentials_path(extra: &BTreeMap<String, String>) -> Option<PathBuf> {
-    if let Some(xdg) = extra
-        .get("XDG_DATA_HOME")
-        .cloned()
-        .or_else(|| env::var("XDG_DATA_HOME").ok())
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Some(PathBuf::from(xdg).join("devin").join("credentials.toml"));
-    }
-    let home = user_home_dir()?;
     #[cfg(windows)]
     {
-        if let Some(local) = env::var_os("LOCALAPPDATA") {
-            let p = PathBuf::from(local).join("devin").join("credentials.toml");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
+        let root = extra
+            .get("APPDATA")
+            .cloned()
+            .or_else(|| env::var("APPDATA").ok())
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| user_home_dir().map(|home| home.join("AppData/Roaming")))?;
+        Some(root.join("devin/credentials.toml"))
     }
-    Some(home.join(".local/share/devin/credentials.toml"))
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = extra
+            .get("XDG_DATA_HOME")
+            .cloned()
+            .or_else(|| env::var("XDG_DATA_HOME").ok())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(PathBuf::from(xdg).join("devin").join("credentials.toml"));
+        }
+        let home = user_home_dir()?;
+        Some(home.join(".local/share/devin/credentials.toml"))
+    }
+}
+
+fn has_devin_credentials(content: &str) -> bool {
+    content
+        .parse::<toml_edit::DocumentMut>()
+        .ok()
+        .is_some_and(|doc| {
+            doc.get("windsurf_api_key")
+                .and_then(|key| key.as_str())
+                .is_some_and(|key| !key.trim().is_empty())
+        })
 }
 
 struct ParsedDevinVariantTail {
@@ -361,12 +377,13 @@ pub fn probe_devin(
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let env = instance_env.cloned().unwrap_or_default();
-    let cred_authed =
-        devin_credentials_path(&env).is_some_and(|p| fs::metadata(p).is_ok_and(|m| m.len() > 2));
+    let cred_authed = devin_credentials_path(&env)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .is_some_and(|content| has_devin_credentials(&content));
     let mut auth_state = if any_env_nonempty(&["WINDSURF_API_KEY"], &env) || cred_authed {
         Some("authenticated".to_owned())
     } else {
-        None
+        Some("missing".to_owned())
     };
 
     let gui_policies = vec![
@@ -468,8 +485,8 @@ pub fn probe_devin(
             gui_caps.approval_policies = Some(gui_policies);
             gui_caps.live_input_mode = Some("server".to_owned());
             caps.presentation_capabilities = Some(json!({ "gui": base_cap_json(&gui_caps) }));
-            if auth_state.is_none() {
-                auth_state = acp.auth_state;
+            if acp.auth_state.as_deref() == Some("missing") {
+                auth_state = Some("missing".to_owned());
             }
         }
     }
@@ -746,6 +763,7 @@ pub fn probe_muse(
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let mut env = instance_env.cloned().unwrap_or_default();
+    env.retain(|key, _| !key.eq_ignore_ascii_case("MUSE_NO_AUTO_UPDATE"));
     env.insert("MUSE_NO_AUTO_UPDATE".to_owned(), "1".to_owned());
 
     let auth_file_ok = user_home_dir()
@@ -1869,6 +1887,27 @@ pub fn probe_fx(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devin_credentials_follow_the_platform_data_root() {
+        let env = BTreeMap::from([
+            ("APPDATA".to_owned(), "roaming".to_owned()),
+            ("XDG_DATA_HOME".to_owned(), "xdg".to_owned()),
+        ]);
+        let root = if cfg!(windows) { "roaming" } else { "xdg" };
+        assert_eq!(
+            devin_credentials_path(&env),
+            Some(Path::new(root).join("devin/credentials.toml"))
+        );
+    }
+
+    #[test]
+    fn devin_credentials_require_a_nonempty_toml_key() {
+        assert!(has_devin_credentials("windsurf_api_key = ' token '"));
+        assert!(!has_devin_credentials("windsurf_api_key = '  '"));
+        assert!(!has_devin_credentials("other_key = 'token'"));
+        assert!(!has_devin_credentials("windsurf_api_key = ["));
+    }
 
     #[test]
     fn parses_devin_models_json_families_and_hidden() {

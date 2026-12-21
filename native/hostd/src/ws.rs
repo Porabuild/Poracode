@@ -607,6 +607,7 @@ struct PendingV2Baseline {
     next_chunk_index: usize,
     acked_cursor: u64,
     buffered_live: Vec<Value>,
+    buffered_live_bytes: usize,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1551,20 +1552,18 @@ impl WsOutbound {
             return true;
         };
         if let Some(pending) = self.pending_v2_baselines.get_mut(thread_id) {
-            let buffered_bytes: usize = pending
-                .buffered_live
-                .iter()
-                .filter_map(|e| e.get("data").and_then(Value::as_str))
-                .map(str::len)
-                .sum();
             let next_bytes = event
                 .get("data")
                 .and_then(Value::as_str)
                 .map_or(0, str::len);
-            if buffered_bytes.saturating_add(next_bytes) > self.max_outbound_bytes {
+            // Bound metadata and allocation overhead even for empty output events.
+            if pending.buffered_live.len() >= 4096
+                || pending.buffered_live_bytes.saturating_add(next_bytes) > self.max_outbound_bytes
+            {
                 self.close_abort();
                 return false;
             }
+            pending.buffered_live_bytes += next_bytes;
             pending.buffered_live.push(event.clone());
             return true;
         }
@@ -1874,6 +1873,7 @@ fn finish_reliable_terminal_watch(
                 next_chunk_index: 0,
                 acked_cursor: slice_from,
                 buffered_live: Vec::new(),
+                buffered_live_bytes: 0,
             },
         );
         out.sync_watched_threads();
@@ -2376,12 +2376,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn settings_events_are_redacted_for_websocket_delivery() {
+    fn loopback_outbound() -> (TcpStream, WsOutbound) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let _client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
         let (server, _) = listener.accept().expect("accept");
-        let mut out = WsOutbound {
+        let out = WsOutbound {
             stream: server.into(),
             outbound: Vec::new(),
             outbound_pos: 0,
@@ -2405,6 +2404,43 @@ mod tests {
             pending_v2_baselines: HashMap::new(),
             watched_threads: Arc::new(Mutex::new(HashSet::new())),
         };
+        (client, out)
+    }
+
+    #[test]
+    fn stalled_terminal_baseline_bounds_live_event_count_and_bytes() {
+        for (data, accepted) in [("", 4096), ("é", 2)] {
+            let (_client, mut out) = loopback_outbound();
+            out.max_outbound_bytes = 4;
+            out.pending_v2_baselines.insert(
+                "terminal".to_owned(),
+                PendingV2Baseline {
+                    terminal_id: "terminal".to_owned(),
+                    watch_id: "watch".to_owned(),
+                    generation: None,
+                    process_state: "running".to_owned(),
+                    terminal_size: Value::Null,
+                    resume_served: false,
+                    chunks: Vec::new(),
+                    max_window_bytes: 4096,
+                    next_chunk_index: 0,
+                    acked_cursor: 0,
+                    buffered_live: Vec::new(),
+                    buffered_live_bytes: 0,
+                },
+            );
+            let event = json!({"threadId": "terminal", "data": data});
+            for _ in 0..accepted {
+                assert!(out.send_terminal_output_event(&event));
+            }
+            assert!(!out.send_terminal_output_event(&event));
+            assert!(out.closed);
+        }
+    }
+
+    #[test]
+    fn settings_events_are_redacted_for_websocket_delivery() {
+        let (_client, mut out) = loopback_outbound();
         for event_type in ["settings-changed", "settings-updated"] {
             let event = json!({
                 "type": event_type,

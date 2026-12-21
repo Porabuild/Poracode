@@ -43,7 +43,7 @@ fn known_variant_entry(cli_slug: &str) -> Option<(&'static str, &'static str, &'
     }
 }
 
-fn normalize_acp_model_selection(model: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn normalize_acp_model_selection(model: &str) -> Option<(&'static str, &'static str)> {
     match model {
         "gemini-4-argon-high" => Some(("gemini-4-argon", "High")),
         "gemini-4-argon-medium" => Some(("gemini-4-argon", "Medium")),
@@ -740,29 +740,98 @@ pub fn probe_antigravity(
         ..ProbedCapabilities::default()
     };
     if acp_installed {
-        let models: Vec<Value> = [
-            "gemini-4-argon-high",
-            "gemini-4-argon-medium",
-            "gemini-4-argon-low",
-            "gemini-3.8-flash-high",
-            "gemini-3.8-flash-medium",
-            "gemini-3.8-flash-low",
-            "gemini-3.7-flash-high",
-            "gemini-3.7-flash-medium",
-            "gemini-3.7-flash-low",
-            "gemini-3.6-flash-high",
-            "gemini-3.6-flash-medium",
-            "gemini-3.6-flash-low",
-            "gemini-3-flash-agent",
-            "gemini-3.5-flash-low",
-            "gemini-3.5-flash-extra-low",
-            "gemini-pro-agent",
-            "gemini-3.1-pro-low",
-        ]
-        .iter()
-        .map(|id| json!({ "id": id }))
-        .collect();
-        let models = build_antigravity_acp_model_capabilities(&models);
+        let models = if version
+            .and_then(parse_semver_triplet)
+            .is_some_and(|v| v >= (1, 5, 32))
+        {
+            let catalog: &[(&str, &str, &str, &[&str])] = &[
+                (
+                    "gemini-4-neon",
+                    "Gemini Neon",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High", "XHigh"],
+                ),
+                (
+                    "gemini-4-carbon",
+                    "Gemini Carbon",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High"],
+                ),
+                (
+                    "gemini-helium",
+                    "Gemini Helium",
+                    "Google DeepMind",
+                    &["Low"],
+                ),
+                (
+                    "gemini-4-hydrogen",
+                    "Gemini Hydrogen",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High", "XHigh"],
+                ),
+                (
+                    "gemini-pro-orchestrator-neon",
+                    "Orchestrator (Neon)",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High", "XHigh"],
+                ),
+                (
+                    "gemini-pro-orchestrator",
+                    "Orchestrator (Carbon)",
+                    "Google DeepMind",
+                    &["Low", "Medium", "High"],
+                ),
+                (
+                    "claude-opus-5-5",
+                    "Claude Opus 5.5",
+                    "Anthropic",
+                    &["Low", "Medium", "High"],
+                ),
+                (
+                    "claude-sonnet-5-5",
+                    "Claude Sonnet 5.5",
+                    "Anthropic",
+                    &["Low", "Medium", "High"],
+                ),
+            ];
+            let variants: Vec<_> = catalog
+                .iter()
+                .flat_map(|(id, label, provider, efforts)| {
+                    efforts.iter().map(move |effort| AntigravityVariant {
+                        model: (*id).to_owned(),
+                        label: Some((*label).to_owned()),
+                        effort: Some((*effort).to_owned()),
+                        cli_model: (*id).to_owned(),
+                        provider: Some((*provider).to_owned()),
+                    })
+                })
+                .collect();
+            build_antigravity_model_capabilities(&variants)
+        } else {
+            let models: Vec<Value> = [
+                "gemini-4-argon-high",
+                "gemini-4-argon-medium",
+                "gemini-4-argon-low",
+                "gemini-3.8-flash-high",
+                "gemini-3.8-flash-medium",
+                "gemini-3.8-flash-low",
+                "gemini-3.7-flash-high",
+                "gemini-3.7-flash-medium",
+                "gemini-3.7-flash-low",
+                "gemini-3.6-flash-high",
+                "gemini-3.6-flash-medium",
+                "gemini-3.6-flash-low",
+                "gemini-3-flash-agent",
+                "gemini-3.5-flash-low",
+                "gemini-3.5-flash-extra-low",
+                "gemini-pro-agent",
+                "gemini-3.1-pro-low",
+            ]
+            .iter()
+            .map(|id| json!({ "id": id }))
+            .collect();
+            build_antigravity_acp_model_capabilities(&models)
+        };
         gui_caps.models = models.models;
         gui_caps.efforts = models.efforts;
         gui_caps.default_effort = models.default_effort;
@@ -775,6 +844,7 @@ pub fn probe_antigravity(
 
     let gui_cap_obj = base_cap_json(&gui_caps);
     if acp_installed {
+        cli_caps.presentation_modes = Some(vec!["terminal".to_owned(), "gui".to_owned()]);
         cli_caps.presentation_capabilities = Some(json!({ "gui": gui_cap_obj }));
     }
 
@@ -860,9 +930,18 @@ mod tests {
         let variants = current.runtime_variants.as_ref().expect("variants");
         assert_eq!(variants["acp"]["installed"], true);
         assert_eq!(variants["acp"]["authState"], "unknown");
+        assert_eq!(
+            current.capabilities.presentation_modes.unwrap(),
+            ["terminal", "gui"]
+        );
+        assert_eq!(
+            variants["cli"]["capabilities"]["presentationModes"],
+            json!(["terminal"])
+        );
         assert!(!current.capabilities.models.is_empty());
         assert!(current.acp_session_established.is_none());
         let old = probe_antigravity(Some(&binary), Some("1.5.3"), None);
+        assert_eq!(old.capabilities.presentation_modes.unwrap(), ["terminal"]);
         assert!(
             old.runtime_variants
                 .as_ref()
@@ -871,6 +950,23 @@ mod tests {
                 .is_none()
         );
         assert!(!dir.path().join("invoked").exists());
+    }
+
+    #[test]
+    fn passive_acp_catalog_includes_helium_and_efforts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir.path().join("agy");
+        let status = probe_antigravity(Some(&binary), Some("1.5.32"), None);
+        let gui = &status.runtime_variants.as_ref().expect("variants")["acp"]["capabilities"];
+        let models = gui["models"].as_array().expect("models");
+        assert!(models.iter().any(|model| model["id"] == "gemini-helium"));
+        assert!(models.iter().any(|model| model["id"] == "gemini-4-neon"));
+        assert_eq!(gui["modelEfforts"]["gemini-helium"], json!(["Low"]));
+        assert_eq!(
+            gui["modelEfforts"]["gemini-4-carbon"],
+            json!(["Low", "Medium", "High"])
+        );
+        assert!(!binary.exists());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_MAX_CONCURRENT_SESSIONS,
   isScopedWslMcpServer,
   isSidecarWslRelayPath,
@@ -63,6 +64,7 @@ interface ActiveTurnState {
   readonly toolNames: Map<string, string>;
   lastError?: string;
   interrupted: boolean;
+  started: boolean;
   settled: boolean;
   resolve(result: SidecarTurnResult): void;
   reject(error: Error): void;
@@ -80,6 +82,8 @@ interface ManagedSession {
   handle: StructuredSessionHandle | null;
   disposal: Promise<void> | null;
   activeTurn: ActiveTurnState | null;
+  interruption: Promise<void> | null;
+  finishInterruptedTurn: ((error?: Error) => void) | null;
   disposed: boolean;
 }
 
@@ -204,6 +208,7 @@ export function createProductionSidecarDriver(
   let globalEmit: ((event: SidecarEvent) => void) | undefined;
 
   const disposeSession = (session: ManagedSession): Promise<void> => {
+    session.finishInterruptedTurn?.(new Error("Sidecar session closed during interruption."));
     if (session.disposal) return session.disposal;
     const handle = session.handle;
     if (!handle) return Promise.resolve();
@@ -253,12 +258,37 @@ export function createProductionSidecarDriver(
   };
 
   const interruptActiveTurnOnce = async (
+    session: ManagedSession,
     handle: StructuredSessionHandle,
     turn: ActiveTurnState,
   ): Promise<void> => {
-    if (turn.interrupted) return;
+    if (turn.interrupted || !turn.started) return;
     turn.interrupted = true;
-    await handle.interruptTurn?.();
+    const request = Promise.resolve().then(() => handle.interruptTurn?.());
+    const interruption = handle.waitsForInterruptedTurnCompletion
+      ? new Promise<void>((resolve, reject) => {
+          let acknowledged = false;
+          let completed = false;
+          session.finishInterruptedTurn = (error) => {
+            if (error) return reject(error);
+            completed = true;
+            if (acknowledged) resolve();
+          };
+          void request.then(() => {
+            acknowledged = true;
+            if (completed) resolve();
+          }, reject);
+        })
+      : request;
+    session.interruption = interruption;
+    const clear = (): void => {
+      if (session.interruption === interruption) {
+        session.interruption = null;
+        session.finishInterruptedTurn = null;
+      }
+    };
+    void interruption.then(clear, () => {});
+    await Promise.race([request, interruption]);
   };
 
   const handleRuntimeEvent = (session: ManagedSession, event: RuntimeEvent): void => {
@@ -292,7 +322,7 @@ export function createProductionSidecarDriver(
     }
 
     const turn = session.activeTurn;
-    if (!turn || turn.settled) return;
+    if (!turn || turn.settled || !turn.started) return;
 
     switch (event.type) {
       case "content.delta": {
@@ -464,6 +494,8 @@ export function createProductionSidecarDriver(
         handle: null,
         disposal: null,
         activeTurn: null,
+        interruption: null,
+        finishInterruptedTurn: null,
         disposed: false,
       };
       // Reserve capacity synchronously across the lazy dynamic import and
@@ -523,6 +555,9 @@ export function createProductionSidecarDriver(
             );
           },
           onClose: () => {
+            session.finishInterruptedTurn?.(
+              new Error("Sidecar session closed during interruption."),
+            );
             if (session.activeTurn?.context.signal.aborted) {
               settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
             } else {
@@ -533,6 +568,7 @@ export function createProductionSidecarDriver(
             }
           },
           onRuntimeEvent: (event) => {
+            if (event.type === "turn.completed") session.finishInterruptedTurn?.();
             handleRuntimeEvent(session, event);
           },
         });
@@ -603,6 +639,7 @@ export function createProductionSidecarDriver(
           context: turn,
           toolNames: new Map(),
           interrupted: false,
+          started: false,
           settled: false,
           resolve,
           reject,
@@ -611,7 +648,7 @@ export function createProductionSidecarDriver(
           },
         };
         const onAbort = (): void => {
-          void interruptActiveTurnOnce(handle, activeTurn).catch(() => {});
+          void interruptActiveTurnOnce(session, handle, activeTurn).catch(() => {});
           settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
         };
         session.activeTurn = activeTurn;
@@ -625,9 +662,32 @@ export function createProductionSidecarDriver(
         void Promise.resolve()
           .then(async () => {
             if (turn.signal.aborted) return;
+            if (session.interruption) {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              let finishWait: (() => void) | undefined;
+              try {
+                await Promise.race([
+                  session.interruption,
+                  new Promise<void>((resume, failWait) => {
+                    finishWait = () => resume();
+                    turn.signal.addEventListener("abort", finishWait, { once: true });
+                    timer = setTimeout(
+                      () => failWait(new Error("Previous sidecar interruption did not finish.")),
+                      DEFAULT_IDLE_TIMEOUT_MS,
+                    );
+                    if (turn.signal.aborted) resume();
+                  }),
+                ]);
+              } finally {
+                if (timer !== undefined) clearTimeout(timer);
+                if (finishWait) turn.signal.removeEventListener("abort", finishWait);
+              }
+            }
+            if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
             if (request.mcpServers !== undefined)
               await handle.updateMcpServers!(request.mcpServers);
-            if (turn.signal.aborted) return;
+            if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
+            activeTurn.started = true;
             session.config = request.config ?? session.launchConfig;
             return handle.startTurn?.(request.prompt, session.config);
           })
@@ -673,9 +733,10 @@ export function createProductionSidecarDriver(
       if (request.turnId !== undefined && activeTurn.turnId !== request.turnId) return;
 
       try {
-        await interruptActiveTurnOnce(session.handle, activeTurn);
+        await interruptActiveTurnOnce(session, session.handle, activeTurn);
       } finally {
-        settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
+        if (session.activeTurn === activeTurn)
+          settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
       }
     },
 

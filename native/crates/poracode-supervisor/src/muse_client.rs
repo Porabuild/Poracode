@@ -21,7 +21,7 @@
 //! answered (an empty receipt for approval/user-input requests, `-32601`
 //! otherwise) and surfaced as [`MuseEvent::Request`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -115,6 +115,22 @@ pub fn muse_standard_base_model_id(model: &str) -> String {
         Some(base) if base.starts_with(PREFIX) => base.to_owned(),
         _ => model.to_owned(),
     }
+}
+
+fn catalog_provider_id<'a>(catalog: &'a Value, model: &str) -> Option<&'a str> {
+    let entry = catalog["models"].as_array().and_then(|models| {
+        models
+            .iter()
+            .find(|entry| entry["modelId"] == model && entry["displayLabel"].is_string())
+    });
+    entry
+        .and_then(|entry| entry["providerId"].as_str())
+        .filter(|provider| !provider.is_empty())
+        .or_else(|| {
+            catalog["providerId"]
+                .as_str()
+                .filter(|provider| !provider.is_empty())
+        })
 }
 
 /// MSP `ApprovalMode` selected for a new session.
@@ -546,6 +562,8 @@ impl From<io::Error> for MuseClientError {
 /// reads one event for callers that own the loop.
 pub struct MuseClient<R, W> {
     reader: BufReader<R>,
+    partial_line: Vec<u8>,
+    abandoned_requests: HashSet<u64>,
     writer: W,
     next_id: u64,
     mode: MuseMode,
@@ -563,6 +581,8 @@ impl<R: Read, W: Write> MuseClient<R, W> {
     pub fn new(reader: R, writer: W, mode: MuseMode) -> Self {
         Self {
             reader: BufReader::new(reader),
+            partial_line: Vec::new(),
+            abandoned_requests: HashSet::new(),
             writer,
             next_id: 1,
             mode,
@@ -586,6 +606,11 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         &self.writer
     }
 
+    /// Access the underlying reader to scope a transport deadline.
+    pub fn reader_mut(&mut self) -> &mut R {
+        self.reader.get_mut()
+    }
+
     /// Launch posture this client normalizes outbound model ids against.
     pub const fn mode(&self) -> MuseMode {
         self.mode
@@ -594,6 +619,50 @@ impl<R: Read, W: Write> MuseClient<R, W> {
     /// Model last requested through [`Self::start_session`].
     pub fn selected_model(&self) -> Option<&str> {
         self.selected_model.as_deref()
+    }
+
+    /// Resolve the catalog route for a new session, falling back to the host default on lookup failure.
+    pub fn resolve_provider_id(&mut self, model: &str) -> Option<String> {
+        let model = self.mode.outbound_model_id(model);
+        let id = self.next_id;
+        let catalog = match self.request("model/list", json!({})) {
+            Ok(catalog) => catalog,
+            Err(MuseClientError::Io(error)) if error.kind() == io::ErrorKind::TimedOut => {
+                self.abandoned_requests.insert(id);
+                return None;
+            }
+            Err(_) => return None,
+        };
+        catalog_provider_id(&catalog, &model).map(str::to_owned)
+    }
+
+    /// Switch the session to a model using its catalog provider and profile.
+    pub fn set_model(&mut self, session_id: &str, model: &str) -> Result<(), MuseClientError> {
+        ensure_session_id(session_id)?;
+        if model.trim().is_empty() {
+            return Err(invalid("Muse session model must not be empty"));
+        }
+        let model = self.mode.outbound_model_id(model);
+        if self.selected_model.as_deref() == Some(&model) {
+            return Ok(());
+        }
+        let catalog = self.request("model/list", json!({"sessionId": session_id}))?;
+        let provider = catalog_provider_id(&catalog, &model);
+        let mut selection = json!({"modelId": model});
+        if let Some(provider) = provider.filter(|p| !p.is_empty()) {
+            selection["providerId"] = json!(provider);
+        }
+        if let Some(profile) = catalog["profileId"].as_str().filter(|p| !p.is_empty()) {
+            selection["profileId"] = json!(profile);
+        }
+        self.request(
+            "session/setModel",
+            json!({
+                "commandId": mint_command_id(), "sessionId": session_id, "model": selection
+            }),
+        )?;
+        self.selected_model = Some(model);
+        Ok(())
     }
 
     /// Run the MSP handshake with no requested capabilities.
@@ -987,12 +1056,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         let raw = if let Some(raw) = self.deferred.pop_front() {
             raw
         } else {
-            let Some(raw) = crate::json_lines::read_single_message(
-                &mut self.reader,
-                MuseClientError::Closed,
-                |line, message| MuseClientError::MalformedJson { line, message },
-            )?
-            else {
+            let Some(raw) = self.read_single_frame()? else {
                 return Ok(None);
             };
             raw
@@ -1306,11 +1370,43 @@ impl<R: Read, W: Write> MuseClient<R, W> {
     }
 
     fn read_message(&mut self) -> Result<Value, MuseClientError> {
-        crate::json_lines::read_message(
+        loop {
+            if let Some(frame) = self.read_single_frame()? {
+                return Ok(frame);
+            }
+        }
+    }
+
+    fn read_single_frame(&mut self) -> Result<Option<Value>, MuseClientError> {
+        let eof = crate::json_lines::read_bounded_line(
             &mut self.reader,
-            MuseClientError::Closed,
-            |line, message| MuseClientError::MalformedJson { line, message },
-        )
+            &mut self.partial_line,
+            crate::json_lines::MAX_JSON_LINE_BYTES,
+        )?;
+        if eof && self.partial_line.is_empty() {
+            return Err(MuseClientError::Closed);
+        }
+        let line = std::mem::take(&mut self.partial_line);
+        let text = std::str::from_utf8(&line)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+            .trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let frame: Value =
+            serde_json::from_str(text).map_err(|error| MuseClientError::MalformedJson {
+                line: text.to_owned(),
+                message: error.to_string(),
+            })?;
+        if frame.get("method").is_none()
+            && frame
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| self.abandoned_requests.remove(&id))
+        {
+            return Ok(None);
+        }
+        Ok(Some(frame))
     }
 
     fn reserve_id(&mut self) -> Result<u64, MuseClientError> {
@@ -2156,6 +2252,106 @@ mod tests {
             servers
         );
     }
+    #[test]
+    fn set_model_uses_catalog_provider_and_profile() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[
+                response(
+                    1,
+                    json!({"providerId":"fallback", "profileId":"profile", "models":[
+                        {"modelId":"muse-spark-1.3", "displayLabel":"Spark", "providerId":"provider"}
+                    ]}),
+                ),
+                response(2, json!({"status":"accepted"})),
+            ],
+        );
+        client
+            .set_model("session-1", "muse-spark-1.3-contributor")
+            .expect("set model");
+        client
+            .set_model("session-1", "muse-spark-1.3")
+            .expect("unchanged model");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["method"], "model/list");
+        assert_eq!(messages[1]["method"], "session/setModel");
+        assert_eq!(
+            messages[1]["params"]["model"],
+            json!({
+                "modelId":"muse-spark-1.3", "providerId":"provider", "profileId":"profile"
+            })
+        );
+    }
+
+    #[test]
+    fn provider_lookup_timeout_preserves_partial_and_late_reply() {
+        struct InterruptedReader {
+            data: Cursor<Vec<u8>>,
+            cutoff: u64,
+            interrupted: bool,
+        }
+        impl Read for InterruptedReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let position = self.data.position();
+                if position == self.cutoff && !self.interrupted {
+                    self.interrupted = true;
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                let count = if self.interrupted {
+                    out.len()
+                } else {
+                    out.len().min((self.cutoff - position) as usize)
+                };
+                self.data.read(&mut out[..count])
+            }
+        }
+        let late = format!("{}\n", response(1, json!({"providerId":"meta"})));
+        let start = format!(
+            "{}\n",
+            response(2, session_start_response()["result"].clone())
+        );
+        let reader = InterruptedReader {
+            data: Cursor::new([late.as_bytes(), start.as_bytes()].concat()),
+            cutoff: 12,
+            interrupted: false,
+        };
+        let mut client = MuseClient::new(reader, Vec::new(), MuseMode::Standard);
+        assert_eq!(client.resolve_provider_id("muse-spark-1.3"), None);
+        let session = client
+            .start_session(&MuseStartSession::new("/tmp/project", "muse-spark-1.3"))
+            .expect("start after timeout");
+        assert_eq!(session.session_id, "session-1");
+    }
+
+    #[test]
+    fn new_session_routes_through_the_model_catalog() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[
+                response(
+                    1,
+                    json!({"providerId":"fallback", "models":[
+                        {"modelId":"muse-spark-1.3", "displayLabel":"Spark", "providerId":"meta"}
+                    ]}),
+                ),
+                response(2, session_start_response()["result"].clone()),
+            ],
+        );
+        let mut request = MuseStartSession::new("/tmp/project", "muse-spark-1.3-contributor");
+        request.provider_id = client.resolve_provider_id(&request.model);
+        client.start_session(&request).expect("session/start");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[0]["method"], "model/list");
+        assert_eq!(messages[1]["params"]["modelId"], "muse-spark-1.3");
+        assert_eq!(messages[1]["params"]["providerId"], "meta");
+        assert_eq!(
+            catalog_provider_id(&json!({"providerId":"fallback", "models":[]}), "other"),
+            Some("fallback")
+        );
+        assert_eq!(catalog_provider_id(&json!({"models":[]}), "other"), None);
+    }
+
     #[test]
     fn start_session_normalizes_the_model_and_sends_the_start_params() {
         let mut client = scripted(MuseMode::Standard, &[session_start_response()]);

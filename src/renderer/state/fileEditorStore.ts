@@ -160,28 +160,13 @@ interface FileEditorStoreState {
   renamePath: (oldPath: string, nextPath: string) => void;
   removePath: (path: string) => void;
   bumpRefreshToken: () => void;
-  refreshOpenBuffers: () => Promise<void>;
+  refreshOpenBuffers: (onlyPath?: string) => Promise<void>;
 }
 
-/**
- * Per-path timestamps of the most recent user-initiated save. When the
- * watcher fires a tree-changed event within this window we skip refreshing
- * the buffer — the filesystem change came from us, and any read round-trip
- * would just rebuild Monaco's value (dropping focus and causing a blink).
- * Module-local because this isn't state anything needs to re-render on.
- */
-const recentlySavedAt = new Map<string, number>();
-const SELF_SAVE_SUPPRESS_MS = 1500;
-
-function isRecentlySavedBySelf(path: string): boolean {
-  const at = recentlySavedAt.get(path);
-  if (at === undefined) return false;
-  if (Date.now() - at > SELF_SAVE_SUPPRESS_MS) {
-    recentlySavedAt.delete(path);
-    return false;
-  }
-  return true;
-}
+// A burst of watcher events needs at most one follow-up read of the current root.
+let activeRefresh:
+  | { root: FileEditorRootContext; reads: Promise<unknown>; next?: Promise<void> }
+  | undefined;
 
 async function maybeStageResolvedConflict(
   rootContext: FileEditorRootContext,
@@ -611,6 +596,8 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
     }
 
     const savedContent = buffer.content;
+    const refreshToken = get().refreshToken;
+    let refreshPath: string | undefined;
     const isRemoteContext = isRemoteFileEditorContext(rootContext);
     const saveId = Symbol(path);
     set((state) => ({ buffers: { ...state.buffers, [path]: { ...buffer, saveId } } }));
@@ -639,10 +626,6 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
         return;
       }
 
-      if (!isRemoteContext) {
-        recentlySavedAt.set(acknowledgedPath, Date.now());
-      }
-
       set((state) => {
         const current = state.buffers[acknowledgedPath];
         if (!current || current.status !== "ready") return {};
@@ -661,6 +644,11 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
         };
       });
 
+      // The watcher skips dirty buffers. A second writer may already have
+      // changed this file before the save acknowledgment arrived.
+      if (get().refreshToken !== refreshToken && acknowledgedBuffer.content === savedContent) {
+        refreshPath = acknowledgedPath;
+      }
       if (!isRemoteContext) {
         void maybeStageResolvedConflict(rootContext, acknowledgedPath, savedContent);
       }
@@ -676,6 +664,8 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
         return { buffers: { ...state.buffers, [savedPath]: ready } };
       });
     }
+    if (refreshPath && get().rootContext === rootContext)
+      void get().refreshOpenBuffers(refreshPath);
   },
   closeTab: (path) =>
     set((state) => {
@@ -777,29 +767,38 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
       };
     }),
   bumpRefreshToken: () => set((state) => ({ refreshToken: state.refreshToken + 1 })),
-  async refreshOpenBuffers() {
+  async refreshOpenBuffers(onlyPath) {
     const { rootContext, buffers } = get();
     if (!rootContext) return;
 
+    if (activeRefresh?.root === rootContext) {
+      activeRefresh.next ??= activeRefresh.reads.then(async () => {
+        if (get().rootContext === rootContext) await get().refreshOpenBuffers();
+      });
+      return activeRefresh.next;
+    }
+
     const paths = Object.entries(buffers)
-      .filter(([path, buf]) => {
-        if ((buf.status !== "ready" && !fileMediaType(path)) || buf.isDirty || buf.isLoading)
-          return false;
-        // Filesystem events triggered by our own save round-trip don't need
-        // to rebuild the buffer — suppress for a short window so Monaco
-        // doesn't lose focus / blink on Ctrl+S.
-        if (isRecentlySavedBySelf(path)) return false;
-        return true;
-      })
+      .filter(
+        ([path, buf]) =>
+          (!onlyPath || path === onlyPath) &&
+          (buf.status === "ready" || fileMediaType(path)) &&
+          !buf.isDirty &&
+          !buf.isLoading,
+      )
       .map(([p]) => p);
 
     if (paths.length === 0) return;
 
-    const results = await Promise.allSettled(
+    const reads = Promise.allSettled(
       paths.map((path) =>
         readFileForContext(rootContext, path).then((result) => ({ path, result })),
       ),
     );
+    const refresh: NonNullable<typeof activeRefresh> = { root: rootContext, reads };
+    activeRefresh = refresh;
+    const results = await reads;
+    if (activeRefresh === refresh) activeRefresh = undefined;
     if (get().rootContext !== rootContext) return;
 
     set((state) => {

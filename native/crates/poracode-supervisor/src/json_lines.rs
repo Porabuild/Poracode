@@ -101,7 +101,7 @@ fn read_message_with_limit<E: From<io::Error>>(
     }
 }
 
-fn read_bounded_line(
+pub(super) fn read_bounded_line(
     reader: &mut impl BufRead,
     out: &mut Vec<u8>,
     max_line_bytes: usize,

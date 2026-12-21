@@ -948,7 +948,7 @@ fn sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     if let Some(cmd) = std::env::var_os("PORACODE_SIDECAR_CMD")
         && !cmd.is_empty()
     {
-        let mut command = Command::new(cmd);
+        let mut command = super::binary_exec::hidden_command(cmd);
         if let Some(script) = &config.script_path {
             command.arg(script);
         }
@@ -965,7 +965,7 @@ fn sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     )?;
 
     if let Some(node) = &config.node_executable {
-        let mut command = Command::new(node);
+        let mut command = super::binary_exec::hidden_command(node);
         command.arg(script);
         if config.electron_run_as_node {
             command.env("ELECTRON_RUN_AS_NODE", "1");
@@ -974,11 +974,11 @@ fn sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     }
 
     if !is_js_script(&script) {
-        return Ok(Command::new(script));
+        return Ok(super::binary_exec::hidden_command(script));
     }
 
     let node = resolve_node_executable(None);
-    let mut command = Command::new(node);
+    let mut command = super::binary_exec::hidden_command(node);
     command.arg(script);
     Ok(command)
 }

@@ -677,11 +677,7 @@ impl EmbeddedDb {
 
     /// Whether a thread row exists (history endpoints 404 without one).
     pub fn thread_exists(&self, thread_id: &str) -> bool {
-        let conn = self.lock();
-        conn.query_row("SELECT 1 FROM threads WHERE id = ?", [thread_id], |row| {
-            row.get::<_, i64>(0)
-        })
-        .is_ok()
+        thread_exists_locked(&self.lock(), thread_id).unwrap_or(false)
     }
 
     /// All projects, in catalog order, with camelCase aliases and a
@@ -748,7 +744,7 @@ impl EmbeddedDb {
     /// `None` when the thread row is absent (the endpoint answers 404).
     pub fn thread_items(&self, thread_id: &str) -> Result<Option<Value>, String> {
         let conn = self.lock();
-        if thread_row_locked(&conn, thread_id)?.is_none() {
+        if !thread_exists_locked(&conn, thread_id)? {
             return Ok(None);
         }
         let (rows, bytes) = thread_items_locked(&conn, thread_id)?;
@@ -765,7 +761,7 @@ impl EmbeddedDb {
     /// `None` when the thread row is absent (the endpoint answers 404).
     pub fn thread_turns(&self, thread_id: &str) -> Result<Option<Value>, String> {
         let conn = self.lock();
-        if thread_row_locked(&conn, thread_id)?.is_none() {
+        if !thread_exists_locked(&conn, thread_id)? {
             return Ok(None);
         }
         let (rows, bytes) = thread_turns_locked(&conn, thread_id)?;
@@ -2621,7 +2617,7 @@ impl EmbeddedDb {
         before_position: Option<i64>,
     ) -> Result<Option<Value>, String> {
         let conn = self.lock();
-        if thread_row_locked(&conn, thread_id)?.is_none() {
+        if !thread_exists_locked(&conn, thread_id)? {
             return Ok(None);
         }
         let limit = limit.clamp(1, 500);
@@ -2673,7 +2669,7 @@ impl EmbeddedDb {
         item_id: &str,
     ) -> Result<SingleHistoryItem, String> {
         let conn = self.lock();
-        if thread_row_locked(&conn, thread_id)?.is_none() {
+        if !thread_exists_locked(&conn, thread_id)? {
             return Ok(SingleHistoryItem::ThreadMissing);
         }
         let mut rows = query_rows(
@@ -2692,7 +2688,7 @@ impl EmbeddedDb {
     /// bounded like the canonical `dbGetThreadPromptIndex` read.
     pub fn thread_prompt_index(&self, thread_id: &str) -> Result<Option<Value>, String> {
         let conn = self.lock();
-        if thread_row_locked(&conn, thread_id)?.is_none() {
+        if !thread_exists_locked(&conn, thread_id)? {
             return Ok(None);
         }
         let mut index = poracode_hostdb_writer::reader::op_read_prompt_index(
@@ -2715,7 +2711,7 @@ impl EmbeddedDb {
         before_turn_id: Option<&str>,
     ) -> Result<Option<Value>, String> {
         let conn = self.lock();
-        if thread_row_locked(&conn, thread_id)?.is_none() {
+        if !thread_exists_locked(&conn, thread_id)? {
             return Ok(None);
         }
         let limit = limit.clamp(1, 500);
@@ -3006,6 +3002,12 @@ fn threads_locked(conn: &Connection, project_id: Option<&str>) -> Result<Value, 
     Ok(Value::Array(
         rows.into_iter().map(with_camel_aliases).collect(),
     ))
+}
+
+fn thread_exists_locked(conn: &Connection, thread_id: &str) -> Result<bool, String> {
+    conn.prepare_cached("SELECT 1 FROM threads WHERE id = ?")
+        .and_then(|mut statement| statement.exists([thread_id]))
+        .map_err(|error| error.to_string())
 }
 
 /// The thread row (camelCase aliases) on the caller's locked connection.
@@ -3515,6 +3517,28 @@ mod tests {
             )
             .expect("seed history");
         }
+        assert!(db.thread_items("missing").expect("items lookup").is_none());
+        assert!(db.thread_turns("missing").expect("turns lookup").is_none());
+        assert!(
+            db.thread_history_items_page("missing", 1, None)
+                .expect("item page lookup")
+                .is_none()
+        );
+        assert!(
+            db.thread_history_turns_page("missing", 1, None)
+                .expect("turn page lookup")
+                .is_none()
+        );
+        assert!(
+            db.thread_prompt_index("missing")
+                .expect("prompt index lookup")
+                .is_none()
+        );
+        assert!(matches!(
+            db.thread_history_item("missing", "i1")
+                .expect("single item lookup"),
+            SingleHistoryItem::ThreadMissing
+        ));
         let items = db.thread_items("t").expect("items").expect("thread");
         let turns = db.thread_turns("t").expect("turns").expect("thread");
         let history = db.thread_history("t").expect("history").expect("thread");

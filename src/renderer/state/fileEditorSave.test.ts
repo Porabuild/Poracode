@@ -165,8 +165,11 @@ it("keeps text typed during a pending save dirty and saves it on the next reques
     expect.objectContaining({ content: "submitted text", baseModifiedAtMs: 1 }),
   );
   useFileEditorStore.getState().updateBuffer("README.md", "typed while saving");
+  useFileEditorStore.getState().bumpRefreshToken();
+  await useFileEditorStore.getState().refreshOpenBuffers();
   pending.resolve({ modifiedAtMs: 2 });
   await save;
+  expect(readProjectFile).not.toHaveBeenCalled();
   expect(useFileEditorStore.getState().buffers["README.md"]).toMatchObject({
     content: "typed while saving",
     savedContent: "submitted text",
@@ -197,4 +200,60 @@ it("preserves unsaved content and its baseline when the backend rejects a confli
     modifiedAtMs: 1,
     isDirty: true,
   });
+});
+
+it("keeps the newest disk read when watcher refreshes overlap", async () => {
+  useFileEditorStore.getState().discardFileChanges("README.md");
+  const older = Promise.withResolvers<ReadProjectFileResult>();
+  const newer = Promise.withResolvers<ReadProjectFileResult>();
+  readProjectFile.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+  const first = useFileEditorStore.getState().refreshOpenBuffers();
+  const burst = Array.from({ length: 50 }, () =>
+    useFileEditorStore.getState().refreshOpenBuffers(),
+  );
+  expect(readProjectFile).toHaveBeenCalledTimes(1);
+  older.resolve(ready("older disk content", 11));
+  await first;
+  expect(useFileEditorStore.getState().buffers["README.md"]?.content).toBe("older disk content");
+  newer.resolve(ready("newer disk content", 12));
+  await Promise.all(burst);
+  expect(readProjectFile).toHaveBeenCalledTimes(2);
+  expect(useFileEditorStore.getState().buffers["README.md"]).toMatchObject({
+    content: "newer disk content",
+    modifiedAtMs: 12,
+  });
+});
+
+it("reconciles watcher events received before the save acknowledgment", async () => {
+  const pending = Promise.withResolvers<{ modifiedAtMs: number }>();
+  writeProjectFile.mockReturnValueOnce(pending.promise);
+  const editor = useFileEditorStore.getState();
+  const save = editor.saveFile("README.md");
+  readProjectFile.mockResolvedValueOnce(ready("external update", 11));
+  for (let i = 0; i < 3; i++) {
+    editor.bumpRefreshToken();
+    await editor.refreshOpenBuffers();
+  }
+  expect(readProjectFile).not.toHaveBeenCalled();
+  pending.resolve({ modifiedAtMs: 10 });
+  await save;
+  await vi.waitFor(() => {
+    expect(useFileEditorStore.getState().buffers["README.md"]?.content).toBe("external update");
+  });
+  expect(readProjectFile).toHaveBeenCalledTimes(1);
+});
+
+it("observes an external write immediately after a local save", async () => {
+  const rootContext = { ...useFileEditorStore.getState().rootContext! };
+  delete rootContext.remoteServerId;
+  useFileEditorStore.setState({ rootContext });
+  writeProjectFile.mockResolvedValueOnce({ modifiedAtMs: 10 });
+  await useFileEditorStore.getState().saveFile("README.md");
+  const saved = useFileEditorStore.getState().buffers["README.md"];
+  readProjectFile.mockResolvedValueOnce(ready("submitted text", 10));
+  await useFileEditorStore.getState().refreshOpenBuffers();
+  expect(useFileEditorStore.getState().buffers["README.md"]).toBe(saved);
+  readProjectFile.mockResolvedValueOnce(ready("external update", 11));
+  await useFileEditorStore.getState().refreshOpenBuffers();
+  expect(useFileEditorStore.getState().buffers["README.md"]?.content).toBe("external update");
 });

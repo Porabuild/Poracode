@@ -1065,7 +1065,15 @@ fn child_process_fixture_helper() {
     };
     let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
     match mode.as_str() {
-        "pipe_echo" => {
+        "pipe_echo" | "hidden_pipe_echo" => {
+            if mode == "hidden_pipe_echo" {
+                // SAFETY: this queries only the current process's console.
+                let window = unsafe { windows::Win32::System::Console::GetConsoleWindow() };
+                assert!(
+                    window.0.is_null(),
+                    "background shell child acquired a console window"
+                );
+            }
             let mut input = vec![0; PIPE_ECHO_PAYLOAD.len()];
             std::io::stdin().read_exact(&mut input).unwrap();
             assert_eq!(input, PIPE_ECHO_PAYLOAD);
@@ -4071,6 +4079,31 @@ fn pty_bridge_reports_exit_while_a_descendant_holds_the_console() {
     let (output, exit) = pty_bridge_exit("start /b ping -n 60 127.0.0.1 >nul & echo bridge-out");
     assert!(output.contains("bridge-out"), "bridge output: {output}");
     assert_eq!(exit["exitCode"], 0, "{exit}");
+}
+
+#[test]
+fn background_shell_child_stays_hidden_and_retires() {
+    let mut env = environment();
+    env.insert(
+        "PORACODE_EXECD_CHILD_MODE".into(),
+        "hidden_pipe_echo".into(),
+    );
+    assert_pipe_echo_retires(
+        PathBuf::from(std::env::var_os("ComSpec").unwrap()),
+        vec![
+            "/d".into(),
+            "/c".into(),
+            "call".into(),
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            "--exact".into(),
+            "child_process_fixture_helper".into(),
+            "--nocapture".into(),
+        ],
+        env,
+    );
 }
 
 #[test]

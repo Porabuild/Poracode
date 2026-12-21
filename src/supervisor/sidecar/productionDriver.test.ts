@@ -322,7 +322,7 @@ describe("createProductionSidecarDriver", () => {
   });
 
   it("replaces prompt settings on each turn and passes steer settings", async () => {
-    const fake = makeFakeHandle();
+    const fake = makeFakeHandle({ waitsForInterruptedTurnCompletion: true });
     const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(async () => {});
     fake.handle.steerTurn = steerTurn;
     claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
@@ -355,6 +355,12 @@ describe("createProductionSidecarDriver", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       controller.abort();
       await turn;
+      fake.getListener()?.onRuntimeEvent?.({
+        type: "turn.completed",
+        threadId: "t",
+        turnId,
+        state: "interrupted",
+      });
     };
     await submit("one", { model: "new", mode: "plan", fast: true });
     await driver.steerTurn?.({
@@ -1167,6 +1173,156 @@ describe("createProductionSidecarDriver", () => {
     expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "one" });
     harness.send({ type: "shutdown" });
     await harness.loop;
+  });
+
+  it("does not admit a new turn while the previous interrupt is pending", async () => {
+    const interrupt = Promise.withResolvers<void>();
+    const fake = makeFakeHandle({
+      waitsForInterruptedTurnCompletion: true,
+      interruptTurn: () => interrupt.promise,
+    });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    const first = new AbortController();
+    const submit = (turnId: string, signal: AbortSignal) =>
+      driver.sendPrompt(
+        { type: "send_prompt", sessionId: "s", turnId, prompt: turnId },
+        { sessionId: "s", turnId, signal, emit: () => {} },
+      );
+    const running = submit("first", first.signal);
+    await vi.waitFor(() => expect(fake.startTurn).toHaveBeenCalledOnce());
+    const cancel = driver.cancel({ type: "cancel", sessionId: "s", turnId: "first" });
+    first.abort();
+    await running;
+    const skipped = new AbortController();
+    const skippedTurn = submit("skipped", skipped.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    skipped.abort();
+    await skippedTurn;
+    const second = new AbortController();
+    const next = submit("second", second.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fake.startTurn).toHaveBeenCalledOnce();
+    expect(fake.interruptTurn).toHaveBeenCalledOnce();
+    fake.getListener()?.onRuntimeEvent?.({
+      type: "turn.completed",
+      threadId: "t",
+      turnId: "first",
+      state: "interrupted",
+    });
+    interrupt.resolve();
+    await cancel;
+    await vi.waitFor(() => expect(fake.startTurn).toHaveBeenCalledTimes(2));
+    second.abort();
+    await next;
+    await driver.shutdown?.();
+  });
+
+  it("waits for the Claude result after interrupt acknowledgement before starting a follow-up", async () => {
+    const fake = makeFakeHandle({ waitsForInterruptedTurnCompletion: true });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    const submit = (turnId: string, signal: AbortSignal) =>
+      driver.sendPrompt(
+        { type: "send_prompt", sessionId: "s", turnId, prompt: turnId },
+        { sessionId: "s", turnId, signal, emit: () => {} },
+      );
+    const first = new AbortController();
+    const running = submit("first", first.signal);
+    await vi.waitFor(() => expect(fake.startTurn).toHaveBeenCalledOnce());
+    await driver.cancel({ type: "cancel", sessionId: "s", turnId: "first" });
+    await running;
+    const second = new AbortController();
+    const next = submit("second", second.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fake.startTurn).toHaveBeenCalledOnce();
+    fake.getListener()?.onRuntimeEvent?.({
+      type: "turn.completed",
+      threadId: "t",
+      turnId: "old-provider-turn",
+      state: "interrupted",
+    });
+    await vi.waitFor(() => expect(fake.startTurn).toHaveBeenCalledTimes(2));
+    second.abort();
+    await next;
+    await driver.shutdown?.();
+  });
+
+  it("does not start a follow-up after interruption fails", async () => {
+    const fake = makeFakeHandle({
+      waitsForInterruptedTurnCompletion: true,
+      interruptTurn: async () => {
+        throw new Error("interrupt failed");
+      },
+    });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    const submit = (turnId: string) =>
+      driver.sendPrompt(
+        { type: "send_prompt", sessionId: "s", turnId, prompt: turnId },
+        { sessionId: "s", turnId, signal: new AbortController().signal, emit: () => {} },
+      );
+    const running = submit("first");
+    await vi.waitFor(() => expect(fake.startTurn).toHaveBeenCalledOnce());
+    await expect(
+      driver.cancel({ type: "cancel", sessionId: "s", turnId: "first" }),
+    ).rejects.toThrow("interrupt failed");
+    await running;
+    await expect(submit("second")).rejects.toThrow("interrupt failed");
+    expect(fake.startTurn).toHaveBeenCalledOnce();
+    await driver.shutdown?.();
+  });
+
+  it("releases a pending interruption when the session closes", async () => {
+    const interrupt = Promise.withResolvers<void>();
+    const fake = makeFakeHandle({
+      waitsForInterruptedTurnCompletion: true,
+      interruptTurn: () => interrupt.promise,
+    });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    const running = driver.sendPrompt(
+      { type: "send_prompt", sessionId: "s", turnId: "first", prompt: "first" },
+      { sessionId: "s", turnId: "first", signal: new AbortController().signal, emit: () => {} },
+    );
+    await vi.waitFor(() => expect(fake.startTurn).toHaveBeenCalledOnce());
+    const cancel = driver.cancel({ type: "cancel", sessionId: "s", turnId: "first" });
+    await vi.waitFor(() => expect(fake.interruptTurn).toHaveBeenCalledOnce());
+    fake.getListener()?.onClose?.();
+    await Promise.all([
+      expect(running).rejects.toThrow("closed unexpectedly"),
+      expect(cancel).rejects.toThrow("closed during interruption"),
+    ]);
+    interrupt.resolve();
+    await driver.shutdown?.();
   });
 
   it("does not settle a newer turn when a cancelled MCP update rejects late", async () => {

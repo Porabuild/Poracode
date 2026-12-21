@@ -306,6 +306,9 @@ export class BackendHostClient {
       queueMicrotask(() => {
         if (this.child !== child) return;
         this.rejectPendingRequests(error ?? new Error("Backend-host IPC channel closed."));
+        // A disconnected channel cannot recover while its owner remains alive.
+        // Join its retirement before admitting a successor.
+        if (!this.disposed) void this.retireChild(child).catch(() => undefined);
       });
     });
     child.on("error", (error) => this.reportProcessError(error));

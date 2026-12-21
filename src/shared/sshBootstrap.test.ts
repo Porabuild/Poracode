@@ -1344,6 +1344,29 @@ describe.runIf(process.platform !== "win32")("SSH owner lock safety", () => {
     expect(existsSync(lock)).toBe(false);
   }, 30_000);
 
+  it("allows a new owner to publish while the stale generation is being removed", async () => {
+    const home = createHome();
+    const dead = await spawnDeadProcess();
+    const lock = writeLockHolder(home, "reap-replacement", dead.pid, dead.token);
+
+    // Reacquire at the start of recursive cleanup, before it removes the claim.
+    const reaped = await runLibrary(
+      `lock="$1"
+rm() {
+  if [ "$1" = "-rf" ]; then
+    mkdir "$lock" || exit 71
+    poracode_lock_write_holder "$lock" replacement || exit 72
+  fi
+  command rm "$@"
+}
+poracode_lock_reap "$1" "$2" "$3"`,
+      [lock, String(dead.pid), dead.token],
+    );
+
+    assert.strictEqual(reaped.code, 0, reaped.stderr);
+    expect(readHolder(lock).token).toBe("replacement");
+  }, 15_000);
+
   it("serializes two reclaimers on one stale lock so only one removes it", async () => {
     const home = createHome();
     const dead = await spawnDeadProcess();

@@ -259,7 +259,6 @@ fn prepare_users_with_relay(
 
 #[cfg(windows)]
 fn resolve_relay(distro: &str) -> Result<String, String> {
-    use std::process::Command;
     use std::time::Duration;
 
     let distro = super::wsl::validate_distro_name(distro)?;
@@ -277,7 +276,7 @@ fn resolve_relay(distro: &str) -> Result<String, String> {
         return Err("MCP relay must be on a Windows drive.".to_owned());
     }
     let run = |args: &[&str]| -> Result<Vec<u8>, String> {
-        let mut command = Command::new(system.join("wsl.exe"));
+        let mut command = super::binary_exec::hidden_command(system.join("wsl.exe"));
         command
             .env_clear()
             .env("SystemRoot", root)

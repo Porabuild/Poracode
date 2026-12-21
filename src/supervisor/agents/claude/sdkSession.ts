@@ -156,6 +156,7 @@ const DEFERRED_FLUSH_RESUME_GRACE_MS = 5000;
 const CLI_SHUTDOWN_GRACE_MS = 2000;
 
 export class ClaudeSdkSession implements StructuredSessionHandle {
+  readonly waitsForInterruptedTurnCompletion = true;
   launchOptions: AgentLaunchOptions = { suppressResumeConfigOverrides: true };
   /** Inline instructions mean "skill not native" here, and a slash command must stay last. */
   readonly placesTurnContext = true;

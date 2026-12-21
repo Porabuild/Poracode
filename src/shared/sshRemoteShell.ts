@@ -300,8 +300,15 @@ poracode_lock_reap() {
   if [ "$_pc_reap_now_pid" = "$_pc_reap_pid" ] &&
     [ "$_pc_reap_now_token" = "$_pc_reap_token" ] &&
     poracode_lock_holder_stale "$_pc_reap_now_pid" "$_pc_reap_now_token"; then
-    rm -rf "$_pc_reap_dir"
-    return 0
+    # Detach the entire generation while .reap still excludes other reapers.
+    # Recursive removal in place can expose the lock again after unlinking .reap.
+    if _pc_retired="$(mktemp -d "$_pc_reap_dir.retired.XXXXXXXX")"; then
+      if mv "$_pc_reap_dir" "$_pc_retired/lock"; then
+        rm -rf "$_pc_retired"
+        return 0
+      fi
+      rmdir "$_pc_retired" 2>/dev/null || true
+    fi
   fi
   rmdir "$_pc_reap_dir/.reap" 2>/dev/null || true
   return 1

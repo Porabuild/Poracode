@@ -31,6 +31,18 @@ const MAX_WRAPPER_SCAN_BYTES: u64 = 64 * 1024;
 const INSTALLER_SHIM_MARKER: &str = "rem poracode-installer-shim v1";
 const OWNER_STOP_TIMEOUT_SECS: u64 = 10;
 
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let command = Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+    };
+    command
+}
+
 #[cfg(windows)]
 mod windows_stdio {
     use std::ffi::c_void;
@@ -140,7 +152,7 @@ pub fn run_pair(options: &PairOptions) -> i32 {
             return 1;
         }
     };
-    let mut command = Command::new(&hostd);
+    let mut command = background_command(&hostd);
     command.args(["--ssh-pair", "--root"]).arg(&root);
     if let Some(scope) = options.scope.as_deref() {
         command.args(["--scope", scope]);
@@ -196,7 +208,7 @@ pub fn run_stop(options: &StopOptions) -> i32 {
             return 1;
         }
     };
-    let output = match Command::new(&hostd)
+    let output = match background_command(&hostd)
         .args(["--host-stop", "--root"])
         .arg(&root)
         .output()
@@ -358,7 +370,7 @@ pub fn run_up(options: &UpOptions) -> i32 {
                                     "The service owner is outside the installed release.".into()
                                 );
                             }
-                            let output = Command::new(control)
+                            let output = background_command(control)
                                 .args(["--host-stop", "--root"])
                                 .arg(root)
                                 .args(["--owner-generation", &generation])
@@ -1801,7 +1813,7 @@ impl NativeCandidate {
             }
             return Ok(None);
         }
-        let output = Command::new(&self.hostd)
+        let output = background_command(&self.hostd)
             .arg("--upgrade-plan")
             .arg(database)
             .output()
@@ -1837,7 +1849,7 @@ impl NativeCandidate {
             return Err("The backup directory is outside this installation.".into());
         }
         let destination = parent.join(format!("{id}-pre-migration"));
-        let output = Command::new(&self.hostd)
+        let output = background_command(&self.hostd)
             .arg("--upgrade-backup")
             .arg(root)
             .arg(&destination)
@@ -1883,7 +1895,7 @@ impl NativeCandidate {
                     .as_u64()
                     .is_none_or(|before| before > schema)
             })
-            || !Command::new(&self.hostd)
+            || !background_command(&self.hostd)
                 .arg("--upgrade-verify-backup")
                 .arg(&path)
                 .output()
@@ -1897,7 +1909,7 @@ impl NativeCandidate {
     }
 
     fn control(&self, root: &Path, generation: &str, admit: bool) -> Result<Value, String> {
-        let mut cmd = Command::new(&self.hostd);
+        let mut cmd = background_command(&self.hostd);
         cmd.arg(if admit {
             "--upgrade-admit"
         } else {
@@ -2038,7 +2050,7 @@ fn profile_schema(hostd: &Path, root: &Path) -> Result<Option<u64>, String> {
     if !registration_present(&root.join("state.sqlite"))? {
         return Ok(None);
     }
-    let output = Command::new(hostd)
+    let output = background_command(hostd)
         .arg("--upgrade-plan")
         .arg(root.join("state.sqlite"))
         .output()
@@ -2600,7 +2612,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
     let extract_flag = if is_zip { "-xf" } else { "-xzf" };
     let tar = resolve_tar_program();
 
-    let list_out = Command::new(&tar)
+    let list_out = background_command(&tar)
         .arg(list_flag)
         .arg(&tarball)
         .output()
@@ -2611,7 +2623,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
             String::from_utf8_lossy(&list_out.stderr).trim()
         ));
     }
-    let verbose_out = Command::new(&tar)
+    let verbose_out = background_command(&tar)
         .arg(verbose_flag)
         .arg(&tarball)
         .output()
@@ -2680,7 +2692,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
             .map_err(|error| format!("could not create {}: {error}", release_dir.display()))?;
 
         created = true;
-        let extract_out = Command::new(&tar)
+        let extract_out = background_command(&tar)
             .arg(extract_flag)
             .arg(&tarball)
             .arg("-C")
@@ -3069,7 +3081,7 @@ fn saved_upgrade_launch(
 ) -> Result<(Vec<OsString>, String), String> {
     let options = saved_serve_options(&crate::args::ServeOptions::default(), root)?;
     let args = crate::delegate::serve_arguments(&options, root);
-    let expected = Command::new(&candidate.hostd)
+    let expected = background_command(&candidate.hostd)
         .arg("--upgrade-config")
         .args(&args)
         .output()
@@ -3135,7 +3147,7 @@ fn stop_live_owner_if_running(
         return Err("The live listener, TLS, relay or supervisor options cannot be reproduced. Save matching settings before upgrading.".into());
     }
     before_stop(&digest)?;
-    let output = Command::new(&hostd)
+    let output = background_command(&hostd)
         .args(["--host-stop", "--root"])
         .arg(&host_root)
         .args(["--owner-generation", &generation])
@@ -3508,7 +3520,7 @@ pub(crate) fn wait_for_upgraded_daemon(root: &Path, hostd: &Path) -> Result<(), 
     // authenticated endpoint for this generation, never an arbitrary open port.
     let mut delay = Duration::from_millis(50);
     loop {
-        let reply = Command::new(hostd)
+        let reply = background_command(hostd)
             .arg("--ssh-owner-status")
             .arg("--root")
             .arg(root)
@@ -3566,6 +3578,35 @@ fn spawn_detached(binary: &Path, args: &[OsString], cwd: &Path) -> Result<Child,
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    #[cfg(windows)]
+    #[test]
+    fn background_host_command_does_not_create_a_console() {
+        let output = super::background_command(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "standalone::tests::background_host_console_child",
+            ])
+            .env("PORACODE_TEST_BACKGROUND_CONSOLE", "1")
+            .output()
+            .expect("run console probe");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_host_console_child() {
+        if std::env::var_os("PORACODE_TEST_BACKGROUND_CONSOLE").is_none() {
+            return;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetConsoleWindow() -> *mut std::ffi::c_void;
+        }
+        // SAFETY: GetConsoleWindow takes no arguments and returns a window handle.
+        assert!(unsafe { GetConsoleWindow() }.is_null());
+    }
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
