@@ -157,7 +157,10 @@ impl ManagedCustodySession {
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sql_failed)?;
             json!(blocked)
-        } else if params["query"] == "executionScopesClear" {
+        } else if params["query"] == "executionScopesClear"
+            || params["query"] == "recoveryScopesClear"
+        {
+            let include_global = params["query"] == "executionScopesClear";
             check_authority(&tx, params)?;
             let scopes = params["scopeKeys"]
                 .as_array()
@@ -176,7 +179,7 @@ impl ManagedCustodySession {
                     "SELECT EXISTS(SELECT 1 FROM execution_claims INDEXED BY execution_claims_live_scope WHERE scope_kind='controlled-windows-terminal' AND scope_key=?1 AND state<>'retired')",
                     [scope], |row| row.get(0)
                 ).map_err(sql_failed)?;
-                if active || is_scope_quarantined(&tx, scope, None, true)? {
+                if active || is_scope_quarantined(&tx, scope, None, include_global)? {
                     clear = false;
                     break;
                 }

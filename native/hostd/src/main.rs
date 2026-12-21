@@ -2040,9 +2040,38 @@ fn build_execd_client(
     Arc::new(connect().unwrap_or_else(ExecdClient::unavailable))
 }
 
-fn reconcile_startup_threads(db: &EmbeddedDb, execd: &ExecdClient) -> Result<(), String> {
-    if let Some(blocked) = execd.startup_blocked_threads() {
-        db.reconcile_startup_threads(&blocked, execd.is_execd_connected())?;
+fn reconcile_startup_threads(
+    db: &Arc<EmbeddedDb>,
+    execd: &ExecdClient,
+    events: &Arc<EventBus>,
+) -> Result<(), String> {
+    let owner = Arc::downgrade(db);
+    let bus = Arc::downgrade(events);
+    execd.reconcile_startup(
+        |blocked, managed| db.reconcile_startup_threads(blocked, managed),
+        move |ids| {
+            let (Some(db), Some(events)) = (owner.upgrade(), bus.upgrade()) else {
+                return Ok(());
+            };
+            project_retired_threads(&db, &events, ids)
+        },
+    )
+}
+
+fn project_retired_threads(db: &EmbeddedDb, events: &EventBus, ids: &[&str]) -> Result<(), String> {
+    let delta = db
+        .execute_op(
+            "mark_live_threads_inactive",
+            &json!({"projection":"custody", "scopes":ids, "blocked":[], "pending":{}}),
+        )
+        .map_err(|e| e.message)?;
+    for update in delta["updates"].as_array().into_iter().flatten() {
+        events.publish(json!({
+            "type":"thread-state", "threadId":update["id"], "agentKind":update["agentKind"],
+            "status":update["status"], "attention":update["attention"],
+            "canResumeWithConfig":update["canResumeWithConfig"],
+            "errorMessage":"", "interruptedTurn":update["interruptedTurn"],
+        }));
     }
     Ok(())
 }
@@ -2481,6 +2510,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         None => None,
     };
 
+    // The bus must exist before the bridge connects so the push-event pump
+    // and every WebSocket subscriber share one event log.
+    let events = Arc::new(EventBus::new());
     let serve_execd = supervisor_options.is_none().then(|| {
         build_execd_client(
             &root,
@@ -2492,7 +2524,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         )
     });
     if let Some(execd) = &serve_execd
-        && let Err(error) = reconcile_startup_threads(&db, execd)
+        && let Err(error) = reconcile_startup_threads(&db, execd, &events)
     {
         let _ = execd.clean_shutdown();
         db.clean_shutdown();
@@ -2534,9 +2566,6 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(web) = web {
         state = state.with_web(web);
     }
-    // The bus must exist before the bridge connects so the push-event pump
-    // and every WebSocket subscriber share one event log.
-    let events = Arc::new(EventBus::new());
     let mut supervisor_attachment = match &supervisor_options {
         Some(options) => {
             match SupervisorAttachment::connect(
@@ -3724,7 +3753,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         custody_holder.custody(),
         custody_holder.environment_write_permit(),
     );
-    if let Err(error) = reconcile_startup_threads(&db, &execd) {
+    if let Err(error) = reconcile_startup_threads(&db, &execd, &events) {
         let _ = execd.clean_shutdown();
         db.clean_shutdown();
         custody_holder.release();

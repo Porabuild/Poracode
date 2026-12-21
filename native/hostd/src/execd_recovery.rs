@@ -473,20 +473,63 @@ mod tests {
         assert!(new.is_execd_connected());
         assert!(!new.thread_scopes_clear("survivor"));
         assert!(new.thread_scopes_clear("unrelated"));
-        let blocked = new.startup_blocked_threads().ok_or(CONFLICT)?;
-        assert!(blocked.contains("survivor"));
-        assert!(!blocked.contains("unrelated"));
+        let seed = Connection::open(&database).map_err(|e| e.to_string())?;
+        seed.execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('survivor','p','test','codex','{}','working','working','2026-01-01','2026-01-01'),
+                     ('unrelated','p','test','codex','{}','working','working','2026-01-01','2026-01-01');
+        ").map_err(|e|e.to_string())?;
+        let read = |id: &str| {
+            db.execute_op("read_thread", &json!({"id":id}))
+                .map_err(|e| e.to_string())
+        };
+        let events = Arc::new(poracode_hostd::events::EventBus::new());
+        let owner = Arc::clone(&db);
+        let bus = Arc::clone(&events);
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&attempts);
+        new.reconcile_startup(
+            |blocked, managed| db.reconcile_startup_threads(blocked, managed),
+            move |ids| {
+                let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                let result = crate::project_retired_threads(&owner, &bus, ids);
+                if first {
+                    assert!(result.is_err());
+                    let conn = Connection::open(&database).map_err(|e| e.to_string())?;
+                    conn.execute_batch("DROP TRIGGER fail_release")
+                        .map_err(|e| e.to_string())?;
+                }
+                result
+            },
+        )?;
+        seed.execute_batch(
+            "CREATE TRIGGER fail_release BEFORE UPDATE ON threads WHEN OLD.id='survivor'
+            BEGIN SELECT RAISE(ABORT, 'fixture projection failure'); END;",
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(read("survivor")?["status"], "error");
+        assert_eq!(read("unrelated")?["status"], "inactive");
+        let (subscription, messages) = events.subscribe_v3(true);
         std::fs::write(root.join("finish"), []).map_err(|e| e.to_string())?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !new.thread_scopes_clear("survivor") {
-            assert!(new.is_execd_connected());
-            assert!(
-                std::time::Instant::now() < deadline,
-                "Missing orphan retirement"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(new.startup_blocked_threads().ok_or(CONFLICT)?.is_empty());
+        let message = messages
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|e| e.to_string())?;
+        events.unsubscribe(&subscription);
+        use poracode_hostd::events::BusMessage;
+        let (BusMessage::Shared(_, state) | BusMessage::Desktop(_, state)) = message else {
+            return Err("Missing recovery status".into());
+        };
+        assert_eq!(state["type"], "thread-state");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(state["threadId"], "survivor");
+        assert_eq!(state["status"], "inactive");
+        assert_eq!(state["interruptedTurn"], "restart");
+        assert_eq!(state["errorMessage"], "");
+        assert_eq!(read("survivor")?["status"], "inactive");
+        assert!(new.is_execd_connected());
+        assert!(new.thread_scopes_clear("survivor"));
         new.clean_shutdown()?;
         drop(handle);
         drop(old);

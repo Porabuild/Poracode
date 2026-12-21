@@ -582,6 +582,7 @@ impl EmbeddedDb {
             op,
             "sync_all"
                 | "sync_changes"
+                | "mark_live_threads_inactive"
                 | "upsert_thread"
                 | "catalog_thread_patch"
                 | "set_threads_done"
