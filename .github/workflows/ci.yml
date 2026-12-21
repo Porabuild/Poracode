@@ -287,7 +287,7 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+          prefix-key: rust-helper-ci
 
       - name: Install Linux integration-test tools
         if: runner.os == 'Linux'
@@ -543,6 +543,8 @@ jobs:
     name: Host services (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.host_services == 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

@@ -96,7 +96,7 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: win-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: win-arm64-helpers
 
       - name: Build Windows arm64 helpers
         if: steps.prebuilt-win-arm64-master.outputs.cache-hit != 'true' && steps.prebuilt-win-arm64-restore.outputs.cache-hit != 'true'
@@ -188,7 +188,8 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: execd-${{ inputs.channel }}-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+          # Share third-party dependencies with full server builds on the same OS and architecture.
+          shared-key: release-host
 
       - name: Cache prebuilt native helpers
         id: prebuilt-native-helpers-master
@@ -591,7 +592,7 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+          shared-key: release-host
 
       - name: Cache prebuilt native helpers
         id: prebuilt-native-helpers-master
