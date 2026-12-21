@@ -262,6 +262,7 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
     }
     json!({
         "protocolVersion": crate::REMOTE_PROTOCOL_VERSION,
+        "toolPresentation": &*super::presentation::CATALOG,
         "kind": crate::HELPER_NAME,
         "runtime": crate::HELPER_NAME,
         "hostMode": ctx.host_mode,
@@ -1080,6 +1081,15 @@ fn handle_host_update_check(ctx: &V3DispatchContext<'_>) -> V3Response {
 }
 
 fn handle_host_update_install(ctx: &V3DispatchContext<'_>) -> V3Response {
+    if ctx.native_requests.is_some()
+        && host_update_state_response(ctx)["status"]["type"] != "downloaded"
+    {
+        return V3Response::error(
+            409,
+            "host_update_not_ready",
+            "No host update is ready to install.",
+        );
+    }
     let Some(res) = ctx.call_native_request("install-update", json!({})) else {
         return V3Response::error(
             503,
@@ -1088,7 +1098,7 @@ fn handle_host_update_install(ctx: &V3DispatchContext<'_>) -> V3Response {
         );
     };
     match res {
-        Ok(_) => V3Response::json(200, json!({ "ok": true })),
+        Ok(_) => V3Response::json(202, json!({})),
         Err(msg) => V3Response::error(502, "host_update_failed", &msg),
     }
 }
@@ -2130,6 +2140,18 @@ fn handle_agent_profiles_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_
     }
 }
 
+fn memory_settings(ctx: &V3DispatchContext<'_>) -> Result<Value, V3Response> {
+    let (settings, _) = crate::settings_authority::read_compat_shared_object(ctx.settings, ctx.db)
+        .map_err(|_| V3Response::error(500, "database_error", "The host database read failed."))?;
+    let memory = &settings["memory"];
+    Ok(json!({
+        "enabled": memory["enabled"].as_bool().unwrap_or(false),
+        "learning": memory["learning"].as_bool().unwrap_or(true),
+        "syncEnabled": memory["syncEnabled"].as_bool().unwrap_or(true),
+        "captureTiming": memory["captureTiming"].as_str().filter(|timing| matches!(*timing, "settle-90s" | "custom" | "lifecycle")).unwrap_or("settle-2m"),
+    }))
+}
+
 fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -2143,7 +2165,18 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         return V3Response::error(400, "invalid_request", "action is required.");
     };
     let res = match action {
-        "status" => db.execute_op("read_memory_status", &body),
+        "status" => {
+            let mut status = match memory_settings(ctx) {
+                Ok(settings) => settings,
+                Err(resp) => return resp,
+            };
+            db.execute_op("read_memory_status", &body).map(|row| {
+                if let (Value::Object(fields), Value::Object(counts)) = (&mut status, row) {
+                    fields.extend(counts);
+                }
+                status
+            })
+        }
         "list" => db.execute_op("read_memory_entries", &body),
         "save" => {
             let mut params = body
@@ -2186,8 +2219,42 @@ fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match db.execute_op("merge_memory_sync_state", &json!({ "state": body })) {
-        Ok(val) => V3Response::json(200, val),
+    if !body["entries"].is_array() || !body["tombstones"].is_array() {
+        return V3Response::error(
+            400,
+            "invalid_request",
+            "Expected memory entries and tombstones.",
+        );
+    }
+    let settings = match memory_settings(ctx) {
+        Ok(settings) => settings,
+        Err(resp) => return resp,
+    };
+    if settings["enabled"] != true || settings["syncEnabled"] != true {
+        return V3Response::json(
+            200,
+            json!({"synced":false,"state":{"entries":[],"tombstones":[]}}),
+        );
+    }
+    let Ok(projects) = db.projects() else {
+        return V3Response::error(500, "database_error", "The host database read failed.");
+    };
+    let keys: Map<String, Value> = projects
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|project| {
+            let id = project["id"].as_str()?;
+            let key =
+                crate::native_supervisor::git_workspace::memory_repo_key(&project["location"])?;
+            Some((id.to_owned(), Value::String(key)))
+        })
+        .collect();
+    match db.execute_op(
+        "sync_memory",
+        &json!({ "state": body, "projectRepoKeys": keys }),
+    ) {
+        Ok(val) => V3Response::json(200, json!({"synced":true,"state":val["state"]})),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
 }

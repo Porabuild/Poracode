@@ -172,7 +172,9 @@ pub fn handle(
         "port-forward" => handle_port_operation("forwardPort", req, ctx, session),
         "port-enter" => handle_port_operation("enterPortForward", req, ctx, session),
         "port-unforward" => handle_port_operation("unforwardPort", req, ctx, session),
-        "procedure-call" | "thread-runtime-procedure" => handle_procedure_call(req, ctx, session),
+        "procedure-call" | "thread-runtime-procedure" => {
+            handle_procedure_call(req, ctx, session, route_id == "thread-runtime-procedure")
+        }
         "project-command" => handle_project_command(req, ctx),
         "project-settings" => handle_project_settings(ctx, params),
         "push-config" => handle_push_config(ctx),
@@ -1997,6 +1999,30 @@ fn inbox_query_json(req: &V3Request<'_>) -> Value {
     Value::Object(map)
 }
 
+fn remote_pr_watch(mut watch: Value) -> Value {
+    if let Some(fields) = watch.as_object_mut() {
+        fields.retain(|key, _| !key.contains('_'));
+        for key in ["watchEnabled", "autoMerge"] {
+            if let Some(value) = fields.get_mut(key) {
+                *value = json!(*value == 1 || *value == true);
+            }
+        }
+        for key in ["worktreePath", "agentKind", "config", "reviewScope"] {
+            if fields.get(key).is_some_and(Value::is_null) {
+                fields.remove(key);
+            }
+        }
+        for key in ["config", "reviewScope"] {
+            if let Some(raw) = fields.get(key).and_then(Value::as_str)
+                && let Ok(parsed) = serde_json::from_str(raw)
+            {
+                fields.insert(key.to_owned(), parsed);
+            }
+        }
+    }
+    watch
+}
+
 fn handle_pr_watch_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -2024,7 +2050,7 @@ fn handle_pr_watch_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
                 })
                 .cloned()
                 .unwrap_or(Value::Null);
-            V3Response::json(200, json!({ "watch": found }))
+            V3Response::json(200, json!({ "watch": remote_pr_watch(found) }))
         }
         Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
     }
@@ -2035,20 +2061,24 @@ fn handle_pr_watch_check(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let (Some(project_id), Some(pr_number)) = (
+        body["projectId"].as_str().filter(|s| !s.trim().is_empty()),
+        body["prNumber"].as_i64().filter(|n| *n > 0),
+    ) else {
+        return V3Response::error(400, "invalid_request", "Expected a project and PR number.");
+    };
     if let Some(durable) = ctx.durable {
-        if let (Some(project_id), Some(pr_number)) = (
-            body.get("projectId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty()),
-            body.get("prNumber")
-                .and_then(Value::as_i64)
-                .filter(|n| *n > 0),
-        ) {
-            if let Err(err) = durable.check_pr_watch(project_id, pr_number) {
-                return V3Response::error(400, "pr_watch_check_failed", &err);
-            }
-        } else {
-            let _ = durable.tick_pr_watches_once(now_ms());
+        // The wire reply acknowledges a request, including a watch removed
+        // since the client's last read. A missing key must never tick all PRs.
+        if durable
+            .check_existing_pr_watch(project_id, pr_number)
+            .is_err()
+        {
+            return V3Response::error(
+                400,
+                "pr_watch_check_failed",
+                "The host could not check this PR watch.",
+            );
         }
     }
     V3Response::json(200, json!({ "ok": true }))
@@ -2108,7 +2138,7 @@ fn handle_pr_watch_upsert(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         Err(resp) => return resp,
     };
     match db.upsert_pr_watch(&body, ctx.events) {
-        Ok(watch) => V3Response::json(200, json!({ "watch": watch })),
+        Ok(watch) => V3Response::json(200, json!({ "watch": remote_pr_watch(watch) })),
         Err(msg) => V3Response::error(400, "invalid_pr_watch", &msg),
     }
 }
@@ -2486,6 +2516,7 @@ fn handle_procedure_call(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     session: Option<&AuthenticatedSession>,
+    versioned: bool,
 ) -> V3Response {
     let body = match req.json_body() {
         Ok(v) => v,
@@ -2515,7 +2546,7 @@ fn handle_procedure_call(
     }
     let mut payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
     let launch = matches!(procedure, "startThread" | "ensureThreadRunning");
-    if let Err(resp) = super::require_runtime_route(req, launch.then_some(&payload)) {
+    if let Err(resp) = super::require_runtime_route(launch.then_some(&payload), versioned) {
         return resp;
     }
     if super::has_untrusted_launch_overrides(procedure, &payload) {

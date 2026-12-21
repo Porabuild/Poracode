@@ -471,6 +471,7 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
           "src/shared/sshRemoteShell.ts",
           "src/shared/sshRemoteScripts.ts",
           "src/shared/remote/protocol/core.ts",
+          "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
         ]) {
           assert.ok(key.includes(input), `${step.id} must include ${input}`);
         }

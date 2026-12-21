@@ -20,6 +20,7 @@ const SOURCE_PATHS = [
   "resources",
   "build",
   "native",
+  "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
   "scripts",
   "package.json",
   "bun.lock",
