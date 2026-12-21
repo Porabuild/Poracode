@@ -268,6 +268,14 @@ struct TerminalRuntimeState {
     handle: Option<Arc<ExecdExecutionHandle>>,
     input_serial: Arc<Mutex<u64>>,
     goal_pending: Arc<AtomicBool>,
+    initial_submission: Option<PendingTerminalSubmission>,
+}
+
+struct PendingTerminalSubmission {
+    provider: String,
+    output: String,
+    input: String,
+    ready: bool,
 }
 
 #[derive(Clone)]
@@ -285,6 +293,46 @@ impl TerminalRuntimeState {
             goal_pending: Arc::clone(&self.goal_pending),
         })
     }
+}
+
+fn take_ready_terminal_input(term: &mut TerminalRuntimeState) -> Option<(TerminalInput, String)> {
+    if !term.initial_submission.as_ref().is_some_and(|p| p.ready) {
+        return None;
+    }
+    let input = term.input()?;
+    let pending = term.initial_submission.take()?;
+    Some((input, pending.input))
+}
+
+fn dispatch_initial_terminal_input(
+    inner: &Arc<ThreadSessionInner>,
+    thread_id: &str,
+    generation: ExecutionGeneration,
+    instance_id: &str,
+    submission: Option<(TerminalInput, String)>,
+) {
+    let Some((input, prompt)) = submission else {
+        return;
+    };
+    let weak = Arc::downgrade(inner);
+    let thread_id = thread_id.to_owned();
+    let instance_id = instance_id.to_owned();
+    std::thread::spawn(move || {
+        let Some(inner) = weak.upgrade() else { return };
+        let current = {
+            let guard = lock_unpoisoned(&inner.state);
+            guard.sessions.get(&thread_id).is_some_and(|session| {
+                session.generation == generation
+                    && session
+                        .terminal
+                        .as_ref()
+                        .is_some_and(|term| term.instance_id == instance_id && !term.exited)
+            })
+        };
+        if current && let Err(error) = input.write_input(prompt.as_bytes()) {
+            eprintln!("Failed to submit initial terminal input for {thread_id}: {error}");
+        }
+    });
 }
 
 impl TerminalInput {
@@ -2464,6 +2512,13 @@ impl ThreadSessionService {
         {
             return Err("MCP descriptors are not supported in WSL".into());
         }
+        if payload
+            .get("commandOverride")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            super::providers::append_terminal_config(&provider_id, &mut profile_args, &config);
+        }
         let override_args = parse_string_array(payload.get("argsOverride"));
         profile_args.append(&mut args);
         profile_args.extend(if override_args.is_empty() {
@@ -2540,6 +2595,26 @@ impl ThreadSessionService {
             .and_then(Value::as_str)
             .map(str::to_owned);
 
+        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        let wait_for_composer = payload
+            .get("commandOverride")
+            .and_then(Value::as_str)
+            .is_none()
+            && super::providers::terminal_waits_for_composer(&provider_id);
+        let initial_submission = if wait_for_composer && !formatted.is_empty() {
+            let mut input = formatted.clone();
+            if !input.ends_with(['\r', '\n']) {
+                input.push('\r');
+            }
+            Some(PendingTerminalSubmission {
+                provider: provider_id.clone(),
+                output: String::new(),
+                input,
+                ready: false,
+            })
+        } else {
+            None
+        };
         let record = LiveThreadSession {
             cwd: cwd.clone(),
             wsl_distro: None,
@@ -2577,6 +2652,7 @@ impl ThreadSessionService {
             pending_steer: None,
             structured_handle: None,
             terminal: Some(TerminalRuntimeState {
+                initial_submission,
                 instance_id: term_instance_id.clone(),
                 cols,
                 rows,
@@ -2608,8 +2684,12 @@ impl ThreadSessionService {
         params.rows = rows;
         params.mode = StartMode::Pty;
 
-        let callbacks =
-            self.build_terminal_callbacks(thread_id.clone(), generation, term_instance_id, files);
+        let callbacks = self.build_terminal_callbacks(
+            thread_id.clone(),
+            generation,
+            term_instance_id.clone(),
+            files,
+        );
         let handle = match self.inner.backend.execd().open_execution(params, callbacks) {
             Ok(h) => h,
             Err(err) => {
@@ -2620,6 +2700,7 @@ impl ThreadSessionService {
 
         let mut state_event: Option<Value> = None;
         let mut stale_handle: Option<Arc<ExecdExecutionHandle>> = None;
+        let mut submission = None;
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
             if let Some(session) = guard.sessions.get_mut(&thread_id)
@@ -2627,6 +2708,7 @@ impl ThreadSessionService {
                 && let Some(term) = session.terminal.as_mut()
             {
                 term.handle = Some(Arc::clone(&handle));
+                submission = take_ready_terminal_input(term);
                 if session.status == ThreadStatus::Launching {
                     session.status = ThreadStatus::Idle;
                     session.attention = ThreadAttention::None;
@@ -2647,12 +2729,18 @@ impl ThreadSessionService {
             let _ = stale.close();
             return Err("Terminal session was replaced before startup completed.".to_owned());
         }
+        dispatch_initial_terminal_input(
+            &self.inner,
+            &thread_id,
+            generation,
+            &term_instance_id,
+            submission,
+        );
         if let Some(ev) = state_event {
             self.inner.publish_thread_state(&ev);
         }
 
-        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
-        if !formatted.is_empty() {
+        if !formatted.is_empty() && !wait_for_composer {
             let mut to_send = formatted;
             if !to_send.ends_with('\r') && !to_send.ends_with('\n') {
                 to_send.push('\r');
@@ -2705,7 +2793,7 @@ impl ThreadSessionService {
             let Some(inner) = inner_out.upgrade() else {
                 return;
             };
-            let (decoded, output_length, from_cursor, cols, state_event) = {
+            let (decoded, output_length, from_cursor, cols, state_event, submission) = {
                 let mut guard = lock_unpoisoned(&inner.state);
                 let Some(session) = guard.sessions.get_mut(&tid_out) else {
                     return;
@@ -2723,6 +2811,22 @@ impl ThreadSessionService {
                 if text.is_empty() {
                     return;
                 }
+                if let Some(pending) = term.initial_submission.as_mut() {
+                    pending.output.push_str(&text);
+                    if pending.output.len() > 32768 {
+                        let start = pending
+                            .output
+                            .char_indices()
+                            .find(|(i, _)| *i >= pending.output.len() - 16384)
+                            .map_or(0, |(i, _)| i);
+                        pending.output.drain(..start);
+                    }
+                    pending.ready |= super::providers::terminal_composer_ready(
+                        &pending.provider,
+                        &pending.output,
+                    );
+                }
+                let submission = take_ready_terminal_input(term);
                 let cols_val = u32::from(term.cols);
                 let col_opt = (MIN_TERMINAL_COLS..=MAX_TERMINAL_COLS)
                     .contains(&cols_val)
@@ -2741,8 +2845,9 @@ impl ThreadSessionService {
                     );
                     state_ev = Some(session.thread_state_event(false));
                 }
-                (text, to, from, col_opt, state_ev)
+                (text, to, from, col_opt, state_ev, submission)
             };
+            dispatch_initial_terminal_input(&inner, &tid_out, generation, &inst_out, submission);
             if let Some(ev) = state_event {
                 inner.publish_thread_state(&ev);
             }

@@ -2078,6 +2078,7 @@ msgid "Allow camera access for this site in your browser settings and try again,
 msgstr "Permite el acceso a la cámara para este sitio en la configuración del navegador e inténtalo de nuevo, o pega el enlace de emparejamiento en su lugar."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
 msgstr "Permite conexiones en tu red local. Otras personas en la red pueden leer las conexiones HTTP. Úsalo solo en redes de confianza o configura HTTPS."
 
@@ -10844,6 +10845,7 @@ msgid "Local model profile"
 msgstr "Perfil de modelo local"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Local network access"
 msgstr "Acceso a la red local"
 
@@ -15850,6 +15852,7 @@ msgstr "Acceso remoto"
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Remote Access"
 msgstr "Acceso remoto"
 

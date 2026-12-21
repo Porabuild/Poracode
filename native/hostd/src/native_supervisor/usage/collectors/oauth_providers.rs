@@ -829,17 +829,21 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
     {
         let entitlement = json_f64(&q["entitlement"]);
         let remaining = json_f64(&q["remaining"]);
-        let used_pct = json_f64(&q["percent_remaining"])
-            .map(|r| 100.0 - r)
-            .or_else(|| {
-                if let (Some(e), Some(r)) = (entitlement, remaining)
-                    && e > 0.0
-                {
-                    Some(((e - r) / e) * 100.0)
-                } else {
-                    None
-                }
-            });
+        let used_pct = if entitlement.is_some_and(|e| e <= 0.0) {
+            None
+        } else {
+            json_f64(&q["percent_remaining"])
+                .map(|r| 100.0 - r)
+                .or_else(|| {
+                    if let (Some(e), Some(r)) = (entitlement, remaining)
+                        && e > 0.0
+                    {
+                        Some(((e - r) / e) * 100.0)
+                    } else {
+                        None
+                    }
+                })
+        };
         if let Some(pct) = used_pct {
             let mut w = Map::new();
             w.insert("id".into(), json!("monthly"));
@@ -900,6 +904,17 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
         snap.insert("credits".into(), json!({ "balance": 0, "unlimited": true }));
     }
     Value::Object(snap)
+}
+
+#[test]
+fn zero_copilot_entitlement_does_not_report_exhausted_quota() {
+    let body = json!({
+        "copilot_plan": "free",
+        "quota_snapshots": {
+            "premium_interactions": {"entitlement": 0, "remaining": 0, "percent_remaining": 0}
+        }
+    });
+    assert_eq!(parse_copilot_usage(&body, 0)["windows"], json!([]));
 }
 
 // Ask gh to perform the authenticated read itself. Never export its token,

@@ -66,6 +66,15 @@ describe("SETTINGS_SEARCH_INDEX", () => {
 });
 
 describe("searchSettings", () => {
+  it("finds Remote Access and local network controls on the host", () => {
+    expect(
+      searchSettings("Remote Access", t).some((r) => r.anchor === "remoteAccess.enabled"),
+    ).toBe(true);
+    expect(searchSettings("LAN", t).some((r) => r.anchor === "remoteAccess.lan")).toBe(true);
+    expect(searchSettings("LAN", t, { remoteSession: true })).not.toContainEqual(
+      expect.objectContaining({ anchor: "remoteAccess.lan" }),
+    );
+  });
   it("returns nothing for a blank query", () => {
     expect(searchSettings("", t)).toEqual([]);
     expect(searchSettings("   ", t)).toEqual([]);

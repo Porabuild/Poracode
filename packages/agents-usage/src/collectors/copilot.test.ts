@@ -3,6 +3,18 @@ import { createFakeHost, FAKE_NOW_MS } from "../testHost";
 import { collectCopilot, COPILOT_USER_ENDPOINT, parseCopilotUsage } from "./copilot";
 
 describe("parseCopilotUsage", () => {
+  it("does not infer exhausted quota from a zero entitlement", () => {
+    const snapshot = parseCopilotUsage(
+      {
+        copilot_plan: "free",
+        quota_snapshots: {
+          premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 0 },
+        },
+      },
+      0,
+    );
+    expect(snapshot.windows).toEqual([]);
+  });
   it("maps premium_interactions percent_remaining to usedPercent", () => {
     const body = {
       copilot_plan: "copilot_pro",

@@ -233,8 +233,7 @@ pub(crate) struct SpawnedPty {
     pub master: File,
 }
 
-/// A non-PTY child. stdout and stderr share one pipe so the existing
-/// single-cursor output framing stays ordered; stdin is a separate pipe.
+/// A non-PTY child. Only stdout carries the provider protocol.
 pub(crate) struct SpawnedPipe {
     pub pid: u32,
     pub reader: File,
@@ -679,11 +678,14 @@ fn spawn_pty(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPty, 
     })
 }
 
-/// Spawn `start` with piped stdio in its own session. The child calls
-/// `setsid`, binds the pipe ends to stdin/stdout/stderr (stderr shares
-/// stdout so the framed output stream stays single-cursor), then execs.
+/// Spawn in a separate session. Match Windows pipe mode by keeping diagnostics
+/// out of the protocol stream, even when a diagnostic is itself valid JSON.
 fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPipe, ()> {
     let child = ChildCommand::new(start)?;
+    let stderr = File::options()
+        .write(true)
+        .open("/dev/null")
+        .map_err(|_| ())?;
     let (stdin_read, stdin_write) = pipe_pair()?;
     let (stdout_read, stdout_write) = match pipe_pair() {
         Ok(pair) => pair,
@@ -711,7 +713,7 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             }
             if libc::dup2(stdin_read, 0) < 0
                 || libc::dup2(stdout_write, 1) < 0
-                || libc::dup2(stdout_write, 2) < 0
+                || libc::dup2(stderr.as_raw_fd(), 2) < 0
             {
                 libc::_exit(127);
             }
@@ -4124,7 +4126,7 @@ mod tests {
     fn pipe_mode_round_trips_raw_stdin_and_retires_the_group_on_close() {
         let start = Start {
             command: "/bin/sh".into(),
-            args: vec!["-c".into(), "cat".into()],
+            args: vec!["-c".into(), "echo diagnostic >&2; exec cat".into()],
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
             env: std::collections::BTreeMap::new(),
             cols: 80,

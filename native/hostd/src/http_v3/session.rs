@@ -1094,7 +1094,7 @@ fn handle_project_notes_read(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    match db.project_notes(project_id) {
+    match db.stored_project_notes(project_id) {
         Ok(Some(notes)) => V3Response::json(200, json!({ "notes": notes, "guardedWrites": 1 })),
         Ok(None) => V3Response::error(404, "project_not_found", "Project not found."),
         Err(_) => V3Response::error(500, "database_error", "The host database read failed."),

@@ -1,3 +1,4 @@
+import { usageDisplayLabel } from "./usageDisplayLabel";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { usePostDragClickGuard } from "@/renderer/components/common/usePostDragClickGuard";
 import type { ReactNode } from "react";
@@ -150,7 +151,8 @@ export function UsageProviderCardView(props: {
   draggable?: boolean | undefined;
   onToggleCollapse: (id: string) => void;
 }) {
-  const { id, label, index, compact, collapsed, draggable = true, onToggleCollapse } = props;
+  const { id, index, compact, collapsed, draggable = true, onToggleCollapse } = props;
+  const label = usageDisplayLabel(id, props.label, props.snapshot);
   const { t } = useLingui();
   const { snapshot, refreshing, onRefresh, refreshDisabled = false } = props;
   const { ref, handleRef, isDragging } = useSortable({
@@ -169,6 +171,7 @@ export function UsageProviderCardView(props: {
     snapshot,
     showEstimatedCost,
   );
+  const plan = snapshot?.plan === label ? undefined : snapshot?.plan;
   const Chevron = collapsed ? ChevronRight : ChevronDown;
 
   return (
@@ -207,10 +210,10 @@ export function UsageProviderCardView(props: {
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="flex min-w-0 items-baseline gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{label}</span>
-              {snapshot?.plan || (snapshot?.authenticatedAs && !props.showAccount) ? (
+              {plan || (snapshot?.authenticatedAs && !props.showAccount) ? (
                 <PlanLabel
-                  plan={snapshot.plan ?? snapshot.authenticatedAs!}
-                  {...(snapshot.authenticatedAs && !props.showAccount
+                  plan={plan ?? snapshot?.authenticatedAs!}
+                  {...(snapshot?.authenticatedAs && !props.showAccount
                     ? { account: snapshot.authenticatedAs }
                     : {})}
                 />
