@@ -53,7 +53,7 @@ fn regular_directory(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn directory_identity(path: &Path) -> Result<(u64, u64), String> {
+pub(crate) fn directory_identity(path: &Path) -> Result<(u64, u64), String> {
     regular_directory(path)?;
     #[cfg(unix)]
     {

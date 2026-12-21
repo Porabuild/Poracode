@@ -934,7 +934,7 @@ impl RetainedTerminalCache {
 
 #[derive(Default)]
 struct SessionsState {
-    pending_starts: HashSet<String>,
+    pending_starts: HashMap<String, String>,
     sessions: BTreeMap<String, LiveThreadSession>,
     sessions_by_provider_session_id: HashMap<String, String>,
     follow_up_queues: HashMap<String, ThreadFollowUpQueue>,
@@ -981,6 +981,7 @@ impl Drop for AgentStartGuard<'_> {
         lock_unpoisoned(&self.0.state)
             .pending_starts
             .remove(&self.1);
+        self.0.agent_started.notify_all();
     }
 }
 
@@ -1002,6 +1003,7 @@ struct ThreadSessionInner {
     computer_use: Mutex<Option<Arc<ComputerUseService>>>,
     extra_env: Mutex<BTreeMap<String, String>>,
     state: Mutex<SessionsState>,
+    agent_started: std::sync::Condvar,
     disposed: AtomicBool,
 }
 
@@ -1049,7 +1051,7 @@ impl ThreadSessionService {
         let state = lock_unpoisoned(&self.inner.state);
         let pending = state
             .pending_starts
-            .iter()
+            .keys()
             .filter(|id| !state.sessions.contains_key(*id))
             .count();
         (state.sessions.len(), pending)
@@ -1153,6 +1155,7 @@ impl ThreadSessionService {
             computer_use: Mutex::new(None),
             extra_env: Mutex::new(BTreeMap::new()),
             state: Mutex::new(SessionsState::default()),
+            agent_started: std::sync::Condvar::new(),
             disposed: AtomicBool::new(false),
         });
         inner.runtime.set_owner(Arc::downgrade(&inner));
@@ -1799,7 +1802,11 @@ impl ThreadSessionService {
         self.start_thread(&Value::Object(hydrated), false)
     }
 
-    fn admit_agent_start(&self, thread_id: &str) -> Result<(AgentStartGuard<'_>, Value), String> {
+    fn admit_agent_start(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+    ) -> Result<(AgentStartGuard<'_>, Value), String> {
         let (document, _) = crate::settings_authority::read_compat_shared_object(
             self.inner.settings.as_deref(),
             Some(&self.inner.db),
@@ -1807,12 +1814,12 @@ impl ThreadSessionService {
         .map_err(|_| "host_resource_policy_unavailable".to_owned())?;
         let limit = super::generation::admission_limit(&document, "maxActiveAgentSessions")?;
         let mut state = lock_unpoisoned(&self.inner.state);
-        if state.pending_starts.contains(thread_id) {
+        if state.pending_starts.contains_key(thread_id) {
             return Err("Agent session is already starting.".to_owned());
         }
         let pending = state
             .pending_starts
-            .iter()
+            .keys()
             .filter(|id| !state.sessions.contains_key(*id))
             .count();
         let active = state
@@ -1825,7 +1832,9 @@ impl ThreadSessionService {
                 "host_resource_busy: Active agent session limit ({limit}) reached."
             ));
         }
-        state.pending_starts.insert(thread_id.to_owned());
+        state
+            .pending_starts
+            .insert(thread_id.to_owned(), cwd.to_owned());
         Ok((AgentStartGuard(&self.inner, thread_id.to_owned()), document))
     }
 
@@ -1912,7 +1921,7 @@ impl ThreadSessionService {
         }
 
         // Validate the launch before retiring the incumbent session.
-        let (_admission, settings) = self.admit_agent_start(&thread_id)?;
+        let (_admission, settings) = self.admit_agent_start(&thread_id, &cwd)?;
         let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
         let instance = if let Some(id) = instance_id
             && (presentation_mode == PresentationMode::Gui || matches!(driver, "codex" | "claude"))
@@ -4976,6 +4985,39 @@ impl ThreadSessionService {
     // Close & Subagent Subscriptions
     // -----------------------------------------------------------------------
 
+    pub(super) fn close_worktree_sessions(&self, path: &str) -> Result<(), String> {
+        let (state, wait) = self
+            .inner
+            .agent_started
+            .wait_timeout_while(
+                lock_unpoisoned(&self.inner.state),
+                std::time::Duration::from_secs(10),
+                |s| {
+                    s.pending_starts
+                        .values()
+                        .any(|cwd| super::git_workspace::worktree_contains(path, cwd))
+                },
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if wait.timed_out() {
+            return Err(format!("Agent still starting in {path}."));
+        }
+        let ids: Vec<_> = state
+            .sessions
+            .iter()
+            .filter(|(_, session)| super::git_workspace::worktree_contains(path, &session.cwd))
+            .map(|(id, _)| id.clone())
+            .collect();
+        drop(state);
+        let mut result = Ok(());
+        for id in ids {
+            if !matches!(self.retire_thread_runtime(&id), Ok(true)) {
+                result = Err(format!("Could not confirm agent {id} stopped in {path}."));
+            }
+        }
+        result
+    }
+
     fn close_thread(&self, payload: &Value) -> Result<(), String> {
         let thread_id = req_str(payload, "threadId")?;
         let _ = self.retire_thread_runtime(thread_id)?;
@@ -4984,9 +5026,23 @@ impl ThreadSessionService {
 
     fn close_thread_confirmed(&self, payload: &Value) -> Result<Value, String> {
         let thread_id = req_str(payload, "threadId")?;
+        if payload["waitForStart"] == true {
+            let (_state, wait) = self
+                .inner
+                .agent_started
+                .wait_timeout_while(
+                    lock_unpoisoned(&self.inner.state),
+                    std::time::Duration::from_secs(10),
+                    |state| state.pending_starts.contains_key(thread_id),
+                )
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if wait.timed_out() {
+                return Ok(json!({ "confirmed": false }));
+            }
+        }
         let confirmed = self.retire_thread_runtime(thread_id)? && {
             let state = lock_unpoisoned(&self.inner.state);
-            !state.pending_starts.contains(thread_id) && !state.sessions.contains_key(thread_id)
+            !state.pending_starts.contains_key(thread_id) && !state.sessions.contains_key(thread_id)
         };
         Ok(json!({ "confirmed": confirmed }))
     }
@@ -7933,7 +7989,10 @@ mod tests {
     #[test]
     fn close_cannot_confirm_while_start_is_pending() {
         let harness = Harness::new(Vec::new());
-        let start = harness.service.admit_agent_start("pending").expect("start");
+        let start = harness
+            .service
+            .admit_agent_start("pending", "")
+            .expect("start");
         let close = || {
             harness
                 .service
@@ -7941,7 +8000,14 @@ mod tests {
                 .expect("close")
         };
         assert_eq!(close()["confirmed"], false);
-        drop(start);
+        std::thread::scope(|scope| {
+            let service = &harness.service;
+            let closing = scope.spawn(move || {
+                service.close_thread_confirmed(&json!({"threadId":"pending","waitForStart":true}))
+            });
+            drop(start);
+            assert_eq!(closing.join().unwrap().unwrap()["confirmed"], true);
+        });
         assert_eq!(close()["confirmed"], true);
     }
 
@@ -7957,18 +8023,21 @@ mod tests {
             )
             .expect("settings");
         std::thread::scope(|scope| {
-            let first = harness.service.admit_agent_start("first").expect("first");
+            let first = harness
+                .service
+                .admit_agent_start("first", "")
+                .expect("first");
             let service = &harness.service;
             scope
                 .spawn(move || {
-                    assert!(service.admit_agent_start("second").is_err());
-                    assert!(service.admit_agent_start("first").is_err());
+                    assert!(service.admit_agent_start("second", "").is_err());
+                    assert!(service.admit_agent_start("first", "").is_err());
                     assert_eq!(service.agent_usage(), (0, 1));
                 })
                 .join()
                 .expect("join");
             drop(first);
-            assert!(harness.service.admit_agent_start("second").is_ok());
+            assert!(harness.service.admit_agent_start("second", "").is_ok());
         });
     }
 
@@ -8791,6 +8860,36 @@ mod tests {
         assert_eq!(
             h.backend.opened_configs()[0].extra["deepseekSettings"]["codeMode"],
             true
+        );
+    }
+
+    #[test]
+    fn worktree_cleanup_closes_only_its_agents() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        let root = h._dir.path().join("feature");
+        for (id, directory) in [("owned", "feature/subdir"), ("other", "feature-other")] {
+            let mut start = gui_start_payload(id, "mock-acp", "hello");
+            start["worktreePath"] = json!(h._dir.path().join(directory));
+            h.service.dispatch("startThread", &start).unwrap();
+        }
+        h.service
+            .close_worktree_sessions(root.to_str().unwrap())
+            .unwrap();
+        assert!(!h.service.has_session("owned"));
+        assert!(h.service.has_session("other"));
+        assert!(
+            h.backend
+                .handle_at(0)
+                .calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::Close))
+        );
+        assert!(
+            !h.backend
+                .handle_at(1)
+                .calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::Close))
         );
     }
 
