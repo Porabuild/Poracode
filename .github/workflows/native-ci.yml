@@ -642,7 +642,9 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          prefix-key: native-e2e-host-ci
+          # Reuse the Linux release dependencies populated by ci.yml's typecheck job.
+          prefix-key: web-build-ci
+          shared-key: typecheck
 
       - name: Build the production headless host
         # Required by the E.2 real-peer family journey (native-e2e.mjs
@@ -935,7 +937,8 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          prefix-key: native-e2e-host-ci
+          prefix-key: web-build-ci
+          shared-key: typecheck
 
       - name: Run native foundation and production-host smoke
         env:

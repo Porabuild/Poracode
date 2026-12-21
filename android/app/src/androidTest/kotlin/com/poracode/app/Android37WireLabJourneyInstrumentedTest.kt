@@ -405,13 +405,16 @@ class Android37WireLabJourneyInstrumentedTest {
         assertEquals(0, control.operationCount("collision-b", "route:thread-send"))
         assertEquals(0, control.operationCount("collision-b", "route:thread-interrupt"))
 
-        // PHASE 10 — disconnect returns the app to pairing.
+        // PHASE 10 — removing the only connection returns the app to pairing.
         // The pairing heading is the Pora·code wordmark now, so the landing assertion
         // anchors on the hero subtitle instead of a translated title string.
         compose.onNodeWithContentDescription(context.getString(R.string.home_more)).performClick()
-        compose.onNode(sheetActionRow(context.getString(R.string.disconnect)))
+        compose.onNode(sheetActionRow(context.getString(R.string.home_connections)))
             .performScrollTo()
             .performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.hosts_active_badge)).performClick()
+        compose.onNode(sheetActionRow(context.getString(R.string.hosts_remove))).performClick()
+        compose.onNodeWithText(context.getString(R.string.hosts_remove_action)).performClick()
         waitForText(context.getString(R.string.pair_instructions), 20_000L)
     }
 

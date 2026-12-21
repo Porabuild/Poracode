@@ -281,24 +281,6 @@ jobs:
           # leave no usable binary) intermittently fail the build. Skip it.
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
 
-      - name: Prebuild native workspace helpers
-        if: steps.prebuilt-native-helpers-master.outputs.cache-hit != 'true' && steps.prebuilt-native-helpers-restore.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          case "${{ matrix.platform }}" in
-            win)
-              node scripts/prebuild-native-workspace.mjs --set desktop-win-x64 --target x86_64-pc-windows-msvc
-              ;;
-            linux)
-              node scripts/prebuild-native-workspace.mjs --set desktop-linux --target "${{ matrix.rust-targets }}"
-              ;;
-            *)
-              echo "::error::Unsupported matrix platform ${{ matrix.platform }}"
-              exit 1
-              ;;
-          esac
-        shell: bash
-
       - name: Build app
         run: bun run build
         shell: bash
@@ -686,11 +668,6 @@ jobs:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-
-      - name: Prebuild native workspace helpers
-        if: steps.prebuilt-native-helpers-master.outputs.cache-hit != 'true' && steps.prebuilt-native-helpers-restore.outputs.cache-hit != 'true'
-        run: node scripts/prebuild-native-workspace.mjs --set desktop-mac --target x86_64-apple-darwin --target aarch64-apple-darwin
-        shell: bash
 
       - name: Build app
         run: bun run build

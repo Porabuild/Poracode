@@ -75,28 +75,20 @@ runs:
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.registry-cache == 'all' && github.ref == 'refs/heads/master'
       with:
-        path: |
-          ${{ steps.registry-cache.outputs.bun }}
-          ${{ steps.registry-cache.outputs.npm }}
-        key: registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'scripts/device-hub-runtime/package-lock.json') }}
-        restore-keys: |
-          registry-${{ runner.os }}-${{ runner.arch }}-
+        path: ${{ steps.registry-cache.outputs.npm }}
+        key: registry-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.registry-cache == 'all' && github.ref != 'refs/heads/master'
       with:
-        path: |
-          ${{ steps.registry-cache.outputs.bun }}
-          ${{ steps.registry-cache.outputs.npm }}
-        key: registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'scripts/device-hub-runtime/package-lock.json') }}
-        restore-keys: |
-          registry-${{ runner.os }}-${{ runner.arch }}-
+        path: ${{ steps.registry-cache.outputs.npm }}
+        key: registry-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.registry-cache == 'bun' && github.ref == 'refs/heads/master'
+      if: (inputs.registry-cache == 'bun' || inputs.registry-cache == 'all') && github.ref == 'refs/heads/master'
       with:
         path: ${{ steps.registry-cache.outputs.bun }}
         key: registry-bun-${{ runner.os }}-${{ runner.arch }}-v2-${{ hashFiles('bun.lock') }}
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.registry-cache == 'bun' && github.ref != 'refs/heads/master'
+      if: (inputs.registry-cache == 'bun' || inputs.registry-cache == 'all') && github.ref != 'refs/heads/master'
       with:
         path: ${{ steps.registry-cache.outputs.bun }}
         key: registry-bun-${{ runner.os }}-${{ runner.arch }}-v2-${{ hashFiles('bun.lock') }}

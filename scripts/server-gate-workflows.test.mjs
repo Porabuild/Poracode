@@ -186,62 +186,25 @@ void test("release Windows jobs install from the registry instead of restoring a
     await readFile(new URL("../.github/actions/setup-bun/action.yml", import.meta.url), "utf8"),
   );
   assert.equal(action.inputs["registry-cache"].default, "all");
-  const steps = action.runs.steps;
-  const combinedSave = steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/cache@") &&
-      String(step.with?.key).startsWith("registry-${{ runner.os }}"),
-  );
-  const combinedRestore = steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/cache/restore@") &&
-      String(step.with?.key).startsWith("registry-${{ runner.os }}"),
-  );
-  assert.equal(
-    combinedSave.if,
-    "inputs.registry-cache == 'all' && github.ref == 'refs/heads/master'",
-  );
-  assert.equal(
-    combinedRestore.if,
-    "inputs.registry-cache == 'all' && github.ref != 'refs/heads/master'",
-  );
-  const bunOnlySave = steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/cache@") &&
-      String(step.with?.key).startsWith("registry-bun-${{ runner.os }}"),
-  );
-  const bunOnlyRestore = steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/cache/restore@") &&
-      String(step.with?.key).startsWith("registry-bun-${{ runner.os }}"),
-  );
-  assert.equal(
-    bunOnlySave.if,
-    "inputs.registry-cache == 'bun' && github.ref == 'refs/heads/master'",
-  );
-  assert.equal(
-    bunOnlyRestore.if,
-    "inputs.registry-cache == 'bun' && github.ref != 'refs/heads/master'",
-  );
-  for (const bunOnly of [bunOnlySave, bunOnlyRestore]) {
-    assert.equal(bunOnly.with.path, "${{ steps.registry-cache.outputs.bun }}");
-    assert.equal(
-      bunOnly.with["restore-keys"],
-      undefined,
-      "exact-key Bun caches must not snowball stale lockfile packages via prefix restore-keys",
-    );
+  // Both modes share one exact-key Bun archive. Only "all" needs npm.
+  // Windows uses "none" since unpacking Bun took longer than a cold install.
+  const caches = action.runs.steps.filter((step) => String(step.with?.key).startsWith("registry-"));
+  assert.equal(caches.length, 4);
+  for (const [manager, lockfile, when] of [
+    ["npm", "scripts/device-hub-runtime/package-lock.json", "inputs.registry-cache == 'all'"],
+    ["bun", "bun.lock", "(inputs.registry-cache == 'bun' || inputs.registry-cache == 'all')"],
+  ]) {
+    const pair = caches.filter((step) => step.with.key.startsWith(`registry-${manager}-`));
+    const save = pair.find((step) => step.uses.startsWith("actions/cache@"));
+    const restore = pair.find((step) => step.uses.startsWith("actions/cache/restore@"));
+    assert.equal(save.if, `${when} && github.ref == 'refs/heads/master'`);
+    assert.equal(restore.if, `${when} && github.ref != 'refs/heads/master'`);
+    assert.deepEqual(restore.with, save.with);
+    assert.equal(save.with.path, `\${{ steps.registry-cache.outputs.${manager} }}`);
+    assert.ok(save.with.key.includes("${{ runner.os }}-${{ runner.arch }}-"));
+    assert.ok(save.with.key.endsWith(`\${{ hashFiles('${lockfile}') }}`));
+    assert.equal(save.with["restore-keys"], undefined);
   }
-
-  // Unpacking the Bun cache archive on Windows took 3 minutes; a cold install
-  // took 80 to 100 seconds. Every registry cache step is opt-in by value, so
-  // `none` restores nothing, and non-master refs never write dead caches.
-  for (const step of steps.filter((candidate) =>
-    String(candidate.with?.key).startsWith("registry-"),
-  ))
-    assert.match(
-      step.if,
-      /^inputs\.registry-cache == '(all|bun)' && github\.ref [!=]= 'refs\/heads\/master'$/u,
-    );
   for (const workflowName of ["_build.yml", "_server-artifact.yml"]) {
     const workflow = await readWorkflow(workflowName);
     const setup = workflow.jobs.build.steps.find((step) => step.name === "Setup Bun");
@@ -1603,6 +1566,16 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     "${{ inputs.qualification_mode == 'fast' && 'ci-release' || 'release' }}",
   );
   assert.equal(assembleStep.env.PORACODE_NATIVE_SKIP_CLEAN, "1");
+  assert.match(
+    assembleStep.run,
+    /if \[ "\$PORACODE_NATIVE_CARGO_PROFILE" = "ci-release" \]; then[\s\S]*--set server-host/u,
+  );
+  assert.doesNotMatch(assembleStep.run, /--target x86_64-apple-darwin --target/u);
+  assert.ok(
+    serverArtifact.jobs.linux_arm64_helpers.steps.every(
+      (step) => !step.run?.includes("prebuild-native-workspace"),
+    ),
+  );
   assert.equal(
     assembleStep.env.PORACODE_MAC_HOST_ARCH_ONLY,
     "${{ inputs.qualification_mode == 'fast' && '1' || '0' }}",
@@ -1613,6 +1586,14 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   );
 
   const nativeCi = await readWorkflow("native-ci.yml");
+  const webCache = (await readWorkflow("ci.yml")).jobs.typecheck.steps.find((step) =>
+    step.uses?.startsWith("Swatinem/rust-cache@"),
+  );
+  for (const job of [nativeCi.jobs.android_api37_runtime, nativeCi.jobs.native_e2e_foundation]) {
+    const hostCache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    assert.equal(hostCache.with["prefix-key"], webCache.with["prefix-key"]);
+    assert.equal(hostCache.with["shared-key"], webCache.with["shared-key"] ?? "typecheck");
+  }
   assert.equal(
     nativeCi.jobs.server_install_qualification.with.qualification_mode,
     "${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 'fast' || 'full' }}",
@@ -1714,6 +1695,9 @@ void test("release builds use ThinLTO, skip per-helper clean, parallelize Window
 
   const build = await readWorkflow("_build.yml");
   assert.equal(build.jobs.build.env?.PORACODE_NATIVE_SKIP_CLEAN, "1");
+  for (const job of [build.jobs.build, build.jobs.mac_prepare]) {
+    assert.ok(job.steps.every((step) => !step.run?.includes("--set desktop-")));
+  }
 
   const winArm64 = build.jobs.win_arm64_helpers;
   assert.ok(winArm64, "_build.yml must define parallel win_arm64_helpers job");

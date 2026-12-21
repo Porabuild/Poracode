@@ -1442,9 +1442,19 @@ describe("generated native union runtime wire format", () => {
         kotlinHarness(harness.types, harness.wsFixtures, harness.cases, harness.kotlinMembers),
         "utf8",
       );
+      // This standalone build doesn't inherit Android's mirror for rate-limited CI runners.
+      const centralMirror = "https://maven-central.storage-download.googleapis.com/maven2";
       writeFileSync(
         join(directory, "settings.gradle.kts"),
-        'rootProject.name = "native-union-runtime"\n',
+        `pluginManagement {
+    repositories {
+        maven("${centralMirror}")
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+rootProject.name = "native-union-runtime"
+`,
         "utf8",
       );
       // Without explicit heap the temp build runs on Gradle's 512 MB default,
@@ -1463,7 +1473,10 @@ describe("generated native union runtime wire format", () => {
     kotlin("plugin.serialization") version "2.4.10"
     application
 }
-repositories { mavenCentral() }
+repositories {
+    maven("${centralMirror}")
+    mavenCentral()
+}
 dependencies { implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0") }
 application { mainClass.set("HarnessKt") }
 `,

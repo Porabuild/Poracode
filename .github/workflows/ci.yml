@@ -646,6 +646,9 @@ jobs:
     if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # Each shard downloads these binaries. Keep debug assertions without DWARF.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -706,10 +709,12 @@ jobs:
           retention-days: 1
 
       - name: Build optimized git-helper for perf suites
+        if: ${{ needs.changes.outputs.test_perf == 'true' }}
         working-directory: native
         run: cargo build --locked --profile ci-release -p poracode-git-helper
 
       - name: Upload optimized git-helper for perf suites
+        if: ${{ needs.changes.outputs.test_perf == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-perf-git-helper
