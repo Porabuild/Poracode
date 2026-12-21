@@ -974,9 +974,13 @@ fn packaged_wsl_helpers(exe: &Path) -> Option<PathBuf> {
     let target = exe.parent()?;
     let hostd = target.parent()?;
     let resources = hostd.parent()?;
+    // Path components are compared literally even on case-insensitive APFS.
+    let mac_bundle = cfg!(target_os = "macos")
+        && resources.file_name()? == "Resources"
+        && resources.parent()?.file_name()? == "Contents";
     if target.file_name()? != git_helper_target_id()?
         || hostd.file_name()? != "hostd"
-        || resources.file_name()? != "resources"
+        || (resources.file_name()? != "resources" && !mac_bundle)
     {
         return None;
     }
@@ -11196,6 +11200,12 @@ mod tests {
             Some(resources.join("wsl-helpers"))
         );
         assert!(packaged_wsl_helpers(&resources.join("other").join(&binary)).is_none());
+        let bundle = Path::new("Poracode Nightly.app/Contents/Resources");
+        assert_eq!(
+            packaged_wsl_helpers(&bundle.join("hostd").join(&binary)),
+            cfg!(target_os = "macos").then(|| bundle.join("wsl-helpers"))
+        );
+        assert!(packaged_wsl_helpers(&Path::new("target/Resources/hostd").join(&binary)).is_none());
         assert!(packaged_wsl_helpers(&Path::new("target").join("hostd").join(binary)).is_none());
     }
 
