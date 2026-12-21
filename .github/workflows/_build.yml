@@ -165,7 +165,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           for attempt in 1 2 3; do
-            if sudo apt-get update && sudo apt-get install --yes musl-tools libarchive-tools zstd; then
+            if sudo apt-get update && sudo apt-get install --yes musl-tools libarchive-tools zstd xvfb xauth libgtk-3-0t64 libasound2t64 libnss3 libgbm1; then
               exit 0
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -538,6 +538,43 @@ jobs:
           PORACODE_CHANNEL: ${{ inputs.channel }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Launch packaged Windows desktop
+        if: matrix.platform == 'win'
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          # An exclusive wildcard bind denies the same port on loopback
+          # (WSAEACCES) without changing the runner's excluded port ranges.
+          $socket = [System.Net.Sockets.Socket]::new('InterNetwork', 'Stream', 'Tcp')
+          try {
+            $socket.ExclusiveAddressUse = $true
+            $socket.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0))
+            node scripts/qualify-desktop-launch.mjs release/win-unpacked $env:PORACODE_CHANNEL $env:RELEASE_VERSION $socket.LocalEndPoint.Port
+            if ($LASTEXITCODE -ne 0) { throw "Packaged Windows desktop launch failed" }
+          } finally {
+            $socket.Dispose()
+          }
+
+      - name: Launch packaged Linux desktop
+        if: matrix.platform == 'linux'
+        timeout-minutes: 4
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: xvfb-run -a node scripts/qualify-desktop-launch.mjs release/linux*-unpacked "$PORACODE_CHANNEL" "$RELEASE_VERSION"
+
+      - name: Upload desktop launch diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launch-${{ matrix.artifact }}
+          path: tmp/desktop-launch
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
 
       # The standalone server tarball is assembled, qualified and promoted by
       # .github/workflows/_server-artifact.yml (plan D3). The desktop build no
@@ -981,9 +1018,24 @@ jobs:
             fi
             verify_app "${zip_apps[0]}"
           done
+          # Reuse the extracted updater, or the signed app staged for the DMG.
+          unset APPLE_TEAM_ID
+          node scripts/qualify-desktop-launch.mjs "${zip_apps[0]:-${apps[0]}}" "$PORACODE_CHANNEL" "$RELEASE_VERSION"
         shell: bash
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_VERSION: ${{ inputs.version }}
+
+      - name: Upload desktop launch diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launch-${{ matrix.artifact }}
+          path: tmp/desktop-launch
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
 
       - name: Upload built artifacts
         if: matrix.target == 'zip'
