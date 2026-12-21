@@ -46,6 +46,21 @@ class AppSessionGitInterestLifecycleTest {
     )
 
     @Test
+    fun scheduleSignalsInvalidateOnlyTheReceivingSession() = runTest {
+        val session = buildSession()
+        val other = buildSession()
+        val original = session.state.value.scheduleRevision
+        val untouched = other.state.value.scheduleRevision
+        val event = kotlinx.serialization.json.JsonObject(
+            mapOf("type" to kotlinx.serialization.json.JsonPrimitive("schedule-run-updated")),
+        )
+        socket(session).emitEvent(101, event)
+        advanceUntilIdle()
+        assertEquals(original + 1, session.state.value.scheduleRevision)
+        assertEquals(untouched, other.state.value.scheduleRevision)
+    }
+
+    @Test
     fun selectedIdleThreadUpdatesInterestsAndCloseClearsThem() = runTest {
         val session = buildSession()
         val socket = socket(session)

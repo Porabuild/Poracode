@@ -873,6 +873,10 @@ impl DurableServices {
                     }
                 }),
             );
+            self.events.publish(json!({
+                "type":"schedule-run-updated","kind":"schedule-run-updated",
+                "scheduleId":schedule_id,"runId":run_id,"status":status
+            }));
             return match advance {
                 Err(err) => Err(err.message),
                 _ => Ok(false),
@@ -3791,6 +3795,20 @@ mod tests {
                 }),
             )
             .expect("insert run-1");
+        let (subscription, rx) = svc.events.subscribe_v3(false);
+        svc.db
+            .update_schedule_run_state(&json!({"id":"run-1","unread":false}), &svc.events)
+            .unwrap();
+        let crate::events::BusMessage::Shared(_, notice) =
+            rx.recv_timeout(Duration::from_secs(1)).unwrap()
+        else {
+            panic!("missing schedule signal")
+        };
+        assert_eq!(notice["type"], "schedule-run-updated");
+        assert_eq!(notice["scheduleId"], "sched-obs");
+        assert_eq!(notice["runId"], "run-1");
+        assert!(notice.get("result").is_none());
+        svc.events.unsubscribe(&subscription);
         lock_unpoisoned(&svc.schedule_state).in_flight.insert(
             "sched-obs".to_owned(),
             ActiveScheduleRun {

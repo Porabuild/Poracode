@@ -51,6 +51,10 @@ impl Daemon {
     fn with_env(variables: &[(&str, &Path)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-git-helper"))
             .arg("--watch-v3")
+            // These fixtures exercise normal ignore rules. Inherited command-line
+            // Git overrides intentionally force conservative status refreshes.
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
             .envs(variables.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

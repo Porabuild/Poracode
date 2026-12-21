@@ -62,6 +62,7 @@ class AppSession(
         val fingerprint: String,
     )
     data class UiState(
+        val scheduleRevision: Long = 0,
         val phase: Phase = Phase.Launching,
         val profile: com.poracode.app.model.ConnectionProfile? = null,
         val socketState: RemoteWebSocketClient.ConnectionState =

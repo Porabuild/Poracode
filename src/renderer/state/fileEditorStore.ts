@@ -878,3 +878,12 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
     });
   },
 }));
+
+/** Local watcher events and paired host signals share the editor's dirty-buffer protection. */
+export function refreshWatchedFiles(projectId: string, worktreePath?: string) {
+  const editor = useFileEditorStore.getState();
+  const root = editor.rootContext;
+  if (!root || root.projectId !== projectId || root.worktreePath !== worktreePath) return;
+  editor.bumpRefreshToken();
+  void editor.refreshOpenBuffers();
+}

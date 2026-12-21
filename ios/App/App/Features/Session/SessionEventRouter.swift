@@ -18,9 +18,11 @@ struct SessionEventRouter {
             // that boundary so historical notifications advance without alerting.
             host.state.socketReplayCeiling = seq
             host.scheduleInterestFlushAfterReady()
+            host.scheduleRevision &+= 1
         case .event(let seq, let event):
             _ = applySequencedEvent(seq: seq, event: event)
         case .resyncRequired(let seq, _):
+            host.scheduleRevision &+= 1
             host.state.lastSeenSeq = seq
         case .pong, .terminalOutput, .unknown:
             break
@@ -93,6 +95,11 @@ struct SessionEventRouter {
         guard case .object(let object) = event else { return }
         let type = object["type"]?.stringValue
 
+        if type == "schedule-upserted" || type == "schedule-updated"
+            || type == "schedule-deleted" || type == "schedule-run-updated" {
+            host.scheduleRevision &+= 1
+            return
+        }
         if type == "remote-projects-changed" || type == "remote-threads-changed" {
             if type == "remote-threads-changed", object["deleted"]?.boolValue == true,
                let ids = object["threadIds"]?.arrayValue {

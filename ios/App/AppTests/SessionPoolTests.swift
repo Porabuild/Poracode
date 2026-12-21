@@ -208,6 +208,21 @@ final class SessionPoolTests: XCTestCase {
         XCTAssertTrue(session.sessionPool.isValid(second!))
     }
 
+    func testScheduleEventsInvalidateTheSelectedSession() {
+        let session = AppSession(dependencies: .testing(
+            credentialStore: SessionCredentialRepository(
+                suiteName: "poracode.tests.schedules.\(UUID().uuidString)", keychain: InMemoryKeychainIO()
+            ),
+            makeAPI: { endpoint, token in self.makeAPI(endpoint: endpoint, token: token) },
+            makeSocket: { _ in FakeLiveSocket() }
+        ))
+        let router = SessionEventRouter(host: session)
+        router.applyLiveEvent(.object(["type": .string("schedule-run-updated")]), seq: 1)
+        XCTAssertEqual(session.scheduleRevision, 1)
+        router.applyLiveEvent(.object(["type": .string("schedule-deleted")]), seq: 2)
+        XCTAssertEqual(session.scheduleRevision, 2)
+    }
+
     func testSecondaryCatalogsRefreshIndependentlyAndPromotionReplacesTheSocket() async throws {
         let repo = SessionCredentialRepository(
             suiteName: "poracode.tests.pool.catalog.\(UUID().uuidString)", keychain: InMemoryKeychainIO()

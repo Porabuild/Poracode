@@ -107,6 +107,8 @@ export interface GitStateSnapshot {
 }
 
 export interface GitStatePatch {
+  /** Transient checkout invalidation. File contents may change with identical status. */
+  readonly treeChanged?: GitTargetRef;
   readonly revision: number;
   readonly projects?: Readonly<Record<string, GitProjectState>> | undefined;
   readonly targets?: Readonly<Record<string, GitTargetState>> | undefined;
@@ -163,6 +165,12 @@ export const gitStatePatchSchema = z.custom<GitStatePatch>(
     isRecord(value) &&
     Number.isSafeInteger(value.revision) &&
     Number(value.revision) > 0 &&
+    (value.treeChanged === undefined ||
+      (isRecord(value.treeChanged) &&
+        typeof value.treeChanged.hostId === "string" &&
+        typeof value.treeChanged.projectId === "string" &&
+        (value.treeChanged.worktreePath === undefined ||
+          typeof value.treeChanged.worktreePath === "string"))) &&
     (value.projects === undefined || isRecord(value.projects)) &&
     (value.targets === undefined || isRecord(value.targets)) &&
     (value.pullRequests === undefined || isRecord(value.pullRequests)) &&

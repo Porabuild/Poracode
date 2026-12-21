@@ -3311,6 +3311,9 @@ fn run_sqlite_op(args: &[String]) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod desktop_crash_ports;
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
@@ -3580,6 +3583,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--desktop-ipc") {
+        #[cfg(target_os = "macos")]
+        desktop_crash_ports::detach();
         let options = parse_serve_args(&args)?;
         configure_device_hub(&options)?;
         return run_desktop_ipc(options);

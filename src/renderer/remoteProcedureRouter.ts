@@ -45,6 +45,8 @@ interface ResolvedRemoteRoute {
 }
 
 export interface RemoteProcedureHost {
+  /** Paired watches are scoped to this connection, never the desktop's owner. */
+  setGitWatch?(desktopId: string, projectId: string, paths: readonly string[] | null): void;
   resolveThreadOwner(
     threadId: string,
   ): { readonly desktopId: string; readonly remoteId: string } | undefined;
@@ -227,6 +229,28 @@ export function routeRemoteProcedure<Name extends IpcProcedureName>(
     return {
       kind: "remote",
       result: Promise.reject(new Error(msg("remote.server.unreachable"))),
+    };
+  }
+  if (
+    !managed &&
+    remoteHost.setGitWatch &&
+    typeof route.payload.projectId === "string" &&
+    (procedure === "gitWatchProject" ||
+      procedure === "gitWatchWorktrees" ||
+      procedure === "gitUnwatchProject")
+  ) {
+    remoteHost.setGitWatch(
+      route.desktopId,
+      route.payload.projectId,
+      procedure === "gitUnwatchProject"
+        ? null
+        : procedure === "gitWatchProject"
+          ? []
+          : (route.payload.worktreePaths as string[]),
+    );
+    return {
+      kind: "remote",
+      result: Promise.resolve(undefined) as Promise<IpcProcedureResult<Name>>,
     };
   }
   const managedLoopback = managed !== undefined;

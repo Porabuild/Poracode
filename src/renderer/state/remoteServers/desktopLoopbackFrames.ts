@@ -1,3 +1,4 @@
+import { notifyScheduleChanges } from "./scheduleChanges";
 import type { EventSequenceSpace } from "@/shared/eventSequenceSpace";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { agentVisionStreamFrameSchema } from "@/shared/agentVision";
@@ -138,6 +139,7 @@ export function routeDesktopLoopbackFrame(
 ): void {
   switch (frame.kind) {
     case "event":
+      notifyScheduleChanges(undefined, frame.event);
       if (frame.omittedRuntimeThreadIds)
         rememberHistoryContentOmissions(frame.event, frame.omittedRuntimeThreadIds);
       ports.dispatch(frame.event, frame.seq, frame.space);
@@ -150,12 +152,15 @@ export function routeDesktopLoopbackFrame(
       ports.onPong?.(frame.id);
       return;
     case "resync-required":
+      notifyScheduleChanges(undefined);
       // The server's shared stream reset (or an undeliverable catalog change):
       // rebuild once, and let the wiring restart its bounded catalog passes.
       ports.requestRebuild();
       ports.onResyncRequired?.();
       return;
     case "ready":
+      notifyScheduleChanges(undefined);
+      return;
     case "invalid":
       return;
   }

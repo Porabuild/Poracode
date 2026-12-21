@@ -1370,17 +1370,27 @@ impl WsOutbound {
                 Vec::new(),
             ));
         }
-        if let Some(git_interests) = &self.git_interests
-            && !git_interests.is_empty()
-            && matches!(
-                event_type,
-                Some("git-state-updated" | "git-state-patch" | "remote-git-state-updated")
-            )
-        {
-            return Some((
-                crate::ws_scoping::project_git_event_for_interests(event, git_interests),
-                Vec::new(),
-            ));
+        if event_type == Some("remote-git-state") && !self.desktop_internal {
+            let interests = self.git_interests.as_deref().unwrap_or_default();
+            // Keep the shared sequence contiguous even when this checkout is
+            // outside the client's interests. Never send its file list.
+            let wanted = |reference: &Value| {
+                interests.iter().any(|interest| {
+                matches!(interest, crate::ws_scoping::GitStateInterest::Target {project_id,worktree_path,..}
+                    if reference["projectId"] == *project_id && reference["worktreePath"].as_str() == worktree_path.as_deref())
+            })
+            };
+            let mut projected =
+                crate::ws_scoping::project_git_event_for_interests(event, interests);
+            if let Some(patch) = projected.get_mut("patch").and_then(Value::as_object_mut) {
+                if let Some(targets) = patch.get_mut("targets").and_then(Value::as_object_mut) {
+                    targets.retain(|_, row| wanted(&row["ref"]));
+                }
+                if patch.get("treeChanged").is_some_and(|r| !wanted(r)) {
+                    patch.remove("treeChanged");
+                }
+            }
+            return Some((projected, Vec::new()));
         }
         if let Some(interested) = &self.thread_interests
             && matches!(
@@ -2629,6 +2639,18 @@ mod tests {
     }
 
     #[test]
+    fn git_patches_preserve_sequence_without_sending_unrequested_files() {
+        let (_client, mut out) = loopback_outbound();
+        out.desktop_internal = false;
+        let event = json!({"type":"remote-git-state","patch":{"revision":7,"treeChanged":{"projectId":"p"},"targets":{"k":{"ref":{"projectId":"p"},"status":{"unstaged":["private"]}}}}});
+        let (filtered, _) = out.filter_outbound_event(&event).unwrap();
+        assert_eq!(filtered["patch"], json!({"revision":7,"targets":{}}));
+        out.git_interests =
+            Some(serde_json::from_value(json!([{"kind":"target","projectId":"p"}])).unwrap());
+        assert_eq!(out.filter_outbound_event(&event).unwrap().0, event);
+    }
+
+    #[test]
     fn settings_events_are_redacted_for_websocket_delivery() {
         let (_client, mut out) = loopback_outbound();
         for event_type in ["settings-changed", "settings-updated"] {
@@ -3336,6 +3358,63 @@ mod tests {
         pair.send(&masked_frame(true, OP_CLOSE, b"", true));
         let _ = pair.read_server_frame();
         pair.join();
+    }
+
+    #[test]
+    fn git_interest_streams_checkout_changes_without_client_polling() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let db = Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+        let bus = Arc::new(EventBus::new());
+        db.upsert_project(&json!({
+            "id":"repo","name":"Project","location":{"kind":if cfg!(windows) {"windows"} else {"posix"},"path":repo},
+            "createdAt":"2026-01-01T00:00:00.000Z"
+        }),0,&bus).unwrap();
+        let service = Arc::new(
+            crate::native_supervisor::git_workspace::GitWorkspaceService::new(
+                dir.path().into(),
+                bus.clone(),
+            ),
+        );
+        service.enable_live_git(db);
+        let mut pair = spawn_pair_with(bus, None, None);
+        pair.send(&masked_frame(
+            true,
+            OP_TEXT,
+            br#"{"type":"git-state-interests","interests":[{"kind":"target","projectId":"repo"}]}"#,
+            true,
+        ));
+        let read = |pair: &mut TestPair| {
+            let (opcode, bytes) = pair.read_server_frame();
+            assert_eq!(opcode, OP_TEXT);
+            let frame: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(frame["event"]["type"], "remote-git-state");
+            let patch = &frame["event"]["patch"];
+            let target = patch["targets"]
+                .as_object()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap();
+            assert_eq!(target["ref"]["projectId"], "repo");
+            target["status"]["unstaged"].clone()
+        };
+        assert_eq!(read(&mut pair), json!([]));
+        std::fs::write(repo.join("hello.txt"), "hello").unwrap();
+        assert_eq!(read(&mut pair)[0]["path"], "hello.txt");
+        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
+        let _ = pair.read_server_frame();
+        pair.join();
+        service.clean_shutdown();
     }
 
     #[test]
