@@ -99,13 +99,13 @@ pub fn read_status_cache_at(base_dir: &Path) -> Option<DecodedStatusCache> {
     })
 }
 
-pub fn write_status_cache_atomic(base_dir: &Path, windows: &[Value], wsl: &[Value]) {
+pub fn write_status_cache_atomic(base_dir: &Path, windows: &[Value], wsl: &[Value]) -> bool {
     let path = status_cache_path_for(base_dir);
     if let Ok(existing) = fs::read_to_string(&path)
         && let Ok(parsed) = serde_json::from_str::<Value>(&existing)
         && parsed["version"].as_u64() > Some(u64::from(STATUS_CACHE_VERSION))
     {
-        return;
+        return false;
     }
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -116,22 +116,23 @@ pub fn write_status_cache_atomic(base_dir: &Path, windows: &[Value], wsl: &[Valu
         wsl: wsl.to_vec(),
     };
     let Ok(encoded) = serde_json::to_string(&payload) else {
-        return;
+        return false;
     };
     let tmp_path = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
     if fs::write(&tmp_path, encoded).is_err() {
         let _ = fs::remove_file(&tmp_path);
-        return;
+        return false;
     }
     for attempt in 0..3 {
         if fs::rename(&tmp_path, &path).is_ok() {
-            return;
+            return true;
         }
         if attempt < 2 {
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
     let _ = fs::remove_file(&tmp_path);
+    false
 }
 
 #[cfg(test)]
@@ -247,7 +248,7 @@ mod tests {
         assert!(decoded.future_version);
         assert!(!decoded.from_cache);
 
-        write_status_cache_atomic(dir.path(), &[], &[]);
+        assert!(!write_status_cache_atomic(dir.path(), &[], &[]));
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 }

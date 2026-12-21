@@ -84,7 +84,8 @@ const PIPE_BACKPRESSURE_WAIT: Duration = Duration::from_millis(250);
 const OPENCODE_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const OPENCODE_PASSWORD_GRACE: Duration = Duration::from_millis(60);
 const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(86_400);
-const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 256 * 1024;
+const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 512 * 1024;
+const MAX_ACP_TERMINALS_PER_SESSION: usize = 32;
 const ACP_TERMINAL_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 type WaiterMap = HashMap<String, mpsc::Sender<Value>>;
@@ -1041,18 +1042,7 @@ impl ProviderExecutor {
             return Err("one-shot prompt cancelled".to_owned());
         }
 
-        let guard = lock_unpoisoned(&sink.state);
-        if guard.completed_state.as_deref() == Some("failed")
-            && let Some(err) = &guard.error
-        {
-            return Err(err.clone());
-        }
-        if guard.text.is_empty()
-            && let Some(err) = &guard.error
-        {
-            return Err(err.clone());
-        }
-        Ok(guard.text.clone())
+        sink.take_result()
     }
 
     /// Close all active provider sessions and cleanly shut down the sidecar.
@@ -1109,6 +1099,16 @@ impl OneShotSink {
 
     fn attach_session(&self, session: Arc<dyn ProviderSessionHandle>) {
         *lock_unpoisoned(&self.session) = Some(Arc::downgrade(&session));
+    }
+
+    fn take_result(&self) -> Result<String, String> {
+        let mut state = lock_unpoisoned(&self.state);
+        if (state.completed_state.as_deref() == Some("failed") || state.text.is_empty())
+            && let Some(error) = &state.error
+        {
+            return Err(error.clone());
+        }
+        Ok(std::mem::take(&mut state.text))
     }
 }
 
@@ -1192,6 +1192,7 @@ struct CanonicalTurnMapper {
     goal: Option<CodexGoalIdentity>,
     goal_seen: bool,
     open_tools: HashMap<String, (String, String)>, // provider_tool_id -> (canonical_item_id, name)
+    acp_tool_terminals: HashMap<String, String>,
     codex_typed_items: HashMap<String, (String, &'static str, bool)>,
 }
 
@@ -1207,6 +1208,7 @@ impl CanonicalTurnMapper {
             goal: None,
             goal_seen: false,
             open_tools: HashMap::new(),
+            acp_tool_terminals: HashMap::new(),
             codex_typed_items: HashMap::new(),
         }
     }
@@ -1446,6 +1448,7 @@ impl CanonicalTurnMapper {
     }
 
     fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
+        self.acp_tool_terminals.clear();
         self.close_assistant(sink);
         self.close_reasoning(sink);
         self.close_plan(sink);
@@ -1519,7 +1522,13 @@ fn emit_session_exited_once(
 struct PendingRequestBroker {
     thread_id: String,
     sink: Arc<dyn ProviderEventSink>,
-    waiters: Mutex<WaiterMap>,
+    state: Mutex<PendingRequestState>,
+}
+
+struct PendingRequestState {
+    waiters: WaiterMap,
+    accepting: bool,
+    closed: bool,
 }
 
 impl PendingRequestBroker {
@@ -1527,7 +1536,11 @@ impl PendingRequestBroker {
         Arc::new(Self {
             thread_id: thread_id.into(),
             sink,
-            waiters: Mutex::new(HashMap::new()),
+            state: Mutex::new(PendingRequestState {
+                waiters: HashMap::new(),
+                accepting: true,
+                closed: false,
+            }),
         })
     }
 
@@ -1540,7 +1553,13 @@ impl PendingRequestBroker {
     ) -> Option<Value> {
         let request_id = format!("req-{}", Uuid::new_v4());
         let (tx, rx) = mpsc::channel::<Value>();
-        lock_unpoisoned(&self.waiters).insert(request_id.clone(), tx);
+        {
+            let mut state = lock_unpoisoned(&self.state);
+            if !state.accepting {
+                return None;
+            }
+            state.waiters.insert(request_id.clone(), tx);
+        }
 
         let mut payload = json!({ "summary": summary });
         if let Some(d) = details {
@@ -1558,22 +1577,24 @@ impl PendingRequestBroker {
         }));
 
         match rx.recv() {
-            Ok(val) => {
-                if val.get("__cancelled").and_then(Value::as_bool) == Some(true) {
-                    None
-                } else {
-                    Some(val)
-                }
-            }
+            Ok(response) => Some(response),
             Err(_) => {
-                lock_unpoisoned(&self.waiters).remove(&request_id);
+                // A concurrent cancellation can drop the sender before the
+                // opening event reaches the sink. Publish both in order here.
+                self.sink.on_runtime_event(json!({
+                    "type": "request.resolved",
+                    "threadId": self.thread_id,
+                    "requestId": request_id,
+                    "outcome": "cancelled",
+                }));
                 None
             }
         }
     }
 
     fn resolve(&self, request_id: &str, response: Value) -> Result<(), String> {
-        let tx = lock_unpoisoned(&self.waiters)
+        let tx = lock_unpoisoned(&self.state)
+            .waiters
             .remove(request_id)
             .ok_or_else(|| format!("unknown or already resolved server request: {request_id}"))?;
         let outcome = if response.get("cancelled").and_then(Value::as_bool) == Some(true) {
@@ -1603,17 +1624,23 @@ impl PendingRequestBroker {
     }
 
     fn cancel_all(&self) {
-        let drained: Vec<(String, mpsc::Sender<Value>)> =
-            lock_unpoisoned(&self.waiters).drain().collect();
-        for (request_id, tx) in drained {
-            self.sink.on_runtime_event(json!({
-                "type": "request.resolved",
-                "threadId": self.thread_id,
-                "requestId": request_id,
-                "outcome": "cancelled",
-            }));
-            let _ = tx.send(json!({ "__cancelled": true }));
+        lock_unpoisoned(&self.state).waiters.clear();
+    }
+
+    fn pause(&self, close: bool) {
+        let mut state = lock_unpoisoned(&self.state);
+        state.accepting = false;
+        state.closed |= close;
+        state.waiters.clear();
+    }
+
+    fn resume(&self) -> bool {
+        let mut state = lock_unpoisoned(&self.state);
+        if state.closed {
+            return false;
         }
+        state.accepting = true;
+        true
     }
 }
 
@@ -1622,10 +1649,39 @@ impl PendingRequestBroker {
 // ---------------------------------------------------------------------------
 
 struct AcpTerminalState {
-    output: Vec<u8>,
+    output: VecDeque<u8>,
+    released: bool,
     truncated: bool,
     exit_code: Option<i32>,
     exited: bool,
+}
+
+impl AcpTerminalState {
+    fn release(&mut self, limit: usize) {
+        self.released = true;
+        self.append_output(&[], limit);
+        if self.output.capacity() > DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT {
+            self.output.shrink_to_fit();
+        }
+    }
+
+    fn append_output(&mut self, data: &[u8], limit: usize) {
+        let limit = if self.released {
+            limit.min(DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT)
+        } else {
+            limit
+        };
+        let tail = &data[data.len().saturating_sub(limit)..];
+        let discard = self.output.len().saturating_sub(limit - tail.len());
+        self.truncated |= discard > 0 || tail.len() != data.len();
+        self.output.drain(..discard);
+        self.output.extend(tail);
+        if self.truncated {
+            while self.output.front().is_some_and(|byte| byte & 0xc0 == 0x80) {
+                self.output.pop_front();
+            }
+        }
+    }
 }
 
 struct AcpManagedTerminal {
@@ -1638,7 +1694,56 @@ struct AcpManagedTerminal {
 struct AcpTerminalRegistry {
     execd: Arc<ExecdClient>,
     default_cwd: String,
-    terminals: Mutex<HashMap<String, Arc<AcpManagedTerminal>>>,
+    state: Mutex<AcpTerminalRegistryState>,
+}
+
+#[derive(Default)]
+struct AcpTerminalRegistryState {
+    terminals: HashMap<String, Arc<AcpManagedTerminal>>,
+    released: VecDeque<(String, Arc<AcpManagedTerminal>)>,
+    generation: u64,
+    creating: usize,
+    interrupted: bool,
+    closed: bool,
+}
+
+impl AcpTerminalRegistryState {
+    fn reserve(&mut self) -> Result<u64, RpcError> {
+        if self.interrupted || self.closed {
+            return Err(RpcError::new(
+                -32602,
+                "ACP terminal session is interrupted.",
+            ));
+        }
+        if self.terminals.len() + self.creating >= MAX_ACP_TERMINALS_PER_SESSION {
+            return Err(RpcError::new(
+                -32602,
+                "ACP terminal limit reached; release existing terminals before creating more.",
+            ));
+        }
+        self.creating += 1;
+        Ok(self.generation)
+    }
+
+    fn accepts(&self, generation: u64) -> bool {
+        !self.closed && !self.interrupted && self.generation == generation
+    }
+
+    fn interrupt(&mut self) {
+        self.interrupted = true;
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
+struct AcpTerminalCreation<'a> {
+    registry: &'a AcpTerminalRegistry,
+    generation: u64,
+}
+
+impl Drop for AcpTerminalCreation<'_> {
+    fn drop(&mut self) {
+        lock_unpoisoned(&self.registry.state).creating -= 1;
+    }
 }
 
 impl AcpTerminalRegistry {
@@ -1646,7 +1751,15 @@ impl AcpTerminalRegistry {
         Arc::new(Self {
             execd,
             default_cwd: default_cwd.into(),
-            terminals: Mutex::new(HashMap::new()),
+            state: Mutex::new(AcpTerminalRegistryState::default()),
+        })
+    }
+
+    fn begin_create(&self) -> Result<AcpTerminalCreation<'_>, RpcError> {
+        let mut state = lock_unpoisoned(&self.state);
+        Ok(AcpTerminalCreation {
+            registry: self,
+            generation: state.reserve()?,
         })
     }
 
@@ -1675,7 +1788,6 @@ impl AcpTerminalRegistry {
             .get("outputByteLimit")
             .and_then(Value::as_u64)
             .and_then(|v| usize::try_from(v).ok())
-            .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT);
 
         let mut env = super::binary_exec::collect_sanitized_env_with_merged_path();
@@ -1693,7 +1805,8 @@ impl AcpTerminalRegistry {
         let terminal_id = format!("term-{}", Uuid::new_v4());
         let term = Arc::new(AcpManagedTerminal {
             state: Mutex::new(AcpTerminalState {
-                output: Vec::new(),
+                output: VecDeque::new(),
+                released: false,
                 truncated: false,
                 exit_code: None,
                 exited: false,
@@ -1708,16 +1821,7 @@ impl AcpTerminalRegistry {
         let callbacks = ExecutionCallbacks::new(
             move |chunk| {
                 let mut guard = lock_unpoisoned(&out_term.state);
-                let avail = out_term.output_limit.saturating_sub(guard.output.len());
-                if avail > 0 {
-                    let take = chunk.data.len().min(avail);
-                    guard.output.extend_from_slice(&chunk.data[..take]);
-                    if take < chunk.data.len() {
-                        guard.truncated = true;
-                    }
-                } else if !chunk.data.is_empty() {
-                    guard.truncated = true;
-                }
+                guard.append_output(chunk.data, out_term.output_limit);
             },
             move |code| {
                 let mut guard = lock_unpoisoned(&exit_term.state);
@@ -1735,12 +1839,24 @@ impl AcpTerminalRegistry {
         start_params.args = resolved_args;
         start_params.env = env;
 
+        let creation = self.begin_create()?;
         let exec_handle = self
             .execd
             .open_execution(start_params, callbacks)
             .map_err(|err| RpcError::new(-32000, err))?;
-        *lock_unpoisoned(&term.handle) = Some(exec_handle);
-        lock_unpoisoned(&self.terminals).insert(terminal_id.clone(), term);
+        {
+            let mut state = lock_unpoisoned(&self.state);
+            if !state.accepts(creation.generation) {
+                drop(state);
+                let _ = exec_handle.close();
+                return Err(RpcError::new(
+                    -32602,
+                    "ACP terminal request was interrupted.",
+                ));
+            }
+            *lock_unpoisoned(&term.handle) = Some(exec_handle);
+            state.terminals.insert(terminal_id.clone(), term);
+        }
         Ok(json!({ "terminalId": terminal_id }))
     }
 
@@ -1749,7 +1865,8 @@ impl AcpTerminalRegistry {
             .get("terminalId")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(-32602, "missing terminalId"))?;
-        lock_unpoisoned(&self.terminals)
+        lock_unpoisoned(&self.state)
+            .terminals
             .get(id)
             .cloned()
             .ok_or_else(|| RpcError::new(-32000, format!("unknown terminalId: {id}")))
@@ -1757,10 +1874,9 @@ impl AcpTerminalRegistry {
 
     fn output(&self, params: &Value) -> Result<Value, RpcError> {
         let term = self.get(params)?;
-        let guard = lock_unpoisoned(&term.state);
-        let text = String::from_utf8_lossy(&guard.output).into_owned();
+        let mut guard = lock_unpoisoned(&term.state);
         let mut out = json!({
-            "output": text,
+            "output": String::from_utf8_lossy(guard.output.make_contiguous()),
             "truncated": guard.truncated,
         });
         if guard.exited {
@@ -1795,7 +1911,8 @@ impl AcpTerminalRegistry {
 
     fn kill(&self, params: &Value) -> Result<Value, RpcError> {
         let term = self.get(params)?;
-        if let Some(handle) = lock_unpoisoned(&term.handle).as_ref() {
+        let handle = lock_unpoisoned(&term.handle).clone();
+        if let Some(handle) = handle {
             let _ = handle.close();
         }
         Ok(json!({}))
@@ -1806,21 +1923,80 @@ impl AcpTerminalRegistry {
             .get("terminalId")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(-32602, "missing terminalId"))?;
-        if let Some(term) = lock_unpoisoned(&self.terminals).remove(id)
-            && let Some(handle) = lock_unpoisoned(&term.handle).take()
-        {
-            let _ = handle.close();
+        let term = {
+            let mut state = lock_unpoisoned(&self.state);
+            let term = state.terminals.remove(id);
+            if let Some(term) = &term {
+                let mut terminal = lock_unpoisoned(&term.state);
+                terminal.release(term.output_limit);
+                drop(terminal);
+                if state.released.len() >= MAX_ACP_TERMINALS_PER_SESSION {
+                    state.released.pop_front();
+                }
+                state.released.push_back((id.to_owned(), Arc::clone(term)));
+            }
+            term
+        };
+        if let Some(term) = term {
+            let handle = lock_unpoisoned(&term.handle).take();
+            if let Some(handle) = handle {
+                let _ = handle.close();
+            }
         }
         Ok(json!({}))
     }
 
+    fn terminal_text(&self, id: &str) -> Option<String> {
+        let term = {
+            let state = lock_unpoisoned(&self.state);
+            state.terminals.get(id).cloned().or_else(|| {
+                state
+                    .released
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| key == id)
+                    .map(|(_, term)| Arc::clone(term))
+            })?
+        };
+        let mut state = lock_unpoisoned(&term.state);
+        if state.output.is_empty() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(state.output.make_contiguous()).into_owned())
+    }
+
+    fn clear_released(&self) {
+        lock_unpoisoned(&self.state).released.clear();
+    }
+
     fn close_all(&self) {
-        let drained: Vec<Arc<AcpManagedTerminal>> = lock_unpoisoned(&self.terminals)
-            .drain()
-            .map(|(_, t)| t)
-            .collect();
-        for term in drained {
-            if let Some(handle) = lock_unpoisoned(&term.handle).take() {
+        let drained: Vec<_> = {
+            let mut state = lock_unpoisoned(&self.state);
+            state.closed = true;
+            state.generation = state.generation.wrapping_add(1);
+            state.released.clear();
+            state.terminals.drain().map(|(_, term)| term).collect()
+        };
+        Self::stop_terminals(drained);
+    }
+
+    fn interrupt(&self) -> Vec<Arc<AcpManagedTerminal>> {
+        let mut state = lock_unpoisoned(&self.state);
+        state.interrupt();
+        state.terminals.values().cloned().collect()
+    }
+
+    fn resume(&self) {
+        let mut state = lock_unpoisoned(&self.state);
+        if !state.closed {
+            state.interrupted = false;
+        }
+    }
+
+    fn stop_terminals(terminals: Vec<Arc<AcpManagedTerminal>>) {
+        for term in terminals {
+            let handle = lock_unpoisoned(&term.handle).take();
+            if let Some(handle) = handle {
                 let _ = handle.close();
             }
         }
@@ -1993,10 +2169,53 @@ fn classify_acp_request_type(
     "tool_call_approval"
 }
 
+fn acp_terminal_result(
+    content: Option<&Value>,
+    hint: Option<&str>,
+    resolve: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut resolved = false;
+    if let Some(entries) = content.and_then(Value::as_array) {
+        for entry in entries {
+            if entry["type"] == "terminal"
+                && let Some(id) = entry["terminalId"].as_str()
+            {
+                if !seen.insert(id) {
+                    continue;
+                }
+                if let Some(output) = resolve(id)
+                    && !output.is_empty()
+                {
+                    parts.push(output);
+                    resolved = true;
+                }
+            } else if entry["type"] == "content"
+                && entry["content"]["type"] == "text"
+                && let Some(text) = entry["content"]["text"].as_str()
+                && !text.is_empty()
+            {
+                parts.push(text.to_owned());
+            }
+        }
+    }
+    if let Some(id) = hint
+        && seen.insert(id)
+        && let Some(output) = resolve(id)
+        && !output.is_empty()
+    {
+        parts.push(output);
+        resolved = true;
+    }
+    resolved.then(|| parts.join("\n"))
+}
+
 fn map_acp_session_update(
     update: &SessionUpdate,
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
+    terminals: &AcpTerminalRegistry,
 ) {
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
@@ -2039,12 +2258,44 @@ fn map_acp_session_update(
                 _ => "running",
             };
             let args = update.payload.get("rawInput").cloned();
+            if let Some(id) = update
+                .payload
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|entries| {
+                    entries.iter().find_map(|entry| {
+                        (entry["type"] == "terminal")
+                            .then(|| entry["terminalId"].as_str())
+                            .flatten()
+                            .filter(|id| !id.is_empty())
+                    })
+                })
+            {
+                mapper
+                    .acp_tool_terminals
+                    .insert(tool_call_id.clone(), id.to_owned());
+            }
             let result = update
                 .payload
                 .get("rawOutput")
+                .filter(|value| !value.is_null())
                 .cloned()
+                .or_else(|| {
+                    acp_terminal_result(
+                        update.payload.get("content"),
+                        mapper
+                            .acp_tool_terminals
+                            .get(tool_call_id)
+                            .map(String::as_str),
+                        |id| terminals.terminal_text(id),
+                    )
+                    .map(Value::String)
+                })
                 .or_else(|| update.payload.get("content").cloned());
             mapper.emit_tool_call(sink, tool_call_id, name, status, args, result);
+            if matches!(status, "success" | "error") {
+                mapper.acp_tool_terminals.remove(tool_call_id);
+            }
         }
         SessionUpdateKind::Other(kind) => {
             if kind == "plan"
@@ -3273,6 +3524,7 @@ struct StdioSessionHandle {
     active_turn_id: Mutex<Option<String>>,
     cancel_requested: Arc<AtomicBool>,
     acp_dispatch: Option<Arc<Mutex<AcpDispatch>>>,
+    acp_terminals: Option<Arc<AcpTerminalRegistry>>,
     closed: AtomicBool,
     exited_emitted: Arc<AtomicBool>,
     sink: Arc<dyn ProviderEventSink>,
@@ -3542,14 +3794,33 @@ impl ProviderSessionHandle for StdioSessionHandle {
             return Ok(());
         }
         self.cancel_requested.store(true, Ordering::Release);
-        if self.codex_turns.is_none() {
+        if self.acp_dispatch.is_some() {
+            self.broker.pause(false);
+        } else if self.codex_turns.is_none() {
             self.broker.cancel_all();
         }
-        (self.cancel_fn)(
+        let terminals = self
+            .acp_terminals
+            .as_ref()
+            .map(|registry| registry.interrupt());
+        let mut result = (self.cancel_fn)(
             &self.pipe_writer,
             session_id.as_deref(),
             active_turn.as_deref(),
-        )
+        );
+        drop(dispatch);
+        if let Some(terminals) = terminals {
+            // Keep each handle until release so a failed enqueue can be retried.
+            for term in terminals {
+                let handle = lock_unpoisoned(&term.handle).clone();
+                if let Some(handle) = handle
+                    && let Err(error) = handle.request_close()
+                {
+                    result = result.and(Err(error));
+                }
+            }
+        }
+        result
     }
 
     fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
@@ -3559,7 +3830,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
     fn close(&self) -> Result<(), String> {
         let mut worker = lock_unpoisoned(&self.worker);
         if !self.closed.swap(true, Ordering::AcqRel) {
-            self.broker.cancel_all();
+            self.broker.pause(true);
             if let Some(voice) = &self.voice {
                 voice.shutdown();
             }
@@ -4091,6 +4362,7 @@ fn open_acp_session(
     let worker_terminals = Arc::clone(&terminals);
     let dispatch_gate = Arc::new(Mutex::new(AcpDispatch::default()));
     let worker_gate = Arc::clone(&dispatch_gate);
+    let worker_broker = Arc::clone(&broker);
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
@@ -4219,10 +4491,22 @@ fn open_acp_session(
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
                             continue;
                         }
+                        if !worker_broker.resume() {
+                            gate.running = None;
+                            drop(gate);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
+                            continue;
+                        }
+                        worker_terminals.resume();
                         let mut dispatch = Some(gate);
                         let mut on_sent = || drop(dispatch.take());
                         let mut on_update = |update: &SessionUpdate| {
-                            map_acp_session_update(update, &mut mapper, worker_sink.as_ref());
+                            map_acp_session_update(
+                                update,
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                                &worker_terminals,
+                            );
                         };
                         let result = backend.send_prompt_with_handler(
                             &worker_sid,
@@ -4248,6 +4532,7 @@ fn open_acp_session(
                                 break;
                             }
                         }
+                        worker_terminals.clear_released();
                     }
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("ACP rollback is unsupported.".to_owned()));
@@ -4326,6 +4611,7 @@ fn open_acp_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: Some(dispatch_gate),
+        acp_terminals: Some(Arc::clone(&terminals)),
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -4675,6 +4961,7 @@ fn open_devin_session(
         active_turn_id: Mutex::new(None),
         cancel_requested: Arc::new(AtomicBool::new(false)),
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6180,6 +6467,7 @@ fn open_codex_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6741,6 +7029,7 @@ fn open_muse_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -7078,6 +7367,7 @@ fn open_pi_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -7372,6 +7662,7 @@ fn open_claude_stream_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -9841,6 +10132,191 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn acp_terminal_results_resolve_references_and_later_hints() {
+        use super::*;
+
+        let content = json!([
+            {"type":"content", "content":{"type":"text", "text":"status"}},
+            {"type":"terminal", "terminalId":"live"},
+            {"type":"terminal", "terminalId":"live"}
+        ]);
+        let resolve = |id: &str| match id {
+            "live" => Some("live output".to_owned()),
+            "released" => Some("released output".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            acp_terminal_result(Some(&content), Some("live"), resolve).as_deref(),
+            Some("status\nlive output")
+        );
+        assert_eq!(
+            acp_terminal_result(None, Some("released"), resolve).as_deref(),
+            Some("released output")
+        );
+        assert_eq!(acp_terminal_result(None, Some("missing"), resolve), None);
+    }
+
+    #[test]
+    fn acp_terminal_creation_is_fenced_across_interrupt_and_resume() {
+        use super::*;
+
+        let mut state = AcpTerminalRegistryState::default();
+        let pending = state.reserve().expect("initial reservation");
+        assert!(state.accepts(pending));
+        state.interrupt();
+        assert!(state.reserve().is_err());
+        assert!(!state.accepts(pending));
+        state.interrupted = false;
+        assert!(!state.accepts(pending));
+        let next = state.reserve().expect("next reservation");
+        assert!(state.accepts(next));
+        state.creating = MAX_ACP_TERMINALS_PER_SESSION;
+        assert!(state.reserve().is_err());
+        state.creating = 0;
+        state.closed = true;
+        assert!(!state.accepts(next));
+        assert!(state.reserve().is_err());
+    }
+
+    #[test]
+    fn acp_terminal_output_keeps_only_bounded_tail() {
+        use super::*;
+
+        let mut state = AcpTerminalState {
+            output: VecDeque::new(),
+            released: false,
+            truncated: false,
+            exit_code: None,
+            exited: false,
+        };
+        state.append_output(b"abc", 5);
+        assert!(!state.truncated);
+        state.append_output(b"def", 5);
+        assert_eq!(state.output.make_contiguous(), b"bcdef");
+        assert!(state.truncated);
+        state.append_output(b"0123456789", 5);
+        assert_eq!(state.output.make_contiguous(), b"56789");
+        state.append_output(b"x", 5);
+        assert_eq!(state.output.make_contiguous(), b"6789x");
+        state.append_output("x\u{1f642}abc".as_bytes(), 5);
+        assert_eq!(state.output.make_contiguous(), b"abc");
+        state.append_output(&[0xc3], 5);
+        state.append_output(&[0xa9], 5);
+        assert_eq!(state.output.make_contiguous(), "abc\u{e9}".as_bytes());
+        state.append_output(b"discarded", 0);
+        assert!(state.output.is_empty());
+
+        let cap = DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT;
+        state.append_output(&vec![b'a'; cap + 1], cap + 1);
+        state.release(cap + 1);
+        assert_eq!(state.output.len(), cap);
+        state.append_output(b"b", cap + 1);
+        assert_eq!(state.output.len(), cap);
+        assert_eq!(state.output.back(), Some(&b'b'));
+    }
+
+    #[test]
+    fn acp_broker_cancellation_during_open_preserves_event_order() {
+        use super::*;
+
+        struct Sink {
+            broker: OnceLock<Weak<PendingRequestBroker>>,
+            events: Mutex<Vec<Value>>,
+        }
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                if event["type"] == "request.opened" {
+                    self.broker
+                        .get()
+                        .and_then(Weak::upgrade)
+                        .expect("broker")
+                        .pause(false);
+                }
+                lock_unpoisoned(&self.events).push(event);
+            }
+        }
+        let sink = Arc::new(Sink {
+            broker: OnceLock::new(),
+            events: Mutex::new(Vec::new()),
+        });
+        let broker = PendingRequestBroker::new("thread", sink.clone());
+        assert!(sink.broker.set(Arc::downgrade(&broker)).is_ok());
+        assert!(broker.ask("approval", "cancel", None, None).is_none());
+        let events = lock_unpoisoned(&sink.events);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], "request.opened");
+        assert_eq!(events[1]["type"], "request.resolved");
+        assert_eq!(events[1]["outcome"], "cancelled");
+        assert_eq!(events[0]["requestId"], events[1]["requestId"]);
+    }
+
+    #[test]
+    fn acp_broker_rejects_late_requests_after_cancel_and_close() {
+        use super::*;
+
+        struct Sink(mpsc::Sender<Value>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                let _ = self.0.send(event);
+            }
+        }
+
+        let (events_tx, events_rx) = mpsc::channel();
+        let broker = PendingRequestBroker::new("thread", Arc::new(Sink(events_tx)));
+        let asking = Arc::clone(&broker);
+        let worker = thread::spawn(move || asking.ask("approval", "first", None, None));
+        let opened = events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("opened");
+        assert_eq!(opened["type"], "request.opened");
+        broker.pause(false);
+        assert_eq!(worker.join().expect("worker"), None);
+        let resolved = events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("resolved");
+        assert_eq!(resolved["outcome"], "cancelled");
+        assert_eq!(broker.ask("approval", "late", None, None), None);
+        assert!(events_rx.try_recv().is_err());
+
+        assert!(broker.resume());
+        let asking = Arc::clone(&broker);
+        let worker = thread::spawn(move || asking.ask("approval", "next", None, None));
+        let opened = events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("next opened");
+        broker
+            .resolve(
+                opened["requestId"].as_str().expect("request id"),
+                json!({"optionId":"allow"}),
+            )
+            .expect("resolve");
+        assert_eq!(
+            worker.join().expect("worker"),
+            Some(json!({"optionId":"allow"}))
+        );
+        broker.pause(true);
+        assert!(!broker.resume());
+        assert_eq!(broker.ask("approval", "after close", None, None), None);
+    }
+
+    #[test]
+    fn one_shot_result_moves_the_accumulated_stream() {
+        use super::*;
+
+        let sink = OneShotSink::new();
+        for _ in 0..1024 {
+            sink.on_runtime_event(json!({
+                "type": "content.delta", "stream": "assistant_text", "delta": "answer\n"
+            }));
+        }
+        let allocation = lock_unpoisoned(&sink.state).text.as_ptr();
+        let result = sink.take_result().expect("one-shot result");
+        assert_eq!(result, "answer\n".repeat(1024));
+        assert_eq!(result.as_ptr(), allocation);
+        assert!(lock_unpoisoned(&sink.state).text.is_empty());
+    }
+
     #[test]
     fn muse_interrupt_targets_native_turn_with_uuid_v7_command() {
         use super::*;

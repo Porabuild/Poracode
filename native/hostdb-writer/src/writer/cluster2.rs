@@ -1119,12 +1119,12 @@ fn build_origin_map(
     out
 }
 
-struct ParsedBatch {
+struct ParsedBatch<'a> {
     thread_id: String,
-    events: Vec<Value>,
+    events: &'a [Value],
 }
 
-fn parse_batches(params: &Value) -> OpResult<Vec<ParsedBatch>> {
+fn parse_batches(params: &Value) -> OpResult<Vec<ParsedBatch<'_>>> {
     let Some(batch_values) = params.get("batches").and_then(Value::as_array) else {
         return Err(failed("params.batches must be an array"));
     };
@@ -1139,10 +1139,7 @@ fn parse_batches(params: &Value) -> OpResult<Vec<ParsedBatch>> {
         let Some(events) = map.get("events").and_then(Value::as_array) else {
             return Err(failed("batch.events must be an array"));
         };
-        batches.push(ParsedBatch {
-            thread_id,
-            events: events.clone(),
-        });
+        batches.push(ParsedBatch { thread_id, events });
     }
     Ok(batches)
 }
@@ -1255,7 +1252,7 @@ pub(crate) fn externalize_payload(
     let Some(payload) = payload else {
         return Ok((None, Vec::new()));
     };
-    let mut next_payload = payload.clone();
+    let mut next_payload = std::borrow::Cow::Borrowed(payload);
     let mut refs: Vec<(String, String)> = Vec::new();
     let push_ref = |refs: &mut Vec<(String, String)>, path_json: String, hash: String| {
         if let Some(existing) = refs.iter_mut().find(|(path, _)| *path == path_json) {
@@ -1331,7 +1328,7 @@ pub(crate) fn externalize_payload(
             stub.insert("oriented".to_string(), Value::from(1));
         }
         let path_json = json_string(&Value::Array(path.clone()));
-        set_at_path(&mut next_payload, &path, Value::Object(stub));
+        set_at_path(next_payload.to_mut(), &path, Value::Object(stub));
         push_ref(&mut refs, path_json, extracted.hash);
     }
     Ok((Some(json_string(&next_payload)), refs))
@@ -2351,13 +2348,18 @@ fn apply_thread_events(
                 let previous = previous_payload(&row);
                 let existing_refs = existing_item_refs(conn, thread_id, &item_id, &row)?;
                 let event_has_payload = map.contains_key("payload");
-                let payload = if event_has_payload {
+                let merged = if event_has_payload {
                     merge_payload(&previous, map.get("payload"))
                 } else {
-                    previous.clone()
+                    None
+                };
+                let payload = if event_has_payload {
+                    merged.as_ref()
+                } else {
+                    previous.as_ref()
                 };
                 let (installed_payload, refs) =
-                    externalize_payload(conn, payload.as_ref(), Some((&previous, &existing_refs)))?;
+                    externalize_payload(conn, payload, Some((&previous, &existing_refs)))?;
                 let origin = if event_has_payload {
                     origin_for_payload_merge(
                         conn,
@@ -2524,7 +2526,7 @@ fn apply_batches_inner(
     origins: &HashMap<(usize, usize), PayloadOrigin>,
 ) -> OpResult<()> {
     for (batch_idx, batch) in batches.iter().enumerate() {
-        apply_thread_events(conn, &batch.thread_id, &batch.events, batch_idx, origins)?;
+        apply_thread_events(conn, &batch.thread_id, batch.events, batch_idx, origins)?;
     }
     Ok(())
 }
@@ -2564,10 +2566,7 @@ fn op_apply_thread_runtime_events(conn: &Connection, params: &Value) -> OpResult
     if events.is_empty() {
         return Ok(serde_json::json!({"outcome": "committed"}));
     }
-    let batches = vec![ParsedBatch {
-        thread_id,
-        events: events.clone(),
-    }];
+    let batches = vec![ParsedBatch { thread_id, events }];
     let origins = build_origin_map(&batches, params.get("origins"));
     let mut stats = Some(false);
     Ok(
@@ -2607,6 +2606,23 @@ mod tests {
 
     fn op(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {
         super::super::execute_op(conn, name, &params).map_err(|e| e.message)
+    }
+
+    #[test]
+    fn parsed_batches_borrow_event_payloads() -> Result<(), String> {
+        let params = serde_json::json!({"batches": [
+            {"threadId": "t1", "events": [{"payload": {"text": "first"}}]},
+            {"threadId": "t2", "events": [{"payload": {"text": "second"}}]}
+        ]});
+        let batches = parse_batches(&params).map_err(|e| e.message)?;
+        assert_eq!(batches.len(), 2);
+        for (index, batch) in batches.iter().enumerate() {
+            let events = params["batches"][index]["events"]
+                .as_array()
+                .ok_or("missing events")?;
+            assert!(std::ptr::eq(batch.events.as_ptr(), events.as_ptr()));
+        }
+        Ok(())
     }
 
     #[test]
@@ -2992,6 +3008,30 @@ mod tests {
             .map_err(|e| e.to_string())?;
         assert_eq!(owner_key, "codex");
         assert_eq!(version, 1);
+        let completion = op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({"threadId": "t1", "events": [
+                {"type": "item.completed", "threadId": "t1", "itemId": "tool-1"}
+            ]}),
+        )?;
+        assert_eq!(completion["outcome"], "committed");
+        let (completed_payload, state): (String, String) = conn
+            .query_row(
+                "SELECT payload, state FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'tool-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(completed_payload, payload_text);
+        assert_eq!(state, "completed");
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(*) FROM thread_runtime_item_image_refs WHERE thread_id = 't1' AND item_id = 'tool-1'"
+            )?,
+            1
+        );
         // usage.spent committed in the same transaction as the item.
         assert_eq!(scalar_i64(&conn, "SELECT count(*) FROM usage_events")?, 1);
         assert_eq!(

@@ -337,6 +337,7 @@ pub struct EmbeddedDb {
     pending_states: Mutex<PendingStates>,
     schedule_revision: Mutex<u64>,
     schedule_wakeup: std::sync::Condvar,
+    pr_watch_wakeup: (Mutex<bool>, std::sync::Condvar),
     notice_generation: std::sync::atomic::AtomicU64,
     // Always acquired after the connection lock.
     runtime: Mutex<RuntimeEvidence>,
@@ -353,6 +354,7 @@ impl EmbeddedDb {
             pending_states: Mutex::default(),
             schedule_revision: Mutex::default(),
             schedule_wakeup: std::sync::Condvar::new(),
+            pr_watch_wakeup: Default::default(),
             notice_generation: std::sync::atomic::AtomicU64::new(0),
             runtime: Mutex::default(),
             profile: Mutex::default(),
@@ -456,6 +458,42 @@ impl EmbeddedDb {
             .ok_or_else(|| "invalid runtime epoch".into())
     }
 
+    /// Reconcile the previous supervisor before admitting work. A direct host
+    /// lacks a journal and cannot release an existing custody error.
+    pub fn reconcile_startup_threads(
+        &self,
+        blocked: &HashSet<String>,
+        managed: bool,
+    ) -> Result<(), String> {
+        let only = if managed {
+            None
+        } else {
+            let conn = self.lock();
+            let mut query = conn
+                .prepare("SELECT id FROM threads WHERE status NOT IN ('inactive', 'error')")
+                .map_err(|e| e.to_string())?;
+            let ids = query
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            if ids.is_empty() {
+                return Ok(());
+            }
+            Some(ids)
+        };
+        self.execute_op(
+            "mark_live_threads_inactive",
+            &json!({
+                "onlyThreadIds": only,
+                "pendingStopThreadIds": [],
+                "custodyBlockedThreadIds": blocked,
+            }),
+        )
+        .map_err(|error| error.message)?;
+        Ok(())
+    }
+
     /// Touch each durable thread before admitting its first event in this boot.
     pub(crate) fn touch_runtime_thread(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.lock();
@@ -533,7 +571,13 @@ impl EmbeddedDb {
     /// connection.
     pub fn execute_op(&self, op: &str, params: &Value) -> Result<Value, OpError> {
         let conn = self.lock();
-        if matches!(op, "read_profile_core_rollup" | "read_profile_token_rollup") {
+        if matches!(
+            op,
+            "read_profile_core_rollup"
+                | "read_profile_token_rollup"
+                | "read_profile_core_stats"
+                | "read_profile_token_stats"
+        ) {
             return self
                 .profile
                 .lock()
@@ -544,6 +588,7 @@ impl EmbeddedDb {
             op,
             "sync_all"
                 | "sync_changes"
+                | "mark_live_threads_inactive"
                 | "upsert_thread"
                 | "catalog_thread_patch"
                 | "set_threads_done"
@@ -561,6 +606,14 @@ impl EmbeddedDb {
             self.drain_states(&conn, false).map_err(OpError::err)?;
         }
         let result = execute_op(&conn, op, params);
+        if result.is_ok()
+            && matches!(
+                op,
+                "upsert_pr_watch" | "upsert_pr_watch_reviewed" | "delete_pr_watch"
+            )
+        {
+            self.wake_pr_watches();
+        }
         if result.is_ok()
             && matches!(
                 op,
@@ -1851,7 +1904,10 @@ impl EmbeddedDb {
         execute_op(&conn, "upsert_schedule", &json!({ "task": task }))
             .map_err(|error| error.message)?;
         self.wake_schedules();
-        let schedule = schedule_row_locked(&conn, schedule_id);
+        let schedule = poracode_hostdb_writer::reader::read_schedule(&conn, schedule_id)
+            .map_err(|error| error.message)?
+            .map(normalize_schedule_for_wire)
+            .unwrap_or(Value::Null);
         events.publish(json!({
             "type": "schedule-upserted",
             "kind": "schedule-upserted",
@@ -1894,6 +1950,7 @@ impl EmbeddedDb {
         let conn = self.lock();
         execute_op(&conn, "upsert_pr_watch", &json!({ "watch": watch }))
             .map_err(|error| error.message)?;
+        self.wake_pr_watches();
         let stored = pr_watch_row_locked(&conn, project_id, pr_number);
         events.publish(json!({
             "type": "pr-watch-upserted",
@@ -1923,6 +1980,7 @@ impl EmbeddedDb {
         )
         .map_err(|error| error.message)?;
         if existed {
+            self.wake_pr_watches();
             events.publish(json!({
                 "type": "pr-watch-deleted",
                 "kind": "pr-watch-deleted",
@@ -2444,6 +2502,52 @@ impl EmbeddedDb {
         project_notes_locked(&conn, project_id).map(Some)
     }
 
+    pub(crate) fn schedule(&self, id: &str) -> Result<Option<Value>, String> {
+        poracode_hostdb_writer::reader::read_schedule(&self.lock(), id)
+            .map(|task| task.map(normalize_schedule_for_wire))
+            .map_err(|error| error.message)
+    }
+
+    pub(crate) fn due_schedules(
+        &self,
+        due: impl Fn(&str) -> bool,
+    ) -> Result<(usize, Vec<Value>), String> {
+        let conn = self.lock();
+        let mut query = conn
+            .prepare_cached(
+                "SELECT id, enabled, next_run_at FROM scheduled_tasks ORDER BY created_at, rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut rows = query.query([]).map_err(|e| e.to_string())?;
+        let mut evaluated = 0;
+        let mut tasks = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            evaluated += 1;
+            if row.get::<_, i64>(1).map_err(|e| e.to_string())? != 1 {
+                continue;
+            }
+            if let Some(deadline) = row.get::<_, Option<String>>(2).map_err(|e| e.to_string())?
+                && due(&deadline)
+            {
+                let id: String = row.get(0).map_err(|e| e.to_string())?;
+                if let Some(task) = poracode_hostdb_writer::reader::read_schedule(&conn, &id)
+                    .map_err(|error| error.message)?
+                {
+                    tasks.push(task);
+                }
+            }
+        }
+        Ok((evaluated, tasks))
+    }
+
+    pub(crate) fn schedule_deadlines(&self) -> Result<Vec<Value>, String> {
+        query_rows(
+            &self.lock(),
+            "SELECT enabled, next_run_at AS nextRunAt FROM scheduled_tasks WHERE enabled <> 0",
+            &[],
+        )
+    }
+
     /// Scheduled tasks (`scheduled_tasks`, canonical `hostdb-writer` `read_schedules` shape).
     pub fn schedules(&self) -> Result<Value, String> {
         let conn = self.lock();
@@ -2498,6 +2602,44 @@ impl EmbeddedDb {
         )
         .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?;
         Ok(true)
+    }
+
+    pub(crate) fn enabled_pr_watches(&self) -> Result<Vec<Value>, String> {
+        query_rows(
+            &self.lock(),
+            "SELECT project_id AS projectId, pr_number AS prNumber, watch_enabled AS watchEnabled,
+                    last_check_key AS lastCheckKey FROM pr_watches WHERE watch_enabled <> 0
+             ORDER BY project_id, pr_number",
+            &[],
+        )
+    }
+
+    pub(crate) fn wake_pr_watches(&self) {
+        let (dirty, wake) = &self.pr_watch_wakeup;
+        *dirty.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        wake.notify_one();
+    }
+
+    pub(crate) fn wait_for_pr_watches(
+        &self,
+        interval: Option<std::time::Duration>,
+        shutdown: &std::sync::atomic::AtomicBool,
+    ) {
+        let (dirty, wake) = &self.pr_watch_wakeup;
+        let guard = dirty.lock().unwrap_or_else(|e| e.into_inner());
+        let unchanged =
+            |pending: &mut bool| !*pending && !shutdown.load(std::sync::atomic::Ordering::Acquire);
+        let mut guard = match interval {
+            Some(delay) => {
+                wake.wait_timeout_while(guard, delay, unchanged)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => wake
+                .wait_while(guard, unchanged)
+                .unwrap_or_else(|e| e.into_inner()),
+        };
+        *guard = false;
     }
 
     /// PR watches (`pr_watches`, project/pr order).
@@ -2594,6 +2736,32 @@ impl EmbeddedDb {
         }))
     }
 
+    pub fn catalog_thread_page_with_git(
+        &self,
+        params: &Value,
+        git_for_ids: &dyn Fn(&[&str]) -> Value,
+    ) -> Result<Value, OpError> {
+        let conn = self.lock();
+        poracode_hostdb_writer::reader::read_catalog_thread_page_with_git(
+            &conn,
+            params,
+            Some(git_for_ids),
+        )
+    }
+
+    pub fn catalog_shell_with_git(
+        &self,
+        params: &Value,
+        git_for_ids: poracode_hostdb_writer::reader::CatalogGitLookup<'_>,
+    ) -> Result<Value, OpError> {
+        let conn = self.lock();
+        poracode_hostdb_writer::reader::read_catalog_shell_with_git(
+            &conn,
+            params,
+            Some(git_for_ids),
+        )
+    }
+
     /// Append durable usage events through the writer's `append_usage_events`
     /// op, then publish `usage-events-appended` with the accepted count under
     /// the same lock. Returns the number of events submitted.
@@ -2629,25 +2797,25 @@ impl EmbeddedDb {
         }
         let limit = limit.clamp(1, 500);
         let fetch_limit = (limit as i64 + 1).to_string();
-        let (mut rows, estimated_bytes) = match before_position {
+        let (mut rows, estimated_bytes, has_more) = match before_position {
             Some(before) => {
                 let before_text = before.to_string();
-                query_rows_with_bytes(
+                query_page_with_bytes(
                     &conn,
                     "SELECT * FROM thread_runtime_items WHERE thread_id = ? AND position < ? \
                      ORDER BY position DESC LIMIT ?",
                     &[thread_id, before_text.as_str(), fetch_limit.as_str()],
+                    limit,
                 )?
             }
-            None => query_rows_with_bytes(
+            None => query_page_with_bytes(
                 &conn,
                 "SELECT * FROM thread_runtime_items WHERE thread_id = ? \
                  ORDER BY position DESC LIMIT ?",
                 &[thread_id, fetch_limit.as_str()],
+                limit,
             )?,
         };
-        let has_more = rows.len() > limit;
-        rows.truncate(limit);
         rows.reverse();
         let estimated_bytes =
             estimated_bytes.saturating_add(load_item_streams(&conn, thread_id, &mut rows)?);
@@ -2743,25 +2911,25 @@ impl EmbeddedDb {
             },
         };
         let fetch_limit = (limit as i64 + 1).to_string();
-        let (mut rows, estimated_bytes) = match before_idx {
+        let (mut rows, estimated_bytes, has_more) = match before_idx {
             Some(before) => {
                 let before_text = before.to_string();
-                query_rows_with_bytes(
+                query_page_with_bytes(
                     &conn,
                     "SELECT * FROM thread_completed_turns WHERE thread_id = ? AND idx < ? \
                      ORDER BY idx DESC LIMIT ?",
                     &[thread_id, before_text.as_str(), fetch_limit.as_str()],
+                    limit,
                 )?
             }
-            None => query_rows_with_bytes(
+            None => query_page_with_bytes(
                 &conn,
                 "SELECT * FROM thread_completed_turns WHERE thread_id = ? \
                  ORDER BY idx DESC LIMIT ?",
                 &[thread_id, fetch_limit.as_str()],
+                limit,
             )?,
         };
-        let has_more = rows.len() > limit;
-        rows.truncate(limit);
         rows.reverse();
         let turns: Vec<Value> = rows.into_iter().map(turn_row_view).collect();
         shrink_sqlite_memory_locked(&conn, estimated_bytes);
@@ -3115,15 +3283,30 @@ fn query_rows_with_bytes(
     sql: &str,
     params: &[&str],
 ) -> Result<(Vec<Value>, usize), String> {
+    let (rows, bytes, _) = query_page_with_bytes(conn, sql, params, usize::MAX)?;
+    Ok((rows, bytes))
+}
+
+fn query_page_with_bytes(
+    conn: &Connection,
+    sql: &str,
+    params: &[&str],
+    limit: usize,
+) -> Result<(Vec<Value>, usize, bool), String> {
     let mut estimated_bytes = 0usize;
+    let mut has_more = false;
     let rows = {
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows = Vec::new();
-        let row_iter = stmt
+        let mut row_iter = stmt
             .query(rusqlite::params_from_iter(params.iter()))
             .map_err(|e| e.to_string())?;
-        let mut mapped = row_iter.mapped(|row| {
+        while let Some(row) = row_iter.next().map_err(|e| e.to_string())? {
+            if rows.len() == limit {
+                has_more = true;
+                break;
+            }
             let mut map = Map::new();
             let mut row_bytes = 0usize;
             for (index, name) in names.iter().enumerate() {
@@ -3133,16 +3316,12 @@ fn query_rows_with_bytes(
                 row_bytes = row_bytes.saturating_add(sqlite_value_estimated_bytes(&raw));
                 map.insert(name.clone(), sqlite_value_to_json(&raw));
             }
-            Ok((Value::Object(map), row_bytes))
-        });
-        for item in &mut mapped {
-            let (val, row_bytes) = item.map_err(|e| e.to_string())?;
             estimated_bytes = estimated_bytes.saturating_add(row_bytes);
-            rows.push(val);
+            rows.push(Value::Object(map));
         }
         rows
     };
-    Ok((rows, estimated_bytes))
+    Ok((rows, estimated_bytes, has_more))
 }
 
 /// Run a `SELECT` and map every row to a JSON object keyed by column name.
@@ -3216,23 +3395,6 @@ pub(crate) fn normalize_schedule_for_wire(mut row: Value) -> Value {
         obj.remove("projectId");
     }
     row
-}
-
-/// The stored scheduled task row (canonical `hostdb-writer` `read_schedules` shape),
-/// or `Null` when absent.
-fn schedule_row_locked(conn: &Connection, schedule_id: &str) -> Value {
-    execute_op(conn, "read_schedules", &json!({}))
-        .ok()
-        .and_then(|rows| {
-            rows.as_array().and_then(|items| {
-                items
-                    .iter()
-                    .find(|item| item.get("id").and_then(Value::as_str) == Some(schedule_id))
-                    .cloned()
-                    .map(normalize_schedule_for_wire)
-            })
-        })
-        .unwrap_or(Value::Null)
 }
 
 /// Whether one PR watch exists on the caller's locked connection.
@@ -3459,6 +3621,75 @@ fn snake_to_camel(key: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn profile_stats_share_incremental_rollups() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.sqlite");
+        let db = EmbeddedDb::open(&path).expect("open database");
+        let visits = Arc::new(AtomicUsize::new(0));
+        {
+            let conn = db.lock();
+            let counter = Arc::clone(&visits);
+            conn.create_scalar_function(
+                "count_usage_visit",
+                1,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |ctx| {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    ctx.get::<i64>(0)
+                },
+            )
+            .expect("register counter");
+            conn.execute_batch(
+                "INSERT INTO usage_events(ts,kind,provider,value) VALUES (0,'turn','test',1),(0,'tokens','test',7);
+                 CREATE TEMP VIEW usage_events AS
+                 SELECT id,count_usage_visit(ts) AS ts,kind,provider,model,mode,fast,effort,name,value,cost_details
+                 FROM main.usage_events;",
+            )
+            .expect("seed usage");
+        }
+        let params = json!({"offset":0,"todayIndex":0,"nowMs":1});
+        for (stats, rollup) in [
+            ("read_profile_core_stats", "read_profile_core_rollup"),
+            ("read_profile_token_stats", "read_profile_token_rollup"),
+        ] {
+            db.execute_op(stats, &params).expect("cold stats");
+            let count = visits.load(Ordering::Relaxed);
+            db.execute_op(rollup, &params).expect("shared rollup");
+            db.execute_op(stats, &params).expect("warm stats");
+            assert_eq!(visits.load(Ordering::Relaxed), count);
+        }
+        db.lock()
+            .execute(
+                "INSERT INTO main.usage_events(ts,kind,provider,value) VALUES (0,'tokens','test',11)",
+                [],
+            )
+            .expect("append");
+        let before = visits.load(Ordering::Relaxed);
+        let tokens = db
+            .execute_op("read_profile_token_stats", &params)
+            .expect("appended stats");
+        assert_eq!(tokens["lifetimeTokens"], 18);
+        assert!(visits.load(Ordering::Relaxed) > before);
+
+        let external = Connection::open(&path).expect("external connection");
+        external
+            .execute("DELETE FROM usage_events WHERE kind='tokens'", [])
+            .expect("prune");
+        let tokens = db
+            .execute_op("read_profile_token_stats", &params)
+            .expect("pruned stats");
+        assert_eq!(tokens["lifetimeTokens"], 0);
+        for op in ["read_profile_core_stats", "read_profile_token_stats"] {
+            let actual = db.execute_op(op, &params).expect("cached stats");
+            let expected = poracode_hostdb_writer::writer::execute_op(&db.lock(), op, &params)
+                .expect("fresh stats");
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn thread_prompt_index_matches_writer_and_preserves_host_shape_and_limits() {
@@ -3869,6 +4100,48 @@ mod tests {
     }
 
     #[test]
+    fn due_schedules_only_decode_selected_tasks_in_creation_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+        let bus = EventBus::new();
+        let due = "2021-01-01T00:00:00.000Z";
+        for (id, enabled, next) in [
+            ("disabled", false, due),
+            ("future", true, "2099-01-01T00:00:00.000Z"),
+            ("z", true, due),
+            ("a", true, due),
+        ] {
+            db.upsert_schedule(
+                &json!({
+                    "id": id, "name": id, "enabled": enabled, "prompt": "status",
+                    "agentKind": "codex", "config": {},
+                    "recurrence": {"kind": "interval", "everyMinutes": 60},
+                    "nextRunAt": next, "createdAt": due, "updatedAt": due
+                }),
+                &bus,
+            )
+            .expect("upsert");
+        }
+        db.lock()
+            .execute(
+                "UPDATE scheduled_tasks SET recurrence='invalid' WHERE id IN ('disabled','future')",
+                [],
+            )
+            .expect("unreadable sibling");
+        let (evaluated, tasks) = db.due_schedules(|next| next == due).expect("due tasks");
+        assert_eq!(evaluated, 4);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0]["id"], "z");
+        assert_eq!(tasks[1]["id"], "a");
+        assert_eq!(
+            db.schedule("a").expect("single").expect("found")["prompt"],
+            "status"
+        );
+        assert!(db.schedule("missing").expect("missing").is_none());
+        assert!(db.schedule("future").is_err());
+    }
+
+    #[test]
     fn device_schedule_omits_null_project_id_and_project_schedule_keeps_it() {
         let bus = crate::events::EventBus::new();
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3945,6 +4218,48 @@ mod tests {
             .expect("proj row");
         assert_eq!(proj_listed["projectId"], json!("p1"));
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn pr_watch_changes_wake_idle_reconciliation_without_runtime_feedback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+        let bus = EventBus::new();
+        db.upsert_project(
+            &json!({"id":"p","name":"Project","location":{"kind":"posix","path":"/tmp/p"},
+            "createdAt":"2026-01-01T00:00:00.000Z"}),
+            0,
+            &bus,
+        )
+        .expect("project");
+        let mut watch = json!({"projectId":"p","prNumber":7,"headBranch":"feat/test","agentKind":"codex","watchEnabled":false});
+        db.upsert_pr_watch(&watch, &bus).expect("disabled");
+        assert!(db.enabled_pr_watches().expect("disabled query").is_empty());
+        let pending = || *db.pr_watch_wakeup.0.lock().expect("pending");
+        let shutdown = std::sync::atomic::AtomicBool::new(false);
+        assert!(pending());
+        db.wait_for_pr_watches(None, &shutdown);
+        assert!(!pending());
+        watch["watchEnabled"] = json!(true);
+        db.execute_op("upsert_pr_watch", &json!({"watch":watch}))
+            .expect("enable");
+        assert!(pending());
+        db.wait_for_pr_watches(None, &shutdown);
+        db.execute_op(
+            "patch_pr_watch_runtime",
+            &json!({"projectId":"p","prNumber":7,
+            "patch":{"lastCheckKey":"seen"}}),
+        )
+        .expect("status");
+        assert!(!pending());
+        assert_eq!(
+            db.enabled_pr_watches().expect("query"),
+            vec![json!({
+            "projectId":"p","prNumber":7,"watchEnabled":1,"lastCheckKey":"seen"})]
+        );
+        db.delete_pr_watch("p", 7, &bus).expect("delete");
+        assert!(pending());
+        assert!(db.enabled_pr_watches().expect("deleted query").is_empty());
     }
 
     #[test]
@@ -4784,6 +5099,64 @@ mod tests {
     }
 
     #[test]
+    fn startup_recovery_projects_scoped_errors_and_preserves_stop_intent() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,interrupted_turn)
+              VALUES ('active','p','test','test','{}','working','working','2026-01-01','2026-01-01',NULL),
+                     ('blocked','p','test','test','{}','working','working','2026-01-01','2026-01-01',NULL),
+                     ('stopped','p','test','test','{}','working','working','2026-01-01','2026-01-01','stopped'),
+                     ('failed','p','test','test','{}','error','error','2026-01-01','2026-01-01',NULL);
+        ").expect("seed");
+        db.reconcile_startup_threads(
+            &HashSet::from(["blocked".to_owned(), "stopped".to_owned()]),
+            true,
+        )
+        .expect("reconcile");
+        let read = |id| {
+            db.execute_op("read_thread", &json!({"id":id}))
+                .expect("read")
+        };
+        let active = read("active");
+        assert_eq!(active["status"], "inactive");
+        assert_eq!(active["attention"], "none");
+        assert_eq!(active["interruptedTurn"], "restart");
+        assert_eq!(active["updatedAt"], "2026-01-01");
+        let blocked = read("blocked");
+        assert_eq!(blocked["status"], "error");
+        assert_eq!(blocked["attention"], "error");
+        assert_eq!(
+            blocked["errorMessage"],
+            poracode_hostdb_writer::writer::EXECUTION_CUSTODY_ERROR
+        );
+        assert_eq!(blocked["interruptedTurn"], "restart");
+        assert!(read("stopped")["interruptedTurn"].is_null());
+        let intent: String = db
+            .lock()
+            .query_row(
+                "SELECT interrupted_turn FROM threads WHERE id='stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("private stop intent");
+        assert_eq!(intent, "stopped");
+        db.reconcile_startup_threads(&HashSet::new(), false)
+            .expect("direct");
+        assert_eq!(read("blocked")["status"], "error");
+        db.reconcile_startup_threads(&HashSet::new(), true)
+            .expect("released");
+        assert_eq!(read("blocked")["status"], "inactive");
+        assert_eq!(read("blocked")["interruptedTurn"], "restart");
+        assert_eq!(read("failed")["status"], "error");
+        let stopped = read("stopped");
+        assert_eq!(stopped["status"], "inactive");
+        assert!(stopped["interruptedTurn"].is_null());
+    }
+
+    #[test]
     fn bounded_history_flushes_pending_thread_status() {
         let dir = tempfile::tempdir().expect("fixture");
         let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
@@ -5201,6 +5574,35 @@ mod tests {
             .expect("page")
             .expect("present");
         assert_eq!(page["items"].as_array().map(Vec::len), Some(2));
+        let first = db
+            .thread_history_items_page("t-large", 1, None)
+            .expect("first page")
+            .expect("present");
+        assert_eq!(first["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(first["hasMore"], true);
+        let before = first["nextCursor"].as_i64().expect("cursor");
+        let second = db
+            .thread_history_items_page("t-large", 1, Some(before))
+            .expect("second page")
+            .expect("present");
+        assert_eq!(second["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(second["hasMore"], false);
+        assert_eq!(second["nextCursor"], Value::Null);
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn history_page_does_not_materialize_the_extra_row() {
+        let conn = Connection::open_in_memory().expect("connection");
+        let (rows, bytes, has_more) = query_page_with_bytes(
+            &conn,
+            "SELECT 'small' AS payload UNION ALL SELECT zeroblob(1000000)",
+            &[],
+            1,
+        )
+        .expect("page");
+        assert_eq!(rows, vec![json!({"payload": "small"})]);
+        assert_eq!(bytes, "payload".len() + "small".len());
+        assert!(has_more);
     }
 }

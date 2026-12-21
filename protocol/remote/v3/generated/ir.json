@@ -34568,6 +34568,11 @@
               "minimum": 0,
               "type": "number"
             },
+            "sizeBytes": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "status": {
               "enum": [
                 "ready",
@@ -34719,6 +34724,11 @@
             },
             "path": {
               "type": "string"
+            },
+            "sizeBytes": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             },
             "status": {
               "enum": [
@@ -34873,6 +34883,11 @@
             },
             "path": {
               "type": "string"
+            },
+            "sizeBytes": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             },
             "status": {
               "enum": [
@@ -100561,7 +100576,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:f45704399d48b49a35c633f7dd8864177ad7ecc2d23793c72788d2954821227e",
+  "sourceHash": "sha256:46e1746148a1d7f528e6734feef21fab8c224243ea5cd20b5bcd202d664975a5",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

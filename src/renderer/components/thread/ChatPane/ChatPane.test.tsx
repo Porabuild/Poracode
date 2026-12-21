@@ -3429,6 +3429,23 @@ describe("ChatPane", () => {
     expect(screen.queryByText("Chat and files")).not.toBeInTheDocument();
     expect(screen.getByText(/No file checkpoint is stored/)).toBeInTheDocument();
     expect(screen.getByText(/Another chat uses this same tree/)).toBeInTheDocument();
+
+    act(() => {
+      useAppStore.setState({
+        threads: [
+          thread,
+          { ...sibling, archived: true },
+          { ...sibling, id: "worktree", worktreePath: "/other" },
+          { ...sibling, id: "other", projectId: "other-project" },
+        ],
+      });
+    });
+    expect(screen.queryByText(/Another chat uses this same tree/)).not.toBeInTheDocument();
+
+    act(() => {
+      useAppStore.setState({ threads: [thread, sibling] });
+    });
+    expect(screen.getByText(/Another chat uses this same tree/)).toBeInTheDocument();
   });
 
   it("does not expose checkpoint revert controls while the thread is working", async () => {

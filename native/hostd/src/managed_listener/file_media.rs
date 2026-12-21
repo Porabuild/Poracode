@@ -109,14 +109,20 @@ fn open_regular(path: &Path) -> io::Result<std::fs::File> {
 }
 
 #[cfg(unix)]
-fn identity(file: &std::fs::File, metadata: &std::fs::Metadata) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(
+    file: &std::fs::File,
+    metadata: &std::fs::Metadata,
+) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let _ = file;
     Ok((metadata.dev(), metadata.ino()))
 }
 
 #[cfg(windows)]
-fn identity(file: &std::fs::File, _metadata: &std::fs::Metadata) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(
+    file: &std::fs::File,
+    _metadata: &std::fs::Metadata,
+) -> io::Result<(u64, u64)> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{
         Foundation::HANDLE,
@@ -132,7 +138,7 @@ fn identity(file: &std::fs::File, _metadata: &std::fs::Metadata) -> io::Result<(
 }
 
 #[cfg(not(any(unix, windows)))]
-fn identity(_: &std::fs::File, _: &std::fs::Metadata) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(_: &std::fs::File, _: &std::fs::Metadata) -> io::Result<(u64, u64)> {
     Ok((0, 0))
 }
 

@@ -49,7 +49,7 @@ pub fn probe_provider_runtime(
         "copilot" => Some(acp_providers::probe_copilot(bin, version, instance_env)),
         "qwen" => Some(acp_providers::probe_qwen(bin, version, instance_env)),
         "qoder" => Some(acp_providers::probe_qoder(bin, version, instance_env)),
-        "grok" => Some(acp_providers::probe_grok(bin, version, instance_env)),
+        "grok" => Some(acp_providers::probe_grok(bin, false, version, instance_env)),
         "kimi" => Some(acp_providers::probe_kimi(bin, version, instance_env)),
         "factory" => Some(acp_providers::probe_factory(bin, version, instance_env)),
         "deepseek" => Some(acp_providers::probe_deepseek(bin, version, instance_env)),

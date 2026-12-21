@@ -873,8 +873,36 @@ fn read_hydrated_remote_settings(
     settings: &SettingsAuthority,
     db: &EmbeddedDb,
 ) -> HydratedRemoteSettings {
-    let (map, _) = crate::settings_authority::read_compat_shared_object(Some(settings), Some(db))
-        .unwrap_or_else(|_| (Value::Null, 0));
+    let keys = [
+        crate::db::SETTINGS_KEY,
+        "remoteAccessEnabled",
+        "remoteAccessLanEnabled",
+        "remoteAccessTailscaleHttps",
+        "remoteAccessAdvertisedUrl",
+    ];
+    let map = settings
+        .persisted_settings_for_keys(&keys[1..])
+        .unwrap_or_else(|| {
+            let raw = db
+                .execute_op("read_state_keys", &json!({ "keys": keys }))
+                .unwrap_or(Value::Null);
+            let decode = |value: &Value| {
+                value.as_str().map(|text| {
+                    serde_json::from_str::<Value>(text)
+                        .unwrap_or_else(|_| Value::String(text.to_owned()))
+                })
+            };
+            if let Some(legacy) = decode(&raw[crate::db::SETTINGS_KEY]) {
+                return legacy;
+            }
+            let mut map = serde_json::Map::new();
+            for key in &keys[1..] {
+                if let Some(value) = decode(&raw[*key]) {
+                    map.insert((*key).to_owned(), value);
+                }
+            }
+            Value::Object(map)
+        });
     let remote_enabled = map
         .get("remoteAccessEnabled")
         .and_then(Value::as_bool)
@@ -1304,4 +1332,59 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_settings_hydration_preserves_compatibility() -> Result<(), String> {
+        for (legacy, flat, persisted, expected) in [
+            (None, false, false, false),
+            (None, true, false, true),
+            (Some(r#"{"remoteAccessEnabled":false}"#), true, false, false),
+            (None, false, true, true),
+            (Some(r#"{"remoteAccessEnabled":false}"#), true, true, true),
+        ] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let path = dir.path().join("state.sqlite");
+            let db = EmbeddedDb::open(&path)?;
+            let conn = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+            if flat {
+                conn.execute(
+                    "INSERT INTO app_state(key,value) VALUES ('remoteAccessEnabled','true')",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if let Some(legacy) = legacy {
+                conn.execute(
+                    "INSERT INTO app_state(key,value) VALUES ('shared-settings',?1)",
+                    [legacy],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            drop(conn);
+            if persisted {
+                std::fs::write(
+                    dir.path().join("settings.json"),
+                    r#"{"remoteAccessEnabled":true}"#,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let settings = SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db))
+                .map_err(|e| e.to_string())?;
+            let hydrated = read_hydrated_remote_settings(&settings, &db);
+            let (compat, _) =
+                crate::settings_authority::read_compat_shared_object(Some(&settings), Some(&db))?;
+            assert_eq!(hydrated.remote_enabled, expected);
+            assert_eq!(
+                hydrated.remote_enabled,
+                compat["remoteAccessEnabled"].as_bool().unwrap_or(false)
+            );
+            db.clean_shutdown();
+        }
+        Ok(())
+    }
 }

@@ -9,6 +9,7 @@
 //! epoch changed, the cursor is ahead of the log, or the missed events were
 //! evicted from the retained window.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -56,7 +57,7 @@ pub(crate) fn serialized_json_len<T: serde::Serialize + ?Sized>(value: &T) -> us
 
 struct LogEntry {
     seq: u64,
-    event: Value,
+    event: Arc<Value>,
     bytes: usize,
 }
 
@@ -67,8 +68,8 @@ struct BoundedEventLog {
 }
 
 impl BoundedEventLog {
-    fn push(&mut self, seq: u64, event: Value) {
-        let bytes = serialized_json_len(&event);
+    fn push(&mut self, seq: u64, event: Arc<Value>) -> usize {
+        let bytes = serialized_json_len(event.as_ref());
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.entries.push_back(LogEntry { seq, event, bytes });
         while self.entries.len() > EVENT_LOG_CAPACITY || self.total_bytes > EVENT_LOG_MAX_BYTES {
@@ -78,6 +79,7 @@ impl BoundedEventLog {
             };
             self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
         }
+        bytes
     }
 
     fn len(&self) -> usize {
@@ -159,7 +161,7 @@ struct ReplayWindow {
 #[derive(Debug, Clone)]
 pub enum ReplayPlan {
     /// Replay these `(seq, event)` pairs in order (possibly none).
-    Replay(Vec<(u64, Value)>),
+    Replay(Vec<(u64, Arc<Value>)>),
     /// The cursor cannot be replayed; the client must resync from scratch.
     ResyncRequired { reason: &'static str },
 }
@@ -167,12 +169,14 @@ pub enum ReplayPlan {
 /// Event item delivered to a Remote-v3 WebSocket subscriber.
 #[derive(Debug, Clone)]
 pub enum BusMessage {
-    Shared(u64, Value),
-    Desktop(u64, Value),
-    TerminalOutput(Value),
+    Shared(u64, Arc<Value>),
+    Desktop(u64, Arc<Value>),
+    TerminalOutput(Arc<Value>),
 }
 
-pub type V3LiveSink = Arc<dyn Fn(&BusMessage) + Send + Sync>;
+// Replayable events already have a measured payload size. Terminal output
+// is measured only by clients that watch that terminal.
+pub type V3LiveSink = Arc<dyn Fn(&BusMessage, &OnceCell<usize>) + Send + Sync>;
 
 pub struct V3SubscriptionSnapshot {
     pub connection_id: String,
@@ -203,7 +207,7 @@ struct Inner {
     subscribers: HashMap<String, SyncSender<(u64, String)>>,
     thread_states: HashMap<String, tokio::sync::broadcast::Sender<Value>>,
     v3_subscribers: HashMap<String, (bool, SyncSender<BusMessage>)>,
-    v3_sinks: HashMap<String, (bool, V3LiveSink)>,
+    v3_sinks: Arc<HashMap<String, (bool, V3LiveSink)>>,
     observed_ws_sessions: ObservedWsSessions,
     /// Per-connection declared `thread-item-interests` (`None` = never declared,
     /// `Some(vec)` = explicitly scoped, including empty list `[]`).
@@ -242,7 +246,7 @@ impl EventBus {
                 subscribers: HashMap::new(),
                 thread_states: HashMap::new(),
                 v3_subscribers: HashMap::new(),
-                v3_sinks: HashMap::new(),
+                v3_sinks: Arc::new(HashMap::new()),
                 observed_ws_sessions: ObservedWsSessions::default(),
                 thread_interests: HashMap::new(),
                 git_interests: HashMap::new(),
@@ -337,7 +341,7 @@ impl EventBus {
             replay_invalidate(&mut inner, thread_id);
         }
         if event_type == Some("thread-output") {
-            let msg = BusMessage::TerminalOutput(event);
+            let msg = BusMessage::TerminalOutput(Arc::new(event));
             let Inner {
                 v3_subscribers,
                 v3_sinks,
@@ -354,20 +358,19 @@ impl EventBus {
                     git_interests,
                 )
             });
-            let sinks: Vec<V3LiveSink> = v3_sinks
-                .values()
-                .map(|(_, sink)| Arc::clone(sink))
-                .collect();
+            let sinks = Arc::clone(v3_sinks);
             drop(inner);
-            for sink in sinks {
-                sink(&msg);
+            let bytes = OnceCell::new();
+            for (_, sink) in sinks.values() {
+                sink(&msg, &bytes);
             }
             return 0;
         }
         if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
             inner.desktop_seq += 1;
             let dseq = inner.desktop_seq;
-            inner.desktop_log.push(dseq, event.clone());
+            let event = Arc::new(event);
+            let bytes = inner.desktop_log.push(dseq, Arc::clone(&event));
             let msg = BusMessage::Desktop(dseq, event);
             let Inner {
                 v3_subscribers,
@@ -389,21 +392,21 @@ impl EventBus {
                     true
                 }
             });
-            let sinks: Vec<V3LiveSink> = v3_sinks
-                .values()
-                .filter(|(desktop_internal, _)| *desktop_internal)
-                .map(|(_, sink)| Arc::clone(sink))
-                .collect();
+            let sinks = Arc::clone(v3_sinks);
             drop(inner);
-            for sink in sinks {
-                sink(&msg);
+            let bytes = OnceCell::from(bytes);
+            for (desktop_internal, sink) in sinks.values() {
+                if *desktop_internal {
+                    sink(&msg, &bytes);
+                }
             }
             return dseq;
         }
         inner.seq += 1;
         let seq = inner.seq;
-        observe_thread_history(&mut inner, &event, seq);
-        inner.log.push(seq, event.clone());
+        let event = Arc::new(event);
+        let bytes = inner.log.push(seq, Arc::clone(&event));
+        observe_thread_history(&mut inner, &event, seq, bytes);
         let Inner {
             subscribers,
             v3_subscribers,
@@ -416,7 +419,7 @@ impl EventBus {
             let frame = serde_json::json!({
                 "type": "event",
                 "seq": seq,
-                "event": event,
+                "event": event.as_ref(),
             })
             .to_string();
             subscribers.retain(|conn_id, sender| {
@@ -439,13 +442,11 @@ impl EventBus {
                 git_interests,
             )
         });
-        let sinks: Vec<V3LiveSink> = v3_sinks
-            .values()
-            .map(|(_, sink)| Arc::clone(sink))
-            .collect();
+        let sinks = Arc::clone(v3_sinks);
         drop(inner);
-        for sink in sinks {
-            sink(&msg);
+        let bytes = OnceCell::from(bytes);
+        for (_, sink) in sinks.values() {
+            sink(&msg, &bytes);
         }
         seq
     }
@@ -517,9 +518,7 @@ impl EventBus {
         } else {
             ReplayPlan::Replay(Vec::new())
         };
-        inner
-            .v3_sinks
-            .insert(connection_id.clone(), (desktop_internal, sink));
+        Arc::make_mut(&mut inner.v3_sinks).insert(connection_id.clone(), (desktop_internal, sink));
         V3SinkSnapshot {
             connection_id,
             epoch,
@@ -618,7 +617,9 @@ impl EventBus {
         inner.subscribers.remove(connection_id);
         inner.thread_states.remove(connection_id);
         inner.v3_subscribers.remove(connection_id);
-        inner.v3_sinks.remove(connection_id);
+        if inner.v3_sinks.contains_key(connection_id) {
+            Arc::make_mut(&mut inner.v3_sinks).remove(connection_id);
+        }
         inner.thread_interests.remove(connection_id);
         inner.git_interests.remove(connection_id);
     }
@@ -771,6 +772,9 @@ fn encode_history_resume_cursor(
 }
 
 fn touch_replay_lru(lru: &mut VecDeque<String>, thread_id: &str) {
+    if lru.back().is_some_and(|id| id == thread_id) {
+        return;
+    }
     lru.retain(|id| id != thread_id);
     lru.push_back(thread_id.to_owned());
 }
@@ -833,7 +837,7 @@ fn ensure_replay_window<'a>(inner: &'a mut Inner, thread_id: &str) -> &'a mut Re
         })
 }
 
-fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
+fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64, event_bytes: usize) {
     match event.get("type").and_then(Value::as_str) {
         Some("thread-reset") | Some("thread-deleted") => {
             if let Some(tid) = event.get("threadId").and_then(Value::as_str) {
@@ -900,9 +904,11 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
         if events.is_empty() {
             continue;
         }
-        // Reject oversized batches before allocating a serialized copy.
-        let batch_bytes = serialized_json_len(events);
-        if batch_bytes > MAX_REPLAY_THREAD_BYTES {
+        // A batch fits whenever its enclosing event fits. Measure individual
+        // batches only for larger envelopes, before allocating a serialized copy.
+        if event_bytes > MAX_REPLAY_THREAD_BYTES
+            && serialized_json_len(events) > MAX_REPLAY_THREAD_BYTES
+        {
             replay_invalidate(inner, tid);
             continue;
         }
@@ -910,6 +916,7 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
             replay_invalidate(inner, tid);
             continue;
         };
+        let batch_bytes = events.get().len();
         let mut evicted_bytes = 0usize;
         {
             let window = ensure_replay_window(inner, tid);
@@ -972,7 +979,7 @@ fn compute_log_replay_plan(
         log.entries
             .iter()
             .filter(|entry| entry.seq > after)
-            .map(|entry| (entry.seq, entry.event.clone()))
+            .map(|entry| (entry.seq, Arc::clone(&entry.event)))
             .collect(),
     )
 }
@@ -1006,6 +1013,96 @@ mod tests {
             rx.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Closed)
         ));
+    }
+
+    #[test]
+    fn v3_subscribers_share_payload_allocations() {
+        let bus = EventBus::new();
+        let (_, first) = bus.subscribe_v3(true);
+        let (_, second) = bus.subscribe_v3(true);
+        for event_type in ["test", "provider-usage-all", "thread-output"] {
+            bus.publish(json!({"type": event_type, "data": "x".repeat(32_000)}));
+            let first = first.try_recv().expect("first");
+            let second = second.try_recv().expect("second");
+            match (first, second) {
+                (BusMessage::Shared(a, left), BusMessage::Shared(b, right))
+                | (BusMessage::Desktop(a, left), BusMessage::Desktop(b, right)) => {
+                    assert_eq!(a, b);
+                    assert!(Arc::ptr_eq(&left, &right));
+                }
+                (BusMessage::TerminalOutput(left), BusMessage::TerminalOutput(right)) => {
+                    assert!(Arc::ptr_eq(&left, &right));
+                }
+                _ => panic!("expected matching event kinds"),
+            }
+        }
+    }
+
+    #[test]
+    fn live_sink_receives_exact_replay_bytes_only_for_logged_events() {
+        let bus = EventBus::new();
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::clone(&sizes);
+        let sink: V3LiveSink = Arc::new(move |_, bytes| {
+            received.lock().expect("sizes").push(bytes.get().copied());
+        });
+        bus.subscribe_v3_sink_and_plan(true, None, None, None, sink);
+        let mut expected = Vec::new();
+        for kind in ["test", "provider-usage-all", "thread-output"] {
+            let event = json!({"type":kind, "data": "é🙂\n\""});
+            expected.push((kind != "thread-output").then(|| event.to_string().len()));
+            bus.publish(event);
+        }
+        assert_eq!(*sizes.lock().expect("sizes"), expected);
+    }
+
+    #[test]
+    fn terminal_size_is_computed_once_for_all_interested_sinks() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let bus = EventBus::new();
+        let calculations = Arc::new(AtomicUsize::new(0));
+        for _ in 0..4 {
+            let counter = Arc::clone(&calculations);
+            let sink: V3LiveSink = Arc::new(move |_, bytes| {
+                assert_eq!(
+                    *bytes.get_or_init(|| {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        123
+                    }),
+                    123
+                );
+            });
+            bus.subscribe_v3_sink_and_plan(false, None, None, None, sink);
+        }
+        bus.publish(json!({"type":"thread-output","data":"test"}));
+        assert_eq!(calculations.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn live_sink_changes_apply_after_the_current_publication() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let bus = Arc::new(EventBus::new());
+        let id = Arc::new(Mutex::new(None::<String>));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let weak_bus = Arc::downgrade(&bus);
+        let sink_id = Arc::clone(&id);
+        let sink_calls = Arc::clone(&calls);
+        let sink: V3LiveSink = Arc::new(move |_, _| {
+            let bus = weak_bus.upgrade().expect("bus");
+            bus.unsubscribe(&sink_id.lock().expect("id").take().expect("subscription"));
+            let calls = Arc::clone(&sink_calls);
+            let next: V3LiveSink = Arc::new(move |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+            });
+            bus.subscribe_v3_sink_and_plan(false, None, None, None, next);
+        });
+        let sub = bus.subscribe_v3_sink_and_plan(false, None, None, None, sink);
+        *id.lock().expect("id") = Some(sub.connection_id);
+        bus.publish(json!({"type": "test"}));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        bus.publish(json!({"type": "test"}));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1046,6 +1143,7 @@ mod tests {
             ReplayPlan::Replay(events) => {
                 let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
                 assert_eq!(seqs, vec![2, 3]);
+                assert!(Arc::ptr_eq(&events[0].1, &bus.lock().log.entries[1].event));
             }
             ReplayPlan::ResyncRequired { reason } => {
                 panic!("expected replay, got resync ({reason})")

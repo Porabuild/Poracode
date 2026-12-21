@@ -177,5 +177,9 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_451e163996f61727 = RemoteSchema(type: "object", required: Set(["modifiedAtMs", "path", "status"]), properties: ["content": RemoteSchemas.schema_bf0b727f7b1c6d07, "contentBase64": RemoteSchemas.schema_bf0b727f7b1c6d07, "hasBom": RemoteSchemas.schema_feeb8bb50144d96d, "lineEnding": RemoteSchemas.schema_6d6f1fde7308a250, "modifiedAtMs": RemoteSchemas.schema_f696f11685898ba7, "path": RemoteSchemas.schema_bf0b727f7b1c6d07, "sizeBytes": RemoteSchemas.schema_56aa0e45cbdce0d0, "status": RemoteSchemas.schema_949f0ec1c2b67829], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_452106e10ecbebd4 = RemoteSchema(type: "object", required: Set(["angle", "kind"]), properties: ["angle": RemoteSchemas.schema_a1221059eae7f5c4, "kind": RemoteSchemas.schema_6c7cb6fb412178b1], additionalAllowed: false, unknownPolicy: .reject)
 }

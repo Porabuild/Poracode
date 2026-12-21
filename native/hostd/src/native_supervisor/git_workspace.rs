@@ -1,14 +1,14 @@
 //! Native Git, worktree, checkpoint, project-tree, search, file I/O, and
 //! filesystem-watcher service for `poracode-hostd`'s native supervisor.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,7 +42,7 @@ const GIT_WORKTREE_REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 const CHECKPOINT_TIMEOUT_MS: u64 = 60_000;
 
 const MAX_GIT_STDOUT_BYTES: usize = 50 * 1024 * 1024;
-const MAX_EDITABLE_FILE_SIZE: usize = 1_000_000;
+pub(crate) const MAX_EDITABLE_FILE_SIZE: usize = 1_000_000;
 const MAX_HOST_DIRECTORY_ENTRIES: usize = 5_000;
 const MAX_TREE_SEARCH_INDEX_SIZE: usize = 50_000;
 const MAX_FILE_SEARCH_INDEX_SIZE: usize = 100_000;
@@ -66,6 +66,8 @@ const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
 const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
+// Includes the trailing newline, matching git-helper's MAX_LINE_BYTES.
+const GIT_HELPER_MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 // FSEvents delivers batches. Keep a short fixed coalescing window for
 // related paths without adding another full delivery interval on macOS.
 #[cfg(target_os = "macos")]
@@ -1097,10 +1099,7 @@ impl HelperDaemon {
         })
     }
 
-    fn request(&mut self, mut payload: Value) -> Result<Value, String> {
-        self.last_used = Instant::now();
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+    fn request_line(mut payload: Value, id: u64) -> Option<String> {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
                 "protocolVersion".to_owned(),
@@ -1109,6 +1108,16 @@ impl HelperDaemon {
             obj.insert("id".to_owned(), json!(id));
         }
         let line = format!("{payload}\n");
+        (line.len() <= GIT_HELPER_MAX_LINE_BYTES).then_some(line)
+    }
+
+    fn request(&mut self, payload: Value) -> Result<Option<Value>, String> {
+        let id = self.next_id;
+        let Some(line) = Self::request_line(payload, id) else {
+            return Ok(None);
+        };
+        self.last_used = Instant::now();
+        self.next_id = self.next_id.saturating_add(1);
         self.stdin
             .write_all(line.as_bytes())
             .map_err(|err| format!("git-helper write failed: {err}"))?;
@@ -1140,7 +1149,7 @@ impl HelperDaemon {
             return Err(msg.to_owned());
         }
         self.last_used = Instant::now();
-        Ok(parsed)
+        Ok(Some(parsed))
     }
 
     fn shutdown(mut self) {
@@ -1320,7 +1329,7 @@ impl HelperManager {
                 return None;
             };
             match daemon.request(payload) {
-                Ok(resp) => (Some(resp), stale_daemon, None, spawned_new),
+                Ok(resp) => (resp, stale_daemon, None, spawned_new),
                 Err(_) => (None, stale_daemon, st.daemon.take(), spawned_new),
             }
         };
@@ -1827,6 +1836,47 @@ fn acquire_keyed_lock(
     Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
+fn collect_worktree_status_batch(
+    paths: &[String],
+    query: impl FnOnce(&[String], usize) -> Result<Option<Value>, String>,
+    decode: impl Fn(&str, &Value) -> Option<GitStatusResult>,
+    mut fallback: impl FnMut(&str) -> Result<GitStatusResult, String>,
+) -> Result<Map<String, Value>, String> {
+    let mut seen = HashSet::new();
+    let paths: Vec<String> = paths
+        .iter()
+        .filter(|path| seen.insert(path.as_str()))
+        .cloned()
+        .collect();
+    let mut statuses = Map::new();
+    if paths.is_empty() {
+        return Ok(statuses);
+    }
+    let concurrency = paths.len().min(4);
+    let response = query(&paths, concurrency)?;
+    let entries = response
+        .as_ref()
+        .and_then(|response| response.get("statuses"))
+        .and_then(Value::as_object);
+    for path in paths {
+        let status = entries
+            .and_then(|entries| entries.get(&path))
+            .and_then(|entry| decode(&path, entry));
+        let status = match status {
+            Some(status) => status,
+            None => match fallback(&path) {
+                Ok(status) => status,
+                Err(err) if is_git_admission_error(&err) => return Err(err),
+                Err(_) => continue,
+            },
+        };
+        if let Ok(value) = serde_json::to_value(status) {
+            statuses.insert(path, value);
+        }
+    }
+    Ok(statuses)
+}
+
 fn non_repo_status() -> GitStatusResult {
     GitStatusResult {
         detail: None,
@@ -2124,8 +2174,8 @@ fn format_unix_iso(secs: u64, millis: u32) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
-fn split_combined_diff(raw: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
+fn split_combined_diff(raw: &str) -> Map<String, Value> {
+    let mut map = Map::new();
     if raw.trim().is_empty() {
         return map;
     }
@@ -2153,7 +2203,7 @@ fn split_combined_diff(raw: &str) -> BTreeMap<String, String> {
         if let Some(first_line) = chunk.lines().next()
             && let Some(path) = extract_b_path_from_diff_header(first_line)
         {
-            map.insert(to_forward_slash(&path), chunk.to_owned());
+            map.insert(to_forward_slash(&path), Value::String(chunk.to_owned()));
         }
     }
     map
@@ -2509,51 +2559,67 @@ impl GitWorkspaceService {
                     }),
                 )
             };
-            if let Some(resp) = helper_resp
-                && let Some(entry_val) = resp
-                    .get("statuses")
-                    .and_then(Value::as_object)
-                    .and_then(|m| m.get(&location.fs_path()))
-                && let Ok(mut parsed) = serde_json::from_value::<Value>(entry_val.clone())
-                && let Some(obj) = parsed.as_object_mut()
+            if let Some(entry) = helper_resp
+                .as_ref()
+                .and_then(|resp| resp.get("statuses"))
+                .and_then(Value::as_object)
+                .and_then(|statuses| statuses.get(&location.fs_path()))
+                && let Some(status) = self.decode_helper_status(location, detail, entry)
             {
-                let remote_out = obj
-                    .remove("remoteOutput")
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                obj.remove("hasSshOverrides");
-                let is_repo = obj.get("isRepo").and_then(Value::as_bool).unwrap_or(false);
-                if !is_repo {
-                    return Ok(if detail == "summary" {
-                        non_repo_summary_status()
-                    } else {
-                        non_repo_status()
-                    });
-                }
-                let (has_remote_parsed, remote_info) = if detail == "summary" {
-                    (false, None)
-                } else {
-                    parse_remote_info(&remote_out)
-                };
-                if let Some(existing_has) = obj.get("hasRemote").and_then(Value::as_bool) {
-                    obj.insert(
-                        "hasRemote".to_owned(),
-                        json!(existing_has || has_remote_parsed),
-                    );
-                }
-                obj.insert(
-                    "remoteInfo".to_owned(),
-                    remote_info
-                        .map(|ri| serde_json::to_value(ri).unwrap_or(Value::Null))
-                        .unwrap_or(Value::Null),
-                );
-                if let Ok(mut res) = serde_json::from_value::<GitStatusResult>(parsed) {
-                    self.attach_fetch_problem(location, &mut res);
-                    return Ok(res);
-                }
+                return Ok(status);
             }
         }
+        self.get_status_without_helper(location, detail)
+    }
 
+    fn decode_helper_status(
+        &self,
+        location: &ProjectLocation,
+        detail: &str,
+        entry: &Value,
+    ) -> Option<GitStatusResult> {
+        let mut parsed = entry.clone();
+        let obj = parsed.as_object_mut()?;
+        let remote_out = obj
+            .remove("remoteOutput")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        obj.remove("hasSshOverrides");
+        let is_repo = obj.get("isRepo").and_then(Value::as_bool).unwrap_or(false);
+        if !is_repo {
+            return Some(if detail == "summary" {
+                non_repo_summary_status()
+            } else {
+                non_repo_status()
+            });
+        }
+        let (has_remote_parsed, remote_info) = if detail == "summary" {
+            (false, None)
+        } else {
+            parse_remote_info(&remote_out)
+        };
+        if let Some(existing_has) = obj.get("hasRemote").and_then(Value::as_bool) {
+            obj.insert(
+                "hasRemote".to_owned(),
+                json!(existing_has || has_remote_parsed),
+            );
+        }
+        obj.insert(
+            "remoteInfo".to_owned(),
+            remote_info
+                .map(|ri| serde_json::to_value(ri).unwrap_or(Value::Null))
+                .unwrap_or(Value::Null),
+        );
+        let mut status = serde_json::from_value::<GitStatusResult>(parsed).ok()?;
+        self.attach_fetch_problem(location, &mut status);
+        Some(status)
+    }
+
+    fn get_status_without_helper(
+        &self,
+        location: &ProjectLocation,
+        detail: &str,
+    ) -> Result<GitStatusResult, String> {
         if detail == "summary" {
             let status_opts = GitExecOptions {
                 timeout: GIT_STATUS_TIMEOUT,
@@ -2928,19 +2994,25 @@ impl GitWorkspaceService {
             timeout: GIT_DIFF_TIMEOUT,
             ..GitExecOptions::default()
         };
-        let staged_raw = exec_git_opts(&location, &["diff", "--cached"], &opts).unwrap_or_default();
-        let unstaged_raw = exec_git_opts(&location, &["diff"], &opts).unwrap_or_default();
-
-        let staged = split_combined_diff(&staged_raw);
-        let mut unstaged = split_combined_diff(&unstaged_raw);
+        let staged = {
+            let raw = exec_git_opts(&location, &["diff", "--cached"], &opts).unwrap_or_default();
+            split_combined_diff(&raw)
+        };
+        let mut unstaged = {
+            let raw = exec_git_opts(&location, &["diff"], &opts).unwrap_or_default();
+            split_combined_diff(&raw)
+        };
         for file_path in untracked_paths {
             if let Ok(diff) = self.get_diff_internal(&location, Some(&file_path), false, None)
                 && !diff.trim().is_empty()
             {
-                unstaged.insert(file_path, diff);
+                unstaged.insert(file_path, Value::String(diff));
             }
         }
-        Ok(json!({ "staged": staged, "unstaged": unstaged }))
+        Ok(Value::Object(Map::from_iter([
+            ("staged".to_owned(), Value::Object(staged)),
+            ("unstaged".to_owned(), Value::Object(unstaged)),
+        ])))
     }
 
     fn handle_get_git_file_content(&self, payload: &Value) -> Result<Value, String> {
@@ -4192,11 +4264,8 @@ pub struct GitWorkspaceService {
     helper: Arc<HelperManager>,
     config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    file_write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     fetch_problems: Mutex<HashMap<String, GitRemoteFetchProblem>>,
     untracked_stats_cache: Mutex<HashMap<String, (String, usize)>>,
-    tree_search_cache: Mutex<SearchIndexCache<ProjectTreeEntry>>,
-    file_search_cache: Mutex<SearchIndexCache<FileEntry>>,
     watcher: Arc<WatcherCoordinator>,
     shutdown: AtomicBool,
 }
@@ -4208,11 +4277,8 @@ impl GitWorkspaceService {
             helper: HelperManager::new(),
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),
-            file_write_locks: Mutex::new(HashMap::new()),
             fetch_problems: Mutex::new(HashMap::new()),
             untracked_stats_cache: Mutex::new(HashMap::new()),
-            tree_search_cache: Mutex::new(SearchIndexCache::new(TREE_SEARCH_CACHE_TTL)),
-            file_search_cache: Mutex::new(SearchIndexCache::new(FILE_SEARCH_CACHE_TTL)),
             watcher: WatcherCoordinator::new(events),
             shutdown: AtomicBool::new(false),
         }
@@ -4236,10 +4302,6 @@ impl GitWorkspaceService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
-        self.file_write_locks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
         self.fetch_problems
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4248,14 +4310,7 @@ impl GitWorkspaceService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
-        self.tree_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
-        self.file_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.watcher.search.invalidate_prefix("");
     }
 
     pub fn dispatch(&self, method: &str, payload: &Value) -> Result<Value, String> {
@@ -4368,22 +4423,10 @@ impl GitWorkspaceService {
         op()
     }
 
-    fn with_file_write_lock<T>(&self, key: &str, op: impl FnOnce() -> T) -> T {
-        let lock = acquire_keyed_lock(&self.file_write_locks, key.to_owned());
-        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-        op()
-    }
-
     fn invalidate_caches_for_location(&self, location: &ProjectLocation) {
-        let prefix = format!("{}|", location.identity());
-        self.tree_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invalidate_prefix(&prefix);
-        self.file_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invalidate_prefix(&prefix);
+        self.watcher
+            .search
+            .invalidate_prefix(&format!("{}|", location.identity()));
         if !location.is_wsl() {
             let _ = self.helper.query(
                 &self.base_dir,
@@ -5764,19 +5807,34 @@ impl GitWorkspaceService {
             .and_then(Value::as_str)
             .unwrap_or("full");
 
-        let mut statuses = Map::new();
-        for wt_path in worktree_paths {
-            let wt_loc = location.with_worktree_path(&wt_path);
-            match self.get_status_internal(&wt_loc, detail) {
-                Ok(st) => {
-                    if let Ok(val) = serde_json::to_value(st) {
-                        statuses.insert(wt_path, val);
-                    }
+        let statuses = collect_worktree_status_batch(
+            &worktree_paths,
+            |paths, concurrency| {
+                if location.is_wsl() {
+                    return Ok(None);
                 }
-                Err(err) if is_git_admission_error(&err) => return Err(err),
-                Err(_) => {}
-            }
-        }
+                let _guard = global_git_admission().admit(
+                    GitProcessClass::Short,
+                    concurrency,
+                    GitProcessEnvironment::from_kind(location.kind_str()),
+                    Some("status"),
+                )?;
+                Ok(self.helper.query(
+                    &self.base_dir,
+                    json!({
+                        "kind": "statusBatch",
+                        "paths": paths,
+                        "detail": detail,
+                        "timeoutMs": GIT_STATUS_TIMEOUT.as_millis() as u64,
+                        "maxConcurrency": concurrency,
+                    }),
+                ))
+            },
+            |path, entry| {
+                self.decode_helper_status(&location.with_worktree_path(path), detail, entry)
+            },
+            |path| self.get_status_without_helper(&location.with_worktree_path(path), detail),
+        )?;
         Ok(json!({ "statuses": statuses }))
     }
 
@@ -6890,14 +6948,7 @@ impl GitWorkspaceService {
         exec_git(&new_location, &["worktree", "repair"])?;
         let worktrees = self.list_worktrees_internal(&new_location)?;
         let repaired_worktrees = worktrees.into_iter().filter(|w| !w.is_main).count();
-        self.tree_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
-        self.file_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.watcher.search.invalidate_prefix("");
         self.watcher.watch_project(project_id, new_location);
         Ok(json!({ "repairedWorktrees": repaired_worktrees }))
     }
@@ -7406,6 +7457,7 @@ struct WatchedTarget {
     project_id: String,
     worktree_path: Option<String>,
     root: PathBuf,
+    search_prefix: String,
     git_dirs: Vec<PathBuf>,
     paths: HashSet<PathBuf>,
     pending: HashMap<WatchScope, Instant>,
@@ -7735,13 +7787,25 @@ impl WatcherActor {
         worktree_path: Option<String>,
         fs_path: &Path,
     ) {
-        self.remove_target(&key);
         let Ok(root) = fs::canonicalize(fs_path).map(|p| strip_windows_verbatim(&p)) else {
+            self.remove_target(&key);
             return;
         };
         if !root.is_dir() {
+            self.remove_target(&key);
             return;
         }
+        if self
+            .targets
+            .get(&key)
+            .is_some_and(|target| target.root == root)
+        {
+            if self.refresh_target_metadata(&key) {
+                self.mark_target_dirty(key, WatchScope::Git, Instant::now() + WATCHER_DEBOUNCE);
+            }
+            return;
+        }
+        self.remove_target(&key);
         let git_dirs = resolve_git_dirs_for_watch(&root);
         let mut paths = HashSet::from([root.clone()]);
         paths.extend(
@@ -7760,6 +7824,14 @@ impl WatcherActor {
                 project_id,
                 worktree_path,
                 root,
+                search_prefix: if cfg!(windows) {
+                    format!(
+                        "windows:{}|",
+                        to_forward_slash(&fs_path.to_string_lossy()).to_lowercase()
+                    )
+                } else {
+                    format!("posix:{}|", fs_path.display())
+                },
                 git_dirs,
                 paths,
                 pending: HashMap::new(),
@@ -7819,7 +7891,10 @@ impl WatcherActor {
                     self.remove_target(&key);
                 } else {
                     let fs_path = PathBuf::from(location.fs_path());
-                    self.insert_target(key, project_id, None, &fs_path);
+                    self.insert_target(key.clone(), project_id, None, &fs_path);
+                    if let Some(target) = self.targets.get_mut(&key) {
+                        target.search_prefix = format!("{}|", location.identity());
+                    }
                 }
                 Some(ack)
             }
@@ -7906,12 +7981,6 @@ impl WatcherActor {
         }
         if event.need_rescan() {
             self.mark_all_rescan();
-            for key in self.targets.keys().cloned().collect::<Vec<_>>() {
-                self.refresh_target_metadata(&key);
-            }
-            if self.paths_dirty {
-                self.sync_paths();
-            }
             return;
         }
         let deadline = Instant::now() + WATCHER_DEBOUNCE;
@@ -7944,7 +8013,14 @@ impl WatcherActor {
                 if let Some(name) = relative_watch_name(&target.root, path) {
                     if name == ".git" {
                         refresh_keys.push(target.key.clone());
-                        if path.is_file() {
+                        if path.is_file()
+                            || matches!(
+                                event.kind,
+                                EventKind::Create(_)
+                                    | EventKind::Remove(_)
+                                    | EventKind::Modify(notify::event::ModifyKind::Name(_))
+                            )
+                        {
                             dirty.push((target.key.clone(), WatchScope::Git));
                         }
                     } else if let Some(git_rel) = name.strip_prefix(".git/") {
@@ -7963,6 +8039,10 @@ impl WatcherActor {
                         continue;
                     }
                     let Some(git_rel) = relative_watch_name(git_dir, path) else {
+                        if route == watch_route(git_dir) {
+                            refresh_keys.push(target.key.clone());
+                            dirty.push((target.key.clone(), WatchScope::Git));
+                        }
                         continue;
                     };
                     if index > 0 && git_rel.starts_with("worktrees/") {
@@ -7991,17 +8071,27 @@ impl WatcherActor {
             self.sync_paths();
         }
         for (key, scope) in dirty {
-            if let Some(target) = self.targets.get_mut(&key) {
-                target.pending.entry(scope).or_insert(deadline);
-                self.pending_targets.insert(key);
-                self.pending_at.get_or_insert(deadline);
-            }
+            self.mark_target_dirty(key, scope, deadline);
+        }
+    }
+
+    fn mark_target_dirty(&mut self, key: WatchTargetKey, scope: WatchScope, deadline: Instant) {
+        if let Some(target) = self.targets.get_mut(&key) {
+            target.pending.entry(scope).or_insert(deadline);
+            self.pending_targets.insert(key);
+            self.pending_at.get_or_insert(deadline);
         }
     }
 
     fn mark_all_rescan(&mut self) {
         self.request_rebuild();
         self.mark_targets_dirty();
+        for key in self.targets.keys().cloned().collect::<Vec<_>>() {
+            self.refresh_target_metadata(&key);
+        }
+        if self.paths_dirty {
+            self.sync_paths();
+        }
     }
 
     fn mark_targets_dirty(&mut self) {
@@ -8018,7 +8108,7 @@ impl WatcherActor {
         self.pending_at.into_iter().chain(self.retry_at).min()
     }
 
-    fn flush_due(&mut self) {
+    fn flush_due(&mut self, search: &SearchCaches) {
         let Some(deadline) = self.pending_at else {
             return;
         };
@@ -8047,6 +8137,11 @@ impl WatcherActor {
             {
                 self.pending_targets.insert(key);
                 self.pending_at = Some(self.pending_at.map_or(at, |previous| previous.min(at)));
+            }
+            // Both indexes use git ls-files. Staging an ignored file can change
+            // search results without touching anything in the working tree.
+            if !due.is_empty() {
+                search.invalidate_prefix(&target.search_prefix);
             }
             for scope in due {
                 target.pending.remove(&scope);
@@ -8159,6 +8254,7 @@ struct WslProjectWatch {
 
 impl WslProjectWatch {
     fn start(
+        search: Arc<SearchCaches>,
         events: Arc<EventBus>,
         project_id: String,
         distro: String,
@@ -8181,6 +8277,7 @@ impl WslProjectWatch {
                 if let Some(path) = &worktree_path {
                     event["worktreePath"] = json!(path);
                 }
+                search.invalidate_prefix(&format!("wsl:{distro}:{root}|"));
                 if scope != "git" {
                     event["wslWatch"] = json!(if ready && !root.starts_with("/mnt/") { "native-v1" } else { "unavailable" });
                 }
@@ -8285,6 +8382,7 @@ impl Drop for WslProjectWatch {
 }
 
 struct WatcherCoordinator {
+    search: Arc<SearchCaches>,
     wsl_watches: Mutex<HashMap<String, WslProjectWatch>>,
     wsl_worktrees: Mutex<HashMap<(String, String), WslProjectWatch>>,
     events: Arc<EventBus>,
@@ -8297,6 +8395,7 @@ struct WatcherCoordinator {
 impl WatcherCoordinator {
     fn new(events: Arc<EventBus>) -> Arc<Self> {
         Arc::new(Self {
+            search: Arc::new(SearchCaches::new()),
             wsl_watches: Mutex::new(HashMap::new()),
             wsl_worktrees: Mutex::new(HashMap::new()),
             events,
@@ -8363,6 +8462,7 @@ impl WatcherCoordinator {
             }
             self.unwatch_project(project_id);
             let watch = WslProjectWatch::start(
+                Arc::clone(&self.search),
                 Arc::clone(&self.events),
                 project_id.to_owned(),
                 distro,
@@ -8411,6 +8511,7 @@ impl WatcherCoordinator {
                         continue;
                     }
                     slot.insert(WslProjectWatch::start(
+                        Arc::clone(&self.search),
                         Arc::clone(&self.events),
                         project_id.to_owned(),
                         distro.clone(),
@@ -8524,7 +8625,7 @@ impl WatcherCoordinator {
                 actor.mark_all_rescan();
             }
             actor.retry_due();
-            actor.flush_due();
+            actor.flush_due(&self.search);
 
             let msg = match actor.next_deadline() {
                 Some(deadline) => {
@@ -8628,6 +8729,31 @@ struct HostDirectoryEntry {
     entry_type: String,
 }
 
+struct SearchCaches {
+    tree: Mutex<SearchIndexCache<ProjectTreeEntry>>,
+    files: Mutex<SearchIndexCache<FileEntry>>,
+}
+
+impl SearchCaches {
+    fn new() -> Self {
+        Self {
+            tree: Mutex::new(SearchIndexCache::new(TREE_SEARCH_CACHE_TTL)),
+            files: Mutex::new(SearchIndexCache::new(FILE_SEARCH_CACHE_TTL)),
+        }
+    }
+
+    fn invalidate_prefix(&self, prefix: &str) {
+        self.tree
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate_prefix(prefix);
+        self.files
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate_prefix(prefix);
+    }
+}
+
 struct CachedSearchEntry<T> {
     created_at: Instant,
     entries: Arc<[T]>,
@@ -8637,6 +8763,7 @@ struct SearchIndexCache<T> {
     ttl: Duration,
     order: VecDeque<String>,
     slots: HashMap<String, CachedSearchEntry<T>>,
+    in_flight: HashMap<String, Weak<OnceLock<Arc<[T]>>>>,
 }
 
 impl<T> SearchIndexCache<T> {
@@ -8645,7 +8772,41 @@ impl<T> SearchIndexCache<T> {
             ttl,
             order: VecDeque::new(),
             slots: HashMap::new(),
+            in_flight: HashMap::new(),
         }
+    }
+
+    fn get_or_build(cache: &Mutex<Self>, key: String, build: impl FnOnce() -> Vec<T>) -> Arc<[T]> {
+        let flight = {
+            let mut index = cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = index.get(&key) {
+                return hit;
+            }
+            index
+                .in_flight
+                .retain(|_, flight| flight.strong_count() > 0);
+            index
+                .in_flight
+                .get(&key)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let flight = Arc::new(OnceLock::new());
+                    index.in_flight.insert(key.clone(), Arc::downgrade(&flight));
+                    flight
+                })
+        };
+        let entries = Arc::clone(flight.get_or_init(|| build().into()));
+        let mut index = cache.lock().unwrap_or_else(|p| p.into_inner());
+        // A filesystem event during the scan must not repopulate stale results.
+        if index
+            .in_flight
+            .get(&key)
+            .is_some_and(|current| current.ptr_eq(&Arc::downgrade(&flight)))
+        {
+            index.in_flight.remove(&key);
+            index.insert(key, Arc::clone(&entries));
+        }
+        entries
     }
 
     fn get(&mut self, key: &str) -> Option<Arc<[T]>> {
@@ -8683,13 +8844,9 @@ impl<T> SearchIndexCache<T> {
     }
 
     fn invalidate_prefix(&mut self, prefix: &str) {
+        self.in_flight.retain(|k, _| !k.starts_with(prefix));
         self.slots.retain(|k, _| !k.starts_with(prefix));
         self.order.retain(|k| !k.starts_with(prefix));
-    }
-
-    fn clear(&mut self) {
-        self.slots.clear();
-        self.order.clear();
     }
 }
 
@@ -9190,7 +9347,7 @@ fn score_file_search_entry(
     Some(total + phrase_bonus)
 }
 
-fn is_media_or_pdf_path(path: &str) -> bool {
+pub(crate) fn is_media_or_pdf_path(path: &str) -> bool {
     let ext = Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -9344,6 +9501,13 @@ fn read_text_file_payload(
     Ok(Value::Object(obj))
 }
 
+fn editor_file_lock(identity: (u64, u64)) -> Arc<Mutex<()>> {
+    // All project and external editors in this host share the same write queue.
+    static LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        std::sync::LazyLock::new(Mutex::default);
+    acquire_keyed_lock(&LOCKS, format!("{}:{}", identity.0, identity.1))
+}
+
 impl GitWorkspaceService {
     fn write_editor_file_native(
         &self,
@@ -9352,16 +9516,29 @@ impl GitWorkspaceService {
         base_modified_at_ms: f64,
         invalidate_loc: Option<&ProjectLocation>,
     ) -> Result<Value, String> {
-        let lock_key = fs::canonicalize(full_path)
-            .unwrap_or_else(|_| full_path.to_path_buf())
-            .to_string_lossy()
-            .into_owned();
-        self.with_file_write_lock(&lock_key, || {
-            let meta = fs::metadata(full_path)
-                .map_err(|err| format!("Failed to stat {}: {err}", full_path.display()))?;
-            if !meta.is_file() {
-                return Err("Only files can be saved from the editor.".to_owned());
+        use crate::managed_listener::file_media::identity;
+
+        let stat_error = |err| format!("Failed to stat {}: {err}", full_path.display());
+        let write_error = |err| format!("Failed to write {}: {err}", full_path.display());
+        if !fs::metadata(full_path).map_err(stat_error)?.is_file() {
+            return Err("Only files can be saved from the editor.".to_owned());
+        }
+        let original = fs::File::open(full_path).map_err(stat_error)?;
+        let expected =
+            identity(&original, &original.metadata().map_err(stat_error)?).map_err(stat_error)?;
+        let lock = editor_file_lock(expected);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(full_path)
+                .map_err(write_error)?;
+            let meta = file.metadata().map_err(stat_error)?;
+            if !meta.is_file() || identity(&file, &meta).map_err(stat_error)? != expected {
+                return Err(FILE_SAVE_CONFLICT_MESSAGE.to_owned());
             }
+            drop(original);
             let current_mtime = metadata_mtime_ms(&meta);
             if (current_mtime - base_modified_at_ms).abs() > 1.0 {
                 return Err(FILE_SAVE_CONFLICT_MESSAGE.to_owned());
@@ -9369,21 +9546,27 @@ impl GitWorkspaceService {
             if meta.len() > MAX_EDITABLE_FILE_SIZE as u64 {
                 return Err("This file is too large to save from the editor.".to_owned());
             }
-            let existing = fs::read(full_path)
+            let mut existing = Vec::with_capacity(meta.len() as usize);
+            (&mut file)
+                .take(MAX_EDITABLE_FILE_SIZE as u64 + 1)
+                .read_to_end(&mut existing)
                 .map_err(|err| format!("Failed to read {}: {err}", full_path.display()))?;
+            if existing.len() > MAX_EDITABLE_FILE_SIZE {
+                return Err("This file is too large to save from the editor.".to_owned());
+            }
             if existing.contains(&0) {
                 return Err("Binary files cannot be saved from the editor.".to_owned());
             }
             let next_bytes = build_editor_write_bytes(&existing, content)?;
-            fs::write(full_path, &next_bytes)
-                .map_err(|err| format!("Failed to write {}: {err}", full_path.display()))?;
-            if let Some(loc) = invalidate_loc {
-                self.invalidate_caches_for_location(loc);
-            }
-            let after_meta = fs::metadata(full_path)
-                .map_err(|err| format!("Failed to stat {}: {err}", full_path.display()))?;
-            Ok(json!({ "modifiedAtMs": metadata_mtime_ms(&after_meta) }))
-        })
+            file.rewind().map_err(write_error)?;
+            file.write_all(&next_bytes).map_err(write_error)?;
+            file.set_len(next_bytes.len() as u64).map_err(write_error)?;
+        }
+        if let Some(loc) = invalidate_loc {
+            self.invalidate_caches_for_location(loc);
+        }
+        let after_meta = fs::metadata(full_path).map_err(stat_error)?;
+        Ok(json!({ "modifiedAtMs": metadata_mtime_ms(&after_meta) }))
     }
 
     fn handle_list_project_tree(&self, payload: &Value) -> Result<Value, String> {
@@ -9718,27 +9901,9 @@ impl GitWorkspaceService {
             serde_json::to_string(&sorted_excludes).unwrap_or_default()
         );
 
-        let index = {
-            let mut cache = self
-                .tree_search_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            cache.get(&cache_key)
-        };
-        let entries = match index {
-            Some(cached) => cached,
-            None => {
-                let built: Arc<[ProjectTreeEntry]> = self
-                    .build_tree_search_index(&location, use_ignore_files, &exclude_patterns)
-                    .into();
-                let mut cache = self
-                    .tree_search_cache
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                cache.insert(cache_key, built.clone());
-                built
-            }
-        };
+        let entries = SearchIndexCache::get_or_build(&self.watcher.search.tree, cache_key, || {
+            self.build_tree_search_index(&location, use_ignore_files, &exclude_patterns)
+        });
 
         let folded_query = fold_search_text(raw_query);
         let terms: Vec<&str> = folded_query.split_whitespace().collect();
@@ -9837,27 +10002,9 @@ impl GitWorkspaceService {
             serde_json::to_string(&exclude_patterns).unwrap_or_default()
         );
 
-        let cached = {
-            let mut cache = self
-                .file_search_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            cache.get(&cache_key)
-        };
-        let entries = match cached {
-            Some(c) => c,
-            None => {
-                let built: Arc<[FileEntry]> = self
-                    .build_file_search_index(&location, use_ignore_files, &exclude_patterns)
-                    .into();
-                let mut cache = self
-                    .file_search_cache
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                cache.insert(cache_key, built.clone());
-                built
-            }
-        };
+        let entries = SearchIndexCache::get_or_build(&self.watcher.search.files, cache_key, || {
+            self.build_file_search_index(&location, use_ignore_files, &exclude_patterns)
+        });
         let total_indexed = entries.len();
         if query.is_empty() {
             let sliced: Vec<&FileEntry> = entries.iter().take(limit).collect();
@@ -10187,6 +10334,79 @@ mod tests {
     }
 
     #[test]
+    fn oversized_git_batch_falls_back_before_writing_a_frame() {
+        let batch = |path: &str| json!({"kind":"statusBatch","paths":[path]});
+        let envelope = HelperDaemon::request_line(batch(""), 1).unwrap();
+        let boundary = "a".repeat(GIT_HELPER_MAX_LINE_BYTES - envelope.len());
+        let line = HelperDaemon::request_line(batch(&boundary), 1).unwrap();
+        assert_eq!(line.len(), GIT_HELPER_MAX_LINE_BYTES);
+        assert!(line.ends_with('\n'));
+        assert!(HelperDaemon::request_line(batch(&boundary), 10).is_none());
+    }
+
+    #[test]
+    fn worktree_status_batch_queries_once_and_falls_back_per_missing_path() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let paths = ["one", "two", "one", "three", "four"].map(str::to_owned);
+        let mut fallbacks = Vec::new();
+        let statuses = collect_worktree_status_batch(
+            &paths,
+            |paths, concurrency| {
+                assert_eq!(paths, ["one", "two", "three", "four"]);
+                assert_eq!(concurrency, 4);
+                Ok(Some(json!({"statuses": {
+                    "one": {"isRepo": false},
+                    "two": {"isRepo": true}
+                }})))
+            },
+            |_, entry| {
+                let location = ProjectLocation::Posix {
+                    path: tmp.path().to_string_lossy().into_owned(),
+                    remote_server_id: None,
+                };
+                svc.decode_helper_status(&location, "summary", entry)
+            },
+            |path| {
+                fallbacks.push(path.to_owned());
+                if path == "four" {
+                    return Err("temporary failure".to_owned());
+                }
+                let mut status = non_repo_summary_status();
+                status.branch = path.to_owned();
+                Ok(status)
+            },
+        )
+        .unwrap();
+        assert_eq!(fallbacks, ["two", "three", "four"]);
+        assert_eq!(statuses.len(), 3);
+        assert_eq!(statuses["one"]["isRepo"], false);
+        assert_eq!(statuses["two"]["branch"], "two");
+        assert_eq!(statuses["three"]["branch"], "three");
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn worktree_status_batch_propagates_admission_errors() {
+        let paths = ["one".to_owned(), "two".to_owned()];
+        let query_error = "git_admission_queue_full: test".to_owned();
+        let result = collect_worktree_status_batch(
+            &paths,
+            |_, _| Err(query_error.clone()),
+            |_, _| None,
+            |_| unreachable!(),
+        );
+        assert_eq!(result.unwrap_err(), query_error);
+        let result = collect_worktree_status_batch(
+            &paths,
+            |_, _| Ok(None),
+            |_, _| None,
+            |_| Err(query_error.clone()),
+        );
+        assert_eq!(result.unwrap_err(), query_error);
+    }
+
+    #[test]
     fn handles_all_declared_methods() {
         let tmp = TempDir::new().unwrap();
         let (svc, _) = make_service(tmp.path());
@@ -10239,6 +10459,15 @@ mod tests {
             )
             .unwrap();
         assert!(untracked_diff["diff"].as_str().unwrap().contains("+alpha"));
+        let batch = svc
+            .dispatch(
+                "getGitDiffBatch",
+                &json!({"projectLocation":loc, "untrackedPaths":["notes.txt"]}),
+            )
+            .unwrap();
+        assert_eq!(batch["unstaged"]["README.md"], diff["diff"]);
+        assert_eq!(batch["unstaged"]["notes.txt"], untracked_diff["diff"]);
+        assert_eq!(batch["staged"], json!({}));
 
         svc.dispatch(
             "gitStagePaths",
@@ -10251,6 +10480,17 @@ mod tests {
             .unwrap();
         assert_eq!(staged_status["staged"].as_array().unwrap().len(), 2);
         assert_eq!(staged_status["unstaged"].as_array().unwrap().len(), 0);
+        let staged_batch = svc
+            .dispatch("getGitDiffBatch", &json!({"projectLocation":loc}))
+            .unwrap();
+        assert_eq!(staged_batch["staged"]["README.md"], diff["diff"]);
+        assert!(
+            staged_batch["staged"]["notes.txt"]
+                .as_str()
+                .unwrap()
+                .contains("+alpha")
+        );
+        assert_eq!(staged_batch["unstaged"], json!({}));
 
         let commit = svc
             .dispatch(
@@ -10697,6 +10937,38 @@ mod tests {
     }
 
     #[test]
+    fn invalidation_during_search_does_not_cache_stale_results() {
+        let search = SearchCaches::new();
+        let files = SearchIndexCache::get_or_build(&search.files, "project|files".into(), || {
+            search.invalidate_prefix("project|");
+            vec![FileEntry::new("gone.rs".into(), false)]
+        });
+        assert_eq!(files.len(), 1);
+        assert!(search.files.lock().unwrap().get("project|files").is_none());
+    }
+
+    #[test]
+    fn concurrent_cold_searches_share_one_build() {
+        let cache = Mutex::new(SearchIndexCache::<u8>::new(Duration::from_secs(60)));
+        let key = "project|files".to_owned();
+        // Another caller finished scanning, but has yet to publish the shared result.
+        let first = Arc::new(OnceLock::new());
+        cache
+            .lock()
+            .unwrap()
+            .in_flight
+            .insert(key.clone(), Arc::downgrade(&first));
+        let snapshot = first.get_or_init(|| Arc::from([1_u8]));
+        let second = SearchIndexCache::get_or_build(&cache, key.clone(), || {
+            panic!("duplicate search build")
+        });
+        assert!(Arc::ptr_eq(snapshot, &second));
+        let mut index = cache.lock().unwrap();
+        assert!(index.in_flight.is_empty());
+        assert!(Arc::ptr_eq(snapshot, &index.get(&key).unwrap()));
+    }
+
+    #[test]
     fn search_snapshots_share_storage_and_survive_invalidation() {
         let mut cache = SearchIndexCache::new(Duration::from_secs(60));
         let snapshot: Arc<[FileEntry]> = vec![FileEntry::new("src/a.rs".into(), false)].into();
@@ -10742,6 +11014,44 @@ mod tests {
         }
         let shared = start.elapsed();
         eprintln!("20 acquisitions of 100k entries: deep clone {deep_clone:?}, shared {shared:?}");
+    }
+
+    #[test]
+    fn concurrent_editor_saves_share_a_baseline_across_hard_links() {
+        let tmp = TempDir::new().unwrap();
+        let file = tmp.path().join("shared.txt");
+        let alias = tmp.path().join("alias.txt");
+        fs::write(&file, "original content").unwrap();
+        fs::hard_link(&file, &alias).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(946684800))
+            .unwrap();
+        let baseline = metadata_mtime_ms(&fs::metadata(&file).unwrap());
+        let (first, _) = make_service(tmp.path());
+        let (second, _) = make_service(tmp.path());
+        let barrier = std::sync::Barrier::new(2);
+        let (a, b) = thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                first.write_editor_file_native(&file, "A", baseline, None)
+            });
+            barrier.wait();
+            let b = second.write_editor_file_native(&alias, "B", baseline, None);
+            (a.join().unwrap(), b)
+        });
+        let (winner, loser) = if a.is_ok() { ("A", b) } else { ("B", a) };
+        assert_eq!(loser.unwrap_err(), FILE_SAVE_CONFLICT_MESSAGE);
+        assert_eq!(fs::read_to_string(&file).unwrap(), winner);
+        let refreshed = metadata_mtime_ms(&fs::metadata(&alias).unwrap());
+        second
+            .write_editor_file_native(&alias, "retry", refreshed, None)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "retry");
+        first.clean_shutdown();
+        second.clean_shutdown();
     }
 
     #[test]
@@ -10960,13 +11270,122 @@ mod tests {
         pending.insert(WatchScope::Git, later);
         actor.pending_targets.insert(child.clone());
         actor.pending_at = Some(now);
-        actor.flush_due();
+        actor.flush_due(&SearchCaches::new());
         assert_eq!(actor.next_deadline(), Some(later));
         assert_eq!(actor.targets[&child].pending.len(), 1);
         assert_eq!(actor.targets[&child].pending[&WatchScope::Git], later);
         actor.remove_target(&child);
         assert!(actor.routes.is_empty());
         assert!(actor.next_deadline().is_none());
+    }
+
+    #[test]
+    fn watcher_rescan_refreshes_git_paths_without_losing_pending_changes() {
+        let tmp = TempDir::new().unwrap();
+        let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
+        let root = base.join("repo");
+        let old_git = base.join("old-git");
+        let new_git = base.join("new-git");
+        for dir in [&root, &old_git, &new_git] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(root.join(".git"), format!("gitdir: {}", old_git.display())).unwrap();
+        let mut actor = WatcherActor::new(
+            Arc::new(EventBus::new()),
+            notify::recommended_watcher(|_| {}).unwrap(),
+        );
+        let key = WatchTargetKey::Project("project".into());
+        actor.insert_target(key.clone(), "project".into(), None, &root);
+        actor.sync_paths();
+        actor.handle_event(
+            Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                .add_path(root.join("source.rs")),
+        );
+        let deadline = actor.next_deadline().unwrap();
+        fs::write(root.join(".git"), format!("gitdir: {}", new_git.display())).unwrap();
+
+        // Overflow and notify errors both enter through mark_all_rescan.
+        actor.mark_all_rescan();
+        assert_eq!(actor.targets[&key].git_dirs, vec![new_git.clone()]);
+        assert!(!actor.routes.contains_key(&watch_route(&old_git)));
+        assert_eq!(actor.routes[&watch_route(&new_git)], vec![key.clone()]);
+        assert!(actor.rebuild);
+        assert_eq!(actor.next_deadline(), Some(deadline));
+        assert!(actor.targets[&key].pending.contains_key(&WatchScope::Tree));
+        assert!(actor.targets[&key].pending.contains_key(&WatchScope::Git));
+    }
+
+    #[test]
+    fn watcher_repeated_project_watch_preserves_pending_changes() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let key = WatchTargetKey::Project("project".into());
+        actor.insert_target(key.clone(), "project".into(), None, &root);
+        let root = actor.targets[&key].root.clone();
+        actor.handle_event(
+            Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                .add_path(root.join("src.rs")),
+        );
+        let deadline = actor.next_deadline().unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        actor.insert_target(key.clone(), "project".into(), None, &root);
+        assert_eq!(actor.targets[&key].git_dirs, vec![root.join(".git")]);
+        assert!(actor.targets[&key].pending.contains_key(&WatchScope::Git));
+        assert_eq!(actor.next_deadline(), Some(deadline));
+        assert!(actor.targets[&key].pending.contains_key(&WatchScope::Tree));
+        assert!(actor.pending_targets.contains(&key));
+    }
+
+    #[test]
+    fn git_index_event_refreshes_search_for_force_added_files() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        fs::write(repo.join(".gitignore"), "hidden.txt\n").unwrap();
+        fs::write(repo.join("hidden.txt"), "hidden").unwrap();
+        let (svc, bus) = make_service(tmp.path());
+        let mut actor = WatcherActor::new(bus, notify::recommended_watcher(|_| {}).unwrap());
+        actor.handle_command(WatcherCommand::WatchProject {
+            project_id: "project".into(),
+            location: serde_json::from_value(posix_loc(&repo)).unwrap(),
+            ack: mpsc::sync_channel(1).0,
+        });
+        let query = json!({"projectLocation": posix_loc(&repo), "query": "hidden.txt"});
+        let matches = || {
+            [
+                svc.handle_search_project_files(&query).unwrap(),
+                svc.handle_search_project_tree(&query).unwrap(),
+            ]
+            .map(|result| result["entries"].as_array().unwrap().len())
+        };
+        assert_eq!(matches(), [0, 0]);
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["add", "-f", "hidden.txt"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let key = WatchTargetKey::Project("project".into());
+        let index = actor.targets[&key].root.join(".git/index");
+        actor.handle_event(
+            Event::new(EventKind::Modify(notify::event::ModifyKind::Any)).add_path(index),
+        );
+        let pending = &mut actor.targets.get_mut(&key).unwrap().pending;
+        assert_eq!(pending.len(), 1);
+        let now = Instant::now();
+        *pending.get_mut(&WatchScope::Git).unwrap() = now;
+        actor.pending_at = Some(now);
+        actor.flush_due(&svc.watcher.search);
+        assert_eq!(matches(), [1, 1]);
+        svc.clean_shutdown();
     }
 
     #[test]
@@ -11003,7 +11422,7 @@ mod tests {
             .pending
             .insert(WatchScope::Tree, now);
         actor.pending_at = Some(now);
-        actor.flush_due();
+        actor.flush_due(&SearchCaches::new());
         assert!(actor.pending_targets.is_empty());
         assert!(
             actor
@@ -11025,6 +11444,7 @@ mod tests {
         let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
         let watcher = notify::recommended_watcher(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let search = SearchCaches::new();
         let mut ignored = Vec::new();
         let mut normal = Vec::new();
         let mut external_git = Vec::new();
@@ -11068,7 +11488,7 @@ mod tests {
             let start = Instant::now();
             for event in events {
                 actor.handle_event(event);
-                actor.flush_due();
+                actor.flush_due(&search);
                 std::hint::black_box(actor.next_deadline());
             }
             eprintln!("128 targets, {count} {name} events: {:?}", start.elapsed());
@@ -11450,6 +11870,21 @@ mod tests {
         )
         .unwrap();
 
+        let search = |command| {
+            let response = svc
+                .dispatch(
+                    command,
+                    &json!({"projectLocation":loc, "query":"watched.txt"}),
+                )
+                .unwrap();
+            response["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["path"] == "watched.txt")
+        };
+        assert!(!search("searchProjectTree"));
+        assert!(!search("searchProjectFiles"));
         fs::write(repo.join("watched.txt"), "hello").unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -11463,6 +11898,8 @@ mod tests {
             }
         }
         assert!(saw_tree, "expected project-tree-changed event from watcher");
+        assert!(search("searchProjectTree"));
+        assert!(search("searchProjectFiles"));
 
         // Trigger a commit so .git/refs/heads/main updates -> git-changed
         let out = Command::new("git")

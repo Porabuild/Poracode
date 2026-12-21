@@ -72,6 +72,8 @@ import { gitStatePatchSchema } from "../../gitState";
 // v16 readers cannot present a re-adopted stream without false continuity.
 // PR queue flags are optional read metadata. Older hosts omit them and older
 // clients ignore them without changing any merge command or watch record.
+// File read results keep sizeBytes optional. Older hosts can omit it and
+// older clients already ignore it on binary and oversized files.
 export const PORACODE_REMOTE_PROTOCOL_VERSION = 17;
 // Optional provider-usage ringLayouts adds display metadata only: v14 readers
 // ignore unknown fields, and new readers accept previous responses without it.

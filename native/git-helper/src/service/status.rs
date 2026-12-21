@@ -9,7 +9,7 @@ use git2::{
     Config, Delta, Diff, DiffFindOptions, Error, ErrorClass, ErrorCode, Patch, Repository,
     RepositoryOpenFlags, Status, StatusOptions,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -131,16 +131,17 @@ pub(super) fn collect(
         if !staged.is_empty() {
             let mut diff = repo.diff_tree_to_index(tree.as_ref(), None, None)?;
             detect_diff_renames(&config, &mut diff)?;
-            apply_stats(&mut staged, &diff_stats(&repo, &diff)?);
+            apply_stats(&mut staged, &diff_stats(&repo, &diff, None)?);
         }
         if !unstaged.is_empty() {
             let mut diff = repo.diff_index_to_workdir(None, None)?;
             detect_diff_renames(&config, &mut diff)?;
-            apply_stats(&mut unstaged, &diff_stats(&repo, &diff)?);
+            apply_stats(&mut unstaged, &diff_stats(&repo, &diff, None)?);
         }
         if !conflicts.is_empty() {
             let diff = repo.diff_tree_to_workdir(tree.as_ref(), None)?;
-            let stats = diff_stats(&repo, &diff)?;
+            let paths = conflicts.iter().map(|file| file.path.as_str()).collect();
+            let stats = diff_stats(&repo, &diff, Some(&paths))?;
             for conflict in &mut conflicts {
                 if let Some(&(insertions, deletions)) = stats.get(&conflict.path) {
                     conflict.insertions = insertions;
@@ -316,6 +317,7 @@ fn detect_diff_renames(config: &Config, diff: &mut Diff<'_>) -> Result<(), Error
 fn diff_stats(
     repo: &Repository,
     diff: &Diff<'_>,
+    paths: Option<&HashSet<&str>>,
 ) -> Result<HashMap<String, (usize, usize)>, Error> {
     let mut stats = HashMap::new();
     for (index, delta) in diff.deltas().enumerate() {
@@ -324,6 +326,16 @@ fn diff_stats(
             .path_bytes()
             .or_else(|| delta.old_file().path_bytes());
         let Some(path) = path else { continue };
+        if paths.is_some_and(|paths| {
+            let path = String::from_utf8_lossy(path);
+            if path.contains('\\') {
+                !paths.contains(path.replace('\\', "/").as_str())
+            } else {
+                !paths.contains(path.as_ref())
+            }
+        }) {
+            continue;
+        }
         if delta.new_file().mode() == git2::FileMode::Commit
             && !delta.old_file().id().is_zero()
             && delta.old_file().id() == delta.new_file().id()
@@ -456,6 +468,26 @@ fn non_repo(detail: StatusDetail) -> NativeGitStatusEntry {
 mod tests {
     #![allow(clippy::expect_used)]
     use super::*;
+
+    #[test]
+    fn diff_stats_only_builds_requested_paths() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let repo = Repository::init(root).expect("init");
+        fs::write(root.join("wanted.txt"), "old\n").expect("write");
+        fs::write(root.join("other.txt"), "old\n").expect("write");
+        let mut index = repo.index().expect("index");
+        index.add_path(Path::new("wanted.txt")).expect("add");
+        index.add_path(Path::new("other.txt")).expect("add");
+        index.write().expect("write index");
+        fs::write(root.join("wanted.txt"), "new\nextra\n").expect("write");
+        fs::write(root.join("other.txt"), "new\n").expect("write");
+        let diff = repo.diff_index_to_workdir(None, None).expect("diff");
+        let paths = HashSet::from(["wanted.txt"]);
+        let stats = diff_stats(&repo, &diff, Some(&paths)).expect("stats");
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats.get("wanted.txt"), Some(&(2, 1)));
+    }
 
     #[test]
     fn unborn_repository_with_ssh_remote_is_native() {

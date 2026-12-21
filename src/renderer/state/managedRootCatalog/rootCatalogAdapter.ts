@@ -196,9 +196,14 @@ function configureController(): void {
           : undefined,
       runtimeStatus: (connectionKey) =>
         connectionKey === MANAGED_ROOT_CATALOG_KEY ? rootRuntimeStatus() : undefined,
-      commitThreadRows: (connectionKey, rows, preserveThreadIds) => {
+      commitThreadRows: (connectionKey, rows, preserveThreadIds, servedThreadIds) => {
         if (connectionKey !== MANAGED_ROOT_CATALOG_KEY) return;
-        applyRootCatalogThreadRows(rows, preserveThreadIds);
+        // The root store already owns the other rows. Replaying them would
+        // treat local edits as host confirmations on every continuation.
+        applyRootCatalogThreadRows(
+          rows.filter((row) => servedThreadIds.has(row.id)),
+          preserveThreadIds,
+        );
         recoverManagedRootStatusIfFailed("threads");
       },
       commitProjectRows: (connectionKey, rows) => {
@@ -295,6 +300,7 @@ async function runLoadRootCatalogPageOne(
   beginBoundedCatalogAttempt(MANAGED_ROOT_CATALOG_KEY);
   try {
     const removalMark = boundedCatalogRemovalMark();
+    const guardSeq = rootSession.appliedSequence();
     const result = await activation.client.boundedShellSnapshot({
       order: "manual",
       threadLimit: BOUNDED_CATALOG_PAGE_LIMIT,
@@ -315,7 +321,7 @@ async function runLoadRootCatalogPageOne(
     shellLoadAttempt = 0;
     failedProtocolKinds.clear();
     clearShellLoadInFlight(token);
-    installBoundedCatalogShellPage(MANAGED_ROOT_CATALOG_KEY, result.page, removalMark);
+    installBoundedCatalogShellPage(MANAGED_ROOT_CATALOG_KEY, result.page, removalMark, guardSeq);
     setManagedRootCatalogStatus({ status: "ready" });
   } catch (error) {
     if (readManagedLoopbackActivation() !== activation) return;

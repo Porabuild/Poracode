@@ -1502,6 +1502,13 @@ impl ExecdExecutionHandle {
         }
     }
 
+    pub fn request_close(&self) -> Result<(), String> {
+        match &self.backend {
+            ExecutionBackend::Execd(e) => e.request_close(),
+            ExecutionBackend::Direct(d) => d.close().map(|_| ()),
+        }
+    }
+
     pub fn close(&self) -> Result<bool, String> {
         match &self.backend {
             ExecutionBackend::Execd(e) => e.close(),
@@ -2507,22 +2514,91 @@ impl ExecdClient {
         }
     }
 
+    const THREAD_SCOPE_PREFIXES: [&'static str; 8] = [
+        "",
+        "acp:",
+        "codex:",
+        "devin:",
+        "muse:",
+        "pi:",
+        "claude-stream:",
+        "opencode:",
+    ];
+
+    fn thread_ids_for_scope(key: &str) -> impl Iterator<Item = &str> {
+        Self::THREAD_SCOPE_PREFIXES
+            .into_iter()
+            .filter_map(move |prefix| key.strip_prefix(prefix))
+    }
+
+    fn thread_scopes(thread_id: &str) -> Vec<String> {
+        Self::THREAD_SCOPE_PREFIXES
+            .iter()
+            .map(|prefix| format!("{prefix}{thread_id}"))
+            .collect()
+    }
+
+    /// Hold the inventory lock through the initial projection and listener
+    /// registration so a retirement cannot arrive between the two.
+    pub fn reconcile_startup(
+        &self,
+        apply: impl FnOnce(&HashSet<String>, bool) -> Result<(), String>,
+        on_release: impl Fn(&[&str]) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let mut inventory = match &self.backend {
+            ClientBackend::Execd(conn) => Some(lock_unpoisoned(&conn.recovery_receipt)),
+            _ => None,
+        };
+        if let Some(blocked) = self.startup_blocked_threads() {
+            apply(&blocked, self.is_execd_connected())?;
+            if !blocked.is_empty()
+                && let Some(state) = inventory.as_mut().and_then(|guard| guard.as_mut())
+                && !state.orphans.is_empty()
+            {
+                state.on_release = Some(Arc::new(on_release));
+            }
+        }
+        Ok(())
+    }
+
+    /// Only valid before the new supervisor can admit executions. An unavailable
+    /// inventory must not be interpreted as an empty one.
+    fn startup_blocked_threads(&self) -> Option<HashSet<String>> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        match &self.backend {
+            ClientBackend::Unavailable(_) => None,
+            ClientBackend::Direct { executions } => {
+                lock_unpoisoned(executions).is_empty().then(HashSet::new)
+            }
+            ClientBackend::Execd(conn) => {
+                let _admission = lock_unpoisoned(&conn.admission_order);
+                if conn.failed.load(Ordering::Acquire) {
+                    return None;
+                }
+                let scopes = conn
+                    .recovery
+                    .as_ref()?
+                    .read(
+                        "startupBlockedScopes",
+                        json!({"authority":recovery::authority(conn)}),
+                    )
+                    .ok()?;
+                let mut blocked = HashSet::new();
+                for scope in scopes.as_array()? {
+                    let key = scope.as_str()?;
+                    blocked.extend(Self::thread_ids_for_scope(key).map(str::to_owned));
+                }
+                Some(blocked)
+            }
+        }
+    }
+
     pub fn thread_scopes_clear(&self, thread_id: &str) -> bool {
         // Shells and terminal threads use the raw ID. Structured providers
         // retain their launch prefix even when the host session is gone.
-        let scopes: Vec<_> = [
-            "",
-            "acp:",
-            "codex:",
-            "devin:",
-            "muse:",
-            "pi:",
-            "claude-stream:",
-            "opencode:",
-        ]
-        .iter()
-        .map(|prefix| format!("{prefix}{thread_id}"))
-        .collect();
+        let scopes = Self::thread_scopes(thread_id);
         match &self.backend {
             ClientBackend::Unavailable(_) => false,
             ClientBackend::Direct { executions } => {
@@ -2548,17 +2624,9 @@ impl ExecdClient {
                 if conn.failed.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire) {
                     return false;
                 }
-                if let Some(owner) = &conn.recovery {
-                    let mut scopes = scopes;
-                    scopes.retain(|scope| scope.encode_utf16().count() <= 200);
-                    return owner
-                        .read(
-                            "executionScopesClear",
-                            json!({
-                                "authority":recovery::authority(conn), "scopeKeys":scopes,
-                            }),
-                        )
-                        .is_ok_and(|clear| clear == true);
+                if conn.recovery.is_some() {
+                    return recovery::scopes_clear(conn, scopes, "executionScopesClear")
+                        .unwrap_or(false);
                 }
                 !lock_unpoisoned(&conn.executions)
                     .values()
@@ -5538,6 +5606,22 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
         execution.mark_retired();
         assert!(execution.close().expect("confirmed close"));
+    }
+
+    #[test]
+    fn terminal_interrupt_requests_close_without_waiting_for_retirement() {
+        let (conn, mut rx) = managed_test_connection();
+        let execution = managed_test_execution(&conn, 1);
+        let handle = ExecdExecutionHandle {
+            backend: ExecutionBackend::Execd(Arc::clone(&execution)),
+        };
+        handle.request_close().unwrap();
+        handle.request_close().unwrap();
+        assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
+        assert!(rx.try_recv().is_err());
+        assert!(!execution.retired.load(Ordering::Acquire));
+        execution.mark_retired();
+        assert!(handle.close().unwrap());
     }
 
     #[test]

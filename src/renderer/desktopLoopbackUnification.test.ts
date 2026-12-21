@@ -769,14 +769,16 @@ describe("managed requests on the loopback HTTP leg", () => {
     await expect(readBridge().getSchedules()).resolves.toEqual([]);
   });
 
-  it("carries a 32 MiB readProjectFile reply byte-exactly over loopback HTTP", async () => {
-    const LARGE = 32 * 1024 * 1024;
-    const blob = "x".repeat(1024).repeat(LARGE / 1024);
-    expect(blob.length).toBe(LARGE);
+  it("enforces the editor limit and downloads a 32 MiB attachment byte-exactly over loopback HTTP", async () => {
+    const blob = "0123456789abcdef".repeat((32 * 1024 * 1024) / 16);
     const projectDir = await mkdtemp(join(tmpdir(), "poracode-unification-large-"));
+    const projectLocation = { kind: "posix" as const, path: projectDir };
     const largePath = join(projectDir, "large.txt");
-    writeFileSync(largePath, blob, "utf8");
+    const editablePath = join(projectDir, "editable.txt");
+    const editable = blob.slice(0, 1_000_000);
     try {
+      writeFileSync(largePath, blob, "utf8");
+      writeFileSync(editablePath, editable, "utf8");
       const server = await startFixtureServer({
         extraProjects: [{ id: "large-project", name: "Large", path: projectDir }],
       });
@@ -784,13 +786,28 @@ describe("managed requests on the loopback HTTP leg", () => {
       expect(isManagedLoopbackRequestRoutingActive()).toBe(true);
       expect(getManagedLoopbackOwnerRow()?.endpoint.startsWith("http://127.0.0.1:")).toBe(true);
 
-      const result = (await readBridge().readProjectFile({
-        projectLocation: { kind: "posix", path: projectDir },
-        path: largePath,
-      })) as { content: string };
+      await expect(
+        readBridge().readProjectFile({ projectLocation, path: editablePath }),
+      ).resolves.toMatchObject({ status: "ready", content: editable });
+      const result = await readBridge().readProjectFile({ projectLocation, path: largePath });
+      expect(result).toMatchObject({ status: "too_large", sizeBytes: blob.length });
+      expect(result).not.toHaveProperty("content");
       expect(preloadCalls).not.toContain("readProjectFile");
-      expect(result.content.length).toBe(LARGE);
-      expect(result.content).toBe(blob);
+
+      const { client } = readManagedLoopbackActivation()!;
+      const source = await client.createMediaSource({
+        access: "project",
+        projectLocation,
+        path: largePath,
+        disposition: "attachment",
+      });
+      try {
+        const response = await fetch(source.url);
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe(blob);
+      } finally {
+        await client.releaseMediaSource(source.ticket);
+      }
     } finally {
       await rm(projectDir, { recursive: true, force: true });
     }

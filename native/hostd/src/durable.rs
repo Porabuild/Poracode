@@ -311,6 +311,7 @@ pub struct DurableServices {
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     git_cache: Mutex<GitStateCache>,
     memory_state: Mutex<MemoryLoopState>,
+    memory_wakeup: Arc<(Mutex<u64>, Condvar)>,
     schedule_state: Mutex<ScheduleLoopState>,
     schedule_tick: Mutex<()>,
     schedule_observer_subscription: Mutex<Option<String>>,
@@ -355,6 +356,7 @@ impl DurableServices {
                 MAX_GIT_SUMMARY_THREADS,
             )),
             memory_state: Mutex::new(MemoryLoopState::default()),
+            memory_wakeup: Arc::new((Mutex::new(0), Condvar::new())),
             schedule_state: Mutex::new(ScheduleLoopState::default()),
             schedule_tick: Mutex::new(()),
             schedule_observer_subscription: Mutex::new(None),
@@ -374,6 +376,20 @@ impl DurableServices {
 
     /// Attach the transactional settings authority used by `"admin"` commands.
     pub fn with_settings(mut self, settings: Arc<SettingsAuthority>) -> Self {
+        let wakeup = Arc::downgrade(&self.memory_wakeup);
+        settings.add_commit_listener(Arc::new(move |commit| {
+            if commit
+                .changes
+                .iter()
+                .any(|change| change.subject.top_level_field() == "memory")
+                && let Some(wakeup) = wakeup.upgrade()
+            {
+                let (revision, changed) = &*wakeup;
+                let mut revision = lock_unpoisoned(revision);
+                *revision = revision.wrapping_add(1);
+                changed.notify_all();
+            }
+        }));
         self.settings = Some(settings);
         self
     }
@@ -416,14 +432,17 @@ impl DurableServices {
         cache.summaries_for_threads(thread_ids)
     }
 
-    /// Read all cached thread git summaries as a map.
-    pub fn all_git_summaries(&self) -> Value {
+    pub fn git_summaries_in_order(&self, thread_ids: &[&str]) -> Value {
+        let ids: std::collections::HashSet<&str> = thread_ids.iter().copied().collect();
         let cache = lock_unpoisoned(&self.git_cache);
-        let mut map = Map::new();
-        for (k, v) in &cache.thread_summaries {
-            map.insert(k.clone(), v.clone());
-        }
-        Value::Object(map)
+        Value::Object(
+            cache
+                .thread_summaries
+                .iter()
+                .filter(|(id, _)| ids.contains(id.as_str()))
+                .map(|(id, summary)| (id.clone(), summary.clone()))
+                .collect(),
+        )
     }
 
     pub fn set_upgrade_configuration(&self, digest: Option<String>) {
@@ -507,29 +526,20 @@ impl DurableServices {
         }
         workers.push(spawn_schedule_observer(Arc::clone(self))?);
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
-        workers.push(spawn_loop(
-            "hostd-pr-watches",
-            Arc::clone(self),
-            PR_WATCH_TICK_INTERVAL,
-            |svc| {
-                let _ = svc.tick_pr_watches_once(now_ms());
-            },
-        )?);
-        workers.push(spawn_loop(
-            "hostd-memory-capture",
-            Arc::clone(self),
-            MEMORY_TICK_INTERVAL,
-            |svc| {
-                let _ = svc.run_memory_capture_pass(now_ms());
-            },
-        )?);
+        workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
+        workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
         Ok(())
     }
 
     /// Stop background loops and shut down `HostControlServer`, removing `host-control.json`.
     pub fn shutdown(&self) {
         self.shutdown.trigger();
+        {
+            let _revision = lock_unpoisoned(&self.memory_wakeup.0);
+            self.memory_wakeup.1.notify_all();
+        }
         self.db.wake_schedules();
+        self.db.wake_pr_watches();
         if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
             self.events.unsubscribe(&id);
         }
@@ -556,36 +566,17 @@ impl DurableServices {
     /// Immediately trigger a scheduled task by id (backing `runScheduleNow`).
     pub fn run_schedule_now(&self, schedule_id: &str) -> Result<Value, String> {
         let _tick = lock_unpoisoned(&self.schedule_tick);
-        let schedules_doc = self.db.schedules()?;
-        let Some(schedules) = schedules_doc.get("schedules").and_then(Value::as_array) else {
-            return Err("No schedules registered.".to_owned());
-        };
-        let Some(task) = schedules
-            .iter()
-            .find(|row| row.get("id").and_then(Value::as_str) == Some(schedule_id))
-        else {
-            return Err(format!("Schedule not found: {schedule_id}"));
-        };
+        let task = self
+            .db
+            .schedule(schedule_id)?
+            .ok_or_else(|| format!("Schedule not found: {schedule_id}"))?;
         let now_ms_val = now_ms();
         let now_iso = format_iso_ms(now_ms_val);
         let launched =
-            self.execute_schedule_attempt(task, schedule_id, &now_iso, &now_iso, false)?;
-        let refreshed = self
-            .db
-            .schedules()
-            .ok()
-            .and_then(|doc| {
-                doc.get("schedules")
-                    .and_then(Value::as_array)
-                    .and_then(|rows| {
-                        rows.iter()
-                            .find(|row| row.get("id").and_then(Value::as_str) == Some(schedule_id))
-                            .cloned()
-                    })
-            })
-            .unwrap_or_else(|| task.clone());
+            self.execute_schedule_attempt(&task, schedule_id, &now_iso, &now_iso, false)?;
+        let refreshed = self.db.schedule(schedule_id).ok().flatten().unwrap_or(task);
         Ok(json!({
-            "schedule": crate::db::normalize_schedule_for_wire(refreshed),
+            "schedule": refreshed,
             "launched": launched,
         }))
     }
@@ -754,40 +745,24 @@ impl DurableServices {
         if self.shutdown.is_triggered() {
             return Ok(ScheduleTickStats::default());
         }
-        let entries = self
-            .db
-            .execute_op("read_schedules", &json!({}))
-            .map_err(|e| e.message)?;
-        let Some(entries) = entries.as_array() else {
-            return Ok(ScheduleTickStats::default());
+        let (evaluated, tasks) = self.db.due_schedules(|deadline| {
+            parse_iso_ms(deadline).is_some_and(|due| due <= now_ms_val)
+        })?;
+        let mut stats = ScheduleTickStats {
+            evaluated,
+            ..Default::default()
         };
-        let mut stats = ScheduleTickStats::default();
         let now_iso_str = format_iso_ms(now_ms_val);
-        for entry in entries {
+        for task in &tasks {
             if self.shutdown.is_triggered() {
                 break;
             }
-            let task = entry.get("task").unwrap_or(entry);
-            stats.evaluated += 1;
             let Some(schedule_id) = task.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let enabled = task
-                .get("enabled")
-                .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
-                .unwrap_or(false);
-            if !enabled {
-                continue;
-            }
             let Some(next_run_at) = task.get("nextRunAt").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(due_ms) = parse_iso_ms(next_run_at) else {
-                continue;
-            };
-            if due_ms > now_ms_val {
-                continue;
-            }
             if lock_unpoisoned(&self.schedule_state)
                 .in_flight
                 .contains_key(schedule_id)
@@ -1116,12 +1091,9 @@ impl DurableServices {
         if self.shutdown.is_triggered() {
             return Ok(PrWatchTickStats::default());
         }
-        let doc = self.db.pr_watches()?;
-        let Some(watches) = doc.get("prWatches").and_then(Value::as_array) else {
-            return Ok(PrWatchTickStats::default());
-        };
+        let watches = self.db.enabled_pr_watches()?;
         let mut stats = PrWatchTickStats::default();
-        for watch in watches {
+        for watch in &watches {
             if self.shutdown.is_triggered() {
                 break;
             }
@@ -1143,22 +1115,22 @@ impl DurableServices {
         if self.shutdown.is_triggered() {
             return Ok(MemoryCaptureStats::default());
         }
-        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
-            self.settings.as_deref(),
-            Some(&self.db),
-        )?;
-        let memory_cfg = shared_settings
-            .get("memory")
-            .cloned()
-            .unwrap_or(Value::Null);
-        let enabled = memory_cfg
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && memory_cfg
-                .get("learning")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+        let shared_settings = match self
+            .settings
+            .as_ref()
+            .and_then(|s| s.persisted_settings_for_keys(&["memory"]))
+        {
+            Some(settings) => settings,
+            None => {
+                crate::settings_authority::read_compat_shared_object(
+                    self.settings.as_deref(),
+                    Some(&self.db),
+                )?
+                .0
+            }
+        };
+        let memory_cfg = shared_settings.get("memory").unwrap_or(&Value::Null);
+        let enabled = memory_capture_enabled(&shared_settings);
         let activating = {
             let mut st = lock_unpoisoned(&self.memory_state);
             let act = st.was_enabled == Some(false) && enabled;
@@ -2351,12 +2323,9 @@ fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, Str
                 let mut revision = svc.db.schedule_revision();
                 let read_deadline = |retry| {
                     svc.db
-                        .execute_op("read_schedules", &json!({}))
+                        .schedule_deadlines()
                         .ok()
-                        .and_then(|rows| {
-                            rows.as_array()
-                                .map(|rows| next_schedule_deadline(rows, retry))
-                        })
+                        .map(|rows| next_schedule_deadline(&rows, retry))
                 };
                 let deadline = match read_deadline(None) {
                     Some(Some(due)) if due <= now_ms() => {
@@ -2380,23 +2349,61 @@ fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, Str
         .map_err(|e| format!("failed to spawn hostd-schedules: {e}"))
 }
 
-fn spawn_loop(
-    name: &str,
-    svc: Arc<DurableServices>,
-    interval: Duration,
-    tick: impl Fn(&DurableServices) + Send + 'static,
-) -> Result<JoinHandle<()>, String> {
+fn memory_capture_enabled(settings: &Value) -> bool {
+    settings.pointer("/memory/enabled").and_then(Value::as_bool) == Some(true)
+        && settings
+            .pointer("/memory/learning")
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+fn spawn_memory_capture_loop(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
     thread::Builder::new()
-        .name(name.to_owned())
+        .name("hostd-memory-capture".to_owned())
         .spawn(move || {
+            let (revision, changed) = &*svc.memory_wakeup;
             while !svc.shutdown.is_triggered() {
-                tick(&svc);
-                if svc.shutdown.wait_timeout(interval) {
-                    break;
+                // Capture before reading settings so a concurrent commit cannot be missed.
+                let observed = *lock_unpoisoned(revision);
+                let settings = svc
+                    .settings
+                    .as_ref()
+                    .and_then(|settings| settings.persisted_settings_for_keys(&["memory"]));
+                let legacy = settings.is_none();
+                let enabled = settings.as_ref().is_some_and(memory_capture_enabled);
+                if legacy || enabled {
+                    let _ = svc.run_memory_capture_pass(now_ms());
+                } else {
+                    // Re-enabling must start a fresh admission boundary.
+                    lock_unpoisoned(&svc.memory_state).was_enabled = Some(false);
+                }
+                let guard = lock_unpoisoned(revision);
+                let unchanged =
+                    |current: &mut u64| *current == observed && !svc.shutdown.is_triggered();
+                if legacy || enabled {
+                    drop(changed.wait_timeout_while(guard, MEMORY_TICK_INTERVAL, unchanged));
+                } else {
+                    drop(changed.wait_while(guard, unchanged));
                 }
             }
         })
-        .map_err(|e| format!("failed to spawn {name}: {e}"))
+        .map_err(|e| format!("failed to spawn hostd-memory-capture: {e}"))
+}
+
+fn spawn_pr_watch_loop(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
+    thread::Builder::new()
+        .name("hostd-pr-watches".to_owned())
+        .spawn(move || {
+            while !svc.shutdown.is_triggered() {
+                // Only remote changes and transient read failures need a timer.
+                let interval = match svc.tick_pr_watches_once(now_ms()) {
+                    Ok(stats) if stats.evaluated == 0 => None,
+                    _ => Some(PR_WATCH_TICK_INTERVAL),
+                };
+                svc.db.wait_for_pr_watches(interval, svc.shutdown.flag());
+            }
+        })
+        .map_err(|e| format!("failed to spawn hostd-pr-watches: {e}"))
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -2479,7 +2486,7 @@ fn spawn_schedule_observer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, 
     let pending = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let pending_sink = Arc::clone(&pending);
     let weak_svc = Arc::downgrade(&svc);
-    let sink = Arc::new(move |message: &crate::events::BusMessage| {
+    let sink: crate::events::V3LiveSink = Arc::new(move |message, _| {
         let crate::events::BusMessage::Shared(_, event) = message else {
             return;
         };
@@ -2726,6 +2733,36 @@ mod tests {
     }
 
     #[test]
+    fn idle_pr_watch_loop_wakes_for_shutdown() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let worker = spawn_pr_watch_loop(Arc::clone(&svc)).expect("watch worker");
+        svc.shutdown();
+        worker.join().expect("watch worker shutdown");
+    }
+
+    #[test]
+    fn memory_capture_wakes_on_settings_commit_and_shutdown() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let worker = spawn_memory_capture_loop(Arc::clone(&svc)).expect("memory worker");
+        let revision = *lock_unpoisoned(&svc.memory_wakeup.0);
+        crate::settings_authority::write_compat_settings_patch(
+            svc.settings.as_deref(),
+            Some(&svc.db),
+            &svc.events,
+            &json!({"memory": {"enabled": false, "learning": true}}),
+            None,
+            true,
+            true,
+        )
+        .expect("commit memory settings");
+        assert_ne!(*lock_unpoisoned(&svc.memory_wakeup.0), revision);
+        svc.shutdown();
+        worker.join().expect("memory worker shutdown");
+    }
+
+    #[test]
     fn schedule_timer_wakes_for_committed_due_task_and_shutdown() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (svc, _lease) = test_services(tmp.path());
@@ -2764,6 +2801,29 @@ mod tests {
         worker.join().expect("schedule timer shutdown");
         svc.events.unsubscribe(&subscription);
         assert!(ran, "committed due schedule must wake the timer");
+    }
+
+    #[test]
+    fn schedule_deadline_projection_omits_disabled_tasks_and_payloads() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let due = "2020-01-01T00:00:00.000Z";
+        for (id, enabled) in [("enabled", true), ("disabled", false)] {
+            svc.db
+                .upsert_schedule(
+                    &json!({
+                        "id": id, "name": id, "enabled": enabled, "prompt": "large prompt",
+                        "agentKind": "codex", "config": {"model": "test"},
+                        "recurrence": {"kind": "interval", "everyMinutes": 60},
+                        "nextRunAt": due, "createdAt": due, "updatedAt": due
+                    }),
+                    &svc.events,
+                )
+                .expect("save schedule");
+        }
+        let deadlines = svc.db.schedule_deadlines().expect("read deadlines");
+        assert_eq!(deadlines, vec![json!({"enabled": 1, "nextRunAt": due})]);
+        assert_eq!(next_schedule_deadline(&deadlines, None), parse_iso_ms(due));
     }
 
     #[test]

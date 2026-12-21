@@ -13,6 +13,8 @@ import {
   mcpOauthBeginResultSchema,
   mcpProbeResultSchema,
   prDataSchema,
+  readAbsoluteFileResultSchema,
+  readExternalFileResultSchema,
   readProjectFileResultSchema,
   skillScanResultSchema,
 } from "../../contracts";
@@ -24,6 +26,19 @@ import {
 import { omittedResultSchema, remoteProcedureCallEnvelopeSchema } from "../../ipc/resultCodec";
 
 describe("remote procedure result fixtures", () => {
+  it("preserves file sizes and accepts older hosts that omit them", () => {
+    for (const schema of [
+      readAbsoluteFileResultSchema,
+      readExternalFileResultSchema,
+      readProjectFileResultSchema,
+    ]) {
+      const file = { path: "large.txt", status: "too_large", modifiedAtMs: 1.25 };
+      expect(schema.parse(file)).not.toHaveProperty("sizeBytes");
+      expect(schema.parse({ ...file, sizeBytes: 32_000_000 }).sizeBytes).toBe(32_000_000);
+      expect(schema.safeParse({ ...file, sizeBytes: -1 }).success).toBe(false);
+    }
+  });
+
   it("preserves previous merge payloads and requires the guard on the distinct internal operation", () => {
     const previous = {
       projectLocation: { kind: "posix", path: "/repo" },

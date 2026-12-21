@@ -235,7 +235,8 @@ describe("remote v3 native binding generator", () => {
         // Additive `capabilities.terminalInput` and WS `terminal-input` client frame add one
         // WS client variant, one root, two structural types, and one Kotlin shard.
         // Optional usage balances and local activity add four structural types and one Kotlin shard.
-        sourceHash: "sha256:f45704399d48b49a35c633f7dd8864177ad7ecc2d23793c72788d2954821227e",
+        // Optional file sizes change three read results and add one Swift shard.
+        sourceHash: "sha256:46e1746148a1d7f528e6734feef21fab8c224243ea5cd20b5bcd202d664975a5",
         manifestHash: "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
         counts: {
           routes: 136,
@@ -250,7 +251,7 @@ describe("remote v3 native binding generator", () => {
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
-          swiftFiles: 182,
+          swiftFiles: 183,
           kotlinFiles: 156,
           stateMachines: 5,
         },
