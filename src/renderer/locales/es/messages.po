@@ -392,9 +392,9 @@ msgstr "{0} comparten el inicio de sesión aislado de este perfil. Muévelos pri
 msgid "{0} skipped"
 msgstr "{0} omitidas"
 
+#. placeholder {0}: formatTokens(activity.tokens)
 #. placeholder {0}: formatTokens(reported.tokens.total)
 #. placeholder {0}: formatTokens(snapshot.tokens.total)
-#. placeholder {0}: formatTokens(tokens.total)
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -448,7 +448,9 @@ msgstr "{0} actualizado a v{newVersion}."
 msgid "{0} updated."
 msgstr "{0} actualizado."
 
+#. placeholder {0}: activity.creditsUsed.toLocaleString(i18n.locale, { maximumFractionDigits: 2 })
 #. placeholder {0}: summary.usedLabel
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} used"
 msgstr "{0} usados"
@@ -5702,6 +5704,7 @@ msgstr "Credencial usada al llamar a DeepSeek Search API o Fetch API."
 msgid "Credentials are configured."
 msgstr "Las credenciales están configuradas."
 
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 msgid "Credits"
@@ -10816,6 +10819,7 @@ msgstr "Cargando…"
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/components/common/RemoteServerPicker.tsx
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
@@ -15815,6 +15819,10 @@ msgstr "Recargar página del navegador"
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorMediaViews.tsx
 msgid "Reload preview"
 msgstr "Recargar vista previa"
+
+#: src/renderer/views/MainView/parts/AppOverlays.tsx
+msgid "Reload the billing page in the background every 30 minutes for this session"
+msgstr "Recargar la página de facturación en segundo plano cada 30 minutos durante esta sesión"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Remaining"

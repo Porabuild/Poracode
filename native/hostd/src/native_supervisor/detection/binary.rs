@@ -327,6 +327,14 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
                 dirs.push(PathBuf::from(sys));
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            dirs.iter().map(|dir| dir.join(trimmed)).find(|path| {
+                is_executable_regular_file(path)
+                    && !super::providers::incomplete_installation(trimmed, path)
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
         find_in_dirs(trimmed, &dirs)
     }
 }

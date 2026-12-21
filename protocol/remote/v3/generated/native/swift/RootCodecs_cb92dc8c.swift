@@ -41,7 +41,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EProviderU2DUsageU2EResponse: RemoteRootCodec<ProceduregetProviderUsageResult_bf64eabed7> = .init(id: "route.provider-usage.response", schema: RemoteSchemas.schema_bf64eabed7a187d3)
+  static let routeU2EProviderU2DUsageU2EResponse: RemoteRootCodec<ProceduregetProviderUsageResult_0ea85470ec> = .init(id: "route.provider-usage.response", schema: RemoteSchemas.schema_0ea85470ecde7418)
 }
 
 public extension RemoteRootCodecs {

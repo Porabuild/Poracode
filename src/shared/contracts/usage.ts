@@ -91,10 +91,17 @@ export interface UsageLoginStateResponse {
   stored: Record<string, boolean>;
 }
 
-export const usageLoginConfirmationActionSchema = z.enum(["use", "change", "cancel"]);
+export const usageLoginConfirmationActionSchema = z.enum([
+  "use",
+  "change",
+  "cancel",
+  "use-and-reload",
+]);
 export type UsageLoginConfirmationAction = z.infer<typeof usageLoginConfirmationActionSchema>;
 
 export interface UsageLoginConfirmationRequest {
+  /** Local Electron only. Absence always means a single reading. */
+  allowBackgroundReload?: boolean;
   requestId: string;
   providerLabel: string;
 }

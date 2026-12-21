@@ -483,12 +483,19 @@ while IFS= read -r line; do
       printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake-acp","version":"1.0.0"}}}'
       ;;
     *'"method":"session/new"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-sess-1"}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-sess-1","configOptions":[{"id":"model","category":"model","currentValue":"qwen-coder(openai)","options":[{"value":"qwen-coder(openai)"}]},{"id":"reasoning_effort","category":"thought_level","currentValue":"max","options":[{"value":"none"},{"value":"max"}]}]}}'
+      ;;
+    *'"method":"session/set_config_option"'*)
+      case "$line" in *'"configId":"reasoning_effort"'*) ;; *) exit 1;; esac
+      case "$line" in *'"value":"none"'*) ;; *) exit 1;; esac
+      configured=yes
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","category":"model","currentValue":"qwen-coder(openai)","options":[{"value":"qwen-coder(openai)"}]},{"id":"reasoning_effort","category":"thought_level","currentValue":"none","options":[{"value":"none"},{"value":"max"}]}]}}'
       ;;
     *'"method":"session/set_model"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'
       ;;
     *'"method":"session/prompt"'*)
+      test "${configured:-}" = yes
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp-ok"}}}}'
       printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
       ;;
@@ -556,7 +563,7 @@ done
                 "projectLocation": { "kind": "posix", "path": dir.path().to_string_lossy() },
                 "agentKind": "qwen",
                 "presentationMode": "gui",
-                "config": { "model": "qwen-coder" },
+                "config": { "model": "qwen-coder", "effort": "none" },
                 "commandOverride": acp_script,
                 "argsOverride": [],
                 "prompt": "hello acp",

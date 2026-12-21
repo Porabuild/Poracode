@@ -60,8 +60,17 @@ impl CachedUsage {
         if (id.contains(':') && self.scope.is_none()) || &self.scope != scope {
             return None;
         }
+        if let Some(captured) = self.value.pointer("/credits/capturedAt")
+            && !fresh_balance(captured.as_u64()?, epoch_ms_now())
+        {
+            return None;
+        }
         Some(&self.value)
     }
+}
+
+fn fresh_balance(captured: u64, now: u64) -> bool {
+    captured > 0 && captured <= now && now - captured < 86_400_000
 }
 
 fn profile_scope(id: &str, settings: &Value) -> Option<String> {
@@ -849,7 +858,20 @@ impl UsageInner {
                             now_ms: epoch_ms_now(),
                             isolated_home: target.isolated_home,
                         };
-                        let mut snap = (target.spec.collect)(&ctx);
+                        let mut collect = target.spec.collect;
+                        if let Some(explicit) = collectors::explicit_collector(&target.provider_id)
+                        {
+                            if force && !background {
+                                collect = explicit;
+                            } else if prev_snap.is_some() {
+                                // Passive refresh cannot supersede a user-requested report.
+                                if let Ok(mut r) = results.lock() {
+                                    r[idx] = Some(target.provider_id.clone());
+                                }
+                                continue;
+                            }
+                        }
+                        let mut snap = collect(&ctx);
 
                         // Rate-limit exponential backoff escalation when server omits Retry-After.
                         if snap["status"].as_str() == Some("rate-limited") {
@@ -885,7 +907,23 @@ impl UsageInner {
                             map.remove(&target.provider_id);
                         }
 
+                        // A periodic quota refresh must not rescan conversation logs
+                        // or erase the last explicit activity read for this profile.
+                        let activity = if force && !background {
+                            collectors::local_activity::read(&ctx)
+                        } else {
+                            prev_snap
+                                .as_ref()
+                                .and_then(|s| s.get("localActivity"))
+                                .cloned()
+                        };
                         let mut final_snap = retain_on_transient_failure(prev_snap, snap);
+                        if let Some(obj) = final_snap.as_object_mut() {
+                            obj.remove("localActivity");
+                            if let Some(activity) = activity {
+                                obj.insert("localActivity".into(), activity);
+                            }
+                        }
                         if target.spec.id == "claude" && estimates_enabled(&settings_doc) {
                             // A scanner already runs bounded parallel workers. Avoid multiplying
                             // their memory footprint across concurrent profile refreshes.
@@ -970,9 +1008,12 @@ impl UsageInner {
         let collected = self.cached_snapshots_for(&completed_ids, &current);
         if !self.shutdown.load(Ordering::Acquire) {
             self.write_cache_to_disk();
+            // Clients replace their store on this event, even for a single
+            // card refresh. Only the caller's direct reply is request-scoped.
+            let visible = self.resolve_target_ids(&current, None);
             self.events.publish(json!({
                 "type": "provider-usage-all",
-                "snapshots": collected,
+                "snapshots": self.cached_snapshots_for(&visible, &current),
             }));
         }
 
@@ -1205,6 +1246,39 @@ mod tests {
         let events = Arc::new(EventBus::new());
         let svc = UsageService::new(dir.path().to_path_buf(), db, None, events);
         (dir, svc)
+    }
+
+    #[test]
+    fn scoped_refresh_broadcasts_all_visible_usage_but_returns_only_the_requested_card() {
+        let (_dir, svc) = test_usage_service();
+        let (_id, rx) = svc.inner.events.subscribe_v3(true);
+        for id in ["qwen", "kimi"] {
+            svc.inner.snapshots.lock().expect("cache").insert(id.to_owned(),CachedUsage {
+                value: json!({"providerId":id,"status":"rate-limited","windows":[],"rateLimitedUntil":epoch_ms_now()+60000,"fetchedAt":epoch_ms_now()}),
+                scope:None,
+            });
+        }
+        let result = svc
+            .inner
+            .collect_and_publish(Some(&["qwen".into()]), false, false)
+            .expect("scoped refresh");
+        assert_eq!(result["snapshots"].as_array().expect("reply").len(), 1);
+        assert_eq!(result["snapshots"][0]["providerId"], "qwen");
+        let mut seen = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let crate::events::BusMessage::Shared(_, v)
+            | crate::events::BusMessage::Desktop(_, v) = msg
+                && v["type"] == "provider-usage-all"
+            {
+                seen = v["snapshots"]
+                    .as_array()
+                    .expect("snapshots")
+                    .iter()
+                    .map(|s| s["providerId"].clone())
+                    .collect();
+            }
+        }
+        assert!(seen.contains(&json!("qwen")) && seen.contains(&json!("kimi")));
     }
 
     #[test]
@@ -1562,6 +1636,10 @@ mod tests {
             "refreshIntervalMinutes": 10,
             "providerRefreshIntervals": {"muse": 3, "muse:work": 7, "codex": 120}
         }});
+        assert_eq!(
+            provider_refresh_interval_ms(&settings, "gemini"),
+            30 * 60_000
+        );
         assert_eq!(provider_refresh_interval_ms(&settings, "muse"), 3 * 60_000);
         assert_eq!(
             provider_refresh_interval_ms(&settings, "muse:work"),
@@ -1714,6 +1792,17 @@ mod tests {
             scope: scope(),
         };
         assert!(cached.for_provider("gemini", &scope()).is_some());
+        let stale = CachedUsage {
+            value: json!({"providerId":"gemini","credits":{"capturedAt":1}}),
+            scope: scope(),
+        };
+        assert!(stale.for_provider("gemini", &scope()).is_none());
+        let generation = collectors::gemini_credential_generation(home.path());
+        let legacy = CachedUsage {
+            value: json!({"providerId": "gemini", "windows": [{"id": "gemini:pro"}]}),
+            scope: Some(sha256_hex(generation.strip_prefix("billing-v1:").unwrap())),
+        };
+        assert!(legacy.for_provider("gemini", &scope()).is_none());
         let replacement = dir.join("replacement");
         fs::write(&replacement, b"new").unwrap();
         fs::remove_file(&credential).unwrap();

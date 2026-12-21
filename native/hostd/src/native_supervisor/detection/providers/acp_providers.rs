@@ -313,6 +313,40 @@ pub fn probe_gemini(
 
 // ── 2. Copilot ──────────────────────────────────────────────────────────────
 
+/// The macOS npm package is only a loader. An incomplete optional install
+/// must not shadow a working standalone CLI further along the search path.
+#[cfg(target_os = "macos")]
+pub(super) fn missing_copilot_platform_package(candidate: &Path) -> bool {
+    let Ok(loader) = candidate.canonicalize() else {
+        return false;
+    };
+    if !loader.ends_with("@github/copilot/npm-loader.js") {
+        return false;
+    }
+    let Some(dir) = loader.parent() else {
+        return false;
+    };
+    let platform = if cfg!(target_arch = "aarch64") {
+        "@github/copilot-darwin-arm64"
+    } else {
+        "@github/copilot-darwin-x64"
+    };
+    let Some(package) = fs::read(dir.join("package.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+    else {
+        return false;
+    };
+    package["name"] == "@github/copilot"
+        && package["optionalDependencies"][platform].is_string()
+        && !dir.ancestors().any(|root| {
+            root.join("node_modules")
+                .join(platform)
+                .join("package.json")
+                .is_file()
+        })
+}
+
 fn read_copilot_usage_rate(meta: &Value) -> Option<String> {
     let raw = meta["copilotUsage"].as_str()?.trim();
     let lower = raw.to_ascii_lowercase();
@@ -324,9 +358,20 @@ fn read_copilot_usage_rate(meta: &Value) -> Option<String> {
     }
 }
 
+// Some Copilot builds report Auto twice, both in configOptions and in
+// availableModels. Preserve the first label and the provider's ordering.
+fn unique_copilot_models(models: Vec<Value>) -> impl Iterator<Item = Value> {
+    let mut seen = HashSet::new();
+    models.into_iter().filter(move |model| {
+        model["id"]
+            .as_str()
+            .is_some_and(|id| seen.insert(id.to_owned()))
+    })
+}
+
 pub fn probe_copilot(
     bin: Option<&Path>,
-    _version: Option<&str>,
+    version: Option<&str>,
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let env = instance_env.cloned().unwrap_or_default();
@@ -390,10 +435,16 @@ pub fn probe_copilot(
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
             if !acp.models.is_empty() {
-                caps.models = acp
-                    .models
-                    .into_iter()
+                let fusion = version
+                    .and_then(crate::native_supervisor::detection::binary::parse_semver_triplet)
+                    .is_some_and(|v| v >= (1, 0, 125));
+                caps.models = unique_copilot_models(acp.models)
                     .map(|mut m| {
+                        // The CLI calls this route Copilot Fusion while ACP
+                        // still requires the stable auto ID.
+                        if fusion && m["id"] == "auto" && m["label"] == "Auto" {
+                            m["label"] = json!("Copilot Fusion (Auto)");
+                        }
                         if let Some(id) = m["id"].as_str()
                             && let Some(meta) = acp.model_metadata.get(id)
                             && let Some(rate) = read_copilot_usage_rate(meta)
@@ -473,6 +524,7 @@ fn qwen_curated_label(id: &str) -> Option<&'static str> {
         "qwen3.7-plus" => Some("Qwen3.7 Plus"),
         "qwen3.6-flash" => Some("Qwen3.6 Flash"),
         "glm-5.2" => Some("GLM 5.2"),
+        "deepseek-flash" => Some("DeepSeek Flash"),
         "deepseek-v4-pro" => Some("DeepSeek V4 Pro"),
         "deepseek-v4-flash-0731" => Some("DeepSeek V4 Flash 0731"),
         "qwen3.5-plus" => Some("Qwen3.5 Plus"),
@@ -484,6 +536,15 @@ fn qwen_curated_label(id: &str) -> Option<&'static str> {
         "qwen3-coder-next" => Some("Qwen3 Coder Next"),
         "qwen3-max-2026-01-23" => Some("Qwen3 Max 2026-01-23"),
         "glm-4.7" => Some("GLM 4.7"),
+        _ => None,
+    }
+}
+
+/// Opt in only adapters with verified ACP session selection support. The
+/// callback maps advertised wire values to the same ids used during discovery.
+pub(crate) fn session_model_id(provider: &str) -> Option<fn(&str) -> &str> {
+    match provider {
+        "qwen" => Some(|id| strip_qwen_provider_suffix(id).0),
         _ => None,
     }
 }
@@ -645,6 +706,17 @@ pub fn normalize_qwen_probe_result(acp: &AcpProbeResult) -> ProbedCapabilities {
     }
 }
 
+fn label_unrestricted_policy(mut policies: Vec<Value>, label: &str) -> Vec<Value> {
+    for policy in &mut policies {
+        if policy.get("id").and_then(Value::as_str) == Some("never")
+            && let Some(object) = policy.as_object_mut()
+        {
+            object.insert("label".to_owned(), Value::String(label.to_owned()));
+        }
+    }
+    policies
+}
+
 pub fn probe_qwen(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -751,7 +823,8 @@ pub fn probe_qwen(
                 caps.modes = Some(m);
             }
             if !acp.approval_policies.is_empty() {
-                caps.approval_policies = Some(acp.approval_policies);
+                caps.approval_policies =
+                    Some(label_unrestricted_policy(acp.approval_policies, "YOLO"));
             }
             if !acp.slash_commands.is_empty() {
                 caps.slash_commands = Some(acp.slash_commands);
@@ -872,7 +945,10 @@ pub fn probe_qoder(
                     caps.default_approval_policy = def_pol;
                     caps.bypass_permissions = bypass;
                 }
-                caps.approval_policies = Some(acp.approval_policies);
+                caps.approval_policies = Some(label_unrestricted_policy(
+                    acp.approval_policies,
+                    "Bypass Permissions",
+                ));
             }
             if !acp.slash_commands.is_empty() {
                 caps.slash_commands = Some(acp.slash_commands);
@@ -993,9 +1069,131 @@ fn read_grok_local_auth(path: &Path) -> (String, Option<Value>) {
     ("authenticated".to_owned(), metadata)
 }
 
+fn extract_grok_thought_levels(meta: &Value) -> Option<(Vec<String>, Option<String>)> {
+    let entries = meta.get("reasoningEfforts")?.as_array()?;
+    let raw: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
+        .collect();
+    let sorted = sort_efforts_canonical(&raw);
+    let default = meta["reasoningEffort"]
+        .as_str()
+        .filter(|effort| sorted.iter().any(|s| s == effort))
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|entry| entry["default"].as_bool() == Some(true))
+                .and_then(|entry| entry["id"].as_str())
+        })
+        .map(str::to_owned);
+    Some((sorted, default))
+}
+
+fn apply_grok_catalog(caps: &mut ProbedCapabilities, acp: &AcpProbeResult) {
+    let ids: HashSet<&str> = acp.models.iter().filter_map(|m| m["id"].as_str()).collect();
+    let mut folded = HashMap::new();
+    for &id in &ids {
+        if let Some(base) = id
+            .strip_suffix("-build-fast")
+            .filter(|base| ids.contains(base))
+        {
+            folded.insert(id, base);
+        }
+    }
+    caps.models = acp
+        .models
+        .iter()
+        .filter(|m| !m["id"].as_str().is_some_and(|id| folded.contains_key(id)))
+        .cloned()
+        .collect();
+    let mut fast: Vec<String> = folded.values().map(|id| (*id).to_owned()).collect();
+    fast.sort();
+    fast.dedup();
+    if !fast.is_empty() {
+        caps.fast_models = Some(fast);
+    }
+    let mut model_efforts = Map::new();
+    let mut defaults = Map::new();
+    let mut efforts = Vec::new();
+    for model in &acp.models {
+        let Some(id) = model["id"].as_str() else {
+            continue;
+        };
+        let canonical_id = folded.get(id).copied().unwrap_or(id);
+        if !acp.model_metadata.contains_key(id) {
+            continue;
+        }
+        let raw: Vec<String> = acp
+            .model_metadata
+            .get(id)
+            .and_then(|meta| meta.get("reasoningEfforts"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
+            .collect();
+        let sorted = sort_efforts_canonical(&raw);
+        let advertised = acp
+            .model_metadata
+            .get(id)
+            .and_then(|meta| meta["reasoningEffort"].as_str())
+            .filter(|effort| sorted.iter().any(|s| s == effort))
+            .or_else(|| {
+                acp.model_metadata
+                    .get(id)
+                    .and_then(|meta| meta["reasoningEfforts"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .find(|entry| entry["default"].as_bool() == Some(true))
+                    .and_then(|entry| entry["id"].as_str())
+            });
+        if let Some(effort) = advertised {
+            defaults
+                .entry(canonical_id.to_owned())
+                .or_insert_with(|| json!(effort));
+            if caps.default_effort.is_none() {
+                caps.default_effort = Some(effort.to_owned());
+            }
+        }
+        if sorted.len() > efforts.len() {
+            efforts = sorted.clone();
+        }
+        model_efforts
+            .entry(canonical_id.to_owned())
+            .or_insert_with(|| json!(sorted));
+    }
+    if !model_efforts.is_empty() {
+        caps.model_efforts = Some(model_efforts);
+    }
+    if !defaults.is_empty() {
+        caps.model_default_efforts = Some(defaults);
+    }
+    if !efforts.is_empty() {
+        caps.efforts = Some(efforts);
+    }
+    if let Some((sizes, per_model)) =
+        build_acp_context_capabilities(&acp.model_metadata, &["totalContextTokens"])
+    {
+        let mut remapped = Map::new();
+        for model in &acp.models {
+            let Some(id) = model["id"].as_str() else {
+                continue;
+            };
+            let canonical_id = folded.get(id).copied().unwrap_or(id);
+            if let Some(value) = per_model.get(id) {
+                remapped
+                    .entry(canonical_id.to_owned())
+                    .or_insert_with(|| value.clone());
+            }
+        }
+        caps.context_sizes = Some(sizes);
+        caps.model_context_sizes = Some(remapped);
+    }
+}
+
 pub fn probe_grok(
-    _bin: Option<&Path>,
-    _version: Option<&str>,
+    bin: Option<&Path>,
+    version: Option<&str>,
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let env = instance_env.cloned().unwrap_or_default();
@@ -1073,10 +1271,48 @@ pub fn probe_grok(
             ("grok-4.5".to_owned(), json!(["low", "medium", "high"])),
         ]));
     }
+    if let Some(exe) = bin.filter(|_| auth_state == "authenticated") {
+        let opts = AcpProbeOptions {
+            args: &["--no-auto-update", "agent", "stdio"],
+            env: env.clone(),
+            timeout: Duration::from_secs(20),
+            authenticate_cached_token: true,
+            extract_model_thought_levels_fn: Some(extract_grok_thought_levels),
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if !acp.models.is_empty() {
+                apply_grok_catalog(&mut caps, &acp);
+            }
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+        }
+    }
     let mut term_cat = base_cap_json(&caps);
     term_cat["runtimeLabel"] = json!("CLI");
     let mut gui_cat = base_cap_json(&caps);
     gui_cat["runtimeLabel"] = json!("ACP");
+    gui_cat["presentationMode"] = json!("gui");
+    gui_cat["presentationModes"] = json!(["gui"]);
+    // The picker resolves the selected model through the ACP runtime slot.
+    // The separate SDK has its own credentials and cannot inherit CLI auth.
+    let mut acp = json!({
+        "installed": bin.is_some(),
+        "authState": auth_state,
+        "authUsesProviderLogin": true,
+        "presentationMode": "gui",
+        "capabilities": gui_cat,
+        "preferTerminalLogin": true,
+        "loginCommand": "grok login",
+        "authLogoutSupported": true,
+    });
+    if let Some(v) = version {
+        acp["version"] = json!(v);
+    }
+    if let Some(meta) = &provider_metadata {
+        acp["providerMetadata"] = meta.clone();
+    }
     caps.presentation_capabilities = Some(json!({
         "terminal": term_cat,
         "gui": gui_cat,
@@ -1084,6 +1320,9 @@ pub fn probe_grok(
 
     ProviderStatusOverlay {
         label: Some("Grok Build".to_owned()),
+        runtime_variants: Some(json!({"acp": acp})),
+        presentation_auth_states: Some(json!({"terminal":auth_state, "gui":auth_state})),
+        presentation_auth_uses_provider_login: Some(json!({"gui":true})),
         auth_state: Some(auth_state),
         login_command: Some("grok login".to_owned()),
         prefer_terminal_login: Some(true),
@@ -1269,6 +1508,7 @@ pub fn probe_kimi(
     }
 
     let mut gui_caps = caps.clone();
+    gui_caps.modes = Some(Vec::new());
     gui_caps.approval_policies = Some(gui_policies);
     gui_caps.auto_approval = Some(json!({ "approvalPolicy": "never" }));
     caps.presentation_capabilities = Some(json!({ "gui": base_cap_json(&gui_caps) }));
@@ -1870,6 +2110,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn copilot_repeated_auto_is_one_choice() {
+        let models = vec![
+            json!({"id":"auto","label":"Auto"}),
+            json!({"id":"auto"}),
+            json!({"id":"other"}),
+        ];
+        let unique: Vec<_> = unique_copilot_models(models).collect();
+        assert_eq!(
+            unique,
+            vec![json!({"id":"auto","label":"Auto"}), json!({"id":"other"})]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copilot_loader_requires_its_platform_package() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("node_modules/@github/copilot");
+        fs::create_dir_all(&dir)?;
+        let loader = dir.join("npm-loader.js");
+        fs::write(&loader, "")?;
+        assert!(!missing_copilot_platform_package(&loader));
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"@github/copilot","optionalDependencies":{"@github/copilot-darwin-arm64":"1","@github/copilot-darwin-x64":"1"}}"#,
+        )?;
+        assert!(missing_copilot_platform_package(&loader));
+        for arch in ["arm64", "x64"] {
+            let native = root
+                .path()
+                .join(format!("node_modules/@github/copilot-darwin-{arch}"));
+            fs::create_dir_all(&native)?;
+            fs::write(native.join("package.json"), "{}")?;
+        }
+        assert!(!missing_copilot_platform_package(&loader));
+        Ok(())
+    }
+
+    #[test]
+    fn unrestricted_policy_labels_preserve_ids_and_other_options() {
+        let policies = vec![
+            json!({"id":"default","label":"Default"}),
+            json!({"id":"never","label":"Trusted"}),
+            json!({"id":"auto","label":"Auto"}),
+        ];
+        for label in ["YOLO", "Bypass Permissions"] {
+            let labeled = label_unrestricted_policy(policies.clone(), label);
+            assert_eq!(labeled[0], policies[0]);
+            assert_eq!(labeled[1], json!({"id":"never","label":label}));
+            assert_eq!(labeled[2], policies[2]);
+        }
+    }
+
+    #[test]
     fn gemini_config_home_uses_cli_root_and_legacy_directory() {
         let home = Path::new("home");
         assert_eq!(
@@ -1964,6 +2258,59 @@ mod tests {
             kimi_thought_level_choices(&tiers, "kimi-for-coding-highspeed"),
             vec!["on".to_owned()]
         );
+    }
+
+    #[test]
+    fn grok_catalog_folds_only_advertised_fast_siblings_and_sorts_efforts() {
+        let mut probe = AcpProbeResult {
+            models: vec![
+                json!({"id": "grok-4.7", "label": "Grok 4.7"}),
+                json!({"id": "grok-4.7-build-fast", "label": "Grok 4.7 Fast"}),
+                json!({"id": "other-build-fast", "label": "Other Fast"}),
+                json!({"id": "grok-4.6", "label": "Grok 4.6"}),
+            ],
+            ..AcpProbeResult::default()
+        };
+        probe.model_metadata.insert("grok-4.7".into(), json!({
+            "reasoningEffort": "high",
+            "reasoningEfforts": [{"id": "xhigh", "default": true}, {"id": "high"}, {"id": "low"}]
+        }));
+        let mut caps = ProbedCapabilities::default();
+        apply_grok_catalog(&mut caps, &probe);
+        assert_eq!(caps.models.len(), 3);
+        assert_eq!(caps.models[1]["id"], "other-build-fast");
+        assert_eq!(caps.fast_models, Some(vec!["grok-4.7".into()]));
+        assert_eq!(
+            caps.model_efforts.as_ref().unwrap()["grok-4.7"],
+            json!(["low", "high", "xhigh"])
+        );
+        assert_eq!(caps.default_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn grok_fast_sibling_preserves_metadata_when_standard_has_none() {
+        let mut probe = AcpProbeResult {
+            models: vec![
+                json!({"id": "grok-4.7"}),
+                json!({"id": "grok-4.7-build-fast"}),
+            ],
+            ..AcpProbeResult::default()
+        };
+        probe.model_metadata.insert(
+            "grok-4.7-build-fast".into(),
+            json!({"reasoningEffort": "high", "reasoningEfforts": [{"id": "high"}]}),
+        );
+        let mut caps = ProbedCapabilities::default();
+        apply_grok_catalog(&mut caps, &probe);
+        assert_eq!(
+            caps.model_efforts.as_ref().unwrap()["grok-4.7"],
+            json!(["high"])
+        );
+        assert_eq!(
+            caps.model_default_efforts.as_ref().unwrap()["grok-4.7"],
+            json!("high")
+        );
+        assert!(extract_grok_thought_levels(&json!({})).is_none());
     }
 
     #[test]

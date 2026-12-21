@@ -9,6 +9,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_98f31c2a6be0ae55 = RemoteSchema(type: "object", required: Set(["tokens"]), properties: ["tokens": RemoteSchemas.schema_56aa0e45cbdce0d0], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_98f590cc4ee5bfd9 = RemoteSchema(type: "string", literals: [.string("preparing"), .string("done"), .string("error")], unknownPolicy: .strip)
 }
 
@@ -46,6 +50,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_9a15c840683620a4 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_e42ea2046849510b, RemoteSchemas.schema_bf88f4ab17c45df7, RemoteSchemas.schema_0ae85718844e0018], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_9a31823931d35a7f = RemoteSchema(type: "array", items: RemoteSchemas.schema_f21019f9bac698a1, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

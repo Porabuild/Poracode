@@ -204,3 +204,75 @@ describe("BrowserLoginCaptureCoordinator.captureLoginCookies validateTabUrl gate
     await expect(promise).resolves.toEqual({ ok: false, cancelled: true });
   });
 });
+
+describe("confirmed billing page readings", () => {
+  it("closes the page on a normal confirmation without background consent", async () => {
+    const { coordinator, host, pendingRequestId, events } = setup({});
+    const retain = vi.fn<() => boolean>(() => true);
+    const result = coordinator.captureLoginValues({
+      loginUrl: "https://example.org/billing",
+      requiredKey: "amounts",
+      read: async () => ({ amounts: "{}" }),
+      retainConfirmed: retain,
+      timeoutMs: 60_000,
+    });
+    await flush();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ allowBackgroundReload: true }),
+      }),
+    );
+    coordinator.resolveUsageLoginConfirmation({ requestId: pendingRequestId()!, action: "use" });
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(retain).not.toHaveBeenCalled();
+    expect(host.closeTab).toHaveBeenCalledWith("tab-1");
+  });
+
+  it.each([true, false])(
+    "keeps a confirmed tab only on accepted handoff (%s)",
+    async (accepted) => {
+      const { coordinator, host, pendingRequestId } = setup({});
+      const retain = vi.fn<(id: string) => boolean>(() => accepted);
+      const result = coordinator.captureLoginValues({
+        loginUrl: "https://example.org/billing",
+        requiredKey: "amounts",
+        read: async () => ({ amounts: "{}" }),
+        revalidate: true,
+        retainConfirmed: retain,
+        timeoutMs: 60_000,
+      });
+      await flush();
+      expect(retain).not.toHaveBeenCalled();
+      coordinator.resolveUsageLoginConfirmation({
+        requestId: pendingRequestId()!,
+        action: "use-and-reload",
+      });
+      await expect(result).resolves.toMatchObject({ ok: true });
+      expect(retain).toHaveBeenCalledOnce();
+      expect(host.closeTab).toHaveBeenCalledTimes(accepted ? 0 : 1);
+    },
+  );
+
+  it("requires the same account and amounts after confirmation", async () => {
+    const { coordinator, pendingRequestId } = setup({});
+    let account = "initial";
+    const read = vi.fn<() => Promise<Record<string, string>>>(async () => ({
+      account,
+      amounts: "{}",
+    }));
+    const result = coordinator.captureLoginValues({
+      loginUrl: "https://example.org/billing",
+      requiredKey: "amounts",
+      read,
+      revalidate: true,
+      timeoutMs: 60_000,
+    });
+    await flush();
+    account = "different";
+    coordinator.resolveUsageLoginConfirmation({ requestId: pendingRequestId()!, action: "use" });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    coordinator.cancelLoginCapture();
+    await expect(result).resolves.toEqual({ ok: false, cancelled: true });
+  });
+});

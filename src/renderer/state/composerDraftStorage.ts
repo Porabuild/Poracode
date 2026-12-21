@@ -71,6 +71,24 @@ export function createComposerDraftStorage(storage: Storage, lifecycle: Window) 
   const legacyKey = (name: string) => LEGACY_PREFIX + name.slice(PREFIX.length);
   const migrationKey = (name: string) =>
     "poracode-composer-draft-migration-v2:" + name.slice(PREFIX.length);
+  function onStorage(event: StorageEvent) {
+    const name = event.key;
+    // A different window retired this exact durable revision. Keep any local
+    // pending edit fenced against its original base.
+    if (
+      (event.storageArea !== null && event.storageArea !== storage) ||
+      !name?.startsWith(PREFIX) ||
+      event.newValue !== null ||
+      event.oldValue === null ||
+      observed.get(name) !== event.oldValue ||
+      pending.has(name)
+    )
+      return;
+    records.delete(name);
+    observed.set(name, null);
+    legacyObserved.delete(name);
+  }
+  lifecycle.addEventListener("storage", onStorage);
   const assetPaths = (content: DraftContent | undefined) =>
     content
       ? [
@@ -185,7 +203,11 @@ export function createComposerDraftStorage(storage: Storage, lifecycle: Window) 
       if (onlyName !== undefined && name !== onlyName) continue;
       try {
         const raw = storage.getItem(name);
-        if (raw !== (observed.get(name) ?? null))
+        const base = observed.get(name) ?? null;
+        // Another window may already have retired the same draft. An
+        // already-absent removal is idempotent; writes remain strictly fenced.
+        const alreadyRemoved = record === null && raw === null;
+        if (raw !== base && !alreadyRemoved)
           throw new Error("Composer draft changed in another window.");
         const parsed = raw ? recordSchema.safeParse(JSON.parse(raw)) : undefined;
         if (parsed && !parsed.success) throw new Error("Unsupported composer draft version.");
@@ -202,7 +224,7 @@ export function createComposerDraftStorage(storage: Storage, lifecycle: Window) 
         for (const entry of indexedJournals.get(name) ?? [])
           if (
             entry.name === name &&
-            entry.base === raw &&
+            (entry.base === raw || (alreadyRemoved && entry.base === base)) &&
             JSON.stringify(entry.record) === JSON.stringify(record)
           )
             removeClientDraftJournal(storage, entry);
@@ -570,6 +592,7 @@ export function createComposerDraftStorage(storage: Storage, lifecycle: Window) 
     },
     dispose() {
       stopTimer();
+      lifecycle.removeEventListener("storage", onStorage);
       unregisterCloseFlusher();
       if (cleanupEntry) {
         cleanupRegistry?.delete(cleanupEntry);
@@ -612,6 +635,18 @@ export function createComposerDraftStorage(storage: Storage, lifecycle: Window) 
           return;
         if (current.data.legacyFingerprint)
           storage.setItem(migrationKey(name), current.data.legacyFingerprint);
+        // A pagehide journal from another window can have an earlier base.
+        // Remove only the exact accepted revision before removing its durable
+        // copy, so recovery cannot resurrect the submitted draft.
+        for (const entry of readClientDraftJournals(storage)) {
+          const journal = recordSchema.safeParse(entry.record);
+          if (
+            entry.name === name &&
+            journal.success &&
+            JSON.stringify(journal.data) === JSON.stringify(current.data)
+          )
+            removeClientDraftJournal(storage, entry);
+        }
         storage.removeItem(name);
         records.set(name, null);
         pending.delete(name);

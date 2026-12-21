@@ -66,6 +66,22 @@ const RSV1_BIT: u8 = 0x40;
 
 static WS_DRAIN: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
+fn require_delivery_worker<T>(
+    worker: std::io::Result<T>,
+    outbound: &Mutex<WsOutbound>,
+    bus: &EventBus,
+    connection_id: &str,
+) -> Option<T> {
+    match worker {
+        Ok(handle) => Some(handle),
+        Err(_) => {
+            lock_outbound(outbound).close_abort();
+            bus.unsubscribe(connection_id);
+            None
+        }
+    }
+}
+
 pub(crate) fn wait_for_ws_drain(active: &AtomicU64, timeout: Duration) {
     let guard = WS_DRAIN.0.lock().unwrap_or_else(|e| e.into_inner());
     drop(
@@ -926,8 +942,13 @@ pub(crate) fn serve_connection_v3(
                     }
                 }
             }
-        })
-        .ok();
+        });
+    // A connection without a delivery worker cannot make progress.
+    let Some(delivery_handle) =
+        require_delivery_worker(delivery_handle, &outbound, bus, &connection_id)
+    else {
+        return;
+    };
 
     let mut reader = FrameReader {
         stream,
@@ -1077,9 +1098,7 @@ pub(crate) fn serve_connection_v3(
     let _ = delivery_stop.send(None);
     lock_outbound(&outbound).closed = true;
     bus.unsubscribe(&connection_id);
-    if let Some(handle) = delivery_handle {
-        let _ = handle.join();
-    }
+    let _ = delivery_handle.join();
 }
 
 fn is_valid_utf8(payload: &[u8]) -> bool {
@@ -2358,6 +2377,49 @@ fn encode_ws_frame(opcode: u8, payload: &[u8], compressed: bool) -> Vec<u8> {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_delivery_worker_closes_socket_and_unsubscribes() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let (server, _) = listener.accept().expect("accept");
+        let closed = Arc::new(AtomicBool::new(false));
+        let outbound = Mutex::new(WsOutbound {
+            stream: server.into(),
+            outbound: Vec::new(),
+            outbound_pos: 0,
+            max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
+            permessage_deflate: false,
+            closed: false,
+            closed_flag: Arc::clone(&closed),
+            revoked: Arc::new(AtomicBool::new(false)),
+            wake: None,
+            deflate_encoder: None,
+            desktop_internal: false,
+            notice_gate: NoticeGate::new(true, None),
+            catalog_changes_bounded: false,
+            events_sent_seq: 0,
+            desktop_sent_seq: 0,
+            pending_shared: BTreeMap::new(),
+            pending_desktop: BTreeMap::new(),
+            thread_interests: None,
+            git_interests: None,
+            terminal_watches: HashMap::new(),
+            pending_v2_baselines: HashMap::new(),
+            watched_threads: Arc::new(Mutex::new(HashSet::new())),
+        });
+        let bus = EventBus::new();
+        let sub = bus.subscribe_v3_sink_and_plan(false, None, None, None, Arc::new(|_| {}));
+        assert_eq!(bus.subscriber_count(), 1);
+        let failure = Err::<(), _>(std::io::Error::other("worker unavailable"));
+        assert!(require_delivery_worker(failure, &outbound, &bus, &sub.connection_id).is_none());
+        assert!(closed.load(Ordering::Acquire));
+        assert_eq!(bus.subscriber_count(), 0);
+        assert_eq!(client.read(&mut [0u8; 1]).expect("closed socket"), 0);
+    }
 
     #[cfg(any(unix, windows))]
     #[test]

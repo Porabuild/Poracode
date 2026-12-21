@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 socket2 = "0.6.7"
 base64.workspace = true
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 fast_image_resize = "6"
 flate2 = "1"

@@ -9,7 +9,7 @@ import type { UsageDisplayMode } from "@/shared/settings";
 import { msg } from "@lingui/core/macro";
 import { i18n } from "@/renderer/i18n/i18n";
 import { usageToneColor } from "./usageTone";
-import { isClaudeUsageProvider } from "./usageProviders";
+import { isClaudeUsageProvider, supportsBrowserBalance } from "./usageProviders";
 
 /** Format a monetary amount (already in the currency's main unit, e.g. dollars). */
 export function formatMoney(amount: number | undefined, currency: string | undefined): string {
@@ -60,6 +60,8 @@ export function hasDisplayableCredits(
     credits &&
     (credits.unlimited ||
       credits.balance !== 0 ||
+      credits.additional !== undefined ||
+      credits.capturedAt !== undefined ||
       windows.length === 0 ||
       windows.some((window) => window.usedPercent >= 100)),
   );
@@ -245,6 +247,7 @@ export function usageStatusText(
     case "quota-hit":
       return i18n._(msg`Quota reached`);
     case "unsupported":
+      if (providerId && supportsBrowserBalance(providerId)) return i18n._(msg`Not signed in`);
       return i18n._(msg`Usage not supported`);
     default:
       return snapshot.error ?? i18n._(msg`Error`);

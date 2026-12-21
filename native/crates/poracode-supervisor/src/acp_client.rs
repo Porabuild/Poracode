@@ -684,12 +684,23 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         config_id: &str,
         value: &str,
     ) -> Result<Value, AcpClientError> {
+        self.session_set_config_option_with_handler(session_id, config_id, value, &mut NoopHandler)
+    }
+
+    /// Handle agent requests during a configuration change, before the prompt starts.
+    pub fn session_set_config_option_with_handler(
+        &mut self,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Value, AcpClientError> {
         ensure_session_id(session_id)?;
-        self.request(
+        self.request_streaming_with_handler(
             "session/set_config_option",
-            json!({
-                "sessionId": session_id, "configId": config_id, "value": value
-            }),
+            json!({"sessionId":session_id, "configId":config_id, "value":value}),
+            &mut |_| {},
+            handler,
         )
     }
 

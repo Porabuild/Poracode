@@ -70,6 +70,7 @@ use super::execd_client::{
 use super::sidecar_host::{SidecarManager, SidecarSessionSink};
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
+mod acp_selection;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 mod codex_usage;
@@ -4054,6 +4055,9 @@ fn open_acp_session(
     sink.on_session_ref(&acp_session_id);
     let deepseek_approval = config.approval_mode.clone();
     let mut acp_options = opened.config_options;
+    let mut active_selection = acp_selection::Selection::from_session(config);
+    let model_id =
+        manifest.and_then(|m| super::detection::providers::acp_providers::session_model_id(&m.id));
     let initial_model = config.model.clone();
     let initial_effort = config.reasoning_effort.clone();
     let launch_model = lane == RuntimeLane::GrokAcp
@@ -4133,7 +4137,8 @@ fn open_acp_session(
                                 continue;
                             }
                         }
-                        if selected_model.as_deref() != model
+                        if model_id.is_some()
+                            || selected_model.as_deref() != model
                             || selected_effort.as_deref() != effort
                         {
                             if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
@@ -4144,18 +4149,48 @@ fn open_acp_session(
                                 );
                                 continue;
                             }
-                            if let Err(error) = backend.sync_selection(
-                                &worker_sid,
-                                &mut acp_options,
-                                model.filter(|_| {
-                                    selected_model.as_deref() != model
-                                        || lane == RuntimeLane::AntigravityAcp
-                                }),
-                                effort.filter(|_| {
-                                    selected_effort.as_deref() != effort
-                                        || selected_model.as_deref() != model
-                                }),
-                            ) {
+                            let selection_result =
+                                if let (Some(normalize), AcpBackend::Generic(client)) =
+                                    (model_id, &mut backend)
+                                {
+                                    let selection = turn_config
+                                        .as_deref()
+                                        .map(acp_selection::Selection::from_config);
+                                    acp_selection::apply(
+                                        &mut acp_options,
+                                        normalize,
+                                        &mut active_selection,
+                                        selection.as_ref(),
+                                        |id, value| {
+                                            let mut result = client
+                                                .session_set_config_option_with_handler(
+                                                    &worker_sid,
+                                                    id,
+                                                    value,
+                                                    &mut handler,
+                                                )
+                                                .map_err(|e| e.to_string())?;
+                                            if !result["configOptions"].is_array() {
+                                                return Err("Missing ACP configOptions".into());
+                                            }
+                                            Ok(result["configOptions"].take())
+                                        },
+                                    )
+                                } else {
+                                    backend.sync_selection(
+                                        &worker_sid,
+                                        &mut acp_options,
+                                        model.filter(|_| {
+                                            selected_model.as_deref() != model
+                                                || lane == RuntimeLane::AntigravityAcp
+                                        }),
+                                        effort.filter(|_| {
+                                            selected_effort.as_deref() != effort
+                                                || selected_model.as_deref() != model
+                                        }),
+                                    )
+                                };
+                            if let Err(error) = selection_result {
                                 // The model may already have changed before the effort failed.
                                 selected_model = None;
                                 selected_effort = None;

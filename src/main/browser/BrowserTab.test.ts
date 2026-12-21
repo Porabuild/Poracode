@@ -118,6 +118,29 @@ describe("BrowserTab", () => {
     vi.clearAllMocks();
   });
 
+  it("ignores embedded frame history changes but tracks main-frame navigation", async () => {
+    const { BrowserTab } = await import("./BrowserTab");
+    const onUpdate = vi.fn<() => void>();
+    const tab = new BrowserTab({
+      tabId: "tab-1",
+      userAgent: "test",
+      onUpdate,
+      onAttention: () => {},
+      onPopup: () => {},
+      onFindRequested: () => {},
+      onFindResult: () => {},
+    });
+    const page = createWebContents("https://example.org/billing");
+    tab.attach(page as never);
+    onUpdate.mockClear();
+    page.emit("did-navigate-in-page", {}, "https://payments.example.org/frame#active", false);
+    expect(tab.snapshot().url).toBe("https://example.org/billing");
+    expect(onUpdate).not.toHaveBeenCalled();
+    page.emit("did-navigate-in-page", {}, "https://example.org/billing#summary", true);
+    expect(tab.snapshot().url).toBe("https://example.org/billing#summary");
+    expect(onUpdate).toHaveBeenCalledOnce();
+  });
+
   it("applies the configured browser user agent to attached webContents", async () => {
     const { BrowserTab } = await import("./BrowserTab");
     const userAgent =

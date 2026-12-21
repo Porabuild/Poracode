@@ -61,7 +61,16 @@ export interface ProductionSidecarDriverOptions {
 interface ActiveTurnState {
   readonly turnId: string;
   readonly context: SidecarTurnContext;
-  readonly toolNames: Map<string, string>;
+  readonly tools: Map<
+    string,
+    {
+      name: string;
+      itemType: string;
+      status: SidecarToolCallStatus;
+      input?: unknown;
+      result?: unknown;
+    }
+  >;
   lastError?: string;
   interrupted: boolean;
   started: boolean;
@@ -118,19 +127,28 @@ function readToolInput(itemType: string, payload: unknown): unknown {
   if ("args" in payload && payload.args !== undefined) {
     return payload.args;
   }
-  if (itemType === "command_execution") {
+  if (
+    itemType === "command_execution" &&
+    (typeof payload.command === "string" || typeof payload.cwd === "string")
+  ) {
     return {
       ...(typeof payload.command === "string" ? { command: payload.command } : {}),
       ...(typeof payload.cwd === "string" ? { cwd: payload.cwd } : {}),
     };
   }
-  if (itemType === "file_change") {
+  if (
+    itemType === "file_change" &&
+    (typeof payload.path === "string" || typeof payload.changeKind === "string")
+  ) {
     return {
       ...(typeof payload.path === "string" ? { path: payload.path } : {}),
       ...(typeof payload.changeKind === "string" ? { changeKind: payload.changeKind } : {}),
     };
   }
-  if (itemType === "web_search") {
+  if (
+    itemType === "web_search" &&
+    (typeof payload.query === "string" || typeof payload.url === "string")
+  ) {
     return {
       ...(typeof payload.query === "string" ? { query: payload.query } : {}),
       ...(typeof payload.url === "string" ? { url: payload.url } : {}),
@@ -356,8 +374,14 @@ export function createProductionSidecarDriver(
       case "item.started": {
         if (!TOOL_ITEM_TYPES.has(event.itemType)) return;
         const name = readToolName(event.itemType, event.payload);
-        turn.toolNames.set(event.itemId, name);
+        if (turn.tools.has(event.itemId)) return;
         const input = readToolInput(event.itemType, event.payload);
+        turn.tools.set(event.itemId, {
+          name,
+          itemType: event.itemType,
+          status: "running",
+          ...(input !== undefined ? { input } : {}),
+        });
         emitTurnEvent(turn, {
           type: "tool_call",
           sessionId: session.sessionId,
@@ -370,15 +394,25 @@ export function createProductionSidecarDriver(
         return;
       }
       case "item.updated": {
-        const trackedName = turn.toolNames.get(event.itemId);
-        if (!trackedName) return;
+        const tool = turn.tools.get(event.itemId);
+        if (!tool) return;
+        if (tool.status === "running") tool.status = mapToolStatus(event.payload, tool.status);
+        const input = readToolInput(tool.itemType, event.payload);
+        if (input !== undefined) tool.input = input;
+        if (isRecord(event.payload) && event.payload.result !== undefined) {
+          tool.result = event.payload.result;
+        }
+        // Canonical updates can already carry a terminal status. The
+        // subsequent completion owns the single terminal sidecar event.
+        if (tool.status !== "running") return;
         emitTurnEvent(turn, {
           type: "tool_call",
           sessionId: session.sessionId,
           turnId: turn.turnId,
           toolCallId: event.itemId,
-          name: trackedName,
-          status: mapToolStatus(event.payload, "running"),
+          name: tool.name,
+          status: "running",
+          ...(input !== undefined ? { input } : {}),
           ...(isRecord(event.payload) && event.payload.result !== undefined
             ? { result: event.payload.result }
             : {}),
@@ -386,19 +420,27 @@ export function createProductionSidecarDriver(
         return;
       }
       case "item.completed": {
-        const trackedName = turn.toolNames.get(event.itemId);
-        if (!trackedName) return;
-        turn.toolNames.delete(event.itemId);
+        const tool = turn.tools.get(event.itemId);
+        if (!tool) return;
+        turn.tools.delete(event.itemId);
+        const status =
+          tool.status === "failed"
+            ? "failed"
+            : mapToolStatus(event.payload, tool.status === "running" ? "completed" : tool.status);
+        const input = readToolInput(tool.itemType, event.payload) ?? tool.input;
+        const result =
+          isRecord(event.payload) && event.payload.result !== undefined
+            ? event.payload.result
+            : tool.result;
         emitTurnEvent(turn, {
           type: "tool_call",
           sessionId: session.sessionId,
           turnId: turn.turnId,
           toolCallId: event.itemId,
-          name: trackedName,
-          status: mapToolStatus(event.payload, "completed"),
-          ...(isRecord(event.payload) && event.payload.result !== undefined
-            ? { result: event.payload.result }
-            : {}),
+          name: tool.name,
+          status,
+          ...(input !== undefined ? { input } : {}),
+          ...(result !== undefined ? { result } : {}),
         });
         return;
       }
@@ -637,7 +679,7 @@ export function createProductionSidecarDriver(
         const activeTurn: ActiveTurnState = {
           turnId: request.turnId,
           context: turn,
-          toolNames: new Map(),
+          tools: new Map(),
           interrupted: false,
           started: false,
           settled: false,

@@ -550,7 +550,14 @@ impl EmbeddedDb {
                 | "touch_thread_updated_at"
         ) {
             self.drain_states(&conn, true).map_err(OpError::err)?;
-        } else if matches!(op, "read_thread" | "read_threads") {
+        } else if matches!(op, "read_thread" | "read_threads")
+            // Compact file projections consult thread status to decide whether
+            // the current turn's file bodies may be deferred.
+            || (op == "read_bounded_history_items"
+                && params.get("compactDetails") == Some(&Value::Bool(true))
+                && params.get("deferFileChangeBodies") == Some(&Value::Bool(true))
+                && params.get("threadTurnActive").and_then(Value::as_bool).is_none())
+        {
             self.drain_states(&conn, false).map_err(OpError::err)?;
         }
         let result = execute_op(&conn, op, params);
@@ -4773,6 +4780,36 @@ mod tests {
             .expect("status");
         assert_eq!(status, "working");
         drop(conn);
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn bounded_history_flushes_pending_thread_status() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        db.pending_states
+            .lock()
+            .expect("queue")
+            .spill(&json!({"threadId":"t","status":"working","attention":"none"}))
+            .expect("spill");
+        db.execute_op("read_bounded_history_items", &json!({
+            "input": {"threadId":"t","limit":10},
+            "compactDetails": true, "deferFileChangeBodies": true,
+            "caps": {"maxWireBytes": 33554432, "maxDecodeBytes": 67108864, "softPackWireBytes": 524288}
+        })).expect("bounded history");
+        let status: String = db
+            .lock()
+            .query_row("SELECT status FROM threads WHERE id='t'", [], |row| {
+                row.get(0)
+            })
+            .expect("status");
+        assert_eq!(status, "working");
         db.clean_shutdown();
     }
 

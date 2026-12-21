@@ -1,39 +1,9 @@
 import { toEpochMs } from "../formatters";
-import type { CollectOptions, HostPort, HttpResponse } from "../host";
+import type { CollectOptions, HostPort } from "../host";
 import type { UsageCredits, UsageSnapshot, UsageWindow } from "../types";
 
-/**
- * Gemini (Google Code Assist). Reuses the Gemini CLI OAuth token the host reads
- * from `~/.gemini/oauth_creds.json`, encrypted `FileKeychain`, or macOS
- * Keychain. `loadCodeAssist` gives the plan tier (`paidTier` preferred over
- * `currentTier`) and optional AI credits; `retrieveUserQuota` gives daily
- * quota buckets.
- *
- * The wire response is `{ buckets: [{ modelId, tokenType, remainingFraction,
- * resetTime, remainingAmount? }] }` — one entry per (model, tokenType), with no
- * server-side bucket grouping. But GA models share a tier-level daily pool, so
- * the CLI's "Model usage" view groups buckets by TIER (Flash / Flash Lite /
- * Pro) and renders the most-constrained model in each tier as one bar. Models
- * with no known tier (preview/experimental, e.g. `gemini-3.1-pro`) stand alone
- * as their own bar. We mirror that grouping; window ids are `gemini:<group>`.
- *
- * Reverse-engineered private API (cloudcode-pa `v1internal`), confirmed against
- * gemini-cli v0.68.0 (`ModelQuotaDisplay.tsx`, `code_assist/types.ts`).
- * `percentUsed = (1 - remainingFraction) * 100`. The parse is defensive — it
- * walks the response for objects carrying those fields. If nothing parses, the
- * snapshot still carries the plan. Tokens expire ~hourly; a rejected token
- * triggers `refreshOAuthToken("gemini", token)` once before degrading to
- * `auth-missing`.
- */
-
-const CLOUDCODE_BASE = "https://cloudcode-pa.googleapis.com/v1internal";
-export const GEMINI_LOAD_ENDPOINT = `${CLOUDCODE_BASE}:loadCodeAssist`;
-export const GEMINI_QUOTA_ENDPOINT = `${CLOUDCODE_BASE}:retrieveUserQuota`;
-
-const LOAD_BODY = JSON.stringify({
-  metadata: { ideType: "GEMINI_CLI", pluginType: "GEMINI" },
-});
-
+// Legacy response parsing is retained for previously stored quota snapshots.
+// Collection uses only an explicitly confirmed AI Studio balance.
 interface AvailableCreditEntry {
   creditType?: string;
   creditAmount?: string | number;
@@ -198,90 +168,48 @@ export function parseGeminiUsage(
   };
 }
 
-function geminiPost(
-  host: HostPort,
-  url: string,
-  token: string,
-  body: string,
-): Promise<HttpResponse> {
-  return host.http.request({
-    method: "POST",
-    url,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body,
-    timeoutMs: 15_000,
-  });
-}
-
 export async function collectGemini(
   host: HostPort,
   _opts?: CollectOptions,
 ): Promise<UsageSnapshot> {
   const now = host.now();
-  let token = await host.credentials.getOAuthToken("gemini");
-  if (!token?.accessToken) {
-    return { providerId: "gemini", status: "auth-missing", windows: [], fetchedAt: now };
-  }
-
-  let loadRes = await geminiPost(host, GEMINI_LOAD_ENDPOINT, token.accessToken, LOAD_BODY);
-  if (loadRes.status === 401 || loadRes.status === 403) {
-    const refreshed = await host.credentials.refreshOAuthToken?.("gemini", token);
-    if (refreshed?.accessToken && refreshed.accessToken !== token.accessToken) {
-      token = refreshed;
-      loadRes = await geminiPost(host, GEMINI_LOAD_ENDPOINT, token.accessToken, LOAD_BODY);
-    }
-  }
-  if (loadRes.status === 401 || loadRes.status === 403) {
-    return {
-      providerId: "gemini",
-      status: "auth-missing",
-      windows: [],
-      fetchedAt: now,
-      error: `token rejected (${loadRes.status})`,
-    };
-  }
-  if (loadRes.status === 429) {
-    return { providerId: "gemini", status: "rate-limited", windows: [], fetchedAt: now };
-  }
-  if (loadRes.status < 200 || loadRes.status >= 300) {
-    return {
-      providerId: "gemini",
-      status: "error",
-      windows: [],
-      fetchedAt: now,
-      error: `HTTP ${loadRes.status}`,
-    };
-  }
-
-  let load: LoadCodeAssistResponse;
+  const empty: UsageSnapshot = {
+    providerId: "gemini",
+    status: "auth-missing",
+    windows: [],
+    fetchedAt: now,
+  };
+  const raw = await host.credentials.getSecret("gemini", "aiStudioPrepay");
+  if (!raw) return empty;
   try {
-    load = JSON.parse(loadRes.body) as LoadCodeAssistResponse;
-  } catch {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    const { cents, gcpCents, capturedAt } = value;
+    if (
+      typeof cents !== "number" ||
+      !Number.isSafeInteger(cents) ||
+      cents < 0 ||
+      typeof gcpCents !== "number" ||
+      !Number.isSafeInteger(gcpCents) ||
+      gcpCents < 0 ||
+      typeof capturedAt !== "number" ||
+      !Number.isSafeInteger(capturedAt) ||
+      capturedAt <= 0 ||
+      capturedAt > now ||
+      now - capturedAt >= 86_400_000
+    )
+      return empty;
     return {
-      providerId: "gemini",
-      status: "error",
-      windows: [],
-      fetchedAt: now,
-      error: "invalid JSON response",
+      ...empty,
+      status: "ok",
+      credits: {
+        balance: cents / 100,
+        currency: "USD",
+        label: "Gemini API prepay",
+        capturedAt,
+        additional: [{ balance: gcpCents / 100, currency: "USD", label: "Eligible GCP credits" }],
+      },
     };
-  }
-
-  // Quota is best-effort; the plan tier stands without it. Per codexbar the body
-  // is `{ project }` (or `{}` when unknown), not a metadata wrapper.
-  let quotaBody: unknown;
-  try {
-    const quotaReq = JSON.stringify(
-      load.cloudaicompanionProject ? { project: load.cloudaicompanionProject } : {},
-    );
-    const quotaRes = await geminiPost(host, GEMINI_QUOTA_ENDPOINT, token.accessToken, quotaReq);
-    if (quotaRes.status >= 200 && quotaRes.status < 300) quotaBody = JSON.parse(quotaRes.body);
   } catch {
-    // ignore — windows are optional
+    return empty;
   }
-
-  return parseGeminiUsage(load, quotaBody, now);
 }

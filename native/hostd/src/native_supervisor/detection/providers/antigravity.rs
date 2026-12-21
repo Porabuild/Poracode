@@ -17,6 +17,33 @@ const DEFAULT_EFFORT_SLUGS: &[&str] = &["low", "medium", "high", "xhigh", "max"]
 const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
 const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION: (u32, u32, u32) = (1, 5, 4);
 
+// Verified against the noninteractive `agy models` output of 1.5.32.
+// ACP has its own selection IDs and must retain its separate catalog.
+const ANTIGRAVITY_1532_CLI_MODELS: &str = "\
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-xhigh\tGemini Neon (XHigh)
+gemini-4-neon-medium\tGemini Neon (Medium)
+gemini-4-neon-low\tGemini Neon (Low)
+gemini-4-carbon-medium\tGemini Carbon (Medium)
+gemini-4-carbon-high\tGemini Carbon (High)
+gemini-4-carbon-low\tGemini Carbon (Low)
+gemini-helium-high\tGemini Helium (High)
+gemini-helium-xhigh\tGemini Helium (XHigh)
+gemini-helium-medium\tGemini Helium (Medium)
+gemini-helium-low\tGemini Helium (Low)
+gemini-4-hydrogen-high\tGemini Hydrogen (High)
+gemini-4-hydrogen-xhigh\tGemini Hydrogen (XHigh)
+gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)
+gemini-4-hydrogen-low\tGemini Hydrogen (Low)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+gemini-pro-orchestrator\tOrchestrator (Carbon)
+claude-opus-5-5-low\tClaude Opus 5.5 (Low)
+claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)";
+
 #[derive(Clone, Debug)]
 pub struct AntigravityVariant {
     pub model: String,
@@ -641,6 +668,34 @@ fn thread_title_commands() -> Vec<Value> {
     })]
 }
 
+/// A native, successful quota report proves this CLI can access the account.
+/// A config directory by itself does not.
+pub(super) fn confirm_usage_auth(status: &mut Value, snapshot: &Value) -> bool {
+    if status["kind"] != "antigravity"
+        || status["installed"] != true
+        || status["authState"] != "unknown"
+        || snapshot["providerId"] != "antigravity"
+        || snapshot["status"] != "ok"
+        || !snapshot["windows"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    {
+        return false;
+    }
+    status["authState"] = json!("authenticated");
+    for mode in ["gui", "terminal"] {
+        if status["presentationAuthStates"][mode] == "unknown" {
+            status["presentationAuthStates"][mode] = json!("authenticated");
+        }
+    }
+    for id in ["cli", "acp"] {
+        if status["runtimeVariants"][id]["authState"] == "unknown" {
+            status["runtimeVariants"][id]["authState"] = json!("authenticated");
+        }
+    }
+    true
+}
+
 pub fn probe_antigravity(
     bin: Option<&Path>,
     version: Option<&str>,
@@ -650,10 +705,19 @@ pub fn probe_antigravity(
         .and_then(|env| env.get("AGY_API_KEY").cloned())
         .or_else(|| std::env::var("AGY_API_KEY").ok())
         .is_some_and(|key| !key.trim().is_empty());
+    probe_with_auth_context(bin, version, has_api_key, user_home_dir().as_deref())
+}
+
+fn probe_with_auth_context(
+    bin: Option<&Path>,
+    version: Option<&str>,
+    has_api_key: bool,
+    home: Option<&Path>,
+) -> ProviderStatusOverlay {
     let auth_state_cli = if has_api_key {
         Some("authenticated".to_owned())
     } else {
-        user_home_dir().map(|home| {
+        home.map(|home| {
             if [".gemini/antigravity/auth.json", ".agy/auth.json"]
                 .iter()
                 .any(|path| {
@@ -695,22 +759,29 @@ pub fn probe_antigravity(
         .map(|s| (*s).to_owned())
         .collect();
     if bin.is_some() {
-        let variants: Vec<_> = [
-            "gemini-3.6-flash-medium",
-            "gemini-3.6-flash-high",
-            "gemini-3.6-flash-low",
-            "gemini-3.5-flash-medium",
-            "gemini-3.5-flash-high",
-            "gemini-3.5-flash-low",
-            "gemini-3.1-pro-low",
-            "gemini-3.1-pro-high",
-            "claude-sonnet-4-6",
-            "claude-opus-4-6-thinking",
-            "gpt-oss-120b-medium",
-        ]
-        .iter()
-        .filter_map(|id| split_cli_model(id, None, &effort_slugs, None))
-        .collect();
+        let variants: Vec<_> = if version
+            .and_then(parse_semver_triplet)
+            .is_some_and(|v| v >= (1, 5, 32))
+        {
+            parse_antigravity_model_variants_output(ANTIGRAVITY_1532_CLI_MODELS, &effort_slugs)
+        } else {
+            [
+                "gemini-3.6-flash-medium",
+                "gemini-3.6-flash-high",
+                "gemini-3.6-flash-low",
+                "gemini-3.5-flash-medium",
+                "gemini-3.5-flash-high",
+                "gemini-3.5-flash-low",
+                "gemini-3.1-pro-low",
+                "gemini-3.1-pro-high",
+                "claude-sonnet-4-6",
+                "claude-opus-4-6-thinking",
+                "gpt-oss-120b-medium",
+            ]
+            .iter()
+            .filter_map(|id| split_cli_model(id, None, &effort_slugs, None))
+            .collect()
+        };
         let models = build_antigravity_model_capabilities(&variants);
         cli_caps.models = models.models;
         cli_caps.efforts = models.efforts;
@@ -726,7 +797,12 @@ pub fn probe_antigravity(
         runtime_label: Some("ACP".to_owned()),
         show_runtime_label_in_picker: Some(false),
         modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
-        approval_policies: Some(vec![json!({ "id": "never", "label": "Trusted" })]),
+        approval_policies: Some(vec![
+            json!({ "id": "default", "label": "Default" }),
+            json!({ "id": "accept-edits", "label": "Accept edits" }),
+            json!({ "id": "auto", "label": "Auto" }),
+            json!({ "id": "never", "label": "Trusted" }),
+        ]),
         default_approval_policy: Some("never".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
         supports_resume: Some(true),
@@ -739,6 +815,7 @@ pub fn probe_antigravity(
         thread_title_commands: Some(thread_title_commands()),
         ..ProbedCapabilities::default()
     };
+
     if acp_installed {
         let models = if version
             .and_then(parse_semver_triplet)
@@ -832,10 +909,32 @@ pub fn probe_antigravity(
             .collect();
             build_antigravity_acp_model_capabilities(&models)
         };
+
         gui_caps.models = models.models;
-        gui_caps.efforts = models.efforts;
-        gui_caps.default_effort = models.default_effort;
-        gui_caps.model_efforts = models.model_efforts;
+        gui_caps.efforts = models.efforts.map(|efforts| {
+            efforts
+                .into_iter()
+                .map(|e| e.to_ascii_lowercase())
+                .collect()
+        });
+        gui_caps.default_effort = if version
+            .and_then(parse_semver_triplet)
+            .is_some_and(|v| v >= (1, 5, 32))
+        {
+            Some("high".into())
+        } else {
+            models.default_effort.map(|e| e.to_ascii_lowercase())
+        };
+        gui_caps.model_efforts = models.model_efforts.map(|mut efforts| {
+            for values in efforts.values_mut().filter_map(Value::as_array_mut) {
+                for value in values {
+                    if let Value::String(level) = value {
+                        level.make_ascii_lowercase();
+                    }
+                }
+            }
+            efforts
+        });
     }
 
     let mut cli_cap_obj = base_cap_json(&cli_caps);
@@ -844,7 +943,10 @@ pub fn probe_antigravity(
 
     let gui_cap_obj = base_cap_json(&gui_caps);
     if acp_installed {
-        cli_caps.presentation_modes = Some(vec!["terminal".to_owned(), "gui".to_owned()]);
+        // Keep the CLI variant terminal-only, but advertise both surfaces
+        // on the merged row so the picker can reach the installed ACP.
+        cli_caps.presentation_modes = Some(vec!["terminal".into(), "gui".into()]);
+
         cli_caps.presentation_capabilities = Some(json!({ "gui": gui_cap_obj }));
     }
 
@@ -867,7 +969,7 @@ pub fn probe_antigravity(
         let acp_var = json!({
             "presentationMode": "gui",
             "installed": true,
-            "authState": "unknown",
+            "authState": cli_auth,
             "authUsesProviderLogin": true,
             "loginCommand": "agy",
             "capabilities": gui_cap_obj,
@@ -878,7 +980,7 @@ pub fn probe_antigravity(
     let mut pres_auth_states = Map::new();
     pres_auth_states.insert("terminal".into(), json!(cli_auth));
     if acp_installed {
-        pres_auth_states.insert("gui".into(), json!("unknown"));
+        pres_auth_states.insert("gui".into(), json!(cli_auth));
     }
 
     ProviderStatusOverlay {
@@ -910,6 +1012,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quota_proof_is_scoped_and_does_not_override_rejection() {
+        let proof = json!({"providerId":"antigravity","status":"ok","windows":[{"usedPercent":0}]});
+        let mut status = json!({"kind":"antigravity:other","installed":true,"authState":"unknown","runtimeVariants":{"acp":{"authState":"unknown"}}});
+        assert!(!confirm_usage_auth(&mut status, &proof));
+        status["kind"] = json!("antigravity");
+        status["authState"] = json!("missing");
+        assert!(!confirm_usage_auth(&mut status, &proof));
+        status["authState"] = json!("unknown");
+        assert!(confirm_usage_auth(&mut status, &proof));
+        assert_eq!(
+            status["runtimeVariants"]["acp"]["authState"],
+            "authenticated"
+        );
+    }
+
+    #[test]
     fn passive_detection_never_invokes_the_cli() {
         let dir = tempfile::tempdir().expect("tempdir");
         let binary = dir
@@ -926,9 +1044,26 @@ mod tests {
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
                 .expect("executable");
         }
-        let current = probe_antigravity(Some(&binary), Some("1.5.4"), None);
+        let probe = |version| {
+            probe_with_auth_context(Some(&binary), Some(version), false, Some(dir.path()))
+        };
+        let clean = probe("1.5.4");
+        assert_eq!(
+            clean.runtime_variants.as_ref().expect("variants")["acp"]["authState"],
+            "missing"
+        );
+        std::fs::create_dir_all(dir.path().join(".gemini/antigravity-cli")).expect("CLI profile");
+        let current = probe("1.5.4");
         let variants = current.runtime_variants.as_ref().expect("variants");
         assert_eq!(variants["acp"]["installed"], true);
+        assert_eq!(
+            json!(current.capabilities.presentation_modes),
+            json!(["terminal", "gui"])
+        );
+        assert_eq!(
+            variants["cli"]["capabilities"]["presentationModes"],
+            json!(["terminal"])
+        );
         assert_eq!(variants["acp"]["authState"], "unknown");
         assert_eq!(
             current.capabilities.presentation_modes.unwrap(),
@@ -940,8 +1075,13 @@ mod tests {
         );
         assert!(!current.capabilities.models.is_empty());
         assert!(current.acp_session_established.is_none());
-        let old = probe_antigravity(Some(&binary), Some("1.5.3"), None);
-        assert_eq!(old.capabilities.presentation_modes.unwrap(), ["terminal"]);
+
+        let old = probe("1.5.3");
+        assert_eq!(
+            json!(old.capabilities.presentation_modes),
+            json!(["terminal"])
+        );
+
         assert!(
             old.runtime_variants
                 .as_ref()
@@ -953,6 +1093,45 @@ mod tests {
     }
 
     #[test]
+    fn cli_catalog_1532_matches_verified_selections_without_starting_cli() {
+        let status = probe_antigravity(Some(Path::new("/nonexistent/agy")), Some("1.5.32"), None);
+        let ids: Vec<_> = status
+            .capabilities
+            .models
+            .iter()
+            .filter_map(|model| model["id"].as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "gemini-4-neon",
+                "gemini-4-carbon",
+                "gemini-helium",
+                "gemini-4-hydrogen",
+                "gemini-pro-orchestrator-neon",
+                "gemini-pro-orchestrator",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+            ]
+        );
+        let gui = &status.runtime_variants.as_ref().expect("variants")["acp"]["capabilities"];
+        assert_eq!(gui["models"][0]["label"], "Gemini Neon");
+        assert_eq!(gui["defaultEffort"], "high");
+        assert_eq!(
+            gui["modelEfforts"]["gemini-4-neon"],
+            json!(["low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(
+            gui["modelEfforts"]["gemini-pro-orchestrator"],
+            json!(["low", "medium", "high"])
+        );
+        assert_eq!(
+            gui["approvalPolicies"].as_array().expect("policies").len(),
+            4
+        );
+    }
+
+    #[test]
     fn passive_acp_catalog_includes_helium_and_efforts() {
         let dir = tempfile::tempdir().expect("tempdir");
         let binary = dir.path().join("agy");
@@ -961,10 +1140,10 @@ mod tests {
         let models = gui["models"].as_array().expect("models");
         assert!(models.iter().any(|model| model["id"] == "gemini-helium"));
         assert!(models.iter().any(|model| model["id"] == "gemini-4-neon"));
-        assert_eq!(gui["modelEfforts"]["gemini-helium"], json!(["Low"]));
+        assert_eq!(gui["modelEfforts"]["gemini-helium"], json!(["low"]));
         assert_eq!(
             gui["modelEfforts"]["gemini-4-carbon"],
-            json!(["Low", "Medium", "High"])
+            json!(["low", "medium", "high"])
         );
         assert!(!binary.exists());
     }

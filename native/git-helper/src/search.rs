@@ -44,6 +44,7 @@ struct CompactPathIndex {
     paths_arena: String,
     folded_arena: String,
     entries: Vec<CompactEntry>,
+    natural_order: Mutex<Vec<usize>>,
 }
 
 impl CompactPathIndex {
@@ -102,11 +103,36 @@ impl CompactPathIndex {
             paths_arena,
             folded_arena,
             entries,
+            natural_order: Mutex::default(),
         };
         index.paths_arena.shrink_to_fit();
         index.folded_arena.shrink_to_fit();
         index.entries.shrink_to_fit();
         index
+    }
+
+    fn first_files(&self, take: usize) -> Vec<NativeFileEntry> {
+        let mut prefix = self
+            .natural_order
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if prefix.len() < take {
+            let mut order: Vec<usize> = (0..self.entries.len()).collect();
+            let cmp = |&a: &usize, &b: &usize| {
+                natural_cmp_ignore_case(self.path(&self.entries[a]), self.path(&self.entries[b]))
+            };
+            if take < order.len() {
+                order.select_nth_unstable_by(take, cmp);
+                order.truncate(take);
+            }
+            order.sort_unstable_by(cmp);
+            order.shrink_to_fit();
+            *prefix = order;
+        }
+        prefix[..take]
+            .iter()
+            .map(|&idx| self.to_file_entry(&self.entries[idx]))
+            .collect()
     }
 
     #[inline]
@@ -173,6 +199,7 @@ struct CachedSlot {
 
 #[derive(Debug)]
 struct InFlightBuild {
+    root_key: String,
     state: Mutex<Option<Arc<CompactPathIndex>>>,
     ready: Condvar,
 }
@@ -216,7 +243,20 @@ impl NativeSearchCache {
     /// Invalidate cached indexes for `root_path`, or all cached indexes when `None`.
     pub fn invalidate(&self, root_path: Option<&str>) {
         let target_key = root_path.map(normalize_root_key);
-        for cache in [&self.tree_slots, &self.file_slots] {
+        for (cache, flights) in [
+            (&self.tree_slots, &self.in_flight_tree),
+            (&self.file_slots, &self.in_flight_file),
+        ] {
+            // Fence builds that started before invalidation. Existing callers
+            // still receive their result, but it cannot repopulate the cache.
+            let mut flights = match flights.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            flights.retain(|_, flight| match target_key {
+                None => false,
+                Some(ref root) => &flight.root_key != root,
+            });
             let mut guard = match cache.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
@@ -383,11 +423,7 @@ impl NativeSearchCache {
         }
         if params.query.is_empty() {
             let take = params.limit.min(total);
-            let slice = index.entries[..take]
-                .iter()
-                .map(|e| index.to_file_entry(e))
-                .collect();
-            return (slice, total);
+            return (index.first_files(take), total);
         }
 
         let query_lower = params.query.to_lowercase();
@@ -525,6 +561,7 @@ where
             (Arc::clone(existing), false)
         } else {
             let created = Arc::new(InFlightBuild {
+                root_key: root_key.clone(),
                 state: Mutex::new(None),
                 ready: Condvar::new(),
             });
@@ -550,7 +587,17 @@ where
     }
 
     let built = Arc::new(build());
-    insert_lru(slots, cache_key.clone(), root_key, Arc::clone(&built), ttl);
+    let mut map = match in_flight.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if map
+        .get(&cache_key)
+        .is_some_and(|current| Arc::ptr_eq(current, &flight))
+    {
+        insert_lru(slots, cache_key.clone(), root_key, Arc::clone(&built), ttl);
+        map.remove(&cache_key);
+    }
     {
         let mut guard = match flight.state.lock() {
             Ok(g) => g,
@@ -559,11 +606,6 @@ where
         *guard = Some(Arc::clone(&built));
         flight.ready.notify_all();
     }
-    let mut map = match in_flight.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    map.remove(&cache_key);
     built
 }
 
@@ -876,7 +918,8 @@ fn build_files_index(params: &SearchParams<'_>, limiter: &SubprocessLimiter) -> 
     for dp in dir_set {
         entries.push((dp, true));
     }
-    entries.sort_unstable_by(|(a, _), (b, _)| natural_cmp_ignore_case(a, b));
+    // Nonempty searches rank their own results. Only an empty query needs
+    // a naturally ordered prefix, which the index caches on demand.
     CompactPathIndex::from_raw_entries(entries)
 }
 
@@ -1217,6 +1260,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalidation_fences_in_flight_builds() {
+        let cache = NativeSearchCache::new();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+            let cache_ref = &cache;
+            scope.spawn(move || {
+                get_or_build_singleflight(
+                    &cache_ref.file_slots,
+                    &cache_ref.in_flight_file,
+                    build_cache_key("/project", true, &[]),
+                    "/project".to_owned(),
+                    FILES_CACHE_TTL,
+                    || {
+                        assert!(started_tx.send(()).is_ok());
+                        let _ = resume_rx.recv();
+                        CompactPathIndex::from_raw_entries(vec![("old".to_owned(), false)])
+                    },
+                )
+            });
+            assert!(started_rx.recv().is_ok());
+            cache.invalidate(Some("/project"));
+            assert!(cache.in_flight_file.lock().is_ok_and(|map| map.is_empty()));
+            let fresh = get_or_build_singleflight(
+                &cache.file_slots,
+                &cache.in_flight_file,
+                build_cache_key("/project", true, &[]),
+                "/project".to_owned(),
+                FILES_CACHE_TTL,
+                || CompactPathIndex::from_raw_entries(vec![("new".to_owned(), false)]),
+            );
+            assert!(resume_tx.send(()).is_ok());
+            assert_eq!(fresh.path(&fresh.entries[0]), "new");
+        });
+        let cached = lookup_lru(
+            &cache.file_slots,
+            &build_cache_key("/project", true, &[]),
+            FILES_CACHE_TTL,
+        );
+        assert_eq!(
+            cached.as_ref().map(|index| index.path(&index.entries[0])),
+            Some("new")
+        );
+    }
+
+    #[test]
     fn folds_diacritics_and_combining_marks_identically_to_ts() {
         assert_eq!(fold_search_text("src/Café.ts"), "src/cafe.ts");
         assert_eq!(fold_search_text("Cafe\u{0301}.ts"), "cafe.ts");
@@ -1289,6 +1378,77 @@ mod tests {
         assert!(m2.is_match("src/api/types.gen.ts"));
         assert!(m2.is_match("src/types.gen.ts"));
         assert!(!m2.is_match("src/types.ts"));
+    }
+
+    #[test]
+    fn unordered_file_index_preserves_search_and_empty_listing_order() {
+        let cache = NativeSearchCache::new();
+        let raw = vec![
+            ("src/file-10.ts".to_owned(), false),
+            ("café/file-2.ts".to_owned(), false),
+            ("src/file-2.ts".to_owned(), false),
+            ("src".to_owned(), true),
+        ];
+        let index = Arc::new(CompactPathIndex::from_raw_entries(raw.clone()));
+        let key = build_cache_key("/fixture", true, &[]);
+        insert_lru(
+            &cache.file_slots,
+            key,
+            normalize_root_key("/fixture"),
+            Arc::clone(&index),
+            FILES_CACHE_TTL,
+        );
+        let limiter = SubprocessLimiter::new(1);
+        let mut params = SearchParams {
+            root_path: "/fixture",
+            query: "file",
+            limit: 3,
+            entry_type: None,
+            use_ignore_files: true,
+            exclude_patterns: &[],
+            timeout: Duration::from_secs(1),
+        };
+        let (found, _) = cache.search_files(&params, &limiter);
+        assert_eq!(
+            found.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            ["src/file-2.ts", "café/file-2.ts", "src/file-10.ts"]
+        );
+        assert!(
+            index
+                .natural_order
+                .lock()
+                .is_ok_and(|order| order.is_empty())
+        );
+        params.query = "";
+        params.limit = 2;
+        let (short, _) = cache.search_files(&params, &limiter);
+        assert!(
+            index
+                .natural_order
+                .lock()
+                .is_ok_and(|order| order.len() == 2)
+        );
+        params.limit = 10;
+        let (listed, _) = cache.search_files(&params, &limiter);
+        let mut expected: Vec<_> = raw.into_iter().map(|(path, _)| path).collect();
+        expected.sort_unstable_by(|a, b| natural_cmp_ignore_case(a, b));
+        assert_eq!(
+            listed.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            expected.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            short.iter().map(|e| &e.path).collect::<Vec<_>>(),
+            listed.iter().take(2).map(|e| &e.path).collect::<Vec<_>>()
+        );
+        cache.invalidate(Some("/fixture"));
+        assert!(
+            lookup_lru(
+                &cache.file_slots,
+                &build_cache_key("/fixture", true, &[]),
+                FILES_CACHE_TTL
+            )
+            .is_none()
+        );
     }
 
     #[test]

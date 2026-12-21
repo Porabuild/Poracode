@@ -16,6 +16,24 @@ use serde_json::Value;
 
 use crate::native_supervisor::detection::capabilities::ProviderStatusOverlay;
 
+/// Provider installation checks used only for implicit PATH lookups.
+#[cfg(target_os = "macos")]
+pub(super) fn incomplete_installation(name: &str, path: &Path) -> bool {
+    match name {
+        "copilot" => acp_providers::missing_copilot_platform_package(path),
+        _ => false,
+    }
+}
+
+/// Only collectors that use the same local account as the agent may
+/// confirm an unknown installation. Never infer profile auth from a base row.
+pub(crate) fn confirm_usage_auth(status: &mut Value, snapshot: &Value) -> bool {
+    match snapshot["providerId"].as_str() {
+        Some("antigravity") => antigravity::confirm_usage_auth(status, snapshot),
+        _ => false,
+    }
+}
+
 pub fn probe_provider_runtime(
     base_kind: &str,
     bin: Option<&Path>,
@@ -82,7 +100,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "antigravity",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &["acp-generic:antigravity-acp"],
     },
     StatusCachePolicy {
@@ -92,12 +110,12 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "codex",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "commandcode",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
@@ -112,7 +130,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "devin",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
@@ -132,12 +150,12 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "grok",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &["cursor", "acp-generic:cursor"],
     },
     StatusCachePolicy {
         kind: "kimi",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
@@ -157,12 +175,12 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "qoder",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "qwen",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
 ];

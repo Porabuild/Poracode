@@ -2,7 +2,7 @@
 //! (`model/list`, `configRequirements/read`, `skills/list`, `account/read`,
 //! `thread/realtime/listVoices`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::Stdio;
@@ -147,11 +147,12 @@ fn codex_account_type_label(raw: &str) -> String {
 }
 
 fn codex_model_supports_fast(entry: &Value) -> bool {
-    if let Some(arr) = entry.get("additionalSpeedTiers").and_then(Value::as_array) {
-        return arr
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|t| t == "fast" || t == "priority");
+    if let Some(tiers) = entry.get("additionalSpeedTiers") {
+        return tiers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|t| t == "fast" || t == "priority")
+        });
     }
     entry
         .get("serviceTiers")
@@ -170,15 +171,14 @@ pub fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
     }
     visible.sort_by_key(|entry| i32::from(entry["id"].as_str() != Some("gpt-5.5")));
 
-    let reports_tier_data = visible.iter().any(|m| {
-        m.get("additionalSpeedTiers").is_some_and(|v| !v.is_null())
-            || m.get("serviceTiers").is_some_and(|v| !v.is_null())
-    });
+    let reports_tier_data = visible
+        .iter()
+        .any(|m| m.get("additionalSpeedTiers").is_some() || m.get("serviceTiers").is_some());
 
     let mut models = Vec::with_capacity(visible.len());
     let mut model_ids = Vec::with_capacity(visible.len());
     let mut fast_models = Vec::new();
-    let mut all_efforts = BTreeSet::<String>::new();
+    let mut sorted_efforts = Vec::new();
     let mut per_model_efforts = Vec::<(String, Vec<String>)>::new();
 
     for entry in &visible {
@@ -202,12 +202,15 @@ pub fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
             .collect();
         efforts.sort_by_key(|e| effort_rank(e));
         for e in &efforts {
-            all_efforts.insert(e.clone());
+            // The stable sort must retain provider order for new, equally
+            // ranked levels, including those absent from older clients.
+            if !sorted_efforts.contains(e) {
+                sorted_efforts.push(e.clone());
+            }
         }
         per_model_efforts.push((id.to_owned(), efforts));
     }
 
-    let mut sorted_efforts: Vec<String> = all_efforts.into_iter().collect();
     sorted_efforts.sort_by_key(|e| effort_rank(e));
 
     let default_entry = visible
@@ -735,6 +738,32 @@ mod tests {
         assert!(!has_codex_voices(&json!({})));
         assert!(!has_codex_voices(&json!([])));
         assert!(!has_codex_voices(&Value::Null));
+    }
+
+    #[test]
+    fn explicit_null_speed_tiers_do_not_fall_back_to_service_tiers() {
+        let parsed = parse_codex_model_list_response(&[json!({
+            "id": "model",
+            "additionalSpeedTiers": null,
+            "serviceTiers": [{ "id": "priority" }]
+        })]);
+        assert!(parsed.fast_models.is_none());
+    }
+
+    #[test]
+    fn preserves_server_order_for_unranked_reasoning_levels() {
+        let parsed = parse_codex_model_list_response(&[json!({
+            "id":"gpt-test",
+            "supportedReasoningEfforts":[
+                {"reasoningEffort":"max"}, {"reasoningEffort":"ultra"},
+                {"reasoningEffort":"persistent"}, {"reasoningEffort":"low"}
+            ]
+        })]);
+        assert_eq!(
+            parsed.efforts.unwrap(),
+            ["low", "max", "ultra", "persistent"]
+        );
+        assert!(parsed.model_efforts.is_none());
     }
 
     #[test]

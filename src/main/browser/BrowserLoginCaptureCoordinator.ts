@@ -209,6 +209,42 @@ export class BrowserLoginCaptureCoordinator {
     cancelled?: boolean;
     error?: string;
   }> {
+    const readLocalStorage = async (tab: BrowserTab): Promise<Record<string, string>> => {
+      // Read only the requested keys from the page's own localStorage. JSON in,
+      // JSON out so the value survives the IPC boundary unchanged.
+      const code =
+        `(() => { try { const out = {}; for (const k of ${JSON.stringify(opts.keys)}) {` +
+        ` const v = window.localStorage.getItem(k); if (v != null) out[k] = v; }` +
+        ` return JSON.stringify(out); } catch { return "{}"; } })()`;
+      const raw = (await tab.webContents.executeJavaScript(code, true)) as unknown;
+      if (typeof raw !== "string") return {};
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+      } catch {
+        return {};
+      }
+    };
+
+    return this.captureLoginValues({ ...opts, read: readLocalStorage });
+  }
+
+  /** Read provider-selected values only in a user-initiated login tab. */
+  async captureLoginValues(opts: {
+    loginUrl: string;
+    requiredKey: string;
+    read: (tab: BrowserTab) => Promise<Record<string, string>>;
+    revalidate?: boolean;
+    /** Transfer a confirmed page to a bounded, read-only observer. */
+    retainConfirmed?: (tabId: string, values: Record<string, string>) => boolean;
+    timeoutMs: number;
+    providerLabel?: string;
+  }): Promise<{
+    ok: boolean;
+    values?: Record<string, string>;
+    cancelled?: boolean;
+    error?: string;
+  }> {
     let tabId: string;
     try {
       tabId = (await this.host.createTab({ url: opts.loginUrl, activate: true })).tabId;
@@ -219,6 +255,8 @@ export class BrowserLoginCaptureCoordinator {
     return await new Promise((resolve) => {
       let settled = false;
       let confirming = false;
+      let reading = false;
+      let reloadApproved = false;
       const ignoredSignatures = new Set<string>();
       const finish = (result: {
         ok: boolean;
@@ -232,58 +270,65 @@ export class BrowserLoginCaptureCoordinator {
         this.cancelLoginConfirmations();
         clearInterval(timer);
         clearTimeout(timeout);
-        if (this.host.findTab(tabId)) void this.host.closeTab(tabId).catch(() => {});
+        let retained = false;
+        try {
+          retained = !!(
+            reloadApproved &&
+            result.ok &&
+            result.values &&
+            opts.retainConfirmed?.(tabId, result.values)
+          );
+        } catch {
+          // A failed handoff must not leave a login page running.
+        }
+        if (!retained && this.host.findTab(tabId)) void this.host.closeTab(tabId).catch(() => {});
         resolve(result);
       };
       this.activeLoginCancel = () => finish({ ok: false, cancelled: true });
 
-      const readLocalStorage = async (tab: BrowserTab): Promise<Record<string, string>> => {
-        // Read only the requested keys from the page's own localStorage. JSON in,
-        // JSON out so the value survives the IPC boundary unchanged.
-        const code =
-          `(() => { try { const out = {}; for (const k of ${JSON.stringify(opts.keys)}) {` +
-          ` const v = window.localStorage.getItem(k); if (v != null) out[k] = v; }` +
-          ` return JSON.stringify(out); } catch { return "{}"; } })()`;
-        const raw = (await tab.webContents.executeJavaScript(code, true)) as unknown;
-        if (typeof raw !== "string") return {};
-        try {
-          const parsed = JSON.parse(raw) as unknown;
-          return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
-        } catch {
-          return {};
-        }
-      };
-
       const tryCapture = async (): Promise<void> => {
-        if (settled || confirming) return;
+        if (settled || confirming || reading) return;
         const tab = this.host.findTab(tabId);
         if (!tab || tab.isDestroyed()) {
           finish({ ok: false, cancelled: true });
           return;
         }
         if (!tab.isAttached()) return;
+        reading = true;
         try {
-          const values = await readLocalStorage(tab);
+          const values = await opts.read(tab);
+          if (settled || confirming) return;
           const required = values[opts.requiredKey];
           if (!required) return;
           const signature = JSON.stringify(values);
           if (ignoredSignatures.has(signature)) return;
           confirming = true;
-          const action = await this.confirmLoginCookies(opts.providerLabel ?? "provider");
-          confirming = false;
+          const action = await this.confirmLoginCookies(
+            opts.providerLabel ?? "provider",
+            !!opts.retainConfirmed,
+          );
           if (settled) return;
-          if (action === "use") {
+          if (action === "use" || (action === "use-and-reload" && opts.retainConfirmed)) {
+            // A billing account can change while the confirmation is open.
+            if (opts.revalidate && JSON.stringify(await opts.read(tab)) !== signature) {
+              confirming = false;
+              return;
+            }
+            reloadApproved = action === "use-and-reload";
             finish({ ok: true, values });
             return;
           }
           if (action === "change") {
+            confirming = false;
             ignoredSignatures.add(signature);
             await tab.loadURL(opts.loginUrl).catch(() => {});
             return;
           }
           finish({ ok: false, cancelled: true });
         } catch {
-          // page not ready / mid-navigation — keep polling
+          confirming = false; // page not ready / mid-navigation
+        } finally {
+          reading = false;
         }
       };
 
@@ -296,7 +341,10 @@ export class BrowserLoginCaptureCoordinator {
     });
   }
 
-  private async confirmLoginCookies(providerLabel: string): Promise<UsageLoginConfirmationAction> {
+  private async confirmLoginCookies(
+    providerLabel: string,
+    allowBackgroundReload = false,
+  ): Promise<UsageLoginConfirmationAction> {
     if (!this.host.hasHostWindow()) return "cancel";
     const requestId = `usage-login-${randomUUID()}`;
     return await new Promise((resolve) => {
@@ -314,7 +362,11 @@ export class BrowserLoginCaptureCoordinator {
       this.pendingLoginConfirmations.set(requestId, { timeout, resolve: finish });
       this.host.emit({
         type: "usage-login-confirmation",
-        request: { requestId, providerLabel },
+        request: {
+          requestId,
+          providerLabel,
+          ...(allowBackgroundReload ? { allowBackgroundReload: true } : {}),
+        },
       });
     });
   }

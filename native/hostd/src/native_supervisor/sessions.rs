@@ -4176,31 +4176,30 @@ impl ThreadSessionService {
         let _method = req_str(payload, "method")?;
         let response = payload.get("response").cloned().unwrap_or(Value::Null);
 
-        let handle = {
+        let (handle, token) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let session = guard
                 .sessions
                 .get_mut(thread_id)
                 .ok_or_else(|| format!("Unknown thread session: {thread_id}"))?;
-            if let Some(pending) = session.pending_requests.get_mut(&request_id) {
+            let handle = session.structured_handle.clone().ok_or_else(|| {
+                format!("Thread {thread_id} does not support server request resolution.")
+            })?;
+            let token = if let Some(pending) = session.pending_requests.get_mut(&request_id) {
                 if pending.responding {
                     return Err("A reply is already being submitted for this request.".to_owned());
                 }
                 pending.responding = true;
-            }
-            session.structured_handle.clone().ok_or_else(|| {
-                format!("Thread {thread_id} does not support server request resolution.")
-            })?
+                Some(pending.request_token.clone())
+            } else {
+                None
+            };
+            (handle, token)
         };
-
-        let result = handle.respond_server_request(&request_id, response.clone());
-        let mut guard = lock_unpoisoned(&self.inner.state);
-        if let Some(session) = guard.sessions.get_mut(thread_id) {
-            if result.is_ok() {
-                session.pending_requests.remove(&request_id);
-            } else if let Some(pending) = session.pending_requests.get_mut(&request_id) {
-                pending.responding = false;
-            }
+        let result = handle.respond_server_request(&request_id, response);
+        if let Some(token) = token {
+            self.inner
+                .finish_request(thread_id, &request_id, &token, result.is_ok());
         }
         result
     }
@@ -4282,16 +4281,8 @@ impl ThreadSessionService {
             };
 
             let res = handle.respond_server_request(request_id, provider_response.clone());
-            {
-                let mut guard = lock_unpoisoned(&self.inner.state);
-                if let Some(session) = guard.sessions.get_mut(thread_id) {
-                    if res.is_ok() {
-                        session.pending_requests.remove(request_id);
-                    } else if let Some(pending) = session.pending_requests.get_mut(request_id) {
-                        pending.responding = false;
-                    }
-                }
-            }
+            self.inner
+                .finish_request(thread_id, request_id, request_token, res.is_ok());
             res?;
             return Ok(json!({
                 "action": "reply",
@@ -5676,6 +5667,74 @@ struct SessionProviderSink {
     generation: ExecutionGeneration,
 }
 
+impl ThreadSessionInner {
+    fn refresh_request_state(&self, session: &mut LiveThreadSession) -> Option<Value> {
+        if session.persistence_failed
+            || !matches!(
+                session.status,
+                ThreadStatus::Working | ThreadStatus::NeedsReply | ThreadStatus::NeedsApproval
+            )
+        {
+            return None;
+        }
+        let (status, attention) = if session
+            .pending_requests
+            .values()
+            .any(|request| request.request_type != "tool_user_input")
+        {
+            (ThreadStatus::NeedsApproval, ThreadAttention::NeedsApproval)
+        } else if !session.pending_requests.is_empty() {
+            (ThreadStatus::NeedsReply, ThreadAttention::NeedsReply)
+        } else {
+            (ThreadStatus::Working, ThreadAttention::Working)
+        };
+        if (session.status, session.attention) == (status, attention) {
+            return None;
+        }
+        self.sessions_registry
+            .update_state(
+                &session.thread_id,
+                session.generation,
+                status,
+                attention,
+                now_ms(),
+            )
+            .ok()?;
+        session.status = status;
+        session.attention = attention;
+        Some(session.thread_state_event(false))
+    }
+
+    // The provider may emit request.resolved before or after the response returns.
+    fn finish_request(&self, thread_id: &str, request_id: &str, token: &str, succeeded: bool) {
+        let _routing = lock_unpoisoned(&self.runtime_routing);
+        if self.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        let event = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let Some(session) = guard.sessions.get_mut(thread_id) else {
+                return;
+            };
+            let Some(pending) = session.pending_requests.get_mut(request_id) else {
+                return;
+            };
+            if pending.request_token != token {
+                return;
+            }
+            if !succeeded {
+                pending.responding = false;
+                return;
+            }
+            session.pending_requests.remove(request_id);
+            self.refresh_request_state(session)
+        };
+        if let Some(event) = event {
+            self.publish_thread_state(&event);
+        }
+    }
+}
+
 struct VoiceConnection {
     client_id: String,
     provider_id: String,
@@ -5726,7 +5785,7 @@ impl ProviderEventSink for SessionProviderSink {
         if inner.disposed.load(Ordering::Acquire) {
             return;
         }
-        let mut turn_completed_state_event: Option<Value> = None;
+        let mut thread_state_event: Option<Value> = None;
         let decision = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
@@ -5751,7 +5810,7 @@ impl ProviderEventSink for SessionProviderSink {
                             ThreadAttention::Working,
                             now_ms(),
                         );
-                        turn_completed_state_event = Some(session.thread_state_event(false));
+                        thread_state_event = Some(session.thread_state_event(false));
                     }
                 }
                 "request.opened" => {
@@ -5772,11 +5831,14 @@ impl ProviderEventSink for SessionProviderSink {
                                 responding: false,
                             },
                         );
+                        thread_state_event = inner.refresh_request_state(session);
                     }
                 }
                 "request.resolved" => {
-                    if let Ok(req_id) = extract_request_id(event.get("requestId")) {
-                        session.pending_requests.remove(&req_id);
+                    if let Ok(req_id) = extract_request_id(event.get("requestId"))
+                        && session.pending_requests.remove(&req_id).is_some()
+                    {
+                        thread_state_event = inner.refresh_request_state(session);
                     }
                 }
                 "turn.completed" => {
@@ -5792,7 +5854,12 @@ impl ProviderEventSink for SessionProviderSink {
                         session.last_completed_event_turn_id = Some(tid.to_owned());
                     }
                     session.active_turn_id = None;
-                    if session.status == ThreadStatus::Working {
+                    if matches!(
+                        session.status,
+                        ThreadStatus::Working
+                            | ThreadStatus::NeedsApproval
+                            | ThreadStatus::NeedsReply
+                    ) {
                         session.status = ThreadStatus::Idle;
                         session.attention = ThreadAttention::None;
                         let _ = inner.sessions_registry.update_state(
@@ -5802,7 +5869,7 @@ impl ProviderEventSink for SessionProviderSink {
                             ThreadAttention::None,
                             now_ms(),
                         );
-                        turn_completed_state_event = Some(session.thread_state_event(false));
+                        thread_state_event = Some(session.thread_state_event(false));
                     }
                 }
                 "background_tasks.changed" => {
@@ -5826,7 +5893,7 @@ impl ProviderEventSink for SessionProviderSink {
                 inner.emit_runtime_events_batch(&self.thread_id, prefix);
             }
         }
-        if let Some(ev) = turn_completed_state_event {
+        if let Some(ev) = thread_state_event {
             inner.publish_thread_state(&ev);
         }
     }
@@ -5929,7 +5996,10 @@ impl ProviderEventSink for SessionProviderSink {
                 }
                 session.active_turn_id = None;
                 session.pending_requests.clear();
-                if session.status == ThreadStatus::Working {
+                if matches!(
+                    session.status,
+                    ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
+                ) {
                     session.status = ThreadStatus::Idle;
                     session.attention = ThreadAttention::None;
                     let _ = inner.sessions_registry.update_state(
@@ -9030,6 +9100,48 @@ mod tests {
         assert_eq!(started["state"], "started");
 
         let handle = h.backend.latest_handle();
+        handle
+            .sink
+            .on_status_change(ThreadStatus::Working, ThreadAttention::Working);
+        let status = || {
+            let state = lock_unpoisoned(&h.service.inner.state);
+            let session = state.sessions.get("t-ctrl").expect("session");
+            (session.status, session.attention)
+        };
+        handle.sink.on_runtime_event(json!({
+            "type":"request.opened", "requestId":"temporary-question",
+            "requestType":"tool_user_input", "payload":{}
+        }));
+        assert_eq!(
+            status(),
+            (ThreadStatus::NeedsReply, ThreadAttention::NeedsReply)
+        );
+        handle.sink.on_runtime_event(json!({
+            "type":"request.opened", "requestId":"temporary-approval",
+            "requestType":"command_execution_approval", "payload":{}
+        }));
+        assert_eq!(
+            status(),
+            (ThreadStatus::NeedsApproval, ThreadAttention::NeedsApproval)
+        );
+        h.service
+            .inner
+            .finish_request("t-ctrl", "temporary-approval", "stale", true);
+        assert_eq!(
+            status(),
+            (ThreadStatus::NeedsApproval, ThreadAttention::NeedsApproval)
+        );
+        handle.sink.on_runtime_event(json!({
+            "type":"request.resolved", "requestId":"temporary-approval"
+        }));
+        assert_eq!(
+            status(),
+            (ThreadStatus::NeedsReply, ThreadAttention::NeedsReply)
+        );
+        handle.sink.on_runtime_event(json!({
+            "type":"request.resolved", "requestId":"temporary-question"
+        }));
+        assert_eq!(status(), (ThreadStatus::Working, ThreadAttention::Working));
         handle.sink.on_runtime_event(json!({
             "type": "request.opened",
             "requestId": "req-1",
@@ -9088,6 +9200,7 @@ mod tests {
             )
             .expect("respond");
         assert_eq!(resp["state"], "responded");
+        assert_eq!(status(), (ThreadStatus::Working, ThreadAttention::Working));
 
         let cancelled = h
             .service

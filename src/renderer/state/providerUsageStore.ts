@@ -41,6 +41,13 @@ function costEqual(a: UsageCost | undefined, b: UsageCost | undefined): boolean 
   );
 }
 
+function localActivityEqual(a: UsageSnapshot["localActivity"], b: UsageSnapshot["localActivity"]) {
+  if (!a || !b) return a === b;
+  return "tokens" in a
+    ? "tokens" in b && a.tokens === b.tokens
+    : "creditsUsed" in b && a.creditsUsed === b.creditsUsed;
+}
+
 function tokensEqual(a: UsageTokens | undefined, b: UsageTokens | undefined): boolean {
   if (!a || !b) return a === b;
   return (
@@ -82,6 +89,7 @@ function snapshotEqual(a: UsageSnapshot | undefined, b: UsageSnapshot): boolean 
     !creditsEqual(a.credits, b.credits) ||
     !costEqual(a.cost, b.cost) ||
     !tokensEqual(a.tokens, b.tokens) ||
+    !localActivityEqual(a.localActivity, b.localActivity) ||
     a.windows.length !== b.windows.length
   ) {
     return false;

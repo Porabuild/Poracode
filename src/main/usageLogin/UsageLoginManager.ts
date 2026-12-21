@@ -1,3 +1,4 @@
+import { accountTag } from "./visibleBalance";
 import { clipboard } from "electron";
 import type { BrowserPanelManager } from "../browser";
 import type { PoracodePaths } from "@/shared/poracodePaths";
@@ -82,6 +83,7 @@ export class UsageLoginManager {
 
   async clearLogin(providerId: string): Promise<UsageLoginResult> {
     this.cancelLogin(providerId);
+    this.getBrowserPanel()?.linkedLoginObserver?.release(providerId);
     clearUsageSecret(this.paths.cacheDir, providerId);
     const config = PROVIDER_CONFIGS[providerId];
     if (config?.kind === "cookie") {
@@ -147,6 +149,42 @@ export class UsageLoginManager {
     config: ProviderLoginConfig,
     panel: BrowserPanelManager,
   ): Promise<UsageLoginResult> {
+    if (config.kind === "balance") {
+      // Consent is per confirmation. A new login must not inherit a previous timer.
+      panel.linkedLoginObserver?.release(providerId);
+      const result = await panel.captureLoginValues({
+        loginUrl: config.loginUrl,
+        providerLabel: usageProviderLabel(providerId),
+        timeoutMs: LOGIN_TIMEOUT_MS,
+        requiredKey: "amounts",
+        revalidate: true,
+        retainConfirmed: (tabId) => panel.linkedLoginObserver?.retain(providerId, tabId) ?? false,
+        read: async (tab): Promise<Record<string, string>> => {
+          const reading = await config.read(tab.webContents);
+          if (!reading) return {};
+          const { account, ...amounts } = reading;
+          return { account, amounts: JSON.stringify(amounts) };
+        },
+      });
+      if (!result.ok || !result.values?.amounts || !result.values.account)
+        return {
+          ok: false,
+          ...(result.cancelled ? { cancelled: true } : {}),
+          ...(result.error ? { error: result.error } : {}),
+        };
+      const amounts = JSON.parse(result.values.amounts) as Record<string, number>;
+      setUsageSecret(
+        this.paths.cacheDir,
+        providerId,
+        config.secretKey,
+        JSON.stringify({
+          ...amounts,
+          accountTag: accountTag(result.values.account),
+          capturedAt: Date.now(),
+        }),
+      );
+      return { ok: true };
+    }
     if (config.kind === "github-device") {
       return this.runGitHubDeviceLogin(providerId, config, panel);
     }

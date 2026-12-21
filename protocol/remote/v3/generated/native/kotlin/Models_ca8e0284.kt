@@ -59,7 +59,7 @@ data class ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCost_4147389dac(
 }
 
 @Serializable
-data class ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCredits_a39dd04104(
+data class ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCreditsU2DAdditionalU2DItem_a39dd04104(
     @SerialName("balance") val balance: Double,
     @SerialName("currency") val currency: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
     @SerialName("label") val label: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
@@ -72,6 +72,74 @@ data class ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCredits_a39dd041
             RemoteFieldDescriptor("label", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("unlimited", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
+    }
+}
+
+@Serializable
+data class ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCredits_d76cbb2259(
+    @SerialName("additional") val additional: RemoteField<List<ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCreditsU2DAdditionalU2DItem_a39dd04104>> = RemoteField.Missing,
+    @SerialName("balance") val balance: Double,
+    @SerialName("capturedAt") val capturedAt: RemoteField<Long> = RemoteField.Missing,
+    @SerialName("currency") val currency: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("label") val label: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("unlimited") val unlimited: RemoteField<Boolean> = RemoteField.Missing,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("additional", "List<ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCreditsU2DAdditionalU2DItem_a39dd04104>", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("balance", "Double", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("capturedAt", "Long", false, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("currency", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("label", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("unlimited", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D1_98f31c2a6b(
+    @SerialName("tokens") val tokens: Long,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("tokens", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D2_bebd4e2fe2(
+    @SerialName("creditsUsed") val creditsUsed: Double,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("creditsUsed", "Double", true, false, 0.0, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable(with = ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5.Serializer::class)
+sealed interface ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5 {
+    data class Option1(val value: ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D1_98f31c2a6b) : ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5
+    data class Option2(val value: ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D2_bebd4e2fe2) : ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5
+    object Serializer : KSerializer<ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5> {
+        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5")
+        override fun deserialize(decoder: Decoder): ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5 {
+            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5 supports JSON only")
+            val element = jsonDecoder.decodeJsonElement()
+            val matches = mutableListOf<RemoteUnionMatch<ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5>>()
+            RemoteUnionCodec.tryOption(matches, 1, element is JsonObject) { Option1(jsonDecoder.json.decodeFromJsonElement<ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D1_98f31c2a6b>(element)) }
+            RemoteUnionCodec.tryOption(matches, 2, element is JsonObject) { Option2(jsonDecoder.json.decodeFromJsonElement<ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D2_bebd4e2fe2>(element)) }
+            return RemoteUnionCodec.first("ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5", matches)
+        }
+        override fun serialize(encoder: Encoder, value: ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5) {
+            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5 supports JSON only")
+            val element = when (value) {
+                is Option1 -> jsonEncoder.json.encodeToJsonElement<ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D1_98f31c2a6b>(value.value)
+                is Option2 -> jsonEncoder.json.encodeToJsonElement<ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D2_bebd4e2fe2>(value.value)
+            }
+            jsonEncoder.encodeJsonElement(element)
+        }
     }
 }
 

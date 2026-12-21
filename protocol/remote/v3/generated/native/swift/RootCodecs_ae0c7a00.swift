@@ -201,7 +201,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2ERefreshProviderUsageU2EResult: RemoteRootCodec<ProceduregetProviderUsageResult_bf64eabed7> = .init(id: "procedure.refreshProviderUsage.result", schema: RemoteSchemas.schema_bf64eabed7a187d3)
+  static let procedureU2ERefreshProviderUsageU2EResult: RemoteRootCodec<ProceduregetProviderUsageResult_0ea85470ec> = .init(id: "procedure.refreshProviderUsage.result", schema: RemoteSchemas.schema_0ea85470ecde7418)
 }
 
 public extension RemoteRootCodecs {

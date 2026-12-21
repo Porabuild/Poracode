@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::native_supervisor::detection::providers::PROVIDER_STATUS_CACHE_POLICIES;
 
-pub const STATUS_CACHE_VERSION: u32 = 93;
+pub const STATUS_CACHE_VERSION: u32 = 94;
 pub const MIN_COMPAT_STATUS_CACHE_VERSION: u32 = 67;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -139,6 +139,28 @@ pub fn write_status_cache_atomic(base_dir: &Path, windows: &[Value], wsl: &[Valu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rechecks_outdated_catalogs_and_profiles_from_v93() {
+        for kind in [
+            "antigravity",
+            "codex",
+            "commandcode",
+            "devin",
+            "grok",
+            "kimi",
+            "qoder",
+            "qwen",
+        ] {
+            assert!(!is_status_cache_entry_compatible(kind, 93));
+            assert!(!is_status_cache_entry_compatible(
+                &format!("{kind}:work"),
+                93
+            ));
+            assert!(is_status_cache_entry_compatible(kind, STATUS_CACHE_VERSION));
+        }
+        assert!(is_status_cache_entry_compatible("claude", 93));
+    }
 
     #[test]
     fn rejects_v91_and_retired_entries_and_filters_wsl() {

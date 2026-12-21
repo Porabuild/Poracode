@@ -30,6 +30,8 @@ export type UsageProvider = {
   sourceId?: string;
   /** Offers an in-app browser login (web-session cookie or OAuth device flow). */
   supportsBrowserLogin?: boolean;
+  /** A manual billing reading is available for sessions without an account API. */
+  browserBalance?: boolean;
   /**
    * Window ids to render as concentric rings on the provider circle: `outer` is
    * the faster window (e.g. a 5h session), `inner` the slower one (weekly /
@@ -54,6 +56,7 @@ const USAGE_PROVIDER_BY_ID = new Map(
 
 /** Renderer-only presentation, keyed by provider id; merged onto the catalog. */
 const RENDERER_META: Record<string, Omit<UsageProvider, "id" | "label">> = {
+  gemini: { supportsBrowserLogin: true, browserBalance: true },
   copilot: { supportsBrowserLogin: true },
   factory: { supportsBrowserLogin: true },
   opencode: { supportsBrowserLogin: true },
@@ -221,6 +224,10 @@ export function legacyUsageProviderIdForAgent(
 }
 
 /** Providers that expose the browser-overlay login (cookie or device flow). */
+export function supportsBrowserBalance(providerId: string): boolean {
+  return rendererMeta(providerId)?.browserBalance === true;
+}
+
 export function supportsBrowserLogin(providerId: string): boolean {
   return rendererMeta(providerId)?.supportsBrowserLogin === true;
 }

@@ -5,6 +5,8 @@
 //! up entries by `CollectorSpec::id`.
 
 pub mod cloud_and_cli;
+mod factory_credentials;
+pub(super) mod local_activity;
 pub mod oauth_providers;
 
 use std::collections::{BTreeMap, HashMap};
@@ -129,7 +131,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
     },
     CollectorSpec {
         id: "gemini",
-        default_interval_minutes: 0,
+        default_interval_minutes: 30,
         backoff_ms: &[],
         home_env_key: Some("GEMINI_CLI_HOME"),
         collect: oauth_providers::collect_gemini,
@@ -213,6 +215,14 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
     },
 ];
 
+/// Only user-requested refreshes may run a provider's active quota command.
+pub(super) fn explicit_collector(id: &str) -> Option<CollectorFn> {
+    match id {
+        "antigravity" => Some(cloud_and_cli::refresh_antigravity),
+        _ => None,
+    }
+}
+
 pub fn find_collector_spec(id: &str) -> Option<&'static CollectorSpec> {
     let base = id.split(':').next().unwrap_or(id);
     BUILTIN_COLLECTORS.iter().find(|c| c.id == base)
@@ -262,7 +272,7 @@ pub(super) fn gemini_credential_generation(home: &Path) -> String {
         home.join(".gemini")
     };
     let path = dir.join("oauth_creds.json");
-    format!("{path:?}:{}", credential_file_generation(&path))
+    format!("billing-v1:{path:?}:{}", credential_file_generation(&path))
 }
 
 pub(super) fn default_gemini_credential_generation() -> Option<String> {
@@ -569,7 +579,9 @@ pub fn http_request(
     };
 
     if method.eq_ignore_ascii_case("POST") {
-        let mut req = agent.post(url);
+        // Usage requests can carry credentials in their JSON bodies. Never
+        // forward a POST body to a redirect destination.
+        let mut req = agent.post(url).config().max_redirects(0).build();
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -584,6 +596,54 @@ pub fn http_request(
         }
         let resp = req.call().map_err(|e| format!("HTTP GET failed: {e}"))?;
         read_reply(resp)
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::http_request;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    #[test]
+    fn usage_posts_do_not_follow_redirects() -> Result<(), Box<dyn std::error::Error>> {
+        for status in [307, 308] {
+            let socket = TcpListener::bind("127.0.0.1:0")?;
+            let addr = socket.local_addr()?;
+            let server = std::thread::spawn(move || -> std::io::Result<()> {
+                let (mut stream, _) = socket.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut buf = [0; 1024];
+                let mut data = Vec::new();
+                while !data.ends_with(b"probe") {
+                    let n = stream.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Redirect\r\nLocation: http://{addr}/redirected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+            });
+            let agent = ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(3)))
+                .build()
+                .new_agent();
+            let result = http_request(
+                &agent,
+                "POST",
+                &format!("http://{addr}/usage"),
+                &[],
+                Some("probe"),
+            );
+            server.join().map_err(|_| "server failed")??;
+            assert_eq!(result?.status, status);
+        }
+        Ok(())
     }
 }
 

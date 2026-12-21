@@ -40,9 +40,10 @@ export const BUILT_IN_USAGE_PROVIDER_DESCRIPTORS = {
   gemini: {
     id: "gemini",
     label: "Gemini",
-    mechanism: "oauth-endpoint",
+    mechanism: "local-log",
     needsLogin: false,
-    // Dynamic: one `gemini:<modelId>` window per model the quota API returns.
+    refreshPolicy: { defaultIntervalMinutes: 30, rateLimitBackoffMs: [] },
+    // AI Studio balances are confirmed locally and have no quota windows.
     windowIds: [],
   },
   commandcode: {

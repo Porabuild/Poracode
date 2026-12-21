@@ -15827,6 +15827,18 @@
             "cycle"
           ],
           "type": "string"
+        },
+        "__schema1": {
+          "type": "number"
+        },
+        "__schema2": {
+          "type": "string"
+        },
+        "__schema3": {
+          "type": "string"
+        },
+        "__schema4": {
+          "type": "boolean"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -15892,17 +15904,47 @@
               "credits": {
                 "additionalProperties": true,
                 "properties": {
+                  "additional": {
+                    "items": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "balance": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "currency": {
+                          "$ref": "#/$defs/__schema2"
+                        },
+                        "label": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "unlimited": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "balance"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "strip"
+                    },
+                    "type": "array"
+                  },
                   "balance": {
-                    "type": "number"
+                    "$ref": "#/$defs/__schema1"
+                  },
+                  "capturedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   "currency": {
-                    "type": "string"
+                    "$ref": "#/$defs/__schema2"
                   },
                   "label": {
-                    "type": "string"
+                    "$ref": "#/$defs/__schema3"
                   },
                   "unlimited": {
-                    "type": "boolean"
+                    "$ref": "#/$defs/__schema4"
                   }
                 },
                 "required": [
@@ -15918,6 +15960,39 @@
                 "maximum": 9007199254740991,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "localActivity": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "tokens"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "creditsUsed": {
+                        "minimum": 0,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "creditsUsed"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
               },
               "plan": {
                 "type": "string"
@@ -36232,6 +36307,18 @@
             "cycle"
           ],
           "type": "string"
+        },
+        "__schema1": {
+          "type": "number"
+        },
+        "__schema2": {
+          "type": "string"
+        },
+        "__schema3": {
+          "type": "string"
+        },
+        "__schema4": {
+          "type": "boolean"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -36297,17 +36384,47 @@
               "credits": {
                 "additionalProperties": true,
                 "properties": {
+                  "additional": {
+                    "items": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "balance": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "currency": {
+                          "$ref": "#/$defs/__schema2"
+                        },
+                        "label": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "unlimited": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "balance"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "strip"
+                    },
+                    "type": "array"
+                  },
                   "balance": {
-                    "type": "number"
+                    "$ref": "#/$defs/__schema1"
+                  },
+                  "capturedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   "currency": {
-                    "type": "string"
+                    "$ref": "#/$defs/__schema2"
                   },
                   "label": {
-                    "type": "string"
+                    "$ref": "#/$defs/__schema3"
                   },
                   "unlimited": {
-                    "type": "boolean"
+                    "$ref": "#/$defs/__schema4"
                   }
                 },
                 "required": [
@@ -36323,6 +36440,39 @@
                 "maximum": 9007199254740991,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "localActivity": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "tokens"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "creditsUsed": {
+                        "minimum": 0,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "creditsUsed"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
               },
               "plan": {
                 "type": "string"
@@ -67278,6 +67428,18 @@
             "cycle"
           ],
           "type": "string"
+        },
+        "__schema1": {
+          "type": "number"
+        },
+        "__schema2": {
+          "type": "string"
+        },
+        "__schema3": {
+          "type": "string"
+        },
+        "__schema4": {
+          "type": "boolean"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -67343,17 +67505,47 @@
               "credits": {
                 "additionalProperties": true,
                 "properties": {
+                  "additional": {
+                    "items": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "balance": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "currency": {
+                          "$ref": "#/$defs/__schema2"
+                        },
+                        "label": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "unlimited": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "balance"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "strip"
+                    },
+                    "type": "array"
+                  },
                   "balance": {
-                    "type": "number"
+                    "$ref": "#/$defs/__schema1"
+                  },
+                  "capturedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   "currency": {
-                    "type": "string"
+                    "$ref": "#/$defs/__schema2"
                   },
                   "label": {
-                    "type": "string"
+                    "$ref": "#/$defs/__schema3"
                   },
                   "unlimited": {
-                    "type": "boolean"
+                    "$ref": "#/$defs/__schema4"
                   }
                 },
                 "required": [
@@ -67369,6 +67561,39 @@
                 "maximum": 9007199254740991,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "localActivity": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "tokens"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "creditsUsed": {
+                        "minimum": 0,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "creditsUsed"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
               },
               "plan": {
                 "type": "string"
@@ -95407,5 +95632,5 @@
   },
   "manifestHash": "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
   "protocolVersion": 17,
-  "sourceHash": "sha256:998f3724d13bc795e170079d0a15cce047958adcb31d8f2ab13ec31f73a7d3ea"
+  "sourceHash": "sha256:f45704399d48b49a35c633f7dd8864177ad7ecc2d23793c72788d2954821227e"
 }

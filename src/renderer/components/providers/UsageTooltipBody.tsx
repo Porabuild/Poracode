@@ -5,7 +5,8 @@ import type { MessageDescriptor } from "@lingui/core";
 import { formatResetCountdown } from "@poracode/agents-usage/formatters";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { UsageCostLine } from "./UsageCostLine";
+import { LocalActivityLine, UsageCostLine } from "./UsageCostLine";
+import { UsageCreditsRow } from "./UsageProviderCardView";
 import { PaceLine } from "./UsageWindowBars";
 import {
   usageWindowDisplayLabel,
@@ -13,7 +14,7 @@ import {
   formatWindowSecondaryValue,
   formatWindowValue,
 } from "./usageFormat";
-import { isClaudeUsageProvider } from "./usageProviders";
+import { isClaudeUsageProvider, supportsBrowserBalance } from "./usageProviders";
 
 function statusText(
   providerId: string,
@@ -33,6 +34,7 @@ function statusText(
     case "quota-hit":
       return msg`Quota reached`;
     case "unsupported":
+      if (providerId && supportsBrowserBalance(providerId)) return msg`Not signed in`;
       return msg`Not supported`;
     default:
       return msg`Error`;
@@ -84,6 +86,8 @@ export function UsageTooltipBody(props: {
             );
           })}
         </div>
+      ) : snapshot?.status === "ok" && snapshot.credits?.additional?.length ? (
+        <UsageCreditsRow credits={snapshot.credits} showSeparator={false} />
       ) : snapshot?.status === "ok" && snapshot.cost ? (
         // Providers that meter spend instead of quota windows (no `windowIds`)
         // would otherwise render an empty tooltip body.
@@ -91,6 +95,7 @@ export function UsageTooltipBody(props: {
       ) : (
         <div className="text-muted">{message ? t(message) : null}</div>
       )}
+      {snapshot?.localActivity ? <LocalActivityLine snapshot={snapshot} /> : null}
       {swappable ? (
         <div className="pt-0.5 text-[10px] text-muted/70">
           <Trans>Right-click to switch ring</Trans>

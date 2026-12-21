@@ -1,12 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HostPort } from "../host";
-import {
-  GEMINI_LOAD_ENDPOINT,
-  GEMINI_QUOTA_ENDPOINT,
-  collectGemini,
-  geminiQuotaGroup,
-  parseGeminiUsage,
-} from "./gemini";
+import { collectGemini, geminiQuotaGroup, parseGeminiUsage } from "./gemini";
 
 const NOW = 1_717_000_000_000;
 
@@ -95,69 +89,48 @@ describe("parseGeminiUsage", () => {
 });
 
 describe("collectGemini", () => {
-  it("refreshes the token once on 401/403 and retries loadCodeAssist", async () => {
-    const refreshOAuthToken = vi.fn<() => Promise<{ accessToken: string; refreshToken: string }>>(
-      async () => ({
-        accessToken: "fresh-token",
-        refreshToken: "refresh-1",
-      }),
+  it("reads only a fresh confirmed balance and never calls the network", async () => {
+    const request = vi.fn<() => never>();
+    const getSecret = vi.fn<() => Promise<string>>(async () =>
+      JSON.stringify({ cents: 123, gcpCents: 456, capturedAt: NOW - 1 }),
     );
-    const request = vi.fn<
-      (input: {
-        url: string;
-        headers?: Record<string, string>;
-      }) => Promise<{ status: number; headers: Record<string, string>; body: string }>
-    >(async ({ url, headers }) => {
-      if (url === GEMINI_LOAD_ENDPOINT && headers?.Authorization === "Bearer stale-token") {
-        return { status: 401, headers: {}, body: "" };
-      }
-      if (url === GEMINI_LOAD_ENDPOINT && headers?.Authorization === "Bearer fresh-token") {
-        return {
-          status: 200,
-          headers: {},
-          body: JSON.stringify({ currentTier: { id: "free-tier" } }),
-        };
-      }
-      if (url === GEMINI_QUOTA_ENDPOINT) {
-        return { status: 200, headers: {}, body: JSON.stringify({ buckets: [] }) };
-      }
-      throw new Error(`Unexpected request: ${url}`);
-    });
-    const host: HostPort = {
-      http: { request },
+    const host = {
       now: () => NOW,
-      credentials: {
-        getOAuthToken: async () => ({ accessToken: "stale-token", refreshToken: "refresh-1" }),
-        refreshOAuthToken,
-        getSecret: async () => undefined,
-      },
-    };
-
-    const snap = await collectGemini(host);
-    expect(refreshOAuthToken).toHaveBeenCalledTimes(1);
-    expect(snap.status).toBe("ok");
-    expect(snap.plan).toBe("Gemini (Free)");
+      http: { request },
+      credentials: { getSecret },
+    } as unknown as HostPort;
+    const snapshot = await collectGemini(host);
+    expect(getSecret).toHaveBeenCalledWith("gemini", "aiStudioPrepay");
+    expect(request).not.toHaveBeenCalled();
+    expect(snapshot.credits).toEqual({
+      balance: 1.23,
+      currency: "USD",
+      label: "Gemini API prepay",
+      capturedAt: NOW - 1,
+      additional: [{ balance: 4.56, currency: "USD", label: "Eligible GCP credits" }],
+    });
   });
 
-  it("degrades to auth-missing when refresh cannot recover from 403", async () => {
-    const host: HostPort = {
-      http: {
-        request: async () => ({ status: 403, headers: {}, body: "" }),
-      },
-      now: () => NOW,
-      credentials: {
-        getOAuthToken: async () => ({ accessToken: "stale-token" }),
-        refreshOAuthToken: async () => undefined,
-        getSecret: async () => undefined,
-      },
-    };
-
-    const snap = await collectGemini(host);
-    expect(snap.status).toBe("auth-missing");
-    expect(snap.error).toBe("token rejected (403)");
+  it("rejects missing, stale and invalid balances", async () => {
+    for (const raw of [
+      undefined,
+      "{}",
+      "{",
+      JSON.stringify({ cents: 0, gcpCents: 0, capturedAt: NOW - 86_400_000 }),
+      JSON.stringify({ cents: -1, gcpCents: 0, capturedAt: NOW }),
+      JSON.stringify({ cents: 1, gcpCents: 1, capturedAt: NOW + 1 }),
+    ]) {
+      const request = vi.fn<() => never>();
+      const host = {
+        now: () => NOW,
+        http: { request },
+        credentials: { getSecret: async () => raw },
+      } as unknown as HostPort;
+      expect((await collectGemini(host)).status).toBe("auth-missing");
+      expect(request).not.toHaveBeenCalled();
+    }
   });
 });
-
 describe("geminiQuotaGroup", () => {
   describe("maps every model version and the preview channel to its broad family tier", () => {
     it('"gemini-2.5-flash"', () => {

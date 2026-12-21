@@ -308,36 +308,110 @@ pub fn collect_grok(ctx: &CollectorContext) -> Value {
 
 const KIMI_USAGES_ENDPOINT: &str = "https://api.kimi.com/coding/v1/usages";
 
-fn resolve_kimi_token(ctx: &CollectorContext) -> Option<(String, Option<String>)> {
+// Resolve only the active managed CLI identity. Other credential files may
+// belong to a different account, and CLI tokens must stay on official hosts.
+fn kimi_cli_identity(home: &std::path::Path) -> Option<(String, String)> {
+    let config = fs::read_to_string(home.join("config.toml"))
+        .ok()?
+        .parse::<toml_edit::DocumentMut>()
+        .ok()?;
+    let provider = config.get("providers")?.get("managed:kimi-code")?;
+    let oauth = provider.get("oauth")?;
+    if oauth.get("storage")?.as_str()? != "file" {
+        return None;
+    }
+    let key = oauth.get("key")?.as_str()?;
+    let name = key.strip_prefix("oauth/").unwrap_or(key);
+    if name.is_empty()
+        || !name.as_bytes()[0].is_ascii_alphanumeric()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return None;
+    }
+    let api = match provider.get("base_url") {
+        Some(value) => Some(value.as_str()?),
+        None => None,
+    };
+    let auth = match oauth.get("oauth_host") {
+        Some(value) => Some(value.as_str()?),
+        None => None,
+    };
+    let api_region = match api {
+        None => None,
+        Some(
+            "https://api.kimi.ai/coding/v1"
+            | "https://api.kimi.ai/coding/v1/"
+            | "https://api.kimi.ai/coding"
+            | "https://api.kimi.ai/coding/",
+        ) => Some("ai"),
+        Some(
+            "https://api.kimi.com/coding/v1"
+            | "https://api.kimi.com/coding/v1/"
+            | "https://api.kimi.com/coding"
+            | "https://api.kimi.com/coding/",
+        ) => Some("com"),
+        _ => return None,
+    };
+    let auth_region = match auth {
+        None => None,
+        Some("https://auth.kimi.ai" | "https://auth.kimi.ai/") => Some("ai"),
+        Some("https://auth.kimi.com" | "https://auth.kimi.com/") => Some("com"),
+        _ => return None,
+    };
+    if api_region.is_some() && auth_region.is_some() && api_region != auth_region {
+        return None;
+    }
+    let region = api_region.or(auth_region).unwrap_or_else(|| {
+        if fs::read_to_string(home.join("region")).is_ok_and(|r| r.trim() == "global") {
+            "ai"
+        } else {
+            "com"
+        }
+    });
+    Some((
+        name.to_owned(),
+        format!("https://api.kimi.{region}/coding/v1"),
+    ))
+}
+
+fn resolve_kimi_token(ctx: &CollectorContext) -> Option<(String, Option<String>, bool)> {
     if let Some(secret) = ctx.secret("apiKey") {
-        return Some((secret, None));
+        return Some((secret, None, false));
     }
     for var in ["KIMI_CODE_API_KEY", "KIMI_API_KEY"] {
         if let Some(val) = ctx.env_var(var) {
-            return Some((val, ctx.env_var("KIMI_CODE_BASE_URL")));
+            return Some((val, ctx.env_var("KIMI_CODE_BASE_URL"), false));
         }
     }
-    if !ctx.isolated_home
-        && let Some(home) = ctx.home_dir()
+    if ctx.isolated_home
+        || ctx.env_var("KIMI_CODE_BASE_URL").is_some()
+        || ctx.env_var("KIMI_CODE_OAUTH_HOST").is_some()
+        || ctx.env_var("KIMI_OAUTH_HOST").is_some()
     {
-        for rel in [
-            ".kimi-code/credentials/kimi-code.json",
-            ".kimi/credentials/kimi-code.json",
-        ] {
-            if let Ok(raw) = fs::read_to_string(home.join(rel))
-                && let Ok(val) = serde_json::from_str::<Value>(&raw)
-                && let Some(tok) = val["access_token"]
-                    .as_str()
-                    .or_else(|| val["accessToken"].as_str())
-                    .or_else(|| val["token"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                return Some((tok.to_owned(), ctx.env_var("KIMI_CODE_BASE_URL")));
-            }
-        }
+        return None;
     }
-    None
+    let home = ctx.home_dir()?.join(".kimi-code");
+    let (name, base) = kimi_cli_identity(&home)?;
+    let raw: Value = serde_json::from_slice(
+        &fs::read(home.join("credentials").join(format!("{name}.json"))).ok()?,
+    )
+    .ok()?;
+    let token = raw["access_token"]
+        .as_str()
+        .or_else(|| raw["accessToken"].as_str())?
+        .trim();
+    let expiry = json_f64(&raw["expires_at"]).or_else(|| json_f64(&raw["expiresAt"]))?;
+    let expiry_ms = if expiry < 1_000_000_000_000.0 {
+        expiry * 1000.0
+    } else {
+        expiry
+    };
+    if token.is_empty() || !expiry_ms.is_finite() || expiry_ms <= ctx.now_ms as f64 + 60_000.0 {
+        return None;
+    }
+    Some((token.to_owned(), Some(base), true))
 }
 
 fn format_kimi_plan(level: Option<&str>) -> Option<String> {
@@ -424,7 +498,42 @@ pub fn parse_kimi_usage(body: &Value, now_ms: u64) -> Value {
         windows.push(w);
     }
 
+    // Current Kimi Code responses can contain ratio pools instead of the
+    // legacy singular usage object. Prefer the detailed 5h counter when present.
+    for (key, id, label) in [
+        ("limit_5h", "session-5h", "Session (5h)"),
+        ("limit_7d", "weekly", "Weekly"),
+        ("limit_month_total", "monthly", "Monthly"),
+        ("limit_month_code", "monthly-code", "Monthly (Code)"),
+    ] {
+        if windows.iter().any(|w| w["id"] == id) {
+            continue;
+        }
+        let pool = &body["usages"][key];
+        let Some(ratio) = json_f64(&pool["used_ratio"])
+            .or_else(|| json_f64(&pool["usedRatio"]))
+            .filter(|r| r.is_finite() && (0.0..=1.0).contains(r))
+        else {
+            continue;
+        };
+        let mut window = json!({"id": id, "label": label, "usedPercent": ratio * 100.0});
+        if let Some(reset) =
+            to_epoch_ms(&pool["reset_time"]).or_else(|| to_epoch_ms(&pool["resetTime"]))
+        {
+            window["resetsAt"] = json!(reset);
+        }
+        windows.push(window);
+    }
     let plan = format_kimi_plan(body["user"]["membership"]["level"].as_str());
+    if windows.is_empty() && plan.is_none() {
+        return simple_snapshot(
+            "kimi",
+            "error",
+            now_ms,
+            Some("Kimi returned no quota information."),
+            None,
+        );
+    }
     let mut snap = Map::new();
     snap.insert("providerId".into(), json!("kimi"));
     snap.insert("status".into(), json!("ok"));
@@ -437,7 +546,7 @@ pub fn parse_kimi_usage(body: &Value, now_ms: u64) -> Value {
 }
 
 pub fn collect_kimi(ctx: &CollectorContext) -> Value {
-    let Some((token, base_url)) = resolve_kimi_token(ctx) else {
+    let Some((token, base_url, cli_identity)) = resolve_kimi_token(ctx) else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     let endpoint = match base_url {
@@ -454,13 +563,23 @@ pub fn collect_kimi(ctx: &CollectorContext) -> Value {
         None => KIMI_USAGES_ENDPOINT.to_owned(),
     };
     let auth = format!("Bearer {token}");
-    let reply = match http_request(
-        &ctx.http,
-        "GET",
-        &endpoint,
-        &[("Authorization", &auth), ("Accept", "application/json")],
-        None,
-    ) {
+    let device_id = cli_identity
+        .then(|| ctx.home_dir())
+        .flatten()
+        .and_then(|home| fs::read_to_string(home.join(".kimi-code/device_id")).ok())
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty());
+    let mut headers = vec![
+        ("Authorization", auth.as_str()),
+        ("Accept", "application/json"),
+    ];
+    if cli_identity {
+        headers.push(("X-Msh-Platform", "kimi_code_cli"));
+        if let Some(id) = device_id.as_deref() {
+            headers.push(("X-Msh-Device-Id", id));
+        }
+    }
+    let reply = match http_request(&ctx.http, "GET", &endpoint, &headers, None) {
         Ok(r) => r,
         Err(err) => {
             return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
@@ -509,8 +628,89 @@ pub fn collect_kimi(ctx: &CollectorContext) -> Value {
 
 const ZAI_GLOBAL_ENDPOINT: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
 
-fn resolve_zai_key(ctx: &CollectorContext) -> Option<String> {
-    ctx.secret("apiKey").or_else(|| ctx.env_var("Z_AI_API_KEY"))
+fn resolve_zai_key(ctx: &CollectorContext, endpoint: &str) -> Option<String> {
+    if let Some(key) = ctx.secret("apiKey").or_else(|| ctx.env_var("Z_AI_API_KEY")) {
+        return Some(key);
+    }
+    // A local OpenCode credential belongs only to its original service.
+    if endpoint != ZAI_GLOBAL_ENDPOINT
+        || ctx.isolated_home
+        || ctx.provider_id != "zai"
+        || ctx.env_var("OPENCODE_DB").is_some()
+    {
+        return None;
+    }
+    let root = match ctx.env_var("XDG_DATA_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => ctx.home_dir()?.join(".local/share"),
+    };
+    if !root.is_absolute() {
+        return None;
+    }
+    read_opencode_zai_key(&root.join("opencode"))
+}
+
+fn read_opencode_zai_key(dir: &std::path::Path) -> Option<String> {
+    let legacy = || {
+        let data: Value = serde_json::from_slice(&fs::read(dir.join("auth.json")).ok()?).ok()?;
+        let entry = &data["zai-coding-plan"];
+        if entry["type"] != "api" && entry["type"] != "key" {
+            return None;
+        }
+        entry["key"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let path = dir.join("opencode.db");
+    if !path.try_exists().ok()? {
+        return legacy();
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .ok()?;
+    let has_table: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    if !has_table {
+        return legacy();
+    }
+    // An empty native store, an inactive account or an ambiguous choice must
+    // not resurrect an old key. Confirm NULL migration rows in both stores.
+    let mut stmt = db
+        .prepare(
+            "SELECT active, value FROM credential
+        WHERE integration_id='zai-coding-plan' AND (active=1 OR active IS NULL)
+        ORDER BY active DESC LIMIT 2",
+        )
+        .ok()?;
+    let mut rows = stmt.query([]).ok()?;
+    let row = rows.next().ok()??;
+    let active: Option<bool> = row.get(0).ok()?;
+    let val: Value = serde_json::from_str(&row.get::<_, String>(1).ok()?).ok()?;
+    if val["type"] != "key" {
+        return None;
+    }
+    let key = val["key"].as_str()?.trim();
+    if key.is_empty()
+        || rows
+            .next()
+            .ok()?
+            .is_some_and(|r| r.get::<_, Option<bool>>(0).ok() == Some(active))
+    {
+        return None;
+    }
+    if active.is_none() && legacy()? != key {
+        return None;
+    }
+    Some(key.to_owned())
 }
 
 pub fn parse_zai_usage(data: &Value, now_ms: u64) -> Value {
@@ -616,12 +816,12 @@ pub fn parse_zai_usage(data: &Value, now_ms: u64) -> Value {
 }
 
 pub fn collect_zai(ctx: &CollectorContext) -> Value {
-    let Some(api_key) = resolve_zai_key(ctx) else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    };
     let endpoint = ctx
         .env_var("Z_AI_QUOTA_URL")
         .unwrap_or_else(|| ZAI_GLOBAL_ENDPOINT.to_owned());
+    let Some(api_key) = resolve_zai_key(ctx, &endpoint) else {
+        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    };
     let auth = format!("Bearer {api_key}");
     let reply = match http_request(
         &ctx.http,
@@ -947,6 +1147,9 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
             }
             bearer = Some(access.to_owned());
         }
+    } else if bearer.is_none() {
+        // A failed configured refresh must never switch to the CLI account.
+        bearer = super::factory_credentials::read_factory_cli_token(ctx);
     }
     let Some(token) = bearer else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
@@ -1001,15 +1204,22 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
         );
     };
 
-    let standard = &parsed["limits"]["standard"];
     let mut windows = Vec::new();
-    for (id, label, key) in [
-        ("session-5h", "Session (5h)", "fiveHour"),
-        ("weekly", "Weekly", "weekly"),
-        ("monthly", "Monthly", "monthly"),
+    for (pool, id, label, key) in [
+        ("standard", "session-5h", "Session (5h)", "fiveHour"),
+        ("standard", "weekly", "Weekly", "weekly"),
+        ("standard", "monthly", "Monthly", "monthly"),
+        ("core", "factory:core:session-5h", "Core (5h)", "fiveHour"),
+        ("core", "factory:core:weekly", "Core Weekly", "weekly"),
+        ("core", "factory:core:monthly", "Core Monthly", "monthly"),
     ] {
-        let raw = &standard[key];
-        if !raw.is_object() {
+        let raw = &parsed["limits"][pool][key];
+        if !raw.is_object()
+            || (pool == "core"
+                && raw["windowEnd"].is_null()
+                && raw["secondsRemaining"].is_null()
+                && json_f64(&raw["usedPercent"]).unwrap_or_default() <= 0.0)
+        {
             continue;
         }
         let resets_at = json_f64(&raw["secondsRemaining"])
@@ -1067,9 +1277,105 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
 
 // ── Qwen (Alibaba Coding Plan) ─────────────────────────────────────────────
 
+// Qwen Code can route one model to DeepSeek and another to Alibaba.
+// The selected model's binding, not its name, determines the billing account.
+fn qwen_deepseek_key(settings: &Value) -> Option<&str> {
+    if settings["security"]["auth"]["selectedType"] != "openai" {
+        return None;
+    }
+    let selected = settings["model"]["name"].as_str()?;
+    let mut entries = settings["modelProviders"]["openai"]
+        .as_array()?
+        .iter()
+        .filter(|entry| entry["id"] == selected);
+    let entry = entries.next()?;
+    if entries.next().is_some()
+        || entry["envKey"] != "DEEPSEEK_API_KEY"
+        || !matches!(
+            entry["baseUrl"].as_str()?.trim_end_matches('/'),
+            "https://api.deepseek.com" | "https://api.deepseek.com/v1"
+        )
+    {
+        return None;
+    }
+    settings["env"]["DEEPSEEK_API_KEY"]
+        .as_str()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+}
+
+fn qwen_deepseek_balance(ctx: &CollectorContext) -> Option<Value> {
+    if ctx.isolated_home
+        || ctx.provider_id != "qwen"
+        || ["QWEN_HOME", "QWEN_CODE_HOME", "OPENAI_BASE_URL"]
+            .iter()
+            .any(|k| ctx.env_var(k).is_some())
+    {
+        return None;
+    }
+    let path = ctx.home_dir()?.join(".qwen/settings.json");
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let settings: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    let key = qwen_deepseek_key(&settings)?;
+    if ctx
+        .env_var("DEEPSEEK_API_KEY")
+        .is_some_and(|env| env != key)
+    {
+        return None;
+    }
+    let auth = format!("Bearer {key}");
+    let reply = http_request(
+        &ctx.http,
+        "GET",
+        "https://api.deepseek.com/user/balance",
+        &[("Authorization", &auth), ("Accept", "application/json")],
+        None,
+    );
+    let current: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if qwen_deepseek_key(&current) != Some(key) {
+        return None;
+    }
+    let error = |status: &str| simple_snapshot("qwen", status, ctx.now_ms, None, None);
+    let Ok(reply) = reply else {
+        return Some(error("error"));
+    };
+    match reply.status {
+        401 | 403 => Some(error("auth-missing")),
+        429 => Some(error("rate-limited")),
+        200 => {
+            let body: Value = serde_json::from_str(&reply.body).unwrap_or_default();
+            let balance =
+                body["balance_infos"]
+                    .as_array()
+                    .and_then(|entries| match entries.as_slice() {
+                        [one] if matches!(one["currency"].as_str(), Some("USD" | "CNY")) => {
+                            json_f64(&one["total_balance"])
+                                .filter(|n| n.is_finite())
+                                .map(|n| json!({"currency":one["currency"],"balance":n}))
+                        }
+                        _ => None,
+                    });
+            Some(match balance {
+                Some(credits) => {
+                    json!({"providerId":"qwen","status":"ok","windows":[],"plan":"DeepSeek","credits":credits,"fetchedAt":ctx.now_ms})
+                }
+                None => error("error"),
+            })
+        }
+        _ => Some(error("error")),
+    }
+}
+
 pub fn collect_qwen(ctx: &CollectorContext) -> Value {
     let cookie = ctx.secret("cookie");
     if cookie.is_none() {
+        if ctx.secret("apiKey").is_none()
+            && let Some(balance) = qwen_deepseek_balance(ctx)
+        {
+            return balance;
+        }
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     }
     // Alibaba Coding Plan console relies on browser-captured cookies + region API calls.
@@ -1094,16 +1400,129 @@ fn resolve_opencode_go_key(ctx: &CollectorContext) -> Option<String> {
         return None;
     }
     let home = ctx.home_dir()?;
-    let path = home.join(".local/share/opencode/auth.json");
-    let raw = fs::read_to_string(path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    val["opencode-go"]["key"]
-        .as_str()
-        .or_else(|| val["opencode"]["key"].as_str())
-        .or_else(|| val["opencode-go"]["apiKey"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    let mut dirs = Vec::new();
+    if let Some(root) = ctx.env_var("XDG_DATA_HOME") {
+        dirs.push(PathBuf::from(root).join("opencode"));
+    }
+    dirs.push(home.join(".local/share/opencode"));
+    if cfg!(target_os = "macos") {
+        dirs.push(home.join("Library/Application Support/opencode"));
+    }
+    if cfg!(windows) {
+        for key in ["APPDATA", "LOCALAPPDATA"] {
+            if let Some(root) = ctx.env_var(key) {
+                dirs.push(PathBuf::from(root).join("opencode"));
+            }
+        }
+    }
+    let database = ctx
+        .env_var("OPENCODE_DB")
+        .unwrap_or_else(|| "opencode.db".to_owned());
+    for dir in &dirs {
+        let path = dir.join(&database);
+        if path.exists() {
+            // A native credential table is authoritative even when empty.
+            // Never resurrect a removed account from legacy auth.json.
+            if let Some(key) = read_opencode_native_key(&path) {
+                return key;
+            }
+        }
+    }
+    for dir in dirs {
+        let Some(val) = fs::read_to_string(dir.join("auth.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        else {
+            continue;
+        };
+        for id in ["opencode-go", "opencode"] {
+            if let Some(key) = val[id]["key"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(key.to_owned());
+            }
+        }
+    }
+    None
+}
+
+// Outer None means the database predates the native credential table.
+// An unreadable database fails closed and cannot fall back to stale JSON.
+fn read_opencode_native_key(path: &std::path::Path) -> Option<Option<String>> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = match rusqlite::Connection::open_with_flags(path, flags) {
+        Ok(db) => db,
+        Err(_) => return Some(None),
+    };
+    let present: Result<bool, _> = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')",
+        [],
+        |row| row.get(0),
+    );
+    match present {
+        Ok(false) => return None,
+        Err(_) => return Some(None),
+        Ok(true) => {}
+    }
+    let key = db
+        .query_row(
+            "SELECT json_extract(value, '$.key') FROM credential
+         WHERE integration_id IN ('opencode-go','opencode') AND active=1
+           AND json_valid(value) AND json_extract(value, '$.type')='key'
+           AND length(trim(json_extract(value, '$.key'))) > 0
+         ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .map(|key| key.trim().to_owned());
+    Some(key)
+}
+
+fn parse_opencode_go_windows(parsed: &Value) -> Option<Vec<Value>> {
+    let native = parsed.get("usage").filter(|value| value.is_object());
+    let mut windows = Vec::new();
+    let mut has_rolling = false;
+    let mut has_weekly = false;
+    for (id, label, native_key, legacy_key) in [
+        ("session-5h", "Rolling", "rolling", "rolling5h"),
+        ("weekly", "Weekly", "weekly", "weekly"),
+        ("monthly", "Monthly", "monthly", "monthly"),
+    ] {
+        let block = if let Some(usage) = native {
+            usage.get(native_key)
+        } else {
+            parsed
+                .get("windows")
+                .and_then(|windows| windows.get(legacy_key))
+                .or_else(|| parsed.get(legacy_key))
+        };
+        let Some(block) = block else { continue };
+        let percent = if native.is_some() {
+            block["percent"].as_f64().filter(|value| value.is_finite())
+        } else {
+            json_f64(&block["usedPercent"]).or_else(|| json_f64(&block["percent"]))
+        };
+        let Some(percent) = percent else { continue };
+        has_rolling |= id == "session-5h";
+        has_weekly |= id == "weekly";
+        let label = if native.is_none() && id == "session-5h" {
+            "Rolling (5h)"
+        } else {
+            label
+        };
+        let mut window = json!({
+            "id": id, "label": label, "usedPercent": clamp_percent(percent), "unit": "percent"
+        });
+        if let Some(reset) = to_epoch_ms(&block["resetsAt"]) {
+            window["resetsAt"] = json!(reset);
+        }
+        windows.push(window);
+    }
+    (has_rolling && has_weekly).then_some(windows)
 }
 
 pub fn collect_opencode(ctx: &CollectorContext) -> Value {
@@ -1166,30 +1585,15 @@ pub fn collect_opencode(ctx: &CollectorContext) -> Value {
             None,
         );
     };
-    let mut windows = Vec::new();
-    for (id, label, key) in [
-        ("session-5h", "Rolling (5h)", "rolling5h"),
-        ("weekly", "Weekly", "weekly"),
-        ("monthly", "Monthly", "monthly"),
-    ] {
-        let block = parsed
-            .get("windows")
-            .and_then(|w| w.get(key))
-            .or_else(|| parsed.get(key));
-        if let Some(b) = block
-            && let Some(pct) = json_f64(&b["usedPercent"]).or_else(|| json_f64(&b["percent"]))
-        {
-            let mut w = Map::new();
-            w.insert("id".into(), json!(id));
-            w.insert("label".into(), json!(label));
-            w.insert("usedPercent".into(), json!(clamp_percent(pct)));
-            w.insert("unit".into(), json!("percent"));
-            if let Some(r) = to_epoch_ms(&b["resetsAt"]) {
-                w.insert("resetsAt".into(), json!(r));
-            }
-            windows.push(Value::Object(w));
-        }
-    }
+    let Some(windows) = parse_opencode_go_windows(&parsed) else {
+        return simple_snapshot(
+            &ctx.provider_id,
+            "error",
+            ctx.now_ms,
+            Some("OpenCode Go usage response missing core windows"),
+            None,
+        );
+    };
     let mut snap = Map::new();
     snap.insert("providerId".into(), json!(ctx.provider_id));
     snap.insert("status".into(), json!("ok"));
@@ -1429,6 +1833,52 @@ pub fn pick_antigravity_rings(
     rings_from_candidate_lists(windows, &selected.outer, &selected.inner)
 }
 
+// The native usage command emits a SUCCESS envelope containing tab-separated
+// quota rows. Accept only known limit labels and bounded numeric percentages.
+fn parse_antigravity_usage_report(body: &Value, now: u64) -> Option<Value> {
+    if body["status"].as_str()? != "SUCCESS" {
+        return None;
+    }
+    let mut windows = Vec::new();
+    for line in body["response"].as_str()?.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() != 4 {
+            continue;
+        }
+        let group = match fields[0] {
+            "Gemini Models" => ("gemini", "Gemini"),
+            "Claude and GPT models" => ("claude", "Claude and GPT"),
+            _ => continue,
+        };
+        let cadence = match fields[1] {
+            "Weekly Limit Remaining" => ("weekly", "Weekly"),
+            "Five Hour Limit Remaining" => ("session-5h", "5h"),
+            _ => continue,
+        };
+        let Some(percent) = fields[2]
+            .strip_suffix('%')
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
+        else {
+            continue;
+        };
+        let id = format!("antigravity:{}:{}", group.0, cadence.0);
+        if windows.iter().any(|w: &Value| w["id"] == id) {
+            continue;
+        }
+        let mut window = json!({"id": id, "label": format!("{} · {}", group.1, cadence.1),
+            "usedPercent": 100.0 - percent});
+        if let Some(reset) = to_epoch_ms(&json!(fields[3])).filter(|n| *n > 0) {
+            window["resetsAt"] = json!(reset);
+        }
+        windows.push(window);
+    }
+    (!windows.is_empty()).then(|| {
+        json!({"providerId": "antigravity", "status": "ok",
+        "windows": windows, "fetchedAt": now})
+    })
+}
+
 pub fn collect_antigravity(ctx: &CollectorContext) -> Value {
     simple_snapshot(
         &ctx.provider_id,
@@ -1437,6 +1887,83 @@ pub fn collect_antigravity(ctx: &CollectorContext) -> Value {
         Some("Antigravity usage is unavailable without a supported passive quota source."),
         None,
     )
+}
+
+pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
+    if ctx.isolated_home
+        || ctx.provider_id != "antigravity"
+        || !cfg!(target_os = "macos")
+        || !ctx
+            .home_dir()
+            .is_some_and(|home| home.join(".gemini/antigravity-cli").is_dir())
+    {
+        return collect_antigravity(ctx);
+    }
+    let unavailable = || {
+        simple_snapshot(
+            &ctx.provider_id,
+            "error",
+            ctx.now_ms,
+            Some("Antigravity quota report is unavailable."),
+            None,
+        )
+    };
+    let Some(bin) = resolve_binary("agy") else {
+        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    };
+    // Old versions may interpret unknown subcommands as user prompts.
+    let help = command_for_binary(&bin, &["--help".to_owned()]);
+    let Ok(help) = run_command_with_timeout(help, Duration::from_secs(4)) else {
+        return unavailable();
+    };
+    if ![help.stdout, help.stderr].iter().any(|data| {
+        String::from_utf8_lossy(data)
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("usage") && line.contains("quota"))
+    }) {
+        return unavailable();
+    }
+    let args = vec!["usage".to_owned(), "--json".to_owned()];
+    let mut cmd = command_for_binary(&bin, &args);
+    // The quota subcommand is noninteractive. Suppress browser launch and
+    // updates, and avoid inheriting the workspace's project configuration.
+    cmd.env("BROWSER", "/usr/bin/false");
+    cmd.env("AGY_DISABLE_AUTO_UPDATE", "1");
+    let Ok(dir) = tempfile::tempdir() else {
+        return unavailable();
+    };
+    cmd.current_dir(dir.path());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Some CLI versions invoke the platform browser helper directly.
+        for name in ["open", "xdg-open"] {
+            let stub = dir.path().join(name);
+            if fs::write(&stub, "#!/bin/sh\nexit 1\n").is_err()
+                || fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).is_err()
+            {
+                return unavailable();
+            }
+        }
+        let mut paths = vec![dir.path().to_path_buf()];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        let Ok(path) = std::env::join_paths(paths) else {
+            return unavailable();
+        };
+        cmd.env("PATH", path);
+    }
+    let Ok(out) = run_command_with_timeout(cmd, Duration::from_secs(30)) else {
+        return unavailable();
+    };
+    if !out.status.success() {
+        return unavailable();
+    }
+    serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .and_then(|body| parse_antigravity_usage_report(&body, ctx.now_ms))
+        .unwrap_or_else(unavailable)
 }
 
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
@@ -1470,44 +1997,62 @@ pub fn collect_muse(ctx: &CollectorContext) -> Value {
             );
         }
     };
+    parse_muse_usage(&parsed, &ctx.provider_id, ctx.now_ms)
+}
+
+fn parse_muse_usage(parsed: &Value, provider_id: &str, now_ms: u64) -> Value {
+    if parsed["schemaVersion"].as_u64() != Some(1) {
+        return simple_snapshot(provider_id, "error", now_ms, None, None);
+    }
+    let allowance = &parsed["allowance"];
+    let signed_out = parsed["reason"]
+        .as_str()
+        .is_some_and(|s| s.to_ascii_lowercase().contains("not logged in"));
+    if allowance.is_null() && parsed.get("allowance").is_some() {
+        if signed_out {
+            return simple_snapshot(provider_id, "auth-missing", now_ms, None, None);
+        }
+        return simple_snapshot(provider_id, "ok", now_ms, None, None);
+    }
+    if !allowance.is_object() {
+        return simple_snapshot(provider_id, "error", now_ms, None, None);
+    }
     let mut windows = Vec::new();
-    for (id, label, keys) in [
-        (
-            "session-5h",
-            "Session (5h)",
-            &["session", "fiveHour", "session5h"][..],
-        ),
-        ("weekly", "Weekly", &["weekly", "sevenDay"][..]),
+    for (id, label, key) in [
+        ("session-5h", "Session (5h)", "window"),
+        ("weekly", "Weekly", "weekly"),
     ] {
-        for k in keys {
-            if let Some(b) = parsed.get(*k)
-                && let Some(pct) = json_f64(&b["usedPercent"]).or_else(|| json_f64(&b["percent"]))
-            {
-                let mut w = Map::new();
-                w.insert("id".into(), json!(id));
-                w.insert("label".into(), json!(label));
-                w.insert("usedPercent".into(), json!(clamp_percent(pct)));
-                if let Some(r) = to_epoch_ms(&b["resetsAt"]) {
-                    w.insert("resetsAt".into(), json!(r));
-                }
-                windows.push(Value::Object(w));
-                break;
+        let block = &allowance[key];
+        if let Some(pct) = block["usedPercent"]
+            .as_f64()
+            .filter(|p| (0.0..=100.0).contains(p))
+        {
+            let mut window = json!({"id": id, "label": label, "usedPercent": (pct * 10.0).round() / 10.0, "unit": "percent"});
+            if let Some(reset) = block["resetsAtMs"].as_u64().filter(|n| *n > 0) {
+                window["resetsAt"] = json!(reset);
             }
+            windows.push(window);
         }
     }
-    if windows.is_empty() {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    }
-    let mut snap = Map::new();
-    snap.insert("providerId".into(), json!(ctx.provider_id));
-    snap.insert("status".into(), json!("ok"));
-    snap.insert("windows".into(), Value::Array(windows));
-    snap.insert("fetchedAt".into(), json!(ctx.now_ms));
-    if let Some(plan) = parsed["plan"]
+    let plan = allowance["tier"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+    if windows.is_empty() && plan.is_none() {
+        return simple_snapshot(
+            provider_id,
+            if signed_out { "auth-missing" } else { "error" },
+            now_ms,
+            None,
+            None,
+        );
+    }
+    let mut snap = Map::new();
+    snap.insert("providerId".into(), json!(provider_id));
+    snap.insert("status".into(), json!("ok"));
+    snap.insert("windows".into(), Value::Array(windows));
+    snap.insert("fetchedAt".into(), json!(now_ms));
+    if let Some(plan) = plan {
         snap.insert("plan".into(), json!(plan));
     }
     Value::Object(snap)
@@ -1515,24 +2060,433 @@ pub fn collect_muse(ctx: &CollectorContext) -> Value {
 
 // ── fx (`fx usage --json`) ─────────────────────────────────────────────────
 
+fn parse_fx_usage(body: &Value, now: u64) -> Value {
+    let error = |at| {
+        simple_snapshot(
+            "fx",
+            "error",
+            at,
+            Some("fx usage returned unreadable output"),
+            None,
+        )
+    };
+    if body["kind"].as_str() != Some("usage") {
+        return error(now);
+    }
+    let at = body["fetched_at_ms"].as_u64().unwrap_or(now);
+    match body["status"].as_str() {
+        Some("failed") => {
+            return simple_snapshot("fx", "error", at, Some("fx usage could not refresh"), None);
+        }
+        Some("unavailable") => {
+            let missing = matches!(
+                body["reason"].as_str(),
+                Some("no_gateway_sign_in" | "no_team" | "refresh_needed")
+            );
+            return simple_snapshot(
+                "fx",
+                if missing {
+                    "auth-missing"
+                } else {
+                    "unsupported"
+                },
+                at,
+                None,
+                None,
+            );
+        }
+        Some("ready" | "fetching") => {}
+        _ => return error(at),
+    }
+    let mut result = simple_snapshot("fx", "ok", at, None, None);
+    let mut windows = Vec::new();
+    match body["source"].as_str() {
+        Some("chatgpt") => {
+            let codex = &body["codex"];
+            if let Some(plan) = codex["plan"].as_str() {
+                let label = match plan.to_ascii_lowercase().as_str() {
+                    "pro" => "ChatGPT Pro 20x".to_owned(),
+                    "plus" => "ChatGPT Plus".to_owned(),
+                    "free" => "ChatGPT Free".to_owned(),
+                    _ => plan.to_owned(),
+                };
+                result["plan"] = json!(label);
+            }
+            let mut used = std::collections::HashSet::new();
+            for limit in codex["limits"].as_array().into_iter().flatten() {
+                let name = limit["name"].as_str().unwrap_or("");
+                for slot in ["primary", "secondary"] {
+                    let w = &limit[slot];
+                    let (Some(percent), Some(seconds)) =
+                        (w["used_percent"].as_f64(), w["window_seconds"].as_f64())
+                    else {
+                        continue;
+                    };
+                    let (mut id, label) = match seconds as u64 {
+                        18_000 => ("session-5h".to_owned(), "Session (5h)".to_owned()),
+                        604_800 => ("weekly".to_owned(), "Weekly".to_owned()),
+                        _ => (
+                            format!("codex:{name}-{seconds}"),
+                            format!("{name} ({}h)", (seconds / 3600.0).round()),
+                        ),
+                    };
+                    if used.contains(&id) {
+                        id = format!("codex:{name}-{seconds}");
+                    }
+                    let mut occurrence = 2;
+                    while !used.insert(id.clone()) {
+                        id = format!("codex:{name}-{seconds}-{occurrence}");
+                        occurrence += 1;
+                    }
+                    let mut window =
+                        json!({"id": id, "label": label, "usedPercent": percent.clamp(0.0, 100.0)});
+                    if let Some(reset) = w["resets_at_ms"].as_u64().filter(|v| *v > 0) {
+                        window["resetsAt"] = json!(reset);
+                    }
+                    windows.push(window);
+                }
+            }
+            let credits = &codex["credits"];
+            if credits["unlimited"].as_bool() == Some(true) {
+                result["credits"] = json!({"balance": 0, "unlimited": true});
+            } else if credits["has_credits"].as_bool() == Some(true) {
+                let balance = credits["balance"]
+                    .as_f64()
+                    .or_else(|| credits["balance"].as_str()?.parse::<f64>().ok())
+                    .filter(|v| v.is_finite());
+                if let Some(balance) = balance {
+                    result["credits"] = json!({"balance": balance});
+                }
+            }
+        }
+        Some("ai_gateway") => {
+            let budget = &body["budget"];
+            if let (Some(limit), Some(spent)) = (
+                budget["limit"].as_f64().filter(|v| *v > 0.0),
+                budget["spent"].as_f64().filter(|v| *v >= 0.0),
+            ) {
+                match budget["period"].as_str() {
+                    Some(period @ ("daily" | "weekly" | "monthly")) => windows.push(json!({"id":period,"label":"Budget","usedPercent":(spent / limit * 100.0).clamp(0.0,100.0),"used":spent,"limit":limit,"unit":"usd","currency":"USD"})),
+                    Some("none") => { result["credits"] = json!({"balance":(limit-spent).max(0.0),"currency":"USD","label":"Budget left"}); }
+                    _ => {}
+                }
+            }
+            let totals = &body["totals"];
+            if let Some(spend) = totals["spend"].as_f64().filter(|v| *v >= 0.0) {
+                result["cost"] =
+                    json!({"currency":"USD","amount":spend,"period":"cycle","estimated":false});
+            }
+            let mut tokens = Map::new();
+            for (src, dest) in [
+                ("total_tokens", "total"),
+                ("input_tokens", "input"),
+                ("output_tokens", "output"),
+                ("cache_read_tokens", "cacheRead"),
+                ("cache_write_tokens", "cacheWrite"),
+            ] {
+                if let Some(value) = totals[src].as_f64().filter(|v| *v >= 0.0) {
+                    tokens.insert(dest.into(), json!(value));
+                }
+            }
+            if !tokens.is_empty() {
+                tokens.insert("period".into(), json!("cycle"));
+                result["tokens"] = Value::Object(tokens);
+            }
+        }
+        Some("grok") => {
+            let grok = &body["grok"];
+            if let Some(plan) = grok["settings"]["plan"].as_str() {
+                result["plan"] = json!(plan);
+            }
+            if let Some(percent) = grok["used_percent"].as_f64() {
+                let period = if grok["period"].as_str() == Some("weekly") {
+                    "weekly"
+                } else {
+                    "monthly"
+                };
+                let mut window = json!({"id": period, "label": if period == "weekly" { "Weekly" } else { "Monthly" }, "usedPercent": percent.clamp(0.0, 100.0)});
+                if let Some(reset) = grok["resets_at_ms"].as_u64().filter(|v| *v > 0) {
+                    window["resetsAt"] = json!(reset);
+                }
+                windows.push(window);
+            }
+            if let (Some(cap), Some(used)) = (
+                grok["on_demand_cap_cents"].as_f64().filter(|v| *v > 0.0),
+                grok["on_demand_used_cents"].as_f64(),
+            ) {
+                windows.push(json!({"id":"extra-usage","label":"On-demand","usedPercent":(used / cap * 100.0).clamp(0.0,100.0),"used":used / 100.0,"limit":cap / 100.0,"unit":"usd","currency":"USD"}));
+            }
+            if let Some(cents) = grok["prepaid_cents"].as_f64().filter(|v| *v >= 0.0) {
+                result["credits"] =
+                    json!({"balance":cents / 100.0,"currency":"USD","label":"Prepaid"});
+            }
+        }
+        _ => {}
+    }
+    result["windows"] = json!(windows);
+    result
+}
+
+#[cfg(test)]
+mod cli_usage_tests {
+    use super::*;
+
+    #[test]
+    fn qwen_billing_follows_the_selected_endpoint_and_key() {
+        let mut settings = json!({"security":{"auth":{"selectedType":"openai"}},"model":{"name":"deepseek-flash"},
+            "env":{"DEEPSEEK_API_KEY":"dedicated"},"modelProviders":{"openai":[
+            {"id":"deepseek-flash","baseUrl":"https://api.deepseek.com","envKey":"DEEPSEEK_API_KEY"},
+            {"id":"deepseek-v4.1-flash","baseUrl":"https://token-plan.ap-southeast-1.maas.aliyuncs.com","envKey":"BAILIAN_TOKEN_PLAN_API_KEY"}]}});
+        assert_eq!(qwen_deepseek_key(&settings), Some("dedicated"));
+        settings["model"]["name"] = json!("deepseek-v4.1-flash");
+        assert_eq!(qwen_deepseek_key(&settings), None);
+        settings["model"]["name"] = json!("deepseek-flash");
+        settings["modelProviders"]["openai"][0]["baseUrl"] =
+            json!("https://api.deepseek.com.invalid");
+        assert_eq!(qwen_deepseek_key(&settings), None);
+    }
+
+    #[test]
+    fn zai_migrated_key_requires_matching_legacy_and_native_records()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("auth.json"),
+            r#"{"zai-coding-plan":{"type":"api","key":"old"}}"#,
+        )?;
+        let db = rusqlite::Connection::open(dir.path().join("opencode.db"))?;
+        db.execute_batch(
+            r#"CREATE TABLE credential(integration_id TEXT, active INTEGER, value TEXT);
+        INSERT INTO credential VALUES('zai-coding-plan',NULL,'{"type":"key","key":"old"}');"#,
+        )?;
+        assert_eq!(
+            read_opencode_zai_key(&dir.path().canonicalize()?).as_deref(),
+            Some("old")
+        );
+        db.execute_batch(r#"UPDATE credential SET value='{"type":"key","key":"new"}';"#)?;
+        assert!(read_opencode_zai_key(&dir.path().canonicalize()?).is_none());
+        db.execute_batch("UPDATE credential SET active=1;")?;
+        assert_eq!(
+            read_opencode_zai_key(&dir.path().canonicalize()?).as_deref(),
+            Some("new")
+        );
+        db.execute_batch("DELETE FROM credential;")?;
+        assert!(read_opencode_zai_key(&dir.path().canonicalize()?).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn kimi_cli_identity_rejects_untrusted_hosts_and_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let config = |base: &str, key: &str, auth: &str| {
+            format!(
+                "[providers.\"managed:kimi-code\"]\nbase_url = {base:?}\n[providers.\"managed:kimi-code\".oauth]\nstorage = \"file\"\nkey = {key:?}\noauth_host = {auth:?}\n"
+            )
+        };
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            config(
+                "https://api.kimi.com/coding/v1",
+                "oauth/kimi-code",
+                "https://auth.kimi.com",
+            ),
+        )?;
+        assert_eq!(
+            kimi_cli_identity(dir.path()),
+            Some(("kimi-code".into(), "https://api.kimi.com/coding/v1".into()))
+        );
+        for (base, key, auth) in [
+            (
+                "https://example.com/coding/v1",
+                "kimi-code",
+                "https://auth.kimi.com",
+            ),
+            (
+                "https://api.kimi.com/coding/v1",
+                "../other",
+                "https://auth.kimi.com",
+            ),
+            (
+                "https://api.kimi.com/coding/v1",
+                "kimi-code",
+                "https://auth.kimi.ai",
+            ),
+        ] {
+            fs::write(&path, config(base, key, auth))?;
+            assert!(kimi_cli_identity(dir.path()).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opencode_go_usage_requires_native_core_windows() -> Result<(), &'static str> {
+        let windows = parse_opencode_go_windows(&json!({
+            "usage": {
+                "rolling": {"percent": 25, "resetsAt": "2026-01-01T00:00:00Z"},
+                "weekly": {"percent": 105},
+                "monthly": {"percent": 42}
+            }
+        }))
+        .ok_or("missing native windows")?;
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0]["id"], "session-5h");
+        assert_eq!(windows[0]["usedPercent"], 25.0);
+        assert_eq!(windows[0]["resetsAt"], 1767225600000_u64);
+        assert_eq!(windows[1]["usedPercent"], 100.0);
+        assert_eq!(windows[2]["id"], "monthly");
+        assert!(
+            parse_opencode_go_windows(&json!({"usage": {"rolling": {"percent": 1}}})).is_none()
+        );
+        assert!(
+            parse_opencode_go_windows(
+                &json!({"usage": {"rolling": {"percent": "1"}, "weekly": {"percent": 1}}})
+            )
+            .is_none()
+        );
+        assert!(parse_opencode_go_windows(&json!({})).is_none());
+        assert!(
+            parse_opencode_go_windows(&json!({"windows": {
+                "rolling5h": {"usedPercent": 10}, "weekly": {"usedPercent": 20}
+            }}))
+            .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn muse_allowance_uses_versioned_native_schema() {
+        let usage = parse_muse_usage(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": {
+                    "tier": "Muse Code Power Usage",
+                    "window": {"usedPercent": 12.34, "resetsAtMs": 12345},
+                    "weekly": {"usedPercent": 60}
+                }
+            }),
+            "muse",
+            100,
+        );
+        assert_eq!(usage["status"], "ok");
+        assert_eq!(usage["windows"][0]["usedPercent"], 12.3);
+        assert_eq!(usage["windows"][0]["resetsAt"], 12345);
+        assert_eq!(usage["windows"][1]["usedPercent"], 60.0);
+        assert_eq!(
+            parse_muse_usage(
+                &json!({"schemaVersion":1,"allowance":null,"reason":"not logged in"}),
+                "muse",
+                100
+            )["status"],
+            "auth-missing"
+        );
+        assert_eq!(
+            parse_muse_usage(&json!({"schemaVersion":1,"allowance":null}), "muse", 100)["status"],
+            "ok"
+        );
+        assert_eq!(
+            parse_muse_usage(&json!({"schemaVersion":2,"allowance":null}), "muse", 100)["status"],
+            "error"
+        );
+    }
+
+    #[test]
+    fn opencode_native_credentials_are_authoritative() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        // macOS places the temporary directory beneath the /var symlink.
+        // SQLITE_OPEN_NOFOLLOW rejects symlinks in all path components.
+        let path = dir.path().canonicalize()?.join("opencode.db");
+        let db = rusqlite::Connection::open(&path)?;
+        db.execute_batch("CREATE TABLE credential (integration_id TEXT, active INTEGER, value TEXT);
+            INSERT INTO credential VALUES ('opencode-go', 1, '{\"type\":\"key\",\"key\":\"fixture-go\"}');
+            INSERT INTO credential VALUES ('opencode', 1, '{\"type\":\"oauth\",\"key\":\"ignored\"}');")?;
+        assert_eq!(
+            read_opencode_native_key(&path),
+            Some(Some("fixture-go".to_owned()))
+        );
+        db.execute_batch("UPDATE credential SET active=0")?;
+        assert_eq!(read_opencode_native_key(&path), Some(None));
+        Ok(())
+    }
+
+    #[test]
+    fn empty_kimi_response_is_not_a_successful_quota_read() {
+        assert_eq!(parse_kimi_usage(&json!({}), 100)["status"], "error");
+    }
+
+    #[test]
+    fn kimi_ratio_pools_preserve_monthly_and_detailed_session_windows() -> Result<(), &'static str>
+    {
+        let snapshot = parse_kimi_usage(
+            &json!({
+                "limits": [{
+                    "window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
+                    "detail": {"limit": "100", "used": "25"}
+                }],
+                "usages": {
+                    "limit_5h": {"used_ratio": 0.0},
+                    "limit_month_total": {"used_ratio": 0.0795, "reset_time": "2026-10-22T00:00:00Z"},
+                    "limit_month_code": {"usedRatio": 0.0,"resetTime":"2026-10-22T00:00:00Z"},
+                    "limit_7d": {"used_ratio": null}
+                }
+            }),
+            100,
+        );
+        let windows = snapshot["windows"].as_array().ok_or("quota windows")?;
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0]["usedPercent"], 25.0);
+        assert_eq!(windows[1]["id"], "monthly");
+        assert!((windows[1]["usedPercent"].as_f64().ok_or("monthly usage")? - 7.95).abs() < 0.001);
+        assert!(windows[1]["resetsAt"].is_number());
+        assert_eq!(windows[2]["id"], "monthly-code");
+        assert_eq!(windows[2]["resetsAt"], windows[1]["resetsAt"]);
+        Ok(())
+    }
+
+    #[test]
+    fn maps_vendor_usage_envelope_and_auth_failures() {
+        let ready = json!({
+            "kind": "usage", "schema_version": 2, "status": "ready",
+            "source": "grok", "fetched_at_ms": 123,
+            "grok": {"period": "weekly", "used_percent": 25,
+                     "resets_at_ms": 456, "prepaid_cents": 150}
+        });
+        let result = parse_fx_usage(&ready, 100);
+        assert_eq!(result["status"], "ok");
+        assert_eq!(result["windows"][0]["id"], "weekly");
+        assert_eq!(result["windows"][0]["resetsAt"], 456);
+        assert_eq!(result["credits"]["balance"], 1.5);
+        let missing = json!({"kind":"usage","status":"unavailable","reason":"no_gateway_sign_in"});
+        assert_eq!(parse_fx_usage(&missing, 100)["status"], "auth-missing");
+        assert_eq!(
+            parse_fx_usage(&json!({"windows":[]}), 100)["status"],
+            "error"
+        );
+    }
+}
+
 pub fn collect_fx(ctx: &CollectorContext) -> Value {
     let Some(bin) = resolve_binary("fx") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
-    let args = vec!["usage".to_owned(), "--json".to_owned()];
+    let args = vec![
+        "usage".to_owned(),
+        "--json".to_owned(),
+        "--period".to_owned(),
+        "month".to_owned(),
+    ];
     let mut cmd = command_for_binary(&bin, &args);
     cmd.env("FX_AUTO_UPGRADE", "0");
+    cmd.env("FX_NO_OPEN_BROWSER", "1");
     let out = match run_command_with_timeout(cmd, Duration::from_secs(15)) {
         Ok(out) => out,
         Err(err) => {
             return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
         }
     };
-    if !out.status.success() {
-        return classify_cli_exit_failure(&ctx.provider_id, &out, ctx.now_ms);
-    }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut parsed = match serde_json::from_str::<Value>(stdout.trim()) {
+    let parsed = match serde_json::from_str::<Value>(stdout.trim()) {
         Ok(parsed) => parsed,
         Err(err) => {
             return simple_snapshot(
@@ -1544,20 +2498,29 @@ pub fn collect_fx(ctx: &CollectorContext) -> Value {
             );
         }
     };
-    if parsed.get("windows").is_some_and(Value::is_array) {
-        if let Some(obj) = parsed.as_object_mut() {
-            obj.insert("providerId".into(), json!(ctx.provider_id));
-            obj.entry("status").or_insert_with(|| json!("ok"));
-            obj.insert("fetchedAt".into(), json!(ctx.now_ms));
-        }
-        return parsed;
-    }
-    simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, None, None)
+    parse_fx_usage(&parsed, ctx.now_ms)
 }
 
 #[cfg(test)]
 mod antigravity_tests {
     use super::*;
+
+    #[test]
+    fn native_quota_report_requires_success_and_valid_rows() -> Result<(), &'static str> {
+        let report = json!({"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t20%\t2026-12-24T01:25:42Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n"});
+        let result = parse_antigravity_usage_report(&report, 123).ok_or("missing quota")?;
+        assert_eq!(result["windows"][0]["usedPercent"], 80.0);
+        assert_eq!(result["windows"][1]["usedPercent"], 0.0);
+        assert!(
+            parse_antigravity_usage_report(
+                &json!({"status":"ERROR","response":report["response"]}),
+                123
+            )
+            .is_none()
+        );
+        assert!(parse_antigravity_usage_report(&json!({"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t101%\t"}), 123).is_none());
+        Ok(())
+    }
 
     #[test]
     fn passive_collection_reports_unavailable_without_a_quota_source()

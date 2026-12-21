@@ -302,9 +302,35 @@ mod tests {
     fn drops_peers_that_are_not_the_plug_in() {
         let dir = private_dir();
         let (handler, calls) = counting_handler();
-        let _server = SocketServer::start(dir.path(), uid(), PLUG_IN_UID, handler).unwrap();
-        let reply = exchange(&dir.path().join(SOCKET_NAME), b"CONSUME 1\n");
-        assert_eq!(reply, "");
+        let server = SocketServer::start(dir.path(), uid(), PLUG_IN_UID, handler).unwrap();
+        let mut stream = UnixStream::connect(dir.path().join(SOCKET_NAME)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        // The server rejects the peer before reading, so it may close before our write.
+        if let Err(error) = stream.write_all(b"CONSUME 1\n") {
+            assert!(
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::NotConnected
+                        | io::ErrorKind::ConnectionReset
+                ),
+                "{error}"
+            );
+        }
+        match stream.read(&mut [0]) {
+            Ok(bytes) => assert_eq!(bytes, 0, "rejected peer received a reply"),
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::NotConnected
+                ),
+                "{error}"
+            ),
+        }
+        assert!(server.is_healthy());
+        drop(server);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
