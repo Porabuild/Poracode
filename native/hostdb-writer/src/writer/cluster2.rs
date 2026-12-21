@@ -1252,7 +1252,7 @@ pub(crate) fn externalize_payload(
     let Some(payload) = payload else {
         return Ok((None, Vec::new()));
     };
-    let mut next_payload = payload.clone();
+    let mut next_payload = std::borrow::Cow::Borrowed(payload);
     let mut refs: Vec<(String, String)> = Vec::new();
     let push_ref = |refs: &mut Vec<(String, String)>, path_json: String, hash: String| {
         if let Some(existing) = refs.iter_mut().find(|(path, _)| *path == path_json) {
@@ -1328,7 +1328,7 @@ pub(crate) fn externalize_payload(
             stub.insert("oriented".to_string(), Value::from(1));
         }
         let path_json = json_string(&Value::Array(path.clone()));
-        set_at_path(&mut next_payload, &path, Value::Object(stub));
+        set_at_path(next_payload.to_mut(), &path, Value::Object(stub));
         push_ref(&mut refs, path_json, extracted.hash);
     }
     Ok((Some(json_string(&next_payload)), refs))
@@ -2348,13 +2348,18 @@ fn apply_thread_events(
                 let previous = previous_payload(&row);
                 let existing_refs = existing_item_refs(conn, thread_id, &item_id, &row)?;
                 let event_has_payload = map.contains_key("payload");
-                let payload = if event_has_payload {
+                let merged = if event_has_payload {
                     merge_payload(&previous, map.get("payload"))
                 } else {
-                    previous.clone()
+                    None
+                };
+                let payload = if event_has_payload {
+                    merged.as_ref()
+                } else {
+                    previous.as_ref()
                 };
                 let (installed_payload, refs) =
-                    externalize_payload(conn, payload.as_ref(), Some((&previous, &existing_refs)))?;
+                    externalize_payload(conn, payload, Some((&previous, &existing_refs)))?;
                 let origin = if event_has_payload {
                     origin_for_payload_merge(
                         conn,
@@ -3003,6 +3008,30 @@ mod tests {
             .map_err(|e| e.to_string())?;
         assert_eq!(owner_key, "codex");
         assert_eq!(version, 1);
+        let completion = op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({"threadId": "t1", "events": [
+                {"type": "item.completed", "threadId": "t1", "itemId": "tool-1"}
+            ]}),
+        )?;
+        assert_eq!(completion["outcome"], "committed");
+        let (completed_payload, state): (String, String) = conn
+            .query_row(
+                "SELECT payload, state FROM thread_runtime_items WHERE thread_id = 't1' AND item_id = 'tool-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(completed_payload, payload_text);
+        assert_eq!(state, "completed");
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(*) FROM thread_runtime_item_image_refs WHERE thread_id = 't1' AND item_id = 'tool-1'"
+            )?,
+            1
+        );
         // usage.spent committed in the same transaction as the item.
         assert_eq!(scalar_i64(&conn, "SELECT count(*) FROM usage_events")?, 1);
         assert_eq!(

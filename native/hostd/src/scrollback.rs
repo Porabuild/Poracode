@@ -1109,7 +1109,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             let clears: Vec<String> = state.pending_clears.iter().cloned().collect();
             let mut threads: Vec<String> = state.retrying.keys().cloned().collect();
             for key in state.pending.keys() {
-                if !threads.contains(key) {
+                if !state.retrying.contains_key(key) {
                     threads.push(key.clone());
                 }
             }
@@ -1754,6 +1754,26 @@ mod tests {
         worker.stop();
         assert_eq!(store.clears.lock().unwrap().len(), 3);
         assert_eq!(store.appends.lock().unwrap()[0]["data"], "new");
+        assert_eq!(persistence.pending_bytes(), 0);
+    }
+
+    #[test]
+    fn flush_all_handles_retrying_and_pending_for_the_same_thread_once() {
+        let store = Arc::new(RecordingStore::new());
+        let persistence = TerminalScrollbackPersistence::new(
+            Arc::clone(&store),
+            TerminalScrollbackOptions::default(),
+        );
+        persistence.enqueue_output("t1", "first-".to_owned(), 6, "inst", None, None);
+        store.fail_next_append.store(true, Ordering::SeqCst);
+        assert!(persistence.flush_thread("t1").is_err());
+        persistence.enqueue_output("t1", "second".to_owned(), 12, "inst", None, None);
+        persistence.enqueue_output("t2", "other".to_owned(), 5, "inst", None, None);
+
+        let results = persistence.flush_all();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|(_, result)| result.is_ok()));
+        assert_eq!(store.append_count.load(Ordering::SeqCst), 3);
         assert_eq!(persistence.pending_bytes(), 0);
     }
 

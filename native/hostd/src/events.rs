@@ -160,7 +160,7 @@ struct ReplayWindow {
 #[derive(Debug, Clone)]
 pub enum ReplayPlan {
     /// Replay these `(seq, event)` pairs in order (possibly none).
-    Replay(Vec<(u64, Value)>),
+    Replay(Vec<(u64, Arc<Value>)>),
     /// The cursor cannot be replayed; the client must resync from scratch.
     ResyncRequired { reason: &'static str },
 }
@@ -401,9 +401,9 @@ impl EventBus {
         }
         inner.seq += 1;
         let seq = inner.seq;
-        observe_thread_history(&mut inner, &event, seq);
         let event = Arc::new(event);
         let bytes = inner.log.push(seq, Arc::clone(&event));
+        observe_thread_history(&mut inner, &event, seq, bytes);
         let Inner {
             subscribers,
             v3_subscribers,
@@ -768,6 +768,9 @@ fn encode_history_resume_cursor(
 }
 
 fn touch_replay_lru(lru: &mut VecDeque<String>, thread_id: &str) {
+    if lru.back().is_some_and(|id| id == thread_id) {
+        return;
+    }
     lru.retain(|id| id != thread_id);
     lru.push_back(thread_id.to_owned());
 }
@@ -830,7 +833,7 @@ fn ensure_replay_window<'a>(inner: &'a mut Inner, thread_id: &str) -> &'a mut Re
         })
 }
 
-fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
+fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64, event_bytes: usize) {
     match event.get("type").and_then(Value::as_str) {
         Some("thread-reset") | Some("thread-deleted") => {
             if let Some(tid) = event.get("threadId").and_then(Value::as_str) {
@@ -897,9 +900,11 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
         if events.is_empty() {
             continue;
         }
-        // Reject oversized batches before allocating a serialized copy.
-        let batch_bytes = serialized_json_len(events);
-        if batch_bytes > MAX_REPLAY_THREAD_BYTES {
+        // A batch fits whenever its enclosing event fits. Measure individual
+        // batches only for larger envelopes, before allocating a serialized copy.
+        if event_bytes > MAX_REPLAY_THREAD_BYTES
+            && serialized_json_len(events) > MAX_REPLAY_THREAD_BYTES
+        {
             replay_invalidate(inner, tid);
             continue;
         }
@@ -907,6 +912,7 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
             replay_invalidate(inner, tid);
             continue;
         };
+        let batch_bytes = events.get().len();
         let mut evicted_bytes = 0usize;
         {
             let window = ensure_replay_window(inner, tid);
@@ -969,7 +975,7 @@ fn compute_log_replay_plan(
         log.entries
             .iter()
             .filter(|entry| entry.seq > after)
-            .map(|entry| (entry.seq, entry.event.as_ref().clone()))
+            .map(|entry| (entry.seq, Arc::clone(&entry.event)))
             .collect(),
     )
 }
@@ -1108,6 +1114,7 @@ mod tests {
             ReplayPlan::Replay(events) => {
                 let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
                 assert_eq!(seqs, vec![2, 3]);
+                assert!(Arc::ptr_eq(&events[0].1, &bus.lock().log.entries[1].event));
             }
             ReplayPlan::ResyncRequired { reason } => {
                 panic!("expected replay, got resync ({reason})")

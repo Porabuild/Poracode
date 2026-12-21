@@ -1587,13 +1587,15 @@ fn runtime_summaries(conn: &Connection, thread_ids: &[String]) -> OpResult<Value
         return Ok(Value::Object(summaries));
     }
     let placeholders = vec!["?"; unique.len()].join(", ");
+    let wanted = vec!["(?)"; unique.len()].join(", ");
     let sql = format!(
-        "SELECT thread_id, item_count, item_id, type, state FROM (\
-           SELECT thread_id, item_id, type, state, \
-             COUNT(*) OVER (PARTITION BY thread_id) AS item_count, \
-             ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY position DESC) AS rn \
-           FROM thread_runtime_items WHERE thread_id IN ({placeholders})\
-         ) WHERE rn = 1"
+        "WITH wanted(thread_id) AS (VALUES {wanted}) \
+         SELECT w.thread_id, \
+           (SELECT count(*) FROM thread_runtime_items WHERE thread_id = w.thread_id), \
+           r.item_id, r.type, r.state \
+         FROM wanted w JOIN thread_runtime_items r ON r.thread_id = w.thread_id \
+           AND r.item_id = (SELECT item_id FROM thread_runtime_items \
+             WHERE thread_id = w.thread_id ORDER BY position DESC, rowid ASC LIMIT 1)"
     );
     let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
     let rows = stmt
@@ -8499,6 +8501,35 @@ mod tests {
             )?,
             json!({"items": [], "nextCursor": null})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_summaries_count_all_items_and_keep_first_at_highest_position() -> Result<(), String>
+    {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "CREATE TABLE thread_runtime_items (thread_id TEXT, item_id TEXT, position INTEGER, type TEXT, state TEXT, PRIMARY KEY(thread_id,item_id));
+             CREATE INDEX idx_runtime_items_thread_pos ON thread_runtime_items(thread_id,position);
+             CREATE TABLE thread_context_usage (thread_id TEXT, usage TEXT);
+             INSERT INTO thread_runtime_items VALUES
+               ('a','old',0,'user_message','completed'), ('a','new',2,'assistant_message','completed'),
+               ('a','tie',2,'tool_call','completed'), ('b','only',1,'user_message','completed');"
+        ).map_err(|e| e.to_string())?;
+        let actual =
+            runtime_summaries(&conn, &["a".into(), "b".into(), "empty".into(), "a".into()])
+                .map_err(|e| e.message)?;
+        assert_eq!(
+            actual["a"],
+            json!({"itemCount":3,"latestItemId":"new",
+            "latestItemType":"assistant_message","latestItemState":"completed"})
+        );
+        assert_eq!(
+            actual["b"],
+            json!({"itemCount":1,"latestItemId":"only",
+            "latestItemType":"user_message","latestItemState":"completed"})
+        );
+        assert_eq!(actual["empty"], json!({"itemCount":0}));
         Ok(())
     }
 

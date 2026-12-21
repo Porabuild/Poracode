@@ -132,6 +132,13 @@ impl std::error::Error for ServiceRpcError {}
 pub trait DesktopHostContext: Send + Sync {
     // ── Settings ──────────────────────────────────────────────────────
     fn get_shared_settings(&self) -> Result<Value, ServiceRpcError>;
+    fn get_locked_use_flags(&self) -> Result<Option<(bool, bool)>, ServiceRpcError> {
+        let settings = self.get_shared_settings()?;
+        Ok(settings
+            .as_object()
+            .filter(|map| !map.is_empty())
+            .map(|_| crate::computer_use::extract_locked_use_flags(&settings)))
+    }
     fn set_shared_settings(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
     fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError>;
@@ -1127,6 +1134,10 @@ impl DesktopHostContext for HostdServiceContext {
     fn get_shared_settings(&self) -> Result<Value, ServiceRpcError> {
         let snapshot = self.settings.read_full().map_err(Self::map_settings_err)?;
         Ok(Value::Object(snapshot.settings))
+    }
+
+    fn get_locked_use_flags(&self) -> Result<Option<(bool, bool)>, ServiceRpcError> {
+        Ok(self.settings.locked_use_flags())
     }
 
     fn set_shared_settings(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
@@ -2523,6 +2534,8 @@ mod tests {
             root.join("settings.json"),
             serde_json::to_string(&json!({
                 "$poracodeSettingsVersion": 4,
+                "computerUseLockedUse": true,
+                "computerUseLockedUseDimDisplay": false,
                 "crossagentRoutingOverrides": [
                     { "tags": ["backend", "review"], "agentKind": "claude", "modelId": "sonnet", "updatedAt": 1 },
                     { "tags": ["frontend"], "agentKind": "codex", "modelId": "gpt-5", "updatedAt": 2 }
@@ -2558,6 +2571,10 @@ mod tests {
             events,
         ));
         let ctx = HostdServiceContext::new(support, settings.clone(), durable);
+        assert_eq!(
+            ctx.get_locked_use_flags().expect("locked use flags"),
+            Some((true, false))
+        );
 
         let result = dispatch_service_rpc(
             &ctx,

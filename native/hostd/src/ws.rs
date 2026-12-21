@@ -847,7 +847,7 @@ pub(crate) fn serve_connection_v3(
                             "type": "desktop-event",
                             "seq": dseq,
                             "space": "ipc",
-                            "event": event,
+                            "event": event.as_ref(),
                         });
                         if !out.enqueue_text(&frame.to_string()) {
                             out.close_abort();
@@ -1489,7 +1489,7 @@ impl WsOutbound {
             let chunk_count = pending.chunks.len();
             let mut frames = Vec::new();
             while pending.next_chunk_index < chunk_count {
-                let chunk = &pending.chunks[pending.next_chunk_index];
+                let chunk = &mut pending.chunks[pending.next_chunk_index];
                 if in_flight_bytes > 0
                     && in_flight_bytes.saturating_add(chunk.utf8_bytes) > pending.max_window_bytes
                 {
@@ -1514,6 +1514,9 @@ impl WsOutbound {
                 });
                 frames.push(msg.to_string());
                 in_flight_bytes = in_flight_bytes.saturating_add(chunk.utf8_bytes);
+                // Sent data is never retransmitted. Keep cursor and byte metadata
+                // for acknowledgements without retaining the baseline text.
+                chunk.data = String::new();
                 pending.next_chunk_index += 1;
             }
             let finished = pending.next_chunk_index >= chunk_count;
@@ -2556,6 +2559,39 @@ mod tests {
                 .expect("watched")
                 .contains("overflow")
         );
+    }
+
+    #[test]
+    fn terminal_baseline_releases_sent_chunk_text_before_ack() {
+        let (_client, mut out) = loopback_outbound();
+        out.pending_v2_baselines.insert(
+            "terminal".to_owned(),
+            PendingV2Baseline {
+                terminal_id: "terminal".to_owned(),
+                watch_id: "watch".to_owned(),
+                generation: None,
+                process_state: "running".to_owned(),
+                terminal_size: Value::Null,
+                resume_served: false,
+                chunks: split_utf8_chunks_with_utf16_offsets(0, "abcdefghijkl", 4),
+                max_window_bytes: 4,
+                next_chunk_index: 0,
+                acked_cursor: 0,
+                buffered_live: Vec::new(),
+                buffered_live_bytes: 0,
+            },
+        );
+        assert!(out.flush_v2_baseline("terminal"));
+        let pending = &out.pending_v2_baselines["terminal"];
+        assert_eq!(pending.next_chunk_index, 1);
+        assert_eq!(pending.chunks[0].data.capacity(), 0);
+        assert_eq!(pending.chunks[0].utf8_bytes, 4);
+        assert_eq!(pending.chunks[1].data, "efgh");
+        assert!(out.handle_v2_baseline_ack("terminal", "watch", 4));
+        let pending = &out.pending_v2_baselines["terminal"];
+        assert_eq!(pending.next_chunk_index, 2);
+        assert_eq!(pending.chunks[1].data.capacity(), 0);
+        assert_eq!(pending.chunks[2].data, "ijkl");
     }
 
     #[test]
