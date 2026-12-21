@@ -14,17 +14,14 @@ enum RemoteIntegrationsScheduleListFilter {
   }
 }
 
-struct RemoteIntegrationsSchedulePollingIdentity: Hashable {
-  let lease: RemoteIntegrationsHostLease?
-  let isPresentationActive: Bool
-  let hasRunningSchedule: Bool
+struct RemoteIntegrationsScheduleRefreshIdentity: Hashable {
+  let load: RemoteIntegrationsLoadIdentity
+  let revision: UInt64
   let isMutating: Bool
 
-  var shouldPoll: Bool {
-    lease != nil && isPresentationActive && !isMutating
+  var shouldRefresh: Bool {
+    load.isPresentationActive && !isMutating
   }
-
-  var intervalSeconds: Int { hasRunningSchedule ? 2 : 15 }
 }
 
 struct RemoteIntegrationsSchedulePreset: Identifiable, Equatable {

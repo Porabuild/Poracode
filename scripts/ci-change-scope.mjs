@@ -59,6 +59,7 @@ function classifyKnownChanges(changed) {
       (path) =>
         HOST_SERVICES_PATH.test(path) ||
         path === "native/quality/src/bin/macos-counters.rs" ||
+        path === "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json" ||
         /^src\/shared\/(?:sshRemoteShell\.ts|sshRemoteScripts\.ts|remote\/protocol\/core\.ts)$/u.test(
           path,
         ),

@@ -1,5 +1,7 @@
 import { useNativeShellListeners as createNativeShellListeners } from "@/shared/host/nativeShellListeners.testFixtures";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { createServer } from "node:http";
+import { LocalOwnerListener } from "@/shared/hostOwnership/localOwnerListener";
 import { expect, it } from "vitest";
 import { BrowserMcpIngress } from "../browser/BrowserMcpIngress";
 import type { BrowserPanelManager } from "../browser/BrowserPanelManager";
@@ -7,6 +9,24 @@ import { ChromeMcpIngress } from "@/main/browser-host/external/ChromeMcpIngress"
 import type { ExternalChromeConnection } from "@/main/browser-host/external/ExternalChromeConnection";
 
 const listenerScope = createNativeShellListeners();
+
+it("closes credential adoption without stopping the shared browser listener", async () => {
+  const adoption = new LocalOwnerListener(
+    createServer((_request, reply) => reply.end("adoption")),
+    "adoption",
+    listenerScope,
+  );
+  const browser = new BrowserMcpIngress(listenerScope);
+  try {
+    const [port, info] = await Promise.all([adoption.listen(), browser.start()]);
+    expect(port).not.toBe(Number(new URL(info.url).port));
+    await adoption.close(0);
+    const response = await fetch(`${info.url}/mcp`, { method: "POST" });
+    expect(response.status).toBe(401);
+  } finally {
+    await Promise.all([adoption.close(0), browser.dispose()]);
+  }
+});
 
 it.each(["browser", "chrome"] as const)(
   "%s facade joins an admitted native continuation after its HTTP socket closes",

@@ -873,6 +873,10 @@ impl DurableServices {
                     }
                 }),
             );
+            self.events.publish(json!({
+                "type":"schedule-run-updated","kind":"schedule-run-updated",
+                "scheduleId":schedule_id,"runId":run_id,"status":status
+            }));
             return match advance {
                 Err(err) => Err(err.message),
                 _ => Ok(false),
@@ -993,6 +997,17 @@ impl DurableServices {
 
     /// Evaluate a single PR watch identified by `(project_id, pr_number)`.
     pub fn check_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<(), String> {
+        if !self.check_existing_pr_watch(project_id, pr_number)? {
+            return Err(format!("PR watch not found for {project_id}#{pr_number}"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_existing_pr_watch(
+        &self,
+        project_id: &str,
+        pr_number: i64,
+    ) -> Result<bool, String> {
         if project_id.trim().is_empty() || pr_number <= 0 {
             return Err("PR watch check requires projectId and positive prNumber.".to_owned());
         }
@@ -1007,10 +1022,10 @@ impl DurableServices {
                 })
             })
         else {
-            return Err(format!("PR watch not found for {project_id}#{pr_number}"));
+            return Ok(false);
         };
         let _ = self.evaluate_one_pr_watch(watch, true)?;
-        Ok(())
+        Ok(true)
     }
 
     fn evaluate_one_pr_watch(&self, watch: &Value, force: bool) -> Result<bool, String> {
@@ -3791,6 +3806,20 @@ mod tests {
                 }),
             )
             .expect("insert run-1");
+        let (subscription, rx) = svc.events.subscribe_v3(false);
+        svc.db
+            .update_schedule_run_state(&json!({"id":"run-1","unread":false}), &svc.events)
+            .unwrap();
+        let notice = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("schedule signal");
+        assert!(matches!(notice, crate::events::BusMessage::Shared(_, event)
+            if event["type"] == "schedule-run-updated"
+                && event["scheduleId"] == "sched-obs"
+                && event["runId"] == "run-1"
+                && event.get("result").is_none()
+        ));
+        svc.events.unsubscribe(&subscription);
         lock_unpoisoned(&svc.schedule_state).in_flight.insert(
             "sched-obs".to_owned(),
             ActiveScheduleRun {

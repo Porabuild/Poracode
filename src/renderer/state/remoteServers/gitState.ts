@@ -1,3 +1,4 @@
+import { refreshWatchedFiles } from "../fileEditorStore";
 import {
   applyGitStatePatch,
   emptyGitStateSnapshot,
@@ -112,6 +113,13 @@ export function syncRemoteGitStatePatch(desktopId: string, patch: GitStatePatch)
   const next = applyGitStatePatch(current, patch);
   if (next === current) return;
   snapshots.set(desktopId, next);
+  if (patch.treeChanged) {
+    refreshWatchedFiles(
+      remoteProjectId(desktopId, patch.treeChanged.projectId),
+      patch.treeChanged.worktreePath,
+    );
+  }
+  if (!patch.projects && !patch.pullRequests && !Object.keys(patch.targets ?? {}).length) return;
   projectSnapshot(desktopId, next, current);
 }
 

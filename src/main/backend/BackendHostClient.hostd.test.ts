@@ -9,6 +9,8 @@ import {
 } from "@/shared/backendHostProtocol";
 import { tcpDesktopReadyChannel } from "@/shared/ipc/transport/framedChild";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { NativeProfile } from "@/shared/hostOwnership/nativeProfile";
 import { BackendHostClient } from "./BackendHostClient";
 
 const realHostdBinary = tryResolveHostdBinary();
@@ -39,6 +41,22 @@ afterEach(async () => {
 });
 
 describe.skipIf(!realHostdBinary)("BackendHostClient (real hostd)", () => {
+  it("holds the desktop profile exclusively until the owner pipe closes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-desktop-lease-"));
+    tempDirs.push(root);
+    const paths = resolveDesktopHostRootPaths(join(root, "profile"));
+    const acquire = () => NativeProfile.acquire(paths, "desktop", () => new Error("profile busy"));
+    const first = await acquire();
+    try {
+      await expect(acquire()).rejects.toThrow("profile busy");
+    } finally {
+      await first.profile.close();
+    }
+    const second = await acquire();
+    await second.profile.close();
+    expect(second.generation).not.toBe(first.generation);
+  });
+
   it("completes the desktop-ipc handshake, initializes, queries DB and SSH, and disposes cleanly", async () => {
     const root = await mkdtemp(join(tmpdir(), "poracode-backend-hostd-"));
     tempDirs.push(root);

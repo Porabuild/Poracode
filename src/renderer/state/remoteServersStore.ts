@@ -84,7 +84,10 @@ import {
   remoteConnectionKey,
 } from "@/renderer/state/remoteServers/types";
 import { installPairedItemInterests } from "@/renderer/state/remoteServers/pairedItemInterests";
-import { installPairedGitStateInterests } from "@/renderer/state/remoteServers/pairedGitStateInterests";
+import {
+  setPairedGitWatch,
+  installPairedGitStateInterests,
+} from "@/renderer/state/remoteServers/pairedGitStateInterests";
 import {
   certPinForDesktop,
   createPairingActions,
@@ -559,6 +562,7 @@ installPairedGitStateInterests(() =>
 );
 
 registerRemoteProcedureHost({
+  setGitWatch: setPairedGitWatch,
   resolveThreadOwner: (threadId) => {
     const thread = useAppStore.getState().threads.find((candidate) => candidate.id === threadId);
     return remoteOwner(thread);

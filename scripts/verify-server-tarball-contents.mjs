@@ -26,7 +26,7 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
       required.add("resources/service-launcher/manifest.json");
       required.add(`resources/service-launcher/${target}/service-launcher-v1.exe`);
       required.add("resources/pty-job-owner/manifest.json");
-      required.add(`resources/pty-job-owner/${target}/pty-job-owner-v1.exe`);
+      required.add(`resources/pty-job-owner/${target}/poracode-pty-job-owner.exe`);
     }
     required.add("resources/execd/manifest.json");
     required.add(`resources/execd/${target}/execd-v1${target.startsWith("win32-") ? ".exe" : ""}`);

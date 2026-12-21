@@ -58,7 +58,7 @@ fun RemoteIntegrationsScreen(
     LaunchedEffect(section, lease?.key) {
         val allowed = when (section) {
             RemoteIntegrationsSection.Update -> access.canManageProjects
-            RemoteIntegrationsSection.Schedules -> access.canRead
+            RemoteIntegrationsSection.Schedules -> false // The pane refreshes on resume and host changes.
             RemoteIntegrationsSection.PrWatches -> access.canRead && state.prKey != null
         }
         if (allowed) composition.refresh(section)

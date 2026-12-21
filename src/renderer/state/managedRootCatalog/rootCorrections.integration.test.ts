@@ -54,7 +54,7 @@ import {
 import { getManagedRootCatalogStatus } from "@/renderer/state/managedRootCatalog/rootCatalogStore";
 import {
   activate,
-  dbUpsertProject,
+  dbUpsertProjects,
   externalClientFor,
   forwardedCommands,
   getSqlite,
@@ -1198,11 +1198,7 @@ describe("bounded catalog changes + project command results adoption (managed)",
   }, 60_000);
 
   it("returns a bounded project-command result for 2,000 rich projects without a full catalog read", async () => {
-    getSqlite().transaction(() => {
-      for (let index = 0; index < 2_000; index += 1) {
-        dbUpsertProject(representativeProject(index), index);
-      }
-    })();
+    dbUpsertProjects(Array.from({ length: 2_000 }, (_, index) => representativeProject(index)));
     await activate();
     await vi.waitFor(() => expect(getManagedRootCatalogStatus().status).toBe("ready"));
 

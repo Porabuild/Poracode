@@ -22,16 +22,9 @@ struct RemoteIntegrationsScheduleRunsView: View {
     .tint(Color.primary)
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
-    .task(id: schedule.id) {
+    .task(id: "\(schedule.id)|\(session.scheduleRevision)") {
+      do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
       await controller.load(scheduleID: schedule.id)
-      while !Task.isCancelled, controller.runs.contains(where: { $0.status == .running || $0.status == .waiting }) {
-        do {
-          try await Task.sleep(for: .seconds(2))
-        } catch {
-          return
-        }
-        await controller.load(scheduleID: schedule.id)
-      }
     }
   }
 

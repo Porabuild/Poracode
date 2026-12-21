@@ -123,7 +123,7 @@ function writeResourceFixtures(resourceRoot: string, omit?: string) {
   }
   for (const [resource, filename] of [
     ["service-launcher", "service-launcher-v1.exe"],
-    ["pty-job-owner", "pty-job-owner-v1.exe"],
+    ["pty-job-owner", "poracode-pty-job-owner.exe"],
     ["execd", "execd-v1.exe"],
   ] as const) {
     if (omit === resource) continue;
@@ -312,7 +312,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     rmSync(unexpected);
 
     for (const [resource, filename] of [
-      ["pty-job-owner", "pty-job-owner-v1.exe"],
+      ["pty-job-owner", "poracode-pty-job-owner.exe"],
       ["service-launcher", "service-launcher-v1.exe"],
     ] as const) {
       const target = join(resourceRoot, resource, "win32-arm64", filename);
@@ -349,8 +349,8 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     const files = stagePtyJobOwners(root, destination, ["win32-x64"]);
     expect(files).toEqual([
       "resources/pty-job-owner/manifest.json",
-      "resources/pty-job-owner/win32-arm64/pty-job-owner-v1.exe",
-      "resources/pty-job-owner/win32-x64/pty-job-owner-v1.exe",
+      "resources/pty-job-owner/win32-arm64/poracode-pty-job-owner.exe",
+      "resources/pty-job-owner/win32-x64/poracode-pty-job-owner.exe",
     ]);
     expect(readFileSync(join(destination, "pty-job-owner/manifest.json"))).toEqual(
       readFileSync(join(root, "pty-job-owner/manifest.json")),

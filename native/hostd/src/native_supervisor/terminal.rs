@@ -198,7 +198,7 @@ struct ServiceState {
     routing_confirmations: HashMap<String, ConfirmationRecord>,
     settings_confirmations: HashMap<String, ConfirmationRecord>,
     admission_refusals: u64,
-    pending_shells: std::collections::HashSet<String>,
+    pending_shells: HashMap<String, String>,
 }
 
 impl ServiceState {
@@ -477,16 +477,60 @@ impl TerminalAndCoreService {
     // Terminal / shell lifecycle
     // -----------------------------------------------------------------------
 
+    pub(super) fn close_worktree_terminals(&self, path: &str) -> Result<(), String> {
+        let terminals: Vec<_> = {
+            let (state, wait) = self
+                .shell_started
+                .wait_timeout_while(lock_unpoisoned(&self.state), Duration::from_secs(10), |s| {
+                    s.pending_shells
+                        .values()
+                        .any(|cwd| super::git_workspace::worktree_contains(path, cwd))
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if wait.timed_out() {
+                return Err(format!("Terminal still starting in {path}."));
+            }
+            state
+                .sessions
+                .iter()
+                .chain(&state.retiring_shells)
+                .filter_map(|(id, session)| {
+                    let shell = lock_unpoisoned(session);
+                    let cwd = match &shell.project_location {
+                        Some(
+                            ProjectLocation::Windows { path, .. }
+                            | ProjectLocation::Posix { path, .. },
+                        ) => path,
+                        _ => return None,
+                    };
+                    let workspace = shell.worktree_path.as_deref().unwrap_or(cwd);
+                    (!shell.start_in_home
+                        && super::git_workspace::worktree_contains(path, workspace))
+                    .then(|| (id.clone(), Arc::clone(session)))
+                })
+                .collect()
+        };
+        let mut result = Ok(());
+        for (id, session) in terminals {
+            if !matches!(self.retire_shell(&id, &session, true), Ok(true)) {
+                result = Err(format!(
+                    "Could not confirm terminal {id} stopped in {path}."
+                ));
+            }
+        }
+        result
+    }
+
     pub(super) fn close_shell(&self, id: &str) -> Result<Option<bool>, String> {
         let session = {
             let state = lock_unpoisoned(&self.state);
             let (state, _) = self
                 .shell_started
                 .wait_timeout_while(state, Duration::from_secs(10), |s| {
-                    s.pending_shells.contains(id)
+                    s.pending_shells.contains_key(id)
                 })
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.pending_shells.contains(id) {
+            if state.pending_shells.contains_key(id) {
                 None
             } else {
                 let Some(session) = state
@@ -590,7 +634,15 @@ impl TerminalAndCoreService {
         let (cols, rows) = parse_initial_size(payload.get("initialSize"))?;
 
         // Check admission policy before touching an existing shell.
-        let _admission = self.check_shell_admission(&shell_id)?;
+        let workspace = match &location {
+            ProjectLocation::Windows { path, .. } | ProjectLocation::Posix { path, .. }
+                if !start_in_home =>
+            {
+                worktree_path.as_deref().unwrap_or(path)
+            }
+            _ => "",
+        };
+        let _admission = self.check_shell_admission(&shell_id, workspace)?;
 
         // Retire any pre-existing shell with the same id before replacing it.
         let existing = {
@@ -1525,7 +1577,11 @@ impl TerminalAndCoreService {
         )
     }
 
-    fn check_shell_admission(&self, shell_id: &str) -> Result<ShellStartGuard<'_>, String> {
+    fn check_shell_admission(
+        &self,
+        shell_id: &str,
+        workspace: &str,
+    ) -> Result<ShellStartGuard<'_>, String> {
         let (_, policy, shell_cap) = self.read_admission_policy();
         let mut guard = lock_unpoisoned(&self.state);
         if let Some(refuse) = policy.get("refuseNewStarts").and_then(Value::as_str) {
@@ -1534,12 +1590,12 @@ impl TerminalAndCoreService {
                 "{refuse}: Host resource admission policy is unavailable."
             ));
         }
-        if guard.pending_shells.contains(shell_id) {
+        if guard.pending_shells.contains_key(shell_id) {
             return Err("Terminal shell is already starting.".to_owned());
         }
         let pending = guard
             .pending_shells
-            .iter()
+            .keys()
             .filter(|id| !guard.sessions.contains_key(*id))
             .count();
         let active_shells = guard
@@ -1557,7 +1613,9 @@ impl TerminalAndCoreService {
                 "host_resource_busy: Active terminal shell limit ({limit}) reached."
             ));
         }
-        guard.pending_shells.insert(shell_id.to_owned());
+        guard
+            .pending_shells
+            .insert(shell_id.to_owned(), workspace.to_owned());
         Ok(ShellStartGuard(
             &self.state,
             shell_id.to_owned(),
@@ -1580,7 +1638,7 @@ impl TerminalAndCoreService {
         let retiring_shells = guard.retiring_shells.len();
         let pending_shells = guard
             .pending_shells
-            .iter()
+            .keys()
             .filter(|id| !guard.sessions.contains_key(*id))
             .count();
         let refusals = guard.admission_refusals;
@@ -3641,17 +3699,17 @@ mod tests {
         let execd =
             Arc::new(ExecdClient::new(ExecdClientConfig::direct_only(temp.path())).expect("execd"));
         let service = TerminalAndCoreService::new(execd, bus, Some(db), None);
-        let first = service.check_shell_admission("first").expect("first");
+        let first = service.check_shell_admission("first", "").expect("first");
         std::thread::scope(|scope| {
             let service = &service;
             scope.spawn(move || {
-                assert!(service.check_shell_admission("second").is_err());
-                assert!(service.check_shell_admission("first").is_err());
+                assert!(service.check_shell_admission("second", "").is_err());
+                assert!(service.check_shell_admission("first", "").is_err());
                 assert_eq!(service.get_resource_admission_status((0, 0), (0, 0))["usage"]["terminalShells"]["pending"], 1);
             }).join().expect("join");
         });
         drop(first);
-        assert!(service.check_shell_admission("second").is_ok());
+        assert!(service.check_shell_admission("second", "").is_ok());
     }
 
     #[test]

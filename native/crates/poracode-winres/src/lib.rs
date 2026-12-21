@@ -46,7 +46,7 @@ const FIXED_FILE_INFO_SIZE: u16 = 52;
 struct VersionInfo<'a> {
     /// Shown as the process name in Task Manager and similar tools.
     description: &'a str,
-    /// The Cargo package name, which is also its binary name.
+    /// The Cargo binary name.
     internal_name: &'a str,
     version: &'a str,
     product_name: &'a str,
@@ -79,6 +79,11 @@ fn channel_assets(
 /// `description` into everything the calling package links: its binaries,
 /// and its test executables, which do not ship.
 pub fn embed(description: &str) -> io::Result<()> {
+    embed_bin(None, description)
+}
+
+/// Give one binary in a multi-binary crate its own process identity.
+pub fn embed_bin(binary: Option<&str>, description: &str) -> io::Result<()> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-env-changed=PORACODE_RELEASE_CHANNEL");
     println!("cargo::rerun-if-env-changed=PORACODE_CHANNEL");
@@ -87,7 +92,8 @@ pub fn embed(description: &str) -> io::Result<()> {
     {
         return Ok(());
     }
-    let name = build_env("CARGO_PKG_NAME")?;
+    let package = build_env("CARGO_PKG_NAME")?;
+    let name = binary.unwrap_or(&package);
     let version = build_env("CARGO_PKG_VERSION")?;
     let release_ch = env::var("PORACODE_RELEASE_CHANNEL").ok();
     let legacy_ch = env::var("PORACODE_CHANNEL").ok();
@@ -102,16 +108,20 @@ pub fn embed(description: &str) -> io::Result<()> {
         icon,
         &VersionInfo {
             description,
-            internal_name: &name,
+            internal_name: name,
             version: &version,
             product_name,
             numeric_version,
         },
     )?;
-    let path = PathBuf::from(build_env("OUT_DIR")?).join("poracode-winres.res");
+    let path = PathBuf::from(build_env("OUT_DIR")?).join(format!("{name}.res"));
     fs::write(&path, resource)?;
     // link.exe and lld-link take a .res file as a link input directly.
-    println!("cargo::rustc-link-arg={}", path.display());
+    if let Some(binary) = binary {
+        println!("cargo::rustc-link-arg-bin={binary}={}", path.display());
+    } else {
+        println!("cargo::rustc-link-arg={}", path.display());
+    }
     Ok(())
 }
 

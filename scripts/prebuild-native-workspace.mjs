@@ -13,6 +13,7 @@ import {
   cargoBuildEnv,
   cargoTargetDirectory,
   copyBuiltBinary,
+  helperBinaries,
   hostdScriptInputs,
   isMain,
   nativeSourceFingerprint,
@@ -267,13 +268,13 @@ export function stagePrebuiltBinaries({
   const ext = stageTargetId.startsWith("win32-") ? ".exe" : "";
 
   for (const spec of specs) {
-    const fileName = `${spec.binaryName}${ext}`;
-    const source = join(sourceDir, fileName);
-    if (!existsSync(source) || !statSync(source).isFile() || statSync(source).size === 0) {
-      throw new Error(`Missing or empty prebuilt binary ${source}`);
+    const files = helperBinaries(spec.binaryName, stageTargetId).map((binary) => binary + ext);
+    for (const file of files) {
+      const source = join(sourceDir, file);
+      if (!existsSync(source) || !statSync(source).isFile() || statSync(source).size === 0) {
+        throw new Error(`Missing or empty prebuilt binary ${source}`);
+      }
     }
-    const destination = join(repoRoot, spec.resourcesRelDir, stageTargetId, fileName);
-    copyBuiltBinary(source, destination);
     const fingerprint = nativeSourceFingerprint(
       nativeRoot,
       [
@@ -283,8 +284,12 @@ export function stagePrebuiltBinaries({
       ],
       targetDirectory,
     );
-    recordFreshness(destination, fingerprint, targetDirectory, profile, { macHostArchOnly });
-    console.log(`[prebuild-native-workspace] staged ${spec.packageName} -> ${destination}`);
+    for (const fileName of files) {
+      const destination = join(repoRoot, spec.resourcesRelDir, stageTargetId, fileName);
+      copyBuiltBinary(join(sourceDir, fileName), destination);
+      recordFreshness(destination, fingerprint, targetDirectory, profile, { macHostArchOnly });
+      console.log(`[prebuild-native-workspace] staged ${fileName} -> ${destination}`);
+    }
   }
 }
 
@@ -332,6 +337,9 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
         "--target",
         triple,
         ...(group.configPath ? ["--config", group.configPath] : []),
+        ...(platform === "win" && group.specs.some((spec) => spec.packageName === "poracode-hostd")
+          ? ["--features", "poracode-hostd/windows-desktop"]
+          : []),
         ...group.specs.flatMap((spec) => ["--package", spec.packageName]),
       ];
       console.log(
@@ -361,13 +369,17 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
       const exportRoot = resolve(repoRoot, options.exportDir);
       mkdirSync(exportRoot, { recursive: true });
       const ext = platform === "win" ? ".exe" : "";
-      for (const spec of specs) {
-        const source = builtBinary(targetDirectory, triple, profile, spec.binaryName, ext);
-        const dest = join(exportRoot, `${spec.binaryName}${ext}`);
+      const id = platform === "win" ? `win32-${arch}` : platform;
+      const binaries = specs.flatMap((spec) => helperBinaries(spec.binaryName, id));
+      for (const binary of binaries) {
+        const source = builtBinary(targetDirectory, triple, profile, binary, ext);
+        const dest = join(exportRoot, `${binary}${ext}`);
         mkdirSync(dirname(dest), { recursive: true });
         copyBuiltBinary(source, dest);
       }
-      console.log(`[prebuild-native-workspace] exported ${specs.length} binaries -> ${exportRoot}`);
+      console.log(
+        `[prebuild-native-workspace] exported ${binaries.length} binaries -> ${exportRoot}`,
+      );
     }
   }
 }

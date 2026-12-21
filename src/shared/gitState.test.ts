@@ -8,6 +8,7 @@ import {
   gitTargetKey,
   pullRequestBranchKey,
   pullRequestKey,
+  gitStatePatchSchema,
   gitStateSnapshotSchema,
 } from "./gitState";
 
@@ -194,4 +195,15 @@ describe("mergedPrBasePullRemote", () => {
     ]);
     expect(mergedPrBasePullRemote(status, "main")).toEqual(null);
   });
+});
+
+it("accepts older Git patches and never persists file invalidations", () => {
+  const old = { revision: 1, targets: {} };
+  expect(gitStatePatchSchema.parse(old)).toEqual(old);
+  const patch = gitStatePatchSchema.parse({
+    ...old,
+    treeChanged: { hostId: "host", projectId: "p" },
+  });
+  expect(applyGitStatePatch(emptyGitStateSnapshot(), patch)).not.toHaveProperty("treeChanged");
+  expect(gitStatePatchSchema.safeParse({ ...old, treeChanged: {} }).success).toBe(false);
 });

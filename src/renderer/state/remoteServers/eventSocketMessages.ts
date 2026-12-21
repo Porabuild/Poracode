@@ -1,3 +1,5 @@
+import { refreshWatchedFiles, useFileEditorStore } from "../fileEditorStore";
+import { notifyScheduleChanges } from "./scheduleChanges";
 import { readBridge } from "@/renderer/bridge";
 import { hasAnyClientBridge } from "@/renderer/clientRuntime";
 import { rememberHistoryContentOmissions } from "../historyDelivery";
@@ -251,6 +253,14 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
     else setRemoteServerSnapshotSeq(connectionKey, 0, epoch);
   };
 
+  function reconcileOpenViews() {
+    notifyScheduleChanges(connectionKey);
+    // An offline edit may leave the same Git status, including for ignored files.
+    const root = useFileEditorStore.getState().rootContext;
+    if (root?.remoteServerId === connectionKey)
+      refreshWatchedFiles(root.projectId, root.worktreePath);
+  }
+
   const dispatchParsed = (message: ReturnType<RemoteDesktopClient["parseSocketMessage"]>) => {
     try {
       if (message.type === "cross-host-read-request" || message.type === "cross-host-read-cancel") {
@@ -264,6 +274,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
       if (message.type === "ready") {
         readyReplayCeiling = message.seq;
         noteReady(message.seq, message.epoch);
+        reconcileOpenViews();
         return;
       }
       if (handleAgentVisionServerMessage(connectionKey, message)) return;
@@ -288,6 +299,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
           noteClientDetectedLoss();
           return;
         }
+        notifyScheduleChanges(connectionKey, message.event);
         const open = get().openThread;
         const appState = useAppStore.getState();
         const runtimeThreadIds = cachedThreadIds(get().runtime[connectionKey]?.threads ?? []);
@@ -424,6 +436,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
         socketSequenceFloor = Math.max(socketSequenceFloor, message.seq);
       }
       if (message.type === "resync-required") {
+        reconcileOpenViews();
         // HTTP snapshots may already describe a later point on a live
         // host. Only this socket's cursor/frame history, or the epoch its
         // `ready` reported, proves a restart.

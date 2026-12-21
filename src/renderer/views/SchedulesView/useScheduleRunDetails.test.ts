@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { notifyScheduleChanges } from "@/renderer/state/remoteServers/scheduleChanges";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ScheduledTaskRun } from "@/shared/contracts";
@@ -34,7 +35,10 @@ describe("selected schedule run ownership", () => {
       await act(async () => {});
       h.rerender({ inbox: undefined });
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        notifyScheduleChanges(undefined, { type: "schedule-run-updated", scheduleId: "schedule" });
+        await vi.advanceTimersByTimeAsync(100);
       });
       expect(h.result.current.run?.status).toBe("cancelled");
       expect(vi.getTimerCount()).toBe(0);
@@ -69,7 +73,7 @@ describe("selected schedule run ownership", () => {
     h.unmount();
   });
 
-  it("shows a detail read failure and clears it after successful polling", async () => {
+  it("shows a detail read failure and clears it after a host notification", async () => {
     vi.useFakeTimers();
     try {
       const fetch = vi
@@ -80,7 +84,10 @@ describe("selected schedule run ownership", () => {
       await act(async () => {});
       expect(h.result.current.loadError).toBe("offline");
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        notifyScheduleChanges(undefined, { type: "schedule-run-updated", scheduleId: "schedule" });
+        await vi.advanceTimersByTimeAsync(100);
       });
       expect(h.result.current.loadError).toBe("");
       expect(h.result.current.run?.status).toBe("cancelled");

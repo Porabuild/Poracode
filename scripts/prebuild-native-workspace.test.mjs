@@ -94,6 +94,7 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
   await mkdir(join(root, "native", "target"), { recursive: true });
   await mkdir(join(root, "scripts", "lib"), { recursive: true });
   await mkdir(join(root, "src", "shared", "remote", "protocol"), { recursive: true });
+  await mkdir(join(root, "protocol", "remote", "v3", "fixtures"), { recursive: true });
   await mkdir(join(root, "prebuilt"), { recursive: true });
 
   await writeFile(join(root, "native", "Cargo.toml"), '[workspace]\nmembers = ["hostd"]\n');
@@ -105,6 +106,8 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
   await writeFile(join(root, "scripts", "prepare-hostd.mjs"), "// spec\n");
   for (const path of hostdScriptInputs(root)) await writeFile(path, "fixture\n");
   await writeFile(join(root, "prebuilt", "poracode-hostd.exe"), "hostd-bytes");
+  await writeFile(join(root, "prebuilt", "poracode-profile-owner.exe"), "profile");
+  await writeFile(join(root, "prebuilt", "poracode-shell-listener.exe"), "listeners");
 
   const specs = [PREBUILD_HELPER_SPECS["poracode-hostd"]];
   stagePrebuiltBinaries({
@@ -118,6 +121,8 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
 
   const staged = join(root, "resources", "hostd", "win32-arm64", "poracode-hostd.exe");
   assert.equal(await readFile(staged, "utf8"), "hostd-bytes");
+  assert.equal(await readFile(join(staged, "../poracode-profile-owner.exe"), "utf8"), "profile");
+  assert.equal(await readFile(join(staged, "../poracode-shell-listener.exe"), "utf8"), "listeners");
 
   const fp = nativeSourceFingerprint(
     join(root, "native"),
@@ -164,6 +169,7 @@ void test("fast server builds stage the batch for prepare without marking releas
   const driver = join(root, "scripts", "lib", "native-helper-prepare.mjs");
   await mkdir(join(root, "scripts", "lib"), { recursive: true });
   await mkdir(join(root, "src", "shared", "remote", "protocol"), { recursive: true });
+  await mkdir(join(root, "protocol", "remote", "v3", "fixtures"), { recursive: true });
   await writeFile(driver, "driver");
   for (const path of hostdScriptInputs(root)) await writeFile(path, "fixture");
   const specs = resolvePackageSet("server-host");
@@ -187,6 +193,10 @@ void test("fast server builds stage the batch for prepare without marking releas
     const output = join(target, triple, "ci-release");
     await mkdir(output, { recursive: true });
     for (const spec of specs) await writeFile(join(output, spec.binaryName + ext), spec.binaryName);
+    if (ext === ".exe") {
+      await writeFile(join(output, "poracode-profile-owner.exe"), "profile");
+      await writeFile(join(output, "poracode-shell-listener.exe"), "listeners");
+    }
     runPrebuild(
       parseArgs(["--set", "server-host", "--target", triple, "--profile", "ci-release"]),
       {

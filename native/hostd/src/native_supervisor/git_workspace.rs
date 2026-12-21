@@ -30,6 +30,7 @@ use super::git_admission::{
     global_git_admission, is_git_admission_error,
 };
 use crate::events::EventBus;
+use crate::upgrade_backup::directory_identity;
 
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const GIT_DIFF_TIMEOUT: Duration = Duration::from_secs(15);
@@ -4253,8 +4254,20 @@ fn same_repository_identity(host_a: &str, repo_a: &str, host_b: &str, repo_b: &s
 // Service Struct, Constructor, Dispatch & Shutdown
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
+const PENDING_WORKTREE_REMOVALS: &str = "pending-worktree-removals.v1";
+
+type BeforeWorktreeRemove = dyn Fn(&str) -> Result<(), String> + Send + Sync;
+
+mod live;
+
 pub struct GitWorkspaceService {
+    live: OnceLock<Arc<live::LiveGit>>,
+    watches: Mutex<live::Watches>,
     base_dir: PathBuf,
+    before_worktree_remove: Box<BeforeWorktreeRemove>,
+    #[cfg(windows)]
+    removal_worker: Mutex<Option<mpsc::Sender<()>>>,
     helper: Arc<HelperManager>,
     config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -4265,9 +4278,18 @@ pub struct GitWorkspaceService {
 }
 
 impl GitWorkspaceService {
-    pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
-        Self {
+    pub fn new(
+        base_dir: PathBuf,
+        events: Arc<EventBus>,
+        before_worktree_remove: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        let service = Self {
             base_dir,
+            before_worktree_remove: Box::new(before_worktree_remove),
+            #[cfg(windows)]
+            removal_worker: Mutex::new(None),
+            live: OnceLock::new(),
+            watches: Mutex::default(),
             helper: HelperManager::new(),
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),
@@ -4275,7 +4297,14 @@ impl GitWorkspaceService {
             untracked_stats_cache: Mutex::new(HashMap::new()),
             watcher: WatcherCoordinator::new(events),
             shutdown: AtomicBool::new(false),
+        };
+        #[cfg(windows)]
+        if service.base_dir.is_absolute()
+            && service.base_dir.join(PENDING_WORKTREE_REMOVALS).is_dir()
+        {
+            let _ = service.wake_removal_worker();
         }
+        service
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
@@ -4285,6 +4314,14 @@ impl GitWorkspaceService {
     pub fn clean_shutdown(&self) {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
+        }
+        #[cfg(windows)]
+        self.removal_worker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(live) = self.live.get() {
+            live.stop();
         }
         self.watcher.shutdown();
         self.helper.shutdown();
@@ -4793,6 +4830,22 @@ fn count_unified_diff_stats(diff: &str) -> (usize, usize, usize) {
     (files, insertions, deletions)
 }
 
+/// Only an HTTP(S) origin on the owning host confirms a memory binding.
+/// Raw SSH aliases can identify a different repository on another machine.
+pub(crate) fn memory_repo_key(location: &Value) -> Option<String> {
+    let location: ProjectLocation = serde_json::from_value(location.clone()).ok()?;
+    if !Path::new(&location.fs_path()).join(".git").exists() {
+        return None;
+    }
+    let url = exec_git(&location, &["remote", "get-url", "origin"]).ok()?;
+    let url = url.trim();
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return None;
+    }
+    let remote = parse_forge_remote(url)?;
+    Some(format!("{}/{}", remote.host, remote.path).to_lowercase())
+}
+
 fn thread_transfer_repo_identity(url: &str) -> Option<String> {
     let parsed = parse_forge_remote(url.trim())?;
     let host = parsed
@@ -4821,6 +4874,23 @@ fn count_porcelain_v1_z_entries(output: &str) -> usize {
         i += 1;
     }
     count
+}
+
+pub(super) fn worktree_contains(root: &str, cwd: &str) -> bool {
+    if !Path::new(cwd).is_absolute() {
+        return false;
+    }
+    if cfg!(windows) {
+        is_path_under_root(
+            &lexical_normalize(cwd).to_lowercase(),
+            &lexical_normalize(root).to_lowercase(),
+        )
+    } else {
+        Path::new(cwd).starts_with(root)
+            && !Path::new(cwd)
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+    }
 }
 
 fn is_path_under_root(path: &str, root: &str) -> bool {
@@ -5325,36 +5395,195 @@ impl GitWorkspaceService {
         })
     }
 
-    fn remove_worktree_directory(
-        &self,
-        location: &ProjectLocation,
-        path: &str,
-    ) -> Result<(), String> {
-        if location.is_wsl() {
-            return Err(format!("WSL bridge unavailable to delete \"{path}\""));
+    #[cfg(windows)]
+    fn wake_removal_worker(&self) -> Result<(), String> {
+        let mut worker = self
+            .removal_worker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(tx) = worker.as_ref()
+            && tx.send(()).is_ok()
+        {
+            return Ok(());
         }
-        let p = Path::new(path);
-        if p.exists() {
-            fs::remove_dir_all(p)
-                .map_err(|err| format!("Failed to delete worktree directory {path}: {err}"))?;
-        }
+        let root = self.base_dir.join(PENDING_WORKTREE_REMOVALS);
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("worktree-removal".into())
+            .spawn(move || {
+                let mut delay = Duration::from_millis(250);
+                loop {
+                    if Self::retry_worktree_removals(&root) {
+                        match rx.recv_timeout(delay) {
+                            Err(RecvTimeoutError::Disconnected) => return,
+                            Err(RecvTimeoutError::Timeout) => {
+                                delay = (delay * 2).min(Duration::from_secs(30));
+                                continue;
+                            }
+                            Ok(()) => {}
+                        }
+                    } else if rx.recv().is_err() {
+                        return;
+                    }
+                    delay = Duration::from_millis(250);
+                }
+            })
+            .map_err(|err| err.to_string())?;
+        *worker = Some(tx);
         Ok(())
     }
 
-    fn remove_worktree_registration(
+    #[cfg(windows)]
+    fn remove_windows_remnants(path: &Path, original: (u64, u64)) -> std::io::Result<bool> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        // Deny renames until all recursive operations are done. Only the final,
+        // nonrecursive rmdir needs to run without this handle.
+        let pin = fs::OpenOptions::new()
+            .read(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+            .open(path)?;
+        if directory_identity(path).map_err(std::io::Error::other)? != original {
+            return Ok(false);
+        }
+        match fs::symlink_metadata(path.join(".git")) {
+            Ok(_) => return Ok(false),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        for item in fs::read_dir(path)? {
+            let item = item?;
+            let attrs = item.metadata()?.file_attributes();
+            if attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+                fs::remove_file(item.path())?;
+            } else if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                fs::remove_dir(item.path())?;
+            } else {
+                fs::remove_dir_all(item.path())?;
+            }
+        }
+        drop(pin);
+        fs::remove_dir(path)?;
+        Ok(true)
+    }
+
+    #[cfg(windows)]
+    fn retry_worktree_removals(root: &Path) -> bool {
+        if directory_identity(root).is_err() {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            return true;
+        };
+        let mut pending = false;
+        for entry in entries.flatten() {
+            let record = entry.path();
+            if record.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(bytes) = crate::windows_file::at_path(&record).and_then(|_| fs::read(&record))
+            else {
+                pending = true;
+                continue;
+            };
+            let Ok((path, original)) = serde_json::from_slice::<(PathBuf, (u64, u64))>(&bytes)
+            else {
+                continue;
+            };
+            // Only finish the exact directory authorized by the original request.
+            // A new checkout can reuse the same name while the host is down.
+            if path.is_absolute()
+                && path.file_name().is_some()
+                && path.try_exists().unwrap_or(true)
+                && Self::remove_windows_remnants(&path, original).is_err()
+            {
+                pending = true;
+                continue;
+            }
+            pending |= fs::remove_file(record).is_err();
+        }
+        pending
+    }
+
+    #[cfg(windows)]
+    fn defer_worktree_removal(&self, path: &Path, original: (u64, u64)) -> Result<(), String> {
+        let root = self.base_dir.join(PENDING_WORKTREE_REMOVALS);
+        if !root.is_absolute()
+            || !matches!(fs::symlink_metadata(path.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(format!(
+                "Cannot defer worktree removal at {}.",
+                path.display()
+            ));
+        }
+        if !root.exists()
+            && let Err(err) = crate::windows_file::create_owner_only_directory(&root)
+            && !root.is_dir()
+        {
+            return Err(err.to_string());
+        }
+        directory_identity(&root)?;
+        let record = root.join(format!("{}.json", Uuid::new_v4()));
+        let tmp = record.with_extension("tmp");
+        let bytes = serde_json::to_vec(&(path, original)).map_err(|err| err.to_string())?;
+        fs::write(&tmp, bytes)
+            .and_then(|()| fs::rename(&tmp, &record))
+            .map_err(|err| err.to_string())?;
+        self.wake_removal_worker()
+    }
+
+    fn remove_worktree_directory(
         &self,
-        location: &ProjectLocation,
-        worktree: &GitWorktreeInfo,
-    ) -> bool {
-        let _ = self.remove_worktree_directory(location, &worktree.path);
-        let _ = exec_git(location, &["worktree", "prune"]);
-        let target_norm = comparable_worktree_path(location, &worktree.path);
-        self.list_worktrees_internal(location)
-            .map(|wts| {
-                !wts.iter()
-                    .any(|w| comparable_worktree_path(location, &w.path) == target_norm)
-            })
-            .unwrap_or(false)
+        path: &str,
+        original: Option<(u64, u64)>,
+    ) -> Result<(), String> {
+        let directory = Path::new(path);
+        let exists = || {
+            directory
+                .try_exists()
+                .map_err(|err| format!("Cannot inspect {path}: {err}"))
+        };
+        if !exists()? {
+            return Ok(());
+        }
+        // Git can unregister the worktree before a locked file is released.
+        // Never retry a recursive delete against a replacement directory.
+        let id = original.ok_or_else(|| format!("Unexpected directory at {path}."))?;
+        #[cfg(not(windows))]
+        {
+            if directory_identity(directory)? != id {
+                return Err(format!("Worktree directory changed at {path}."));
+            }
+            fs::remove_dir_all(directory)
+                .map_err(|err| format!("Failed to delete worktree directory {path}: {err}"))?;
+        }
+        #[cfg(windows)]
+        let started = Instant::now();
+        #[cfg(windows)]
+        loop {
+            match Self::remove_windows_remnants(directory, id) {
+                Ok(true) => break,
+                Ok(false) => return Err(format!("Worktree directory changed at {path}.")),
+                Err(err) if matches!(err.raw_os_error(), Some(5 | 32 | 33 | 145)) => {
+                    if started.elapsed() >= Duration::from_millis(500) {
+                        return self.defer_worktree_removal(directory, id);
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                    if !exists()? {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    return Err(format!("Failed to delete worktree directory {path}: {err}"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn remove_worktree_internal(
@@ -5402,44 +5631,71 @@ impl GitWorkspaceService {
                 }
             }
             Err(err) => {
-                if expected_branch.is_some() || expected_owner_token.is_some() || !delete_branch {
+                if force
+                    || expected_branch.is_some()
+                    || expected_owner_token.is_some()
+                    || !delete_branch
+                {
                     return Err(err);
                 }
             }
         }
 
         if force && listed_ok && registered.is_none() {
+            if !location.is_wsl()
+                && Path::new(path)
+                    .try_exists()
+                    .map_err(|err| err.to_string())?
+            {
+                return Err(format!("Cannot remove unregistered directory {path}."));
+            }
             exec_git(location, &["worktree", "prune"])?;
             return Ok(());
         }
 
+        let local = registered.as_ref().filter(|_| force && !location.is_wsl());
+        let mut original = None;
+        if let Some(wt) = local {
+            let directory = Path::new(&wt.path);
+            if directory.try_exists().map_err(|err| err.to_string())? {
+                if !directory.join(".git").is_file() {
+                    return Err(format!("Missing worktree marker at {}.", wt.path));
+                }
+                original = Some(directory_identity(directory)?);
+                (self.before_worktree_remove)(&wt.path)?;
+                if directory_identity(directory).ok() != original {
+                    return Err(format!("Worktree directory changed at {}.", wt.path));
+                }
+            }
+        }
         let mut remove_args = vec!["worktree", "remove"];
         if force {
             remove_args.extend(["--force", "--force"]);
         }
-        remove_args.push(path);
+        remove_args.extend([
+            "--",
+            registered.as_ref().map_or(path, |wt| wt.path.as_str()),
+        ]);
         let opts = GitExecOptions {
             timeout: GIT_WORKTREE_REMOVE_TIMEOUT,
             ..GitExecOptions::default()
         };
 
-        if let Err(err) = exec_git_opts(location, &remove_args, &opts) {
-            if !force || registered.as_ref().is_some_and(|w| w.is_main) {
+        let result = exec_git_opts(location, &remove_args, &opts);
+        if let Some(wt) = local {
+            self.remove_worktree_directory(&wt.path, original)?;
+        }
+        if let Err(err) = result {
+            if !force || registered.is_none() {
                 return Err(err);
             }
-            if let Some(ref wt) = registered {
-                if !self.remove_worktree_registration(location, wt) {
-                    return Err(err);
-                }
-            } else {
-                let _ = exec_git(location, &["worktree", "prune"]);
-                let remaining = self.list_worktrees_internal(location).unwrap_or_default();
-                if remaining
-                    .iter()
-                    .any(|w| comparable_worktree_path(location, &w.path) == target_norm)
-                {
-                    return Err(err);
-                }
+            exec_git(location, &["worktree", "prune"])?;
+            if self
+                .list_worktrees_internal(location)?
+                .iter()
+                .any(|w| comparable_worktree_path(location, &w.path) == target_norm)
+            {
+                return Err(err);
             }
         }
 
@@ -5521,6 +5777,7 @@ impl GitWorkspaceService {
 
         exec_git(&location, &["worktree", "prune"])?;
         let worktrees = self.list_worktrees_internal(&location)?;
+        let mut failures = Vec::new();
         for wt in worktrees {
             if wt.is_main {
                 continue;
@@ -5531,8 +5788,16 @@ impl GitWorkspaceService {
                 .any(|root| is_path_under_root(&norm_wt, root));
             let is_active = active_paths.iter().any(|p| p == &norm_wt);
             if is_managed && !is_active {
-                let _ = self.remove_worktree_internal(&location, &wt.path, true, false, None, None);
+                self.watcher.unwatch_worktree(&wt.path);
+                if let Err(err) = self.with_repo_lock(&location, || {
+                    self.remove_worktree_internal(&location, &wt.path, true, false, None, None)
+                }) {
+                    failures.push(err);
+                }
             }
+        }
+        if !failures.is_empty() {
+            return Err(failures.join("\n"));
         }
         Ok(Value::Null)
     }
@@ -6943,7 +7208,9 @@ impl GitWorkspaceService {
         let worktrees = self.list_worktrees_internal(&new_location)?;
         let repaired_worktrees = worktrees.into_iter().filter(|w| !w.is_main).count();
         self.watcher.search.invalidate_prefix("");
-        self.watcher.watch_project(project_id, new_location);
+        self.handle_git_watch_project(
+            &json!({"projectId":project_id,"projectLocation":new_location}),
+        )?;
         Ok(json!({ "repairedWorktrees": repaired_worktrees }))
     }
 
@@ -7473,6 +7740,7 @@ enum WatcherCommand {
     },
     UnwatchWorktree {
         path: String,
+        ack: mpsc::SyncSender<()>,
     },
     Shutdown,
 }
@@ -7874,6 +8142,7 @@ impl WatcherActor {
     }
 
     fn handle_command(&mut self, cmd: WatcherCommand) -> bool {
+        let mut project_watch = None;
         let ack = match cmd {
             WatcherCommand::WatchProject {
                 project_id,
@@ -7890,6 +8159,7 @@ impl WatcherActor {
                         target.search_prefix = format!("{}|", location.identity());
                     }
                 }
+                project_watch = Some(key);
                 Some(ack)
             }
             WatcherCommand::WatchWorktrees {
@@ -7941,7 +8211,7 @@ impl WatcherActor {
                 }
                 None
             }
-            WatcherCommand::UnwatchWorktree { path } => {
+            WatcherCommand::UnwatchWorktree { path, ack } => {
                 let target_norm = to_forward_slash(&path).to_lowercase();
                 let to_remove: Vec<WatchTargetKey> = self
                     .targets
@@ -7956,14 +8226,37 @@ impl WatcherActor {
                 for k in to_remove {
                     self.remove_target(&k);
                 }
-                None
+                Some(ack)
             }
             WatcherCommand::Shutdown => return true,
         };
         if self.paths_dirty {
             self.sync_paths();
         }
-        if let Some(ack) = ack {
+        // Acknowledge only after the checkout and any external Git dirs
+        // are covered. A dropped ack keeps the caller's recovery path active.
+        if let Some(ack) = ack
+            && project_watch.is_none_or(|key| {
+                self.targets.get(&key).is_some_and(|target| {
+                    // Status can discover a parent repository. Watching only a
+                    // subdirectory misses its index, refs and sibling changes.
+                    if target.git_dirs.is_empty()
+                        && target
+                            .root
+                            .ancestors()
+                            .skip(1)
+                            .any(|parent| parent.join(".git").exists())
+                    {
+                        return false;
+                    }
+                    target.paths.iter().all(|path| {
+                        self.registered
+                            .iter()
+                            .any(|root| path_starts_with_norm(path, root))
+                    })
+                })
+            })
+        {
             let _ = ack.send(());
         }
         false
@@ -8446,13 +8739,13 @@ impl WatcherCoordinator {
         }
     }
 
-    fn watch_project(self: &Arc<Self>, project_id: &str, location: ProjectLocation) {
+    fn watch_project(self: &Arc<Self>, project_id: &str, location: ProjectLocation) -> bool {
         if let ProjectLocation::Wsl {
             distro, linux_path, ..
         } = location
         {
             if !cfg!(windows) {
-                return;
+                return false;
             }
             self.unwatch_project(project_id);
             let watch = WslProjectWatch::start(
@@ -8467,7 +8760,7 @@ impl WatcherCoordinator {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(project_id.to_owned(), watch);
-            return;
+            return true;
         }
         if self.ensure_started().is_some() {
             let (ack_tx, ack_rx) = mpsc::sync_channel(1);
@@ -8476,8 +8769,9 @@ impl WatcherCoordinator {
                 location,
                 ack: ack_tx,
             });
-            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+            return ack_rx.recv_timeout(Duration::from_secs(2)).is_ok();
         }
+        false
     }
 
     fn watch_worktrees(self: &Arc<Self>, project_id: &str, worktree_paths: Vec<String>) {
@@ -8568,9 +8862,12 @@ impl WatcherCoordinator {
             .unwrap_or_else(|p| p.into_inner())
             .is_some()
         {
+            let (ack, done) = mpsc::sync_channel(1);
             self.enqueue(WatcherCommand::UnwatchWorktree {
                 path: path.to_owned(),
+                ack,
             });
+            let _ = done.recv_timeout(Duration::from_secs(2));
         }
     }
 
@@ -8641,7 +8938,11 @@ impl GitWorkspaceService {
     fn handle_git_watch_project(&self, payload: &Value) -> Result<Value, String> {
         let project_id = required_str(payload, "projectId")?;
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
-        self.watcher.watch_project(project_id, location);
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.local.insert(project_id.to_owned(), location);
+        if !watches.apply(&self.watcher, project_id) {
+            return Err("Git project watch unavailable".into());
+        }
         Ok(Value::Null)
     }
 
@@ -8655,13 +8956,20 @@ impl GitWorkspaceService {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        self.watcher.watch_worktrees(project_id, worktree_paths);
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches
+            .local_paths
+            .insert(project_id.to_owned(), worktree_paths);
+        watches.apply_paths(&self.watcher, project_id);
         Ok(Value::Null)
     }
 
     fn handle_git_unwatch_project(&self, payload: &Value) -> Result<Value, String> {
         let project_id = required_str(payload, "projectId")?;
-        self.watcher.unwatch_project(project_id);
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.local.remove(project_id);
+        watches.local_paths.remove(project_id);
+        watches.apply(&self.watcher, project_id);
         Ok(Value::Null)
     }
 }
@@ -10323,7 +10631,7 @@ mod tests {
 
     fn make_service(base: &Path) -> (GitWorkspaceService, Arc<EventBus>) {
         let bus = Arc::new(EventBus::new());
-        let svc = GitWorkspaceService::new(base.to_path_buf(), Arc::clone(&bus));
+        let svc = GitWorkspaceService::new(base.to_path_buf(), Arc::clone(&bus), |_| Ok(()));
         (svc, bus)
     }
 
@@ -10625,6 +10933,226 @@ mod tests {
             .dispatch("gitListWorktrees", &json!({ "projectLocation": loc }))
             .unwrap();
         assert_eq!(listed_after["worktrees"].as_array().unwrap().len(), 1);
+        assert!(!Path::new(&wt_path).exists());
+
+        fs::create_dir(&wt_path).unwrap();
+        let unrelated = Path::new(&wt_path).join("unrelated");
+        fs::write(&unrelated, "keep").unwrap();
+        assert!(
+            svc.dispatch(
+                "gitRemoveWorktree",
+                &json!({ "projectLocation": loc, "path": wt_path, "force": true }),
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "keep");
+        svc.clean_shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_removal_stops_only_owned_terminals_before_git() {
+        use super::super::execd_client::{ExecdClient, ExecdClientConfig, ExecdStartParams};
+        use super::super::terminal::{ProjectLocation as TerminalLocation, TerminalAndCoreService};
+
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let bus = Arc::new(EventBus::new());
+        let execd = Arc::new(ExecdClient::new(ExecdClientConfig::direct_only(tmp.path())).unwrap());
+        let terminals = Arc::new(TerminalAndCoreService::new(
+            Arc::clone(&execd),
+            Arc::clone(&bus),
+            None,
+            None,
+        ));
+        let svc = GitWorkspaceService::new(tmp.path().to_owned(), bus, {
+            let terminals = Arc::clone(&terminals);
+            move |path| {
+                assert!(Path::new(path).join(".git").is_file());
+                terminals.close_worktree_terminals(path)
+            }
+        });
+        let loc = json!({ "kind": "windows", "path": repo });
+        let added = svc.dispatch("gitAddWorktree", &json!({
+            "projectLocation": loc, "branch": "owned", "createBranch": true, "startPoint": "main",
+        })).unwrap();
+        let path = added["path"].as_str().unwrap();
+        for (id, cwd) in [("owned", path), ("other", repo.to_str().unwrap())] {
+            let mut params = ExecdStartParams::new(id, "cmd.exe", cwd);
+            params.args = vec!["/d".into(), "/q".into()];
+            terminals
+                .start_thread_terminal(
+                    id,
+                    params,
+                    Some(TerminalLocation::Windows {
+                        path: cwd.to_owned(),
+                        remote_server_id: None,
+                    }),
+                    None,
+                )
+                .unwrap();
+            assert!(!execd.thread_scopes_clear(id));
+        }
+        let mut remove = json!({ "projectLocation": loc, "path": path, "force": true, "expectedBranch": "wrong" });
+        assert!(svc.dispatch("gitRemoveWorktree", &remove).is_err());
+        assert!(!execd.thread_scopes_clear("owned"));
+        remove["expectedBranch"] = json!("owned");
+        svc.dispatch("gitRemoveWorktree", &remove).unwrap();
+        assert!(!Path::new(path).exists());
+        assert!(execd.thread_scopes_clear("owned"));
+        assert!(!execd.thread_scopes_clear("other"));
+        terminals.clean_shutdown();
+        svc.clean_shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_removal_skips_reused_paths_after_restart() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join(PENDING_WORKTREE_REMOVALS);
+        fs::create_dir(&root).unwrap();
+        for name in ["replacement", "new-checkout", "original"] {
+            let path = tmp.path().join(name);
+            fs::create_dir(&path).unwrap();
+            let id = directory_identity(&path).unwrap();
+            fs::write(
+                root.join(format!("{name}.json")),
+                serde_json::to_vec(&(&path, id)).unwrap(),
+            )
+            .unwrap();
+            if name == "replacement" {
+                fs::rename(&path, tmp.path().join("old")).unwrap();
+                fs::create_dir(&path).unwrap();
+            } else if name == "new-checkout" {
+                fs::write(path.join(".git"), "new").unwrap();
+            }
+            fs::write(path.join("data"), "keep").unwrap();
+        }
+        assert!(!GitWorkspaceService::retry_worktree_removals(&root));
+        assert!(tmp.path().join("replacement/data").exists());
+        assert!(tmp.path().join("new-checkout/data").exists());
+        assert!(!tmp.path().join("original").exists());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_removal_cleans_dangling_skill_junctions() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = json!({ "kind": "windows", "path": repo });
+        let added = svc.dispatch("gitAddWorktree", &json!({
+            "projectLocation": loc, "branch": "skills", "createBranch": true, "startPoint": "main",
+        })).unwrap();
+        let path = PathBuf::from(added["path"].as_str().unwrap());
+        let skills = path.join(".factory/skills");
+        fs::create_dir_all(&skills).unwrap();
+        for name in ["dangling", "live"] {
+            let target = tmp.path().join(name);
+            fs::create_dir(&target).unwrap();
+            assert!(
+                Command::new("cmd.exe")
+                    .current_dir(&skills)
+                    .args(["/d", "/c", "mklink", "/J", name])
+                    .arg(&target)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            if name == "dangling" {
+                fs::remove_dir(&target).unwrap();
+            } else {
+                fs::write(target.join("sentinel"), "keep").unwrap();
+            }
+        }
+        svc.watcher
+            .watch_worktrees("project", vec![path.to_string_lossy().into_owned()]);
+        svc.dispatch(
+            "gitRemoveWorktree",
+            &json!({
+                "projectLocation": loc, "path": path, "force": true,
+            }),
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("live/sentinel")).unwrap(),
+            "keep"
+        );
+        svc.clean_shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worktree_removal_handles_locked_files_in_one_request() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, _) = make_service(tmp.path());
+        let loc = json!({ "kind": "windows", "path": repo });
+        for branch in ["temporary-lock", "persistent-lock", "host-restart"] {
+            let added = svc.dispatch(
+                "gitAddWorktree",
+                &json!({ "projectLocation": loc, "branch": branch, "createBranch": true, "startPoint": "main" }),
+            ).unwrap();
+            let path = PathBuf::from(added["path"].as_str().unwrap());
+            let lock = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(path.join("locked.txt"))
+                .unwrap();
+            let request = json!({ "projectLocation": loc, "path": path, "force": true, "deleteBranch": true });
+            let remove = || svc.dispatch("gitRemoveWorktree", &request);
+            if branch == "temporary-lock" {
+                let marker = path.join(".git");
+                let release = thread::spawn(move || {
+                    let start = Instant::now();
+                    while marker.exists() && start.elapsed() < Duration::from_secs(10) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    thread::sleep(Duration::from_millis(350));
+                    drop(lock);
+                });
+                let result = remove();
+                release.join().unwrap();
+                result.unwrap();
+                assert!(!path.exists());
+                let listed = svc
+                    .dispatch("gitListWorktrees", &json!({ "projectLocation": loc }))
+                    .unwrap();
+                assert_eq!(listed["worktrees"].as_array().unwrap().len(), 1);
+            } else {
+                remove().unwrap();
+                assert!(path.join("locked.txt").exists());
+                assert!(
+                    !svc.branch_exists(&serde_json::from_value(loc.clone()).unwrap(), branch)
+                        .unwrap()
+                );
+                let restarted = (branch == "host-restart").then(|| {
+                    svc.clean_shutdown();
+                    make_service(tmp.path()).0
+                });
+                drop(lock);
+                let start = Instant::now();
+                while path.exists() && start.elapsed() < Duration::from_secs(10) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                assert!(!path.exists(), "{branch} left the directory behind");
+                if let Some(restarted) = restarted {
+                    restarted.clean_shutdown();
+                }
+            }
+        }
         svc.clean_shutdown();
     }
 
@@ -11935,11 +12463,162 @@ mod tests {
     }
 
     #[test]
+    fn watcher_shares_live_status_until_last_remote_disconnects() {
+        use crate::events::BusMessage;
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let (svc, bus) = make_service(tmp.path());
+        let svc = Arc::new(svc);
+        let db = Arc::new(crate::db::EmbeddedDb::open(&tmp.path().join("db.sqlite")).unwrap());
+        db.upsert_project(&json!({"id":"p","name":"Project","location":posix_loc(&repo),"createdAt":"2026-01-01T00:00:00.000Z"}),0,&bus).unwrap();
+        svc.enable_live_git(db);
+        let (a, first) = bus.subscribe_v3(false);
+        let (b, second) = bus.subscribe_v3(false);
+        let (_, desktop) = bus.subscribe_v3(true);
+        let interest = vec![json!({"kind":"target","projectId":"p"})];
+        let next = |rx: &Receiver<BusMessage>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let BusMessage::Shared(_, e) = rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap()
+                    && e["type"] == "remote-git-state"
+                {
+                    return e;
+                }
+            }
+        };
+        let host = crate::remote_profile::identity(tmp.path(), "test").unwrap()["desktopId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let key = format!("target\0{}:{host}\x001:p\x000:", host.len());
+        let status = |e: &Value| e["patch"]["targets"][&key]["status"].clone();
+        bus.record_git_interests(&a, interest.clone());
+        bus.record_git_interests(&b, interest.clone());
+        let initial = next(&first);
+        assert_eq!(status(&initial)["branch"], "main");
+        assert!(Arc::ptr_eq(&initial, &next(&second)));
+        assert!(Arc::ptr_eq(&initial, &next(&desktop)));
+        fs::write(repo.join("README.md"), "edit\n").unwrap();
+        let edit = next(&first);
+        assert!(Arc::ptr_eq(&edit, &next(&second)));
+        assert_eq!(status(&edit)["unstaged"][0]["path"], "README.md");
+        assert!(edit["patch"]["revision"].as_u64() > initial["patch"]["revision"].as_u64());
+        // A file-only update never retransmits the Git list.
+        bus.publish(json!({"type":"project-tree-changed","projectId":"p","gitChanged":false}));
+        let files = next(&first);
+        assert_eq!(files["patch"]["treeChanged"]["projectId"], "p");
+        assert!(files["patch"].get("targets").is_none());
+        assert!(Arc::ptr_eq(&files, &next(&second)));
+        bus.publish(json!({"type":"git-changed","projectId":"p"}));
+        assert!(first.recv_timeout(Duration::from_millis(500)).is_err());
+        bus.unsubscribe(&a);
+        assert!(
+            Command::new("git")
+                .args(["add", "README.md"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let stage = next(&second);
+        assert_eq!(status(&stage)["staged"][0]["path"], "README.md");
+        let local = json!({"projectId":"p","projectLocation":posix_loc(&repo)});
+        svc.dispatch("gitWatchProject", &local).unwrap();
+        bus.unsubscribe(&b);
+        let until = Instant::now() + Duration::from_secs(3);
+        while !svc.watches.lock().unwrap().remote.is_empty() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(svc.watches.lock().unwrap().registered.contains_key("p"));
+        svc.dispatch("gitUnwatchProject", &local).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while !svc.watches.lock().unwrap().registered.is_empty() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::write(repo.join("README.md"), "unobserved\n").unwrap();
+        assert!(second.recv_timeout(Duration::from_millis(500)).is_err());
+        let (c, reconnected) = bus.subscribe_v3(false);
+        bus.record_git_interests(&c, interest);
+        let latest = next(&reconnected);
+        assert_eq!(status(&latest)["unstaged"][0]["path"], "README.md");
+        bus.unsubscribe(&c);
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn watcher_does_not_confirm_missing_roots_or_partial_checkouts() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("nested")).unwrap();
+        init_git_repo(&repo);
+        for name in ["missing", "nested"] {
+            let location = posix_loc(&repo.join(name));
+            assert!(
+                svc.dispatch(
+                    "gitWatchProject",
+                    &json!({"projectId":name, "projectLocation":location})
+                )
+                .is_err()
+            );
+        }
+        svc.clean_shutdown();
+    }
+
+    #[test]
     fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
         fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
-        init_git_repo(&repo);
+        // An initial commit can start background Git maintenance and lock
+        // refs while the test is measuring the absence of metadata changes.
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::create_dir_all(repo.join(".git/worktrees/topic")).unwrap();
+        // FSEvents can replay setup on the first mutation and can batch
+        // delivery past the idle window. Observe a sibling marker before
+        // registration and after the ignored writes, without draining the
+        // project's event receiver or introducing changes under its root.
+        #[cfg(target_os = "macos")]
+        let sync_events = {
+            let (tx, rx) = mpsc::channel();
+            let mut fence = notify::recommended_watcher(move |event: notify::Result<Event>| {
+                let _ = tx.send(event);
+            })
+            .unwrap();
+            fence
+                .watch(tmp.path(), RecursiveMode::NonRecursive)
+                .unwrap();
+            let parent = tmp.path();
+            move |marker: &str| {
+                let _keep_watching = &fence;
+                fs::write(parent.join(marker), "ready").unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    let event = rx
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .expect("missing filesystem marker")
+                        .unwrap();
+                    if event.paths.iter().any(|p| p.ends_with(marker)) {
+                        break;
+                    }
+                }
+            }
+        };
+        #[cfg(target_os = "macos")]
+        sync_events("setup-complete");
         let (svc, bus) = make_service(tmp.path());
         let (_conn_id, rx) = bus.subscribe_v3(true);
         let loc = posix_loc(&repo);
@@ -11950,12 +12629,17 @@ mod tests {
         )
         .unwrap();
 
-        // Drain any initial events from gitWatchProject setup if any.
-        while rx.recv_timeout(Duration::from_millis(50)).is_ok() {}
-
         fs::write(repo.join("node_modules/pkg/index.js"), "console.log(1);").unwrap();
         fs::write(repo.join(".git/index.lock"), "lock").unwrap();
+        for dir in [".git", ".git/worktrees/topic"] {
+            let cookies = repo.join(dir).join("fsmonitor--daemon/cookies");
+            fs::create_dir_all(&cookies).unwrap();
+            fs::write(cookies.join("123-4"), "").unwrap();
+            fs::remove_file(cookies.join("123-4")).unwrap();
+        }
 
+        #[cfg(target_os = "macos")]
+        sync_events("writes-complete");
         let idle_deadline = Instant::now() + Duration::from_millis(450);
         while Instant::now() < idle_deadline {
             if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(50)) {
@@ -11964,6 +12648,23 @@ mod tests {
                     kind != "project-tree-changed" && kind != "git-changed",
                     "unexpected watcher event for ignored/idle repo: {ev}"
                 );
+            }
+        }
+
+        // gitWatchProject acknowledges registration. Exercise both scopes
+        // after the quiet assertion so marker writes cannot pollute it.
+        fs::write(repo.join("ready.txt"), "ready").unwrap();
+        fs::write(repo.join(".git/ORIG_HEAD"), "ready").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut tree = false;
+        let mut git = false;
+        while !(tree && git) {
+            let event = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("watcher did not publish both readiness events");
+            if let BusMessage::Desktop(_, ev) = event {
+                tree |= ev["type"] == "project-tree-changed";
+                git |= ev["type"] == "git-changed";
             }
         }
 

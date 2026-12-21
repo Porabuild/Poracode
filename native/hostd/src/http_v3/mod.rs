@@ -10,6 +10,7 @@
 //! adapter code.
 
 pub mod devices_env;
+mod presentation;
 pub mod session;
 pub mod threads;
 pub mod workspace;
@@ -1921,6 +1922,42 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+// Match hasExplicitThreadRuntimeSelection on the client. A legacy route must
+// never silently discard a runtime pin, including a pin in a crew binding.
+fn require_runtime_route(launch: Option<&Value>, versioned: bool) -> Result<(), V3Response> {
+    let explicit = launch.is_some_and(|body| {
+        let config = &body["config"];
+        config.get("runtimeVariant").is_some()
+            || matches!(config["crew"]["version"].as_u64(), Some(2 | 3))
+    });
+    if explicit == versioned {
+        return Ok(());
+    }
+    Err(V3Response::error(
+        400,
+        "thread_runtime_selection_unsupported",
+        if versioned {
+            "This launch requires an explicit runtime selection."
+        } else {
+            "Use the versioned thread runtime route for an explicit runtime selection."
+        },
+    ))
+}
+
+fn require_saved_runtime(requested: &Value, saved: &Value) -> Result<(), V3Response> {
+    if !saved.is_null()
+        && requested["agentKind"] == saved["agentKind"]
+        && requested["config"]["runtimeVariant"] == saved["config"]["runtimeVariant"]
+    {
+        return Ok(());
+    }
+    Err(V3Response::error(
+        409,
+        "unsupported_runtime_selection",
+        "The selected runtime does not match the saved thread. Start a new thread to select a runtime.",
+    ))
+}
+
 /// Reject process-launch fields reserved for trusted host callers.
 pub(crate) fn has_untrusted_launch_overrides(method: &str, payload: &Value) -> bool {
     let launch = match method {
@@ -2099,6 +2136,129 @@ mod tests {
     }
 
     #[test]
+    fn raw_attachment_upload_returns_readable_thread_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = EventBus::new();
+        let images = Mutex::new(LocalImages::default());
+        let mut ctx = test_ctx(&db, &auth, &events);
+        ctx.local_images = Some(&images);
+        ctx.base_dir = Some(dir.path());
+        let token = mint_token(&auth, &OPERATOR_SCOPES);
+        let headers = [
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                "content-type".to_owned(),
+                "application/octet-stream".to_owned(),
+            ),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let upload = |body: &[u8]| {
+            dispatch_v3_api(
+                &V3Request {
+                    method: "POST",
+                    path: "/api/files/attachment",
+                    query: &[
+                        ("threadId".to_owned(), "thread-1".to_owned()),
+                        ("name".to_owned(), "clipboard.png".to_owned()),
+                    ],
+                    headers: &headers,
+                    body,
+                },
+                &ctx,
+            )
+            .expect("attachment route")
+        };
+        let thread = dir.path().join("attachments").join("thread-1");
+        for (name, bytes) in [
+            ("clipboard.png", b"\x89PNG\r\n\x1a\n\0"),
+            ("clipboard (2).png", b"\x89PNG\r\n\x1a\n\xff"),
+        ] {
+            let response = upload(bytes);
+            assert_eq!(response.status, 200, "{:?}", response.error_message());
+            let result: Value = serde_json::from_slice(&response.body).expect("json");
+            let path = result["path"].as_str().expect("path");
+            assert_eq!(
+                Path::new(path).canonicalize().unwrap(),
+                thread.join(name).canonicalize().unwrap()
+            );
+            let preview = dispatch_v3_api(
+                &V3Request {
+                    method: "GET",
+                    path: "/api/files/image",
+                    query: &[("path".to_owned(), path.to_owned())],
+                    headers: &headers,
+                    body: &[],
+                },
+                &ctx,
+            )
+            .expect("image route");
+            assert_eq!(preview.status, 200);
+            assert_eq!(preview.body, bytes);
+        }
+        assert_eq!(upload(&vec![0; 20 * 1024 * 1024 + 1]).status, 413);
+    }
+
+    #[test]
+    fn chunked_attachment_upload_advertises_host_limits_and_acknowledges_cancel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = EventBus::new();
+        let uploads = Mutex::new(Uploads::default());
+        let mut ctx = test_ctx(&db, &auth, &events);
+        ctx.base_dir = Some(dir.path());
+        let capability = |ctx: &V3DispatchContext<'_>| {
+            session::build_environment_descriptor(ctx)["capabilities"]["chunkedAttachmentUpload"]
+                .take()
+        };
+        assert!(capability(&ctx).is_null());
+        ctx.uploads = Some(&uploads);
+        assert_eq!(
+            capability(&ctx),
+            json!({
+                "versions": [1, 2], "chunkBytes": 4194304, "maxBytes": 2147483648_u64, "maxParallelChunks": 4
+            })
+        );
+        let token = mint_token(&auth, &OPERATOR_SCOPES);
+        let post = |path: &str, body: &[u8]| {
+            let response = dispatch_v3_api(
+                &V3Request {
+                    method: "POST",
+                    path,
+                    query: &[],
+                    headers: &[
+                        ("authorization".to_owned(), format!("Bearer {token}")),
+                        (
+                            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                        ),
+                    ],
+                    body,
+                },
+                &ctx,
+            )
+            .expect("upload route");
+            assert_eq!(response.status, 200);
+            serde_json::from_slice::<Value>(&response.body).expect("json")
+        };
+        let created = post(
+            "/api/files/attachment-uploads",
+            br#"{"threadId":"t","name":"video.mp4","size":25000000,"chunkBytes":1}"#,
+        );
+        assert_eq!(created["chunkBytes"], capability(&ctx)["chunkBytes"]);
+        let id = created["uploadId"].as_str().expect("upload id");
+        assert_eq!(
+            post(&format!("/api/files/attachment-uploads/{id}/cancel"), &[]),
+            json!({"ok":true})
+        );
+    }
+
+    #[test]
     fn forwarding_requires_authorization_and_a_configured_registry() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
@@ -2192,11 +2352,65 @@ mod tests {
     }
 
     #[test]
-    fn route_manifest_covers_all_136_routes_without_duplicate_ids() {
-        assert_eq!(V3_ROUTES.len(), 136);
+    fn route_manifest_matches_remote_contract() {
+        let contract = generated_contract();
+        let routes = contract["routes"].as_array().expect("routes");
+        assert_eq!(V3_ROUTES.len(), routes.len());
         let mut ids = HashSet::new();
         for route in V3_ROUTES {
             assert!(ids.insert(route.id), "duplicate route id: {}", route.id);
+            let expected = routes
+                .iter()
+                .find(|r| r["id"] == route.id)
+                .expect("route in remote contract");
+            let auth = match route.auth {
+                AuthMode::Public => "public",
+                AuthMode::Bearer => "bearer",
+                AuthMode::BearerOrQuery => "bearer-or-query",
+                AuthMode::PairingToken => "pairing-token",
+                AuthMode::ForwardEnterToken => "forward-enter-token",
+            };
+            assert_eq!(expected["method"], route.method, "{}", route.id);
+            assert_eq!(expected["path"], route.template, "{}", route.id);
+            assert_eq!(expected["auth"], auth, "{}", route.id);
+            assert_eq!(expected["scopes"], json!(route.scopes), "{}", route.id);
+            assert_eq!(
+                expected["scopeResolution"] == "procedure-defined",
+                route.procedure_defined_scopes,
+                "{}",
+                route.id
+            );
+        }
+    }
+
+    fn generated_contract() -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../protocol/remote/v3/generated/ir.json");
+        serde_json::from_slice(&std::fs::read(path).expect("remote v3 contract"))
+            .expect("valid contract")
+    }
+
+    #[test]
+    fn native_supervisor_owns_every_remote_procedure() {
+        use std::sync::Arc;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("fixture db"));
+        let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+            tmp.path().join("home"),
+            Arc::clone(&db),
+            Arc::new(EventBus::new()),
+            Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(db)),
+            Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+        );
+        for procedure in generated_contract()["procedures"]
+            .as_array()
+            .expect("procedures")
+        {
+            let name = procedure["name"].as_str().expect("procedure name");
+            assert!(
+                supervisor.handles_method(name),
+                "no native handler for {name}"
+            );
         }
     }
 

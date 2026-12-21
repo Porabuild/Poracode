@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { matchesGlob } from "node:path/posix";
 import { test } from "node:test";
 import { parse } from "yaml";
 import {
@@ -470,6 +471,7 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
           "src/shared/sshRemoteShell.ts",
           "src/shared/sshRemoteScripts.ts",
           "src/shared/remote/protocol/core.ts",
+          "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
         ]) {
           assert.ok(key.includes(input), `${step.id} must include ${input}`);
         }
@@ -681,10 +683,7 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
     assemble.run,
     /if \[ "\$\{RUNNER_OS\}" = "Windows" \]; then\s+bun run prepare:service-launcher/u,
   );
-  assert.match(
-    assemble.run,
-    /bun run prepare:service-launcher\s+node scripts\/prepare-wslfs\.mjs --require\s+node scripts\/prepare-wslexec\.mjs --require/u,
-  );
+  assert.doesNotMatch(assemble.run, /prepare-wsl(?:fs|exec)\.mjs/u);
   assert.match(assemble.run, /node --test scripts\/prepare-service-launcher\.test\.mjs/u);
   assert.ok(
     assemble.run.indexOf("prepare:service-launcher") <
@@ -997,15 +996,65 @@ void test("Linux desktop releases build x64 and arm64 natively without colliding
   }
 });
 
-void test("Windows stages both native WSL services before packaging the prebuilt runtime", async () => {
-  const { steps } = (await readWorkflow("_build.yml")).jobs.build;
-  const native = steps.find((step) => step.name === "Prepare native WSL services");
-  assert.equal(native.if, "matrix.platform == 'win'");
-  assert.match(native.run, /prepare-wslfs\.mjs --require/u);
-  assert.match(native.run, /prepare-wslexec\.mjs --require/u);
-  assert.ok(
-    steps.indexOf(native) < steps.findIndex((step) => step.name === "Package Windows/Linux"),
-  );
+void test("server and desktop stage WSL after Rust restore and before the build", async () => {
+  for (const [file, mode, build] of [
+    ["_server-artifact.yml", "server", "Build and assemble the server artifact"],
+    ["_build.yml", "desktop", "Build app"],
+  ]) {
+    const { steps } = (await readWorkflow(file)).jobs.build;
+    const cache = steps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    const install = steps.findIndex(
+      (step) => step.run === `bash scripts/ci-install-build-deps.sh ${mode}`,
+    );
+    assert.ok(
+      cache >= 0 && cache < install && install < steps.findIndex((step) => step.name === build),
+    );
+    assert.equal(steps[install].if, undefined);
+  }
+});
+
+void test("Windows joins both required WSL builds and retries only dependency installation", async () => {
+  const script = await readFile(new URL("./ci-install-build-deps.sh", import.meta.url), "utf8");
+  const run = (os, mode, fail = "") =>
+    spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+      RUNNER_OS=$1
+      fail=$2
+      shift 2
+      bun() { echo "bun $*"; [[ "$fail" != bun ]]; }
+      node() { echo "node $*"; [[ "$fail" != "$1" ]]; }
+      sleep() { :; }
+      ${script}
+    `,
+        "ci-install",
+        os,
+        fail,
+        mode,
+      ],
+      { encoding: "utf8" },
+    );
+  const server = run("Windows", "server");
+  assert.equal(server.status, 0, server.stderr);
+  assert.match(server.stdout, /bun install --frozen-lockfile --ignore-scripts/u);
+  assert.match(server.stdout, /node node_modules\/bun\/install\.js/u);
+  for (const helper of ["scripts/prepare-wslfs.mjs", "scripts/prepare-wslexec.mjs"]) {
+    assert.ok(server.stdout.includes(`node ${helper} --require`));
+    const failed = run("Windows", "desktop", helper);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(failed.stdout.split(helper).length - 1, 1);
+  }
+  for (const fail of ["bun", "node_modules/bun/install.js"]) {
+    const failed = run("Windows", "server", fail);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(failed.stdout.match(/bun install --frozen-lockfile/gu)?.length, 3);
+    assert.equal(failed.stdout.match(/prepare-wsl/gu)?.length, 2);
+  }
+  const linux = run("Linux", "desktop");
+  assert.equal(linux.status, 0, linux.stderr);
+  assert.equal(linux.stdout.trim(), "bun install --frozen-lockfile");
 });
 
 void test("desktop packaging ships the SSH worker and the preassembled archive", async () => {
@@ -1477,20 +1526,29 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     }
   }
 
-  // 2. Every Gradle cache step stays read-only off master (including merge_group).
-  for (const workflowName of ["native-ci.yml", "release-mobile.yml", "warm-ci-caches.yml"]) {
+  // 2. Only Compose, release and warming jobs can write Gradle caches on master.
+  const readOnlyOffMaster = "${{ github.ref != 'refs/heads/master' }}";
+  for (const [workflowName, expected] of [
+    [
+      "native-ci.yml",
+      {
+        android: readOnlyOffMaster,
+        remote_v3_contract: true,
+        android_api37_runtime: true,
+        android_api34_runtime: true,
+      },
+    ],
+    ["release-mobile.yml", { android: readOnlyOffMaster }],
+    ["warm-ci-caches.yml", { warm_gradle: readOnlyOffMaster }],
+  ]) {
     const workflow = await readWorkflow(workflowName);
-    const gradleSteps = Object.values(workflow.jobs).flatMap((job) =>
-      (job.steps ?? []).filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@")),
+    const gradleSteps = Object.entries(workflow.jobs).flatMap(([id, job]) =>
+      (job.steps ?? [])
+        .filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@"))
+        .map((step) => [id, step.with?.["cache-read-only"]]),
     );
-    assert.ok(gradleSteps.length > 0, `${workflowName} should configure setup-gradle`);
-    for (const step of gradleSteps) {
-      assert.equal(
-        step.with?.["cache-read-only"],
-        "${{ github.ref != 'refs/heads/master' }}",
-        `${workflowName} Gradle cache must be read-only off master`,
-      );
-    }
+    assert.equal(gradleSteps.length, Object.keys(expected).length, workflowName);
+    assert.deepEqual(Object.fromEntries(gradleSteps), expected, workflowName);
   }
 
   // 3. Destroyed merge groups have their orphaned runs cancelled safely (candidates
@@ -1535,6 +1593,18 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   assert.equal(serverRustCache.with["add-job-id-key"], false);
   const warmWorkflow = await readWorkflow("warm-ci-caches.yml");
   assert.ok(!warmWorkflow.on.push.paths.includes("bun.lock"));
+  const warms = (path) => warmWorkflow.on.push.paths.some((pattern) => matchesGlob(path, pattern));
+  for (const path of [
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/hostd/Cargo.toml",
+    "native/crates/poracode-paths/Cargo.toml",
+    "native/hostd/.cargo/config.toml",
+  ]) {
+    assert.ok(warms(path), path);
+  }
+  assert.ok(!warms("native/hostd/src/main.rs"));
   const warmSteps = warmWorkflow.jobs.warm_bun_and_fast_rust.steps;
   assert.equal(warmSteps.find((step) => step.name === "Setup Bun").with["registry-cache"], "none");
   assert.ok(!warmSteps.some((step) => step.run?.includes("bun install")));
@@ -1542,6 +1612,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     step.uses?.startsWith("Swatinem/rust-cache@"),
   );
   assert.equal(warmRustCache.with["prefix-key"], "server-fast-ci");
+  assert.equal(warmRustCache.id, "fast-rust-cache");
   assert.equal(warmRustCache.with["add-job-id-key"], false);
   assert.equal(warmRustCache.with.key, "server-host");
   assert.equal(
@@ -1552,6 +1623,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     (step) => step.name === "Warm ci-release native helper dependencies",
   );
   assert.equal(warmHelpers.env.PORACODE_NATIVE_CARGO_PROFILE, "ci-release");
+  assert.equal(warmHelpers.if, "steps.fast-rust-cache.outputs.cache-hit != 'true'");
   assert.match(
     warmHelpers.run,
     /prebuild-native-workspace\.mjs --set server-host --target "\$TARGET"/u,

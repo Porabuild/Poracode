@@ -1,6 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nativeLauncherSourceFingerprint } from "../src/build/nativeLauncherIdentity.ts";
@@ -74,7 +82,11 @@ export function preparePtyJobOwner({
   // (custody, byte hash, native GUI shape) is the whole cached check.
   const preserved = {};
   const rebuild = PTY_JOB_OWNER_BUILD_TARGETS.map(({ target }) => target).filter(wanted);
-  if (previous?.sourceSha256 === sourceSha256) {
+  const legacy = Object.values(previous?.targets ?? {}).filter(
+    (artifact) => !artifact.relativePath.endsWith(`/${PTY_JOB_OWNER_FILENAME}`),
+  );
+  if (legacy.length) ptyJobOwnerResource(resourceRoot);
+  if (!legacy.length && previous?.sourceSha256 === sourceSha256) {
     ptyJobOwnerResource(resourceRoot);
     rebuild.length = 0;
     for (const { target } of PTY_JOB_OWNER_BUILD_TARGETS) {
@@ -183,6 +195,7 @@ export function preparePtyJobOwner({
         join(resourceRoot, target, PTY_JOB_OWNER_FILENAME),
       );
     renameSync(pendingManifest, manifestPath);
+    for (const artifact of legacy) unlinkSync(join(resourceRoot, artifact.relativePath));
     return manifest;
   });
 }

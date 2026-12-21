@@ -94,8 +94,9 @@ pub fn handle(
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
 ) -> V3Response {
-    if (route_id.starts_with("thread-history") || route_id == "thread-turns")
-        && (req.query_param("reads").is_some() || route_id == "thread-history-item")
+    if route_id == "thread-item-presentations"
+        || (route_id.starts_with("thread-history") || route_id == "thread-turns")
+            && (req.query_param("reads").is_some() || route_id == "thread-history-item")
     {
         if matches!(route_id, "thread-history-item" | "thread-turns")
             && let Err(resp) = history_projection(req, route_id == "thread-history-item")
@@ -139,19 +140,23 @@ pub fn handle(
         "thread-history-changes" => handle_history_changes(req, ctx, params),
         "thread-history-item" => handle_history_item(req, ctx, params),
         "thread-history-prompts" => handle_history_prompts(req, ctx, params),
-        "thread-history-conversation" => handle_history_conversation(req, ctx, params),
-        "thread-history-items" => handle_history_items(req, ctx, params),
+        "thread-history-conversation" => handle_history_items(req, ctx, params, true),
+        "thread-history-items" => handle_history_items(req, ctx, params, false),
         "thread-history" => handle_thread_history(req, ctx, params),
         "thread-turns" => handle_thread_turns(req, ctx, params),
         "thread-start-existing" | "thread-runtime-start" => {
-            handle_thread_start_existing(req, ctx, session)
+            handle_thread_start_existing(req, ctx, session, route_id == "thread-runtime-start")
         }
         "terminal-start" => handle_terminal_start(req, ctx),
         "thread-runtime-truncate" => handle_runtime_truncate(req, ctx, params),
         "thread-checkpoint-revert" => handle_checkpoint_revert(req, ctx, params, session),
-        "thread-command" | "thread-runtime-command" => {
-            handle_thread_command(req, ctx, params, session)
-        }
+        "thread-command" | "thread-runtime-command" => handle_thread_command(
+            req,
+            ctx,
+            params,
+            session,
+            route_id == "thread-runtime-command",
+        ),
         "thread-send" => handle_thread_send(req, ctx, params, session),
         "thread-interrupt" => forward_thread_post(req, ctx, params, "interruptThread"),
         "thread-goal" => forward_thread_post(req, ctx, params, "controlThreadGoal"),
@@ -322,17 +327,76 @@ fn handle_item_presentations(
     if !db.thread_exists(thread_id) {
         return V3Response::error(404, "thread_not_found", "Thread not found.");
     }
-    let mut body = match req.json_body() {
+    let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("threadId".to_owned(), json!(thread_id));
+    if req.query_param("notices") != Some("v1") {
+        return V3Response::error(
+            400,
+            "invalid_notices_capability",
+            "Item presentations require notices=v1.",
+        );
     }
-    match db.execute_op("read_presentation_sources", &body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(400, &err.code, &err.message),
+    if let Err(resp) = check_runtime_notice_gate(db, thread_id, true) {
+        return resp;
     }
+    let invalid = || V3Response::error(400, "invalid_request", "Invalid presentation request.");
+    let Some(version @ 1..=5) = body["version"].as_u64() else {
+        return invalid();
+    };
+    let Some(items) = body["items"]
+        .as_array()
+        .filter(|items| (1..=32).contains(&items.len()))
+    else {
+        return invalid();
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item["itemId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 512)
+        else {
+            return invalid();
+        };
+        if !item["inputDigest"].as_str().is_some_and(|s| {
+            s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }) {
+            return invalid();
+        }
+        if ids.contains(&id) {
+            return V3Response::error(
+                400,
+                "invalid_presentation_request",
+                "Presentation item ids must be distinct.",
+            );
+        }
+        ids.push(id);
+    }
+    let sources = match db.execute_op(
+        "read_presentation_sources",
+        &json!({
+            "threadId": thread_id, "itemIds": ids, "commands": version == 1
+        }),
+    ) {
+        Ok(Value::Array(rows)) if rows.len() == ids.len() => rows,
+        Ok(_) => return V3Response::error(500, "database_error", "Incomplete presentation batch."),
+        Err(err) => return V3Response::error(400, &err.code, &err.message),
+    };
+    let entries: Vec<_> = items
+        .iter()
+        .zip(&sources)
+        .map(|(item, source)| super::presentation::project(version, item, source))
+        .collect();
+    let response = json!({"version":version,"items":entries});
+    if !history_fits(&response.to_string(), &resolve_catalog_caps(req)) {
+        return V3Response::error(
+            413,
+            "presentation_too_large",
+            "Presentation exceeds the negotiated response budget.",
+        );
+    }
+    V3Response::json(200, response)
 }
 
 fn handle_agent_vision(
@@ -666,64 +730,11 @@ fn handle_history_prompts(
     }
 }
 
-fn handle_history_conversation(
-    req: &V3Request<'_>,
-    ctx: &V3DispatchContext<'_>,
-    params: &BTreeMap<String, String>,
-) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
-    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    if let Some(supervisor) = ctx.native_supervisor {
-        supervisor.flush_runtime_events(thread_id);
-    }
-    let notices_declared = match parse_notices_declaration(req) {
-        Ok(flag) => flag,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = history_projection(req, false) {
-        return resp;
-    }
-    if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) {
-        return V3Response::error(
-            400,
-            "invalid_reads_capability",
-            "Conversation history requires bounded reads.",
-        );
-    }
-    if let Err(resp) = check_runtime_notice_gate(db, thread_id, notices_declared) {
-        return resp;
-    }
-    if !db.thread_exists(thread_id) {
-        return V3Response::error(404, "thread_not_found", "Thread not found.");
-    }
-    let limit = match history_items_limit(req, true) {
-        Ok(limit) => limit,
-        Err(resp) => return resp,
-    };
-    let before = req.query_i64("beforePosition");
-    match db.execute_op(
-        "read_thread_conversation_page",
-        &json!({
-            "threadId": thread_id,
-            "beforePosition": before,
-            "limit": limit,
-        }),
-    ) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(400, &err.code, &err.message),
-    }
-}
-
 fn handle_history_items(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
+    conversation_only: bool,
 ) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -744,6 +755,13 @@ fn handle_history_items(
         Ok(projection) => projection,
         Err(resp) => return resp,
     };
+    if conversation_only && req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) {
+        return V3Response::error(
+            400,
+            "invalid_reads_capability",
+            "Conversation history requires bounded reads.",
+        );
+    }
     if !db.thread_exists(thread_id) {
         return V3Response::error(404, "thread_not_found", "Thread not found.");
     }
@@ -780,7 +798,7 @@ fn handle_history_items(
                 "threadId": thread_id,
                 "limit": limit,
                 "beforePosition": before,
-                "conversationOnly": false,
+                "conversationOnly": conversation_only,
                 "targetTimelineEntryCount": req.query_i64("targetTimelineEntryCount").unwrap_or(40),
             },
             "caps": resolve_catalog_caps(req),
@@ -800,7 +818,7 @@ fn handle_history_items(
     let limit_usize = usize::try_from(limit).unwrap_or(50);
     match db.thread_history_items_page(thread_id, limit_usize, before) {
         Ok(Some(mut val)) => {
-            strip_null_keys(&mut val);
+            strip_null_keys(&mut val["items"]);
             if let Some(notice) = runtime_notice
                 && let Some(obj) = val.as_object_mut()
             {
@@ -1429,6 +1447,7 @@ fn handle_thread_start_existing(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     session: Option<&AuthenticatedSession>,
+    versioned: bool,
 ) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -1438,6 +1457,9 @@ fn handle_thread_start_existing(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Err(resp) = super::require_runtime_route(Some(&body), versioned) {
+        return resp;
+    }
     if super::has_untrusted_launch_overrides("startThread", &body) {
         return V3Response::error(
             400,
@@ -1475,6 +1497,9 @@ fn handle_thread_start_existing(
             Ok(payload) => payload,
             Err(resp) => return resp,
         };
+        if versioned && let Err(resp) = super::require_saved_runtime(&body, &launch) {
+            return resp;
+        }
         return match ctx.call_supervisor("ensureThreadRunning", launch) {
             Ok(val) => V3Response::json(200, val),
             Err(resp) => resp,
@@ -1981,11 +2006,30 @@ fn parse_fork_command_params(
     Ok((source_thread_id, title, through_item_id))
 }
 
+fn close_worktree_threads(ctx: &V3DispatchContext<'_>, ids: &[String]) -> Result<(), String> {
+    let mut result = Ok(());
+    for id in ids {
+        let request = json!({ "threadId": id, "waitForStart": true });
+        match ctx.call_supervisor_opt("closeThreadConfirmed", request) {
+            Some(Ok(reply)) if reply["confirmed"] == true => {}
+            Some(Err(resp)) => {
+                result = Err(resp
+                    .error_message()
+                    .unwrap_or_else(|| format!("Failed to stop thread {id}.")));
+            }
+            None if !ctx.has_supervisor() => {}
+            _ => result = Err(format!("Could not confirm thread {id} stopped.")),
+        }
+    }
+    result
+}
+
 fn handle_thread_command(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
+    versioned: bool,
 ) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -2006,6 +2050,9 @@ fn handle_thread_command(
         return V3Response::error(400, "invalid_request", "Thread command kind is required.");
     };
 
+    if let Err(resp) = super::require_runtime_route((kind == "start").then_some(&body), versioned) {
+        return resp;
+    }
     let is_catalog_kind = matches!(
         kind.as_str(),
         "create" | "fork" | "reorder" | "reorder-flat" | "set-workspace"
@@ -2367,11 +2414,11 @@ fn handle_thread_command(
                         let sibling_ids: Vec<String> =
                             siblings.iter().map(|(sid, _)| sid.clone()).collect();
                         let branch = siblings.iter().find_map(|(_, b)| b.clone());
-                        for sid in &sibling_ids {
-                            let _ =
-                                ctx.call_supervisor_opt("closeThread", json!({ "threadId": sid }));
-                        }
-                        let removal_res: Result<(), String> = if ctx.has_supervisor() {
+                        let removal_res = if let Err(err) =
+                            close_worktree_threads(ctx, &sibling_ids)
+                        {
+                            Err(err)
+                        } else if ctx.has_supervisor() {
                             let project = db
                                 .execute_op("read_project", &json!({ "id": proj_id }))
                                 .ok()
@@ -2522,8 +2569,8 @@ fn handle_thread_command(
                     );
                 }
             }
-            for id in &ids {
-                let _ = ctx.call_supervisor_opt("closeThread", json!({ "threadId": id }));
+            if let Err(msg) = close_worktree_threads(ctx, &ids) {
+                return V3Response::error(500, "worktree_remove_failed", &msg);
             }
             if ctx.has_supervisor() {
                 let project = db
@@ -3244,6 +3291,9 @@ fn run_receipted_supervisor_call(
             Ok(val) => match val.get("state").and_then(Value::as_str) {
                 Some("claimed") => {}
                 Some("completed") => {
+                    if method == "sendThreadInput" {
+                        return V3Response::json(200, json!({ "ok": true }));
+                    }
                     return V3Response::json(
                         200,
                         val.get("response")
@@ -3286,6 +3336,11 @@ fn run_receipted_supervisor_call(
     }
     match ctx.call_supervisor(method, payload) {
         Ok(result) => {
+            let result = if method == "sendThreadInput" {
+                json!({ "ok": true })
+            } else {
+                result
+            };
             if let Some(cmd_id) = command_id {
                 let _ = db.execute_op(
                     "complete_remote_command",

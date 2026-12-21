@@ -62,6 +62,7 @@ function hostSession(desktopId: string): HostSession {
 const remoteServerThreadItemInterests = new Map<string, readonly string[]>();
 /** Host-side git targets this connection asked the authoritative GitStateService
  * to keep live: selected and turn-active threads, as native clients send. */
+export const pairedProjectWatches = new Map<string, Map<string, readonly string[]>>();
 const remoteServerGitStateInterests = new Map<string, readonly GitStateInterest[]>();
 /** Desktops whose current connection negotiated cursor-sync v2: their thread
  * history fetches may omit the inlined terminal scrollback (WS3 #2) because
@@ -244,6 +245,7 @@ export function rememberRemoteServerGitStateInterests(
 }
 
 export function forgetRemoteServerGitStateInterests(desktopId: string): void {
+  pairedProjectWatches.delete(desktopId);
   remoteServerGitStateInterests.delete(desktopId);
 }
 
@@ -310,5 +312,6 @@ export function remoteHistoryResumeAuthority(desktopId: string): string {
 export function __resetEventSocketRegistryForTest(): void {
   hostSessions.clear();
   remoteServerThreadItemInterests.clear();
+  pairedProjectWatches.clear();
   remoteServerGitStateInterests.clear();
 }

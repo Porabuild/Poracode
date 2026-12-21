@@ -1,4 +1,4 @@
-//! Bounded, profile-scoped staging for chunked attachment uploads.
+//! Bounded, profile-scoped staging for attachment uploads.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use poracode_hostdb_writer::stdio::HostReply;
 use serde_json::{Value, json};
@@ -11,10 +11,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
-const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ACTIVE_UPLOADS: usize = 16;
-const MAX_PARALLEL_CHUNKS: usize = 4;
+pub(crate) const MAX_PARALLEL_CHUNKS: usize = 4;
 const DEFAULT_CHUNK_BYTES: usize = MAX_CHUNK_BYTES;
 const DEFAULT_IDLE_TTL_MS: u64 = 15 * 60 * 1000;
 
@@ -124,19 +124,7 @@ impl Uploads {
         let thread_id = thread_id.to_owned();
         let name = name.to_owned();
         Ok(HostReply::Read(Box::new(move || {
-            let result = (|| -> io::Result<PathBuf> {
-                let (attachments_root, thread_dir) = ensure_thread_dir(&attachments, &thread_id)?;
-                let part_path = thread_dir.join(format!(".upload-{}.part", uuid::Uuid::new_v4()));
-                create_part_file(&part_path)?;
-                match claim_name(&attachments_root, &thread_dir, &part_path, &name) {
-                    Ok(path) => Ok(path),
-                    Err(error) => {
-                        let _ = remove_contained_file(&attachments_root, &thread_dir, &part_path);
-                        Err(error)
-                    }
-                }
-            })();
-            match result {
+            match save_attachment(&attachments, &thread_id, &name, &[]) {
                 Ok(path) => Ok(json!({"path":path.to_string_lossy()})),
                 Err(_) => Ok(failure(
                     "attachment_storage_error",
@@ -925,6 +913,24 @@ fn now_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
+pub(crate) fn save_attachment(
+    attachments: &Path,
+    thread_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    let (root, thread_dir) = ensure_thread_dir(attachments, thread_id)?;
+    let part = thread_dir.join(format!(".upload-{}.part", uuid::Uuid::new_v4()));
+    let mut file = create_part_file(&part)?;
+    let written = file.write_all(bytes);
+    drop(file);
+    let result = written.and_then(|()| claim_name(&root, &thread_dir, &part, name));
+    if result.is_err() {
+        let _ = remove_contained_file(&root, &thread_dir, &part);
+    }
+    result
+}
+
 fn ensure_thread_dir(attachments: &Path, thread_id: &str) -> io::Result<(PathBuf, PathBuf)> {
     if fs::symlink_metadata(attachments).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err(io::Error::new(
@@ -1238,6 +1244,20 @@ fn remove_stale_parts(
     Ok(())
 }
 
+fn client_attachment_path(path: PathBuf) -> PathBuf {
+    // Windows canonicalization adds a device prefix that local-image reads reject.
+    #[cfg(windows)]
+    if matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_))
+    ) && let Some(local) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+    {
+        return PathBuf::from(local);
+    }
+    path
+}
+
 fn claim_name(root: &Path, thread_dir: &Path, part: &Path, input: &str) -> io::Result<PathBuf> {
     validate_contained_file(root, thread_dir, part)?;
     let (name, stem, extension) = sanitized_name(input);
@@ -1251,7 +1271,7 @@ fn claim_name(root: &Path, thread_dir: &Path, part: &Path, input: &str) -> io::R
         match fs::hard_link(part, &target) {
             Ok(()) => {
                 let _ = fs::remove_file(part);
-                return Ok(target);
+                return Ok(client_attachment_path(target));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(_) => {
@@ -1271,7 +1291,7 @@ fn claim_name(root: &Path, thread_dir: &Path, part: &Path, input: &str) -> io::R
                         }
                         destination.flush()?;
                         let _ = fs::remove_file(part);
-                        return Ok(target);
+                        return Ok(client_attachment_path(target));
                     }
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                     Err(error) => return Err(error),

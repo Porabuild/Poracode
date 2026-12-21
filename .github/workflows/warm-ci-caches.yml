@@ -9,8 +9,9 @@ on:
     branches: [master]
     paths:
       - native/Cargo.lock
-      - native/Cargo.toml
-      - native/rust-toolchain.toml
+      - native/**/Cargo.toml
+      - native/**/.cargo/config.toml
+      - native/**/rust-toolchain.toml
       - .github/workflows/warm-ci-caches.yml
       - android/settings.gradle.kts
       - android/build.gradle.kts
@@ -91,6 +92,7 @@ jobs:
           targets: &fast-target ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || runner.os == 'Linux' && 'x86_64-unknown-linux-musl' || 'x86_64-pc-windows-msvc' }}
 
       - name: Cache fast-CI Rust build
+        id: fast-rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
@@ -100,6 +102,7 @@ jobs:
           key: server-host
 
       - name: Warm ci-release native helper dependencies
+        if: steps.fast-rust-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           PORACODE_NATIVE_CARGO_PROFILE: ci-release
