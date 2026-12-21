@@ -94,8 +94,9 @@ pub fn handle(
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
 ) -> V3Response {
-    if (route_id.starts_with("thread-history") || route_id == "thread-turns")
-        && (req.query_param("reads").is_some() || route_id == "thread-history-item")
+    if route_id == "thread-item-presentations"
+        || (route_id.starts_with("thread-history") || route_id == "thread-turns")
+            && (req.query_param("reads").is_some() || route_id == "thread-history-item")
     {
         if matches!(route_id, "thread-history-item" | "thread-turns")
             && let Err(resp) = history_projection(req, route_id == "thread-history-item")
@@ -144,14 +145,18 @@ pub fn handle(
         "thread-history" => handle_thread_history(req, ctx, params),
         "thread-turns" => handle_thread_turns(req, ctx, params),
         "thread-start-existing" | "thread-runtime-start" => {
-            handle_thread_start_existing(req, ctx, session)
+            handle_thread_start_existing(req, ctx, session, route_id == "thread-runtime-start")
         }
         "terminal-start" => handle_terminal_start(req, ctx),
         "thread-runtime-truncate" => handle_runtime_truncate(req, ctx, params),
         "thread-checkpoint-revert" => handle_checkpoint_revert(req, ctx, params, session),
-        "thread-command" | "thread-runtime-command" => {
-            handle_thread_command(req, ctx, params, session)
-        }
+        "thread-command" | "thread-runtime-command" => handle_thread_command(
+            req,
+            ctx,
+            params,
+            session,
+            route_id == "thread-runtime-command",
+        ),
         "thread-send" => handle_thread_send(req, ctx, params, session),
         "thread-interrupt" => forward_thread_post(req, ctx, params, "interruptThread"),
         "thread-goal" => forward_thread_post(req, ctx, params, "controlThreadGoal"),
@@ -322,17 +327,76 @@ fn handle_item_presentations(
     if !db.thread_exists(thread_id) {
         return V3Response::error(404, "thread_not_found", "Thread not found.");
     }
-    let mut body = match req.json_body() {
+    let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("threadId".to_owned(), json!(thread_id));
+    if req.query_param("notices") != Some("v1") {
+        return V3Response::error(
+            400,
+            "invalid_notices_capability",
+            "Item presentations require notices=v1.",
+        );
     }
-    match db.execute_op("read_presentation_sources", &body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(400, &err.code, &err.message),
+    if let Err(resp) = check_runtime_notice_gate(db, thread_id, true) {
+        return resp;
     }
+    let invalid = || V3Response::error(400, "invalid_request", "Invalid presentation request.");
+    let Some(version @ 1..=5) = body["version"].as_u64() else {
+        return invalid();
+    };
+    let Some(items) = body["items"]
+        .as_array()
+        .filter(|items| (1..=32).contains(&items.len()))
+    else {
+        return invalid();
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item["itemId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 512)
+        else {
+            return invalid();
+        };
+        if !item["inputDigest"].as_str().is_some_and(|s| {
+            s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }) {
+            return invalid();
+        }
+        if ids.contains(&id) {
+            return V3Response::error(
+                400,
+                "invalid_presentation_request",
+                "Presentation item ids must be distinct.",
+            );
+        }
+        ids.push(id);
+    }
+    let sources = match db.execute_op(
+        "read_presentation_sources",
+        &json!({
+            "threadId": thread_id, "itemIds": ids, "commands": version == 1
+        }),
+    ) {
+        Ok(Value::Array(rows)) if rows.len() == ids.len() => rows,
+        Ok(_) => return V3Response::error(500, "database_error", "Incomplete presentation batch."),
+        Err(err) => return V3Response::error(400, &err.code, &err.message),
+    };
+    let entries: Vec<_> = items
+        .iter()
+        .zip(&sources)
+        .map(|(item, source)| super::presentation::project(version, item, source))
+        .collect();
+    let response = json!({"version":version,"items":entries});
+    if !history_fits(&response.to_string(), &resolve_catalog_caps(req)) {
+        return V3Response::error(
+            413,
+            "presentation_too_large",
+            "Presentation exceeds the negotiated response budget.",
+        );
+    }
+    V3Response::json(200, response)
 }
 
 fn handle_agent_vision(
@@ -1383,6 +1447,7 @@ fn handle_thread_start_existing(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     session: Option<&AuthenticatedSession>,
+    versioned: bool,
 ) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -1392,6 +1457,9 @@ fn handle_thread_start_existing(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Err(resp) = super::require_runtime_route(Some(&body), versioned) {
+        return resp;
+    }
     if super::has_untrusted_launch_overrides("startThread", &body) {
         return V3Response::error(
             400,
@@ -1429,6 +1497,9 @@ fn handle_thread_start_existing(
             Ok(payload) => payload,
             Err(resp) => return resp,
         };
+        if versioned && let Err(resp) = super::require_saved_runtime(&body, &launch) {
+            return resp;
+        }
         return match ctx.call_supervisor("ensureThreadRunning", launch) {
             Ok(val) => V3Response::json(200, val),
             Err(resp) => resp,
@@ -1958,6 +2029,7 @@ fn handle_thread_command(
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
+    versioned: bool,
 ) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -1978,6 +2050,9 @@ fn handle_thread_command(
         return V3Response::error(400, "invalid_request", "Thread command kind is required.");
     };
 
+    if let Err(resp) = super::require_runtime_route((kind == "start").then_some(&body), versioned) {
+        return resp;
+    }
     let is_catalog_kind = matches!(
         kind.as_str(),
         "create" | "fork" | "reorder" | "reorder-flat" | "set-workspace"
@@ -3216,6 +3291,9 @@ fn run_receipted_supervisor_call(
             Ok(val) => match val.get("state").and_then(Value::as_str) {
                 Some("claimed") => {}
                 Some("completed") => {
+                    if method == "sendThreadInput" {
+                        return V3Response::json(200, json!({ "ok": true }));
+                    }
                     return V3Response::json(
                         200,
                         val.get("response")
@@ -3258,6 +3336,11 @@ fn run_receipted_supervisor_call(
     }
     match ctx.call_supervisor(method, payload) {
         Ok(result) => {
+            let result = if method == "sendThreadInput" {
+                json!({ "ok": true })
+            } else {
+                result
+            };
             if let Some(cmd_id) = command_id {
                 let _ = db.execute_op(
                     "complete_remote_command",

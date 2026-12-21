@@ -4840,6 +4840,22 @@ fn count_unified_diff_stats(diff: &str) -> (usize, usize, usize) {
     (files, insertions, deletions)
 }
 
+/// Only an HTTP(S) origin on the owning host confirms a memory binding.
+/// Raw SSH aliases can identify a different repository on another machine.
+pub(crate) fn memory_repo_key(location: &Value) -> Option<String> {
+    let location: ProjectLocation = serde_json::from_value(location.clone()).ok()?;
+    if !Path::new(&location.fs_path()).join(".git").exists() {
+        return None;
+    }
+    let url = exec_git(&location, &["remote", "get-url", "origin"]).ok()?;
+    let url = url.trim();
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return None;
+    }
+    let remote = parse_forge_remote(url)?;
+    Some(format!("{}/{}", remote.host, remote.path).to_lowercase())
+}
+
 fn thread_transfer_repo_identity(url: &str) -> Option<String> {
     let parsed = parse_forge_remote(url.trim())?;
     let host = parsed

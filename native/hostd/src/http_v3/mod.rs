@@ -10,6 +10,7 @@
 //! adapter code.
 
 pub mod devices_env;
+mod presentation;
 pub mod session;
 pub mod threads;
 pub mod workspace;
@@ -1921,6 +1922,42 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+// Match hasExplicitThreadRuntimeSelection on the client. A legacy route must
+// never silently discard a runtime pin, including a pin in a crew binding.
+fn require_runtime_route(launch: Option<&Value>, versioned: bool) -> Result<(), V3Response> {
+    let explicit = launch.is_some_and(|body| {
+        let config = &body["config"];
+        config.get("runtimeVariant").is_some()
+            || matches!(config["crew"]["version"].as_u64(), Some(2 | 3))
+    });
+    if explicit == versioned {
+        return Ok(());
+    }
+    Err(V3Response::error(
+        400,
+        "thread_runtime_selection_unsupported",
+        if versioned {
+            "This launch requires an explicit runtime selection."
+        } else {
+            "Use the versioned thread runtime route for an explicit runtime selection."
+        },
+    ))
+}
+
+fn require_saved_runtime(requested: &Value, saved: &Value) -> Result<(), V3Response> {
+    if !saved.is_null()
+        && requested["agentKind"] == saved["agentKind"]
+        && requested["config"]["runtimeVariant"] == saved["config"]["runtimeVariant"]
+    {
+        return Ok(());
+    }
+    Err(V3Response::error(
+        409,
+        "unsupported_runtime_selection",
+        "The selected runtime does not match the saved thread. Start a new thread to select a runtime.",
+    ))
+}
+
 /// Reject process-launch fields reserved for trusted host callers.
 pub(crate) fn has_untrusted_launch_overrides(method: &str, payload: &Value) -> bool {
     let launch = match method {
@@ -2315,11 +2352,65 @@ mod tests {
     }
 
     #[test]
-    fn route_manifest_covers_all_136_routes_without_duplicate_ids() {
-        assert_eq!(V3_ROUTES.len(), 136);
+    fn route_manifest_matches_remote_contract() {
+        let contract = generated_contract();
+        let routes = contract["routes"].as_array().expect("routes");
+        assert_eq!(V3_ROUTES.len(), routes.len());
         let mut ids = HashSet::new();
         for route in V3_ROUTES {
             assert!(ids.insert(route.id), "duplicate route id: {}", route.id);
+            let expected = routes
+                .iter()
+                .find(|r| r["id"] == route.id)
+                .expect("route in remote contract");
+            let auth = match route.auth {
+                AuthMode::Public => "public",
+                AuthMode::Bearer => "bearer",
+                AuthMode::BearerOrQuery => "bearer-or-query",
+                AuthMode::PairingToken => "pairing-token",
+                AuthMode::ForwardEnterToken => "forward-enter-token",
+            };
+            assert_eq!(expected["method"], route.method, "{}", route.id);
+            assert_eq!(expected["path"], route.template, "{}", route.id);
+            assert_eq!(expected["auth"], auth, "{}", route.id);
+            assert_eq!(expected["scopes"], json!(route.scopes), "{}", route.id);
+            assert_eq!(
+                expected["scopeResolution"] == "procedure-defined",
+                route.procedure_defined_scopes,
+                "{}",
+                route.id
+            );
+        }
+    }
+
+    fn generated_contract() -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../protocol/remote/v3/generated/ir.json");
+        serde_json::from_slice(&std::fs::read(path).expect("remote v3 contract"))
+            .expect("valid contract")
+    }
+
+    #[test]
+    fn native_supervisor_owns_every_remote_procedure() {
+        use std::sync::Arc;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("fixture db"));
+        let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+            tmp.path().join("home"),
+            Arc::clone(&db),
+            Arc::new(EventBus::new()),
+            Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(db)),
+            Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+        );
+        for procedure in generated_contract()["procedures"]
+            .as_array()
+            .expect("procedures")
+        {
+            let name = procedure["name"].as_str().expect("procedure name");
+            assert!(
+                supervisor.handles_method(name),
+                "no native handler for {name}"
+            );
         }
     }
 
