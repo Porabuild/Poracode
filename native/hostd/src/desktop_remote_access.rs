@@ -7,6 +7,7 @@
 //! Tailscale Serve HTTPS (`managed_supervisor::tailscale`), mDNS discovery
 //! (`mdns::MdnsAdvertiser`), and `remote-access-pairing-changed` broadcasts.
 
+use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -685,8 +686,20 @@ impl DesktopRemoteAccessController {
             let explicit_port = env_trimmed("PORACODE_REMOTE_ACCESS_PORT")
                 .and_then(|raw| raw.parse::<u16>().ok())
                 .filter(|p| *p > 0);
-            let server =
-                self.bind_remote_access_port(&bind_host, explicit_port, tls_config, &app_version)?;
+            let server = Self::bind_remote_access_port(
+                &self.deps.base_dir,
+                &bind_host,
+                explicit_port,
+                |port| {
+                    let state = self.build_server_state(tls_config.is_some(), None, &app_version);
+                    HttpServer::bind_desktop_remote_access(
+                        &bind_host,
+                        port,
+                        state,
+                        tls_config.clone(),
+                    )
+                },
+            )?;
             (bind_host, server)
         };
 
@@ -759,62 +772,46 @@ impl DesktopRemoteAccessController {
         Ok(addr)
     }
 
-    fn bind_remote_access_port(
-        &self,
+    fn bind_remote_access_port<T>(
+        base_dir: &Path,
         bind_host: &str,
         explicit_port: Option<u16>,
-        tls_config: Option<Arc<rustls::ServerConfig>>,
-        app_version: &str,
-    ) -> Result<HttpServer, ServiceRpcError> {
+        mut bind: impl FnMut(u16) -> io::Result<T>,
+    ) -> Result<T, ServiceRpcError> {
         if let Some(port) = explicit_port {
-            let state = self.build_server_state(tls_config.is_some(), None, app_version);
-            return HttpServer::bind_desktop_remote_access(bind_host, port, state, tls_config)
-                .map_err(|err| {
-                    ServiceRpcError::Failed(format!("listen {err} {bind_host}:{port}"))
-                });
+            return bind(port).map_err(|err| {
+                ServiceRpcError::Failed(format!("listen {err} {bind_host}:{port}"))
+            });
         }
-        let preferred = remote_profile::preferred_port(&self.deps.base_dir, bind_host)
+        let preferred = remote_profile::preferred_port(base_dir, bind_host)
             .unwrap_or(DEFAULT_REMOTE_ACCESS_PORT);
+        let failed = |err| ServiceRpcError::Failed(format!("desktop http bind failed: {err}"));
         for attempt in 0..PREFERRED_PORT_RETRY_ATTEMPTS {
-            let state = self.build_server_state(tls_config.is_some(), None, app_version);
-            match HttpServer::bind_desktop_remote_access(
-                bind_host,
-                preferred,
-                state,
-                tls_config.clone(),
-            ) {
+            match bind(preferred) {
                 Ok(server) => return Ok(server),
-                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
                     if attempt + 1 < PREFERRED_PORT_RETRY_ATTEMPTS {
                         thread::sleep(PREFERRED_PORT_RETRY_DELAY);
                     }
                 }
-                Err(err) => {
-                    return Err(ServiceRpcError::Failed(format!(
-                        "desktop http bind failed: {err}"
-                    )));
-                }
+                Err(err) if is_reserved_port(&err) => break,
+                Err(err) => return Err(failed(err)),
             }
         }
         for port in DEFAULT_REMOTE_ACCESS_PORT..=REMOTE_ACCESS_PORT_RANGE_END {
             if port == preferred {
                 continue;
             }
-            let state = self.build_server_state(tls_config.is_some(), None, app_version);
-            match HttpServer::bind_desktop_remote_access(bind_host, port, state, tls_config.clone())
-            {
+            match bind(port) {
                 Ok(server) => return Ok(server),
-                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
-                Err(err) => {
-                    return Err(ServiceRpcError::Failed(format!(
-                        "desktop http bind failed: {err}"
-                    )));
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse || is_reserved_port(&err) => {
+                    continue;
                 }
+                Err(err) => return Err(failed(err)),
             }
         }
-        Err(ServiceRpcError::Failed(format!(
-            "listen EADDRINUSE: address already in use {bind_host}:{REMOTE_ACCESS_PORT_RANGE_END}"
-        )))
+        // Windows can exclude the entire scan range. Let the OS choose as in standalone mode.
+        bind(0).map_err(failed)
     }
 
     fn build_server_state(
@@ -871,6 +868,12 @@ impl DesktopRemoteAccessController {
         }
         state
     }
+}
+
+// A reserved TCP port returns WSAEACCES on Windows. Keep application-level
+// PermissionDenied errors (for example, missing desktop auth) fatal.
+fn is_reserved_port(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::PermissionDenied && err.raw_os_error().is_some()
 }
 
 struct HydratedRemoteSettings {
@@ -1373,6 +1376,79 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    const ACCESS_DENIED: i32 = windows_sys::Win32::Networking::WinSock::WSAEACCES;
+    #[cfg(unix)]
+    const ACCESS_DENIED: i32 = libc::EACCES;
+
+    #[test]
+    fn desktop_skips_reserved_remembered_and_scanned_ports()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("remote-access-port.json"),
+            r#"{"version":1,"ports":{"0.0.0.0":49252}}"#,
+        )?;
+        let mut attempts = Vec::new();
+        let port = DesktopRemoteAccessController::bind_remote_access_port(
+            dir.path(),
+            "0.0.0.0",
+            None,
+            |port| {
+                attempts.push(port);
+                match port {
+                    49252 | 49152 => Err(io::Error::from_raw_os_error(ACCESS_DENIED)),
+                    49153 => Err(io::ErrorKind::AddrInUse.into()),
+                    _ => Ok(port),
+                }
+            },
+        )?;
+        assert_eq!(port, 49154);
+        assert_eq!(attempts, [49252, 49152, 49153, 49154]);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_asks_os_for_a_port_when_the_range_is_reserved()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let port = DesktopRemoteAccessController::bind_remote_access_port(
+            dir.path(),
+            "127.0.0.1",
+            None,
+            |port| match port {
+                0 => Ok(53000),
+                _ => Err(io::Error::from_raw_os_error(ACCESS_DENIED)),
+            },
+        )?;
+        assert_eq!(port, 53000);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_keeps_explicit_ports_and_auth_failures_strict() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for explicit in [Some(49252), None] {
+            let mut attempts = Vec::new();
+            let result = DesktopRemoteAccessController::bind_remote_access_port(
+                dir.path(),
+                "0.0.0.0",
+                explicit,
+                |port| {
+                    attempts.push(port);
+                    Err::<(), _>(if explicit.is_some() {
+                        io::Error::from_raw_os_error(ACCESS_DENIED)
+                    } else {
+                        io::Error::new(io::ErrorKind::PermissionDenied, "desktop auth required")
+                    })
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(attempts, [explicit.unwrap_or(DEFAULT_REMOTE_ACCESS_PORT)]);
+        }
+        Ok(())
+    }
 
     #[test]
     fn remote_settings_hydration_preserves_compatibility() -> Result<(), String> {
