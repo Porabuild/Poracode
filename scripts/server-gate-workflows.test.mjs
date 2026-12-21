@@ -1477,20 +1477,29 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     }
   }
 
-  // 2. Every Gradle cache step stays read-only off master (including merge_group).
-  for (const workflowName of ["native-ci.yml", "release-mobile.yml", "warm-ci-caches.yml"]) {
+  // 2. Only Compose, release and warming jobs can write Gradle caches on master.
+  const readOnlyOffMaster = "${{ github.ref != 'refs/heads/master' }}";
+  for (const [workflowName, expected] of [
+    [
+      "native-ci.yml",
+      {
+        android: readOnlyOffMaster,
+        remote_v3_contract: true,
+        android_api37_runtime: true,
+        android_api34_runtime: true,
+      },
+    ],
+    ["release-mobile.yml", { android: readOnlyOffMaster }],
+    ["warm-ci-caches.yml", { warm_gradle: readOnlyOffMaster }],
+  ]) {
     const workflow = await readWorkflow(workflowName);
-    const gradleSteps = Object.values(workflow.jobs).flatMap((job) =>
-      (job.steps ?? []).filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@")),
+    const gradleSteps = Object.entries(workflow.jobs).flatMap(([id, job]) =>
+      (job.steps ?? [])
+        .filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@"))
+        .map((step) => [id, step.with?.["cache-read-only"]]),
     );
-    assert.ok(gradleSteps.length > 0, `${workflowName} should configure setup-gradle`);
-    for (const step of gradleSteps) {
-      assert.equal(
-        step.with?.["cache-read-only"],
-        "${{ github.ref != 'refs/heads/master' }}",
-        `${workflowName} Gradle cache must be read-only off master`,
-      );
-    }
+    assert.equal(gradleSteps.length, Object.keys(expected).length, workflowName);
+    assert.deepEqual(Object.fromEntries(gradleSteps), expected, workflowName);
   }
 
   // 3. Destroyed merge groups have their orphaned runs cancelled safely (candidates
@@ -1542,6 +1551,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     step.uses?.startsWith("Swatinem/rust-cache@"),
   );
   assert.equal(warmRustCache.with["prefix-key"], "server-fast-ci");
+  assert.equal(warmRustCache.id, "fast-rust-cache");
   assert.equal(warmRustCache.with["add-job-id-key"], false);
   assert.equal(warmRustCache.with.key, "server-host");
   assert.equal(
@@ -1552,6 +1562,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     (step) => step.name === "Warm ci-release native helper dependencies",
   );
   assert.equal(warmHelpers.env.PORACODE_NATIVE_CARGO_PROFILE, "ci-release");
+  assert.equal(warmHelpers.if, "steps.fast-rust-cache.outputs.cache-hit != 'true'");
   assert.match(
     warmHelpers.run,
     /prebuild-native-workspace\.mjs --set server-host --target "\$TARGET"/u,
