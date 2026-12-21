@@ -5528,32 +5528,40 @@ impl GitWorkspaceService {
         original: Option<(u64, u64)>,
     ) -> Result<(), String> {
         let directory = Path::new(path);
+        let exists = || {
+            directory
+                .try_exists()
+                .map_err(|err| format!("Cannot inspect {path}: {err}"))
+        };
+        if !exists()? {
+            return Ok(());
+        }
+        // Git can unregister the worktree before a locked file is released.
+        // Never retry a recursive delete against a replacement directory.
+        let id = original.ok_or_else(|| format!("Unexpected directory at {path}."))?;
+        #[cfg(not(windows))]
+        {
+            if directory_identity(directory)? != id {
+                return Err(format!("Worktree directory changed at {path}."));
+            }
+            fs::remove_dir_all(directory)
+                .map_err(|err| format!("Failed to delete worktree directory {path}: {err}"))?;
+        }
         #[cfg(windows)]
         let started = Instant::now();
-        while directory
-            .try_exists()
-            .map_err(|err| format!("Cannot inspect {path}: {err}"))?
-        {
-            // Git can unregister the worktree before a locked file is released.
-            // Never retry a recursive delete against a replacement directory.
-            let id = original.ok_or_else(|| format!("Unexpected directory at {path}."))?;
-            #[cfg(windows)]
-            let removed = Self::remove_windows_remnants(directory, id);
-            #[cfg(not(windows))]
-            let removed = if directory_identity(directory)? == id {
-                fs::remove_dir_all(directory).map(|()| true)
-            } else {
-                Ok(false)
-            };
-            match removed {
+        #[cfg(windows)]
+        loop {
+            match Self::remove_windows_remnants(directory, id) {
                 Ok(true) => break,
                 Ok(false) => return Err(format!("Worktree directory changed at {path}.")),
-                #[cfg(windows)]
                 Err(err) if matches!(err.raw_os_error(), Some(5 | 32 | 33 | 145)) => {
                     if started.elapsed() >= Duration::from_millis(500) {
                         return self.defer_worktree_removal(directory, id);
                     }
                     thread::sleep(Duration::from_millis(100));
+                    if !exists()? {
+                        break;
+                    }
                 }
                 Err(err) => {
                     return Err(format!("Failed to delete worktree directory {path}: {err}"));
