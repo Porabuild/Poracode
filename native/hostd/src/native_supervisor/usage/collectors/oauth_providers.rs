@@ -9,8 +9,6 @@ use serde_json::{Map, Value, json};
 #[cfg(any(target_os = "macos", test))]
 use unicode_normalization::UnicodeNormalization;
 
-use crate::native_supervisor::binary_exec::resolve_binary;
-
 #[cfg(target_os = "macos")]
 use super::super::secrets::read_mac_keychain_password;
 use super::super::secrets::{find_windows_credential_matching, read_windows_credential_target};
@@ -909,7 +907,7 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
 #[cfg(target_os = "macos")]
 fn github_cli_quota(ctx: &CollectorContext) -> Option<Value> {
     use crate::native_supervisor::binary_exec::{
-        command_for_binary, run_command_with_output_limit,
+        command_for_binary, resolve_binary, run_command_with_output_limit,
     };
     if ctx.isolated_home || ctx.provider_id != "copilot" || ctx.env_var("COPILOT_HOME").is_some() {
         return None;
