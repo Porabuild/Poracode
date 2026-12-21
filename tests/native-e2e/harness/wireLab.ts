@@ -275,6 +275,8 @@ export class WireLab {
         return;
       }
       this.server.close((error) => (error ? reject(error) : resolve()));
+      // An early rejection can leave an upload draining when close() checks for idle sockets.
+      this.server.closeAllConnections();
     });
     this.server = null;
     this.wss = null;
