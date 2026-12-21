@@ -33,7 +33,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
       - name: Install JavaScript dependencies
         run: |
           for attempt in 1 2 3; do
