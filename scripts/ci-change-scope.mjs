@@ -58,6 +58,7 @@ function classifyKnownChanges(changed) {
     changed.some(
       (path) =>
         HOST_SERVICES_PATH.test(path) ||
+        path === "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json" ||
         /^src\/shared\/(?:sshRemoteShell\.ts|sshRemoteScripts\.ts|remote\/protocol\/core\.ts)$/u.test(
           path,
         ),

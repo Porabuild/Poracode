@@ -165,6 +165,7 @@ export function hostdScriptInputs(repoRoot) {
     join(repoRoot, "src/shared/sshRemoteShell.ts"),
     join(repoRoot, "src/shared/sshRemoteScripts.ts"),
     join(repoRoot, "src/shared/remote/protocol/core.ts"),
+    join(repoRoot, "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json"),
   ];
 }
 

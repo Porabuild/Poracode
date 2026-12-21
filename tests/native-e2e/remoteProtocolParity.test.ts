@@ -7,6 +7,15 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
+import { canonicalToolPresentationCatalog } from "@/shared/canonicalToolPresentation";
+import {
+  presentRuntimeCommand,
+  presentRuntimeMcpTool,
+  presentRuntimeWorkflow,
+  presentRuntimeWorkflowView,
+  presentRuntimeToolBody,
+  runtimePresentationDigest,
+} from "@/shared/remote/runtimeItemPresentationProjection";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import { REMOTE_HTTP_ROUTES, type RemoteHttpRouteId } from "@/shared/remote/contract/routes";
 import { pickRemoteSettings } from "@/shared/remote/protocol/wire";
@@ -22,6 +31,131 @@ const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
   "base64",
 );
+
+const script = `const meta = { description: 'From script', phases: [{ title: 'Review', detail: 'Check' }] }
+const tasks = [{ key: 'http' }, { key: 'events' }]
+pipeline(tasks, t => agent(prompt(t), { label: 'review:' + t.key, phase: 'Review', model: 'test' }))`;
+const legacy = {
+  name: "Workflow",
+  result: "Summary: Old\nRun ID: a\nTranscript dir: /project/subagents/workflows/a",
+  args: { script },
+};
+const structured = {
+  name: "Workflow",
+  workflow: {
+    name: "audit",
+    summary: "Review",
+    runId: "b",
+    transcriptDir: "C:\\work\\subagents\\workflows\\b\\",
+    liveDescriptions: ["Review: first", "Review: first", "other: ignored"],
+  },
+  args: { script: "const meta = { phases: [{ title: 'Review' }] }" },
+};
+const projections = [
+  {
+    version: 1,
+    project: presentRuntimeCommand,
+    type: "command_execution",
+    payloads: [
+      ...[
+        "/bin/zsh -lc \"sed -n '2,9p' src/東京.ts\"",
+        "pwsh -Command 'Get-Content -LiteralPath C:\\work\\App.tsx'",
+        "Get-Content -Path a.ts | Select-Object -Skip 3 -First 5",
+        "$lines = Get-Content a.ts; $lines[430..490]",
+        "nl -ba src/a.ts | sed -n '1,260p'",
+        "cat f | head -n 40",
+        "rg -n -e 'view state' -e 'active' /work/project/src",
+        "rg -n '^' src/file | Select-Object -First 2",
+        "find src -type f -name '*.ts'",
+        "ls -la",
+        "npm run lint",
+        "git status --short",
+        "pnpm exec oxfmt src/a.ts",
+        "npm exec\u2003oxfmt src/file.ts",
+        "yarn add typescript",
+        "npm config get registry",
+        "echo ready",
+      ].map((command) => ({ command, cwd: "/project root" })),
+      { args: { command: "git diff" }, exitCode: 1, durationMs: 3.25 },
+      {
+        actions: [
+          { kind: "read", path: "a.ts" },
+          { kind: "search", query: "x" },
+        ],
+        status: "error",
+      },
+      {
+        actions: [
+          { kind: "read", path: "a.ts" },
+          { kind: "read", name: "B" },
+        ],
+      },
+      { actions: [{ kind: "future" }], command: "git status" },
+    ],
+  },
+  {
+    version: 2,
+    project: presentRuntimeMcpTool,
+    type: "mcp_tool_call",
+    payloads: [
+      {
+        name: "mcp__claude_ai_plugin_store_file_system__read",
+        status: "error",
+        args: { private: "never returned" },
+      },
+      { name: "my_tool-mcp-server-get" },
+      { name: "open", serverId: "local_server" },
+      { name: "ordinary" },
+      { name: "open", serverId: "s".repeat(4096) },
+    ],
+  },
+  {
+    version: 3,
+    project: presentRuntimeWorkflow,
+    type: "tool_call",
+    payloads: [
+      legacy,
+      structured,
+      { ...legacy, serverId: "other" },
+      { ...legacy, workflow: { runId: ".." } },
+    ],
+  },
+  {
+    version: 4,
+    project: presentRuntimeWorkflowView,
+    type: "dynamic_tool_call",
+    payloads: [legacy, structured, { name: "Workflow", args: { script } }, { name: "ordinary" }],
+  },
+  {
+    version: 5,
+    project: presentRuntimeToolBody,
+    type: "tool_call",
+    payloads: [
+      ...[
+        null,
+        "  **Notes**  ",
+        "<tool_use_error>cancelled</tool_use_error>",
+        { contents: [{ text: "a" }, { text: "b" }] },
+        { text: '{"answer":42}' },
+        {
+          result: {
+            findings: [
+              { title: "File", summary: "first", active: false, count: 0, ref: null },
+              { title: "Second", note: "two" },
+            ],
+          },
+        },
+        [
+          { category: "A", other: 7 },
+          { category: "B", other: [1, 2] },
+        ],
+        { "\ue000": false, "🚀": 1.25 },
+      ].map((result) => ({ name: "Workflow", status: "success", result })),
+      { name: "Workflow", status: "running" },
+      { name: "Workflow", serverId: "other" },
+    ],
+  },
+] as const;
 
 describe.each(["desktop", "helper"])("remote protocol against %s hostd", (mode) => {
   const scheduleId = randomUUID();
@@ -44,6 +178,27 @@ describe.each(["desktop", "helper"])("remote protocol against %s hostd", (mode) 
         now,
         now,
       );
+      db.prepare(`INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                  VALUES ('display','p','history','codex','{"model":"sample"}','idle','none',?,?)`).run(
+        now,
+        now,
+      );
+      const display =
+        db.prepare(`INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
+                  VALUES ('display',?,?,?,'completed',?,'{}')`);
+      let position = 0;
+      for (const { version, type, payloads } of projections) {
+        payloads.forEach((payload, index) =>
+          display.run(`v${version}-${index}`, ++position, type, JSON.stringify(payload)),
+        );
+      }
+      display.run(
+        "large",
+        ++position,
+        "command_execution",
+        JSON.stringify({ actions: Array(16384).fill(null) }),
+      );
+      display.run("broken", ++position, "command_execution", "{");
       const item =
         db.prepare(`INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
                                VALUES ('t',?,?,?,'completed',?,'{}')`);
@@ -111,6 +266,58 @@ describe.each(["desktop", "helper"])("remote protocol against %s hostd", (mode) 
     }
   });
 
+  it("advertises the full canonical presentation catalog", async () => {
+    expect((await api.environment()).toolPresentation).toEqual(canonicalToolPresentationCatalog());
+  });
+
+  it.each(projections)(
+    "matches the Node presentation for version $version",
+    async ({ version, type, project, payloads }) => {
+      const read = (items: { itemId: string; inputDigest: string }[]) =>
+        fetch(host.httpBaseUrl + "/api/threads/display/item-presentations?notices=v1", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            "content-type": "application/json",
+            [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+          },
+          body: JSON.stringify({ version, items }),
+        });
+      const items = payloads.map((payload, index) => ({
+        itemId: `v${version}-${index}`,
+        inputDigest: runtimePresentationDigest(type, "completed", payload, version),
+      }));
+      const expected = items.map(({ itemId, inputDigest }, index) =>
+        project(itemId, type, "completed", payloads[index], inputDigest),
+      );
+      expect(expected[0]?.status).toBe("ready");
+      const result = await read(items);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ version, items: expected });
+      const stale = await read([
+        items[1]!,
+        { itemId: `v${version}-0`, inputDigest: "0".repeat(64) },
+        { itemId: "missing", inputDigest: "0".repeat(64) },
+        { itemId: "large", inputDigest: "0".repeat(64) },
+        { itemId: "broken", inputDigest: "0".repeat(64) },
+      ]);
+      expect(await stale.json()).toEqual({
+        version,
+        items: [
+          expected[1],
+          { itemId: `v${version}-0`, status: "unavailable", reason: "changed" },
+          { itemId: "missing", status: "unavailable", reason: "missing" },
+          {
+            itemId: "large",
+            status: "unavailable",
+            reason: version === 1 ? "too_large" : "unsupported",
+          },
+          { itemId: "broken", status: "unavailable", reason: "unsupported" },
+        ],
+      });
+    },
+  );
+
   const reads = {
     "conversation-search": "?version=1&query=test",
     environment: "",
@@ -153,6 +360,45 @@ describe.each(["desktop", "helper"])("remote protocol against %s hostd", (mode) 
     const updated = await api.updateSettings({ prMergeMethod: "rebase" });
     expect(updated).toEqual({ ...defaults, prMergeMethod: "rebase" });
     expect(await api.settings()).toEqual(updated);
+  });
+
+  it("keeps memory sync disabled on a fresh profile", async () => {
+    const response = await fetch(host.httpBaseUrl + "/api/memory/sync", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        "content-type": "application/json",
+        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+      },
+      body: JSON.stringify({ entries: [], tombstones: [] }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      synced: false,
+      state: { entries: [], tombstones: [] },
+    });
+  });
+
+  it("refuses missing environments and expired device sessions in the native services", async () => {
+    await expect(api.getEnvironment(randomUUID())).rejects.toMatchObject({ status: 404 });
+    const sessionId = randomUUID();
+    const expired = { status: 410, code: "device_session_expired" };
+    await expect(api.deviceFrame("t", sessionId)).rejects.toMatchObject(expired);
+    await expect(api.inspectDevice("t", sessionId)).rejects.toMatchObject(expired);
+    await expect(
+      api.deviceAction("t", sessionId, { kind: "tap", frameId: randomUUID(), x: 0, y: 0 }),
+    ).rejects.toMatchObject(expired);
+  });
+
+  it("refuses a video stream without an active device preview", async () => {
+    const url = new URL(
+      `/api/threads/t/devices/${randomUUID()}/preview/v1/vendor/serve-sim/helper/fixture/stream.avcc`,
+      host.httpBaseUrl,
+    );
+    url.searchParams.set("previewId", randomUUID());
+    const response = await fetch(url, { headers: { authorization: `Bearer ${accessToken}` } });
+    expect(response.status).toBe(410);
+    expect(await response.json()).toMatchObject({ error: { code: "device_preview_expired" } });
   });
 
   it("limits run history to the requested schedule", async () => {
