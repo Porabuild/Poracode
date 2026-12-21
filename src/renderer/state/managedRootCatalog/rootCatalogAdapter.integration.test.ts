@@ -456,6 +456,11 @@ describe("managed root catalog over real HTTP + SQLite", () => {
     const doomedId = threadId(THREAD_COUNT - 1);
     expect(rootThreads().some((thread) => thread.id === doomedId)).toBe(true);
     getSqlite().prepare("DELETE FROM threads WHERE id = ?").run(doomedId);
+    // Replaying unrelated pages cannot confirm a locally edited config on an omitted row.
+    const confirmed = { model: "last-confirmed" };
+    useAppStore.setState((state) => ({
+      lastRuntimeConfigByThreadId: { ...state.lastRuntimeConfigByThreadId, [doomedId]: confirmed },
+    }));
     noteBoundedCatalogMembershipEvent(MANAGED_ROOT_CATALOG_KEY, "remote-threads-changed");
     const readMembership = client.boundedCatalogMembership.bind(client);
     const releaseMembership = Promise.withResolvers<void>();
@@ -473,6 +478,7 @@ describe("managed root catalog over real HTTP + SQLite", () => {
     try {
       await vi.waitFor(() => expect(doomedMembership).toBeDefined(), { timeout: 30_000 });
       expect(doomedMembership?.existingThreadIds).not.toContain(doomedId);
+      expect(useAppStore.getState().lastRuntimeConfigByThreadId[doomedId]).toBe(confirmed);
       expect(
         rootThreads().some((thread) => thread.id === doomedId),
         "the omitted row remains visible while its membership answer is held",

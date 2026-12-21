@@ -196,9 +196,14 @@ function configureController(): void {
           : undefined,
       runtimeStatus: (connectionKey) =>
         connectionKey === MANAGED_ROOT_CATALOG_KEY ? rootRuntimeStatus() : undefined,
-      commitThreadRows: (connectionKey, rows, preserveThreadIds) => {
+      commitThreadRows: (connectionKey, rows, preserveThreadIds, servedThreadIds) => {
         if (connectionKey !== MANAGED_ROOT_CATALOG_KEY) return;
-        applyRootCatalogThreadRows(rows, preserveThreadIds);
+        // The root store already owns the other rows. Replaying them would
+        // treat local edits as host confirmations on every continuation.
+        applyRootCatalogThreadRows(
+          rows.filter((row) => servedThreadIds.has(row.id)),
+          preserveThreadIds,
+        );
         recoverManagedRootStatusIfFailed("threads");
       },
       commitProjectRows: (connectionKey, rows) => {
