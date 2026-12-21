@@ -3943,8 +3943,8 @@ fn add_cost_sample(totals: &mut CostTotals, value: i64, details: Option<&Value>)
                 let price = |key: &str| pricing_number(pricing, key).unwrap_or(0.0);
                 let one_hour = categories[3]
                     .min(
-                        pricing
-                            .get("cacheWrite1h")
+                        tokens
+                            .and_then(|tokens| tokens.get("cacheWrite1h"))
                             .and_then(Value::as_i64)
                             .unwrap_or(0),
                     )
@@ -6381,6 +6381,25 @@ mod tests {
     use super::*;
     use crate::migrations::run_database_migrations;
     use serde_json::json;
+
+    #[test]
+    fn cache_write_hour_cost_uses_token_count() {
+        for (one_hour, expected) in [(None, 200.0), (Some(25), 250.0), (Some(200), 400.0)] {
+            let mut details = json!({
+                "tokens": {"input":0,"output":0,"cacheRead":0,"cacheWrite":100},
+                "estimate": {"amount":1.0,"pricing":{
+                    "input":0,"output":0,"cacheRead":0,"cacheWrite":2,"cacheWrite1h":4
+                }}
+            });
+            if let Some(count) = one_hour {
+                details["tokens"]["cacheWrite1h"] = Value::from(count);
+            }
+            let mut totals = CostTotals::empty();
+            add_cost_sample(&mut totals, 100, Some(&details));
+            let actual = totals.category_cost_usd.unwrap_or_default()[3];
+            assert!((actual - expected / 1_000_000.0).abs() < 1e-12);
+        }
+    }
 
     fn migrated_memory_db() -> Result<Connection, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;

@@ -217,7 +217,11 @@ try {
       }),
       createdAt,
     });
-    if (hasFlag("fork-fixture")) {
+    const catalogCount = Number(process.env.PORACODE_SMOKE_CATALOG_THREADS ?? 0);
+    if (!Number.isSafeInteger(catalogCount) || catalogCount < 0 || catalogCount > 100_000) {
+      throw new Error("Invalid smoke catalog thread count");
+    }
+    if (hasFlag("fork-fixture") || catalogCount > 0) {
       // Seed before launch; runtime writes belong to the backend once it starts.
       db.exec(`
         CREATE TABLE IF NOT EXISTS threads (
@@ -247,6 +251,18 @@ try {
           anchor_item_id TEXT, PRIMARY KEY (thread_id, idx)
         );
       `);
+    }
+    if (catalogCount > 0) {
+      if (!hasFlag("reset")) throw new Error("Catalog fixtures require a fresh smoke database");
+      const insert = db.prepare(`INSERT INTO threads (
+        id, project_id, title, agent_kind, config, status, attention,
+        sort_order, presentation_mode, created_at, updated_at
+      ) VALUES (?, ?, ?, 'codex', '{}', 'inactive', 'none', ?, 'gui', ?, ?)`);
+      for (let i = 1; i <= catalogCount; i++) {
+        insert.run(`v2q-inactive-${i}`, projectId, `Inactive ${i}`, i, createdAt, createdAt);
+      }
+    }
+    if (hasFlag("fork-fixture")) {
       db.prepare(`INSERT INTO threads (
         id, project_id, title, agent_kind, config, status, attention,
         can_resume_with_config, presentation_mode, created_at, updated_at

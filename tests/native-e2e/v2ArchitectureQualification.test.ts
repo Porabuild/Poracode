@@ -768,6 +768,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
       mode: structured ? "real" : "mock",
       env: {
         PORACODE_PERF_OUTPUT_DIR: perfDir,
+        PORACODE_SMOKE_CATALOG_THREADS: String(spec.catalogThreads),
         PORACODE_PERF_INTERVAL_MS: "1000",
         PORACODE_REMOTE_ACCESS_PORT: String(remotePort),
         // A PTY producer runs on a headless supervisor PTY with no terminal
@@ -2465,7 +2466,8 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
                 : "SHELL=/bin/sh (harness-declared login shell for headless PTY producers; avoids interactive prompt-framework terminal queries)"
               : null,
           visibleTerminal: spec.visibleTerminal,
-          catalogThreads: spec.catalogThreads,
+          catalogThreads: fixture?.catalogThreadCount ?? null,
+          requestedCatalogThreads: spec.catalogThreads,
           durationMs: spec.durationMs,
           protocol: spec.protocol,
           trafficDeclaration: structuredWorkloadSpec
