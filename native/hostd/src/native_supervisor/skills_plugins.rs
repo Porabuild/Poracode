@@ -2540,15 +2540,7 @@ fn trusted_bundled_plugins_dir(exe: Option<&Path>, configured: Option<&Path>) ->
     let path = if let Some(configured) = configured {
         configured.to_owned()
     } else {
-        let hostd = exe?.parent()?.parent()?;
-        if hostd.file_name()? != "hostd" {
-            return None;
-        }
-        let resources = hostd.parent()?;
-        if resources.file_name()? != "resources" {
-            return None;
-        }
-        resources.join("plugins")
+        crate::packaged_assets::resources_dir(exe?)?.join("plugins")
     };
     if !path.is_absolute() {
         return None;
@@ -3411,6 +3403,14 @@ mod tests {
         assert_eq!(
             trusted_bundled_plugins_dir(Some(&staged_exe), None),
             Some(staged_plugins.canonicalize().expect("plugins"))
+        );
+        let bundle = tmp.path().join("Poracode.app/Contents/Resources");
+        let bundle_plugins = bundle.join("plugins");
+        let bundle_exe = bundle.join("hostd/darwin-universal/poracode-hostd");
+        fs::create_dir_all(&bundle_plugins).unwrap();
+        assert_eq!(
+            trusted_bundled_plugins_dir(Some(&bundle_exe), None),
+            cfg!(target_os = "macos").then(|| bundle_plugins.canonicalize().unwrap())
         );
 
         let bin_exe = staged_root.join("bin/poracode-hostd");

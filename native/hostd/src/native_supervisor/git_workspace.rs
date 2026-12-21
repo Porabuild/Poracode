@@ -971,20 +971,10 @@ fn git_helper_target_id() -> Option<&'static str> {
 }
 
 fn packaged_wsl_helpers(exe: &Path) -> Option<PathBuf> {
-    let target = exe.parent()?;
-    let hostd = target.parent()?;
-    let resources = hostd.parent()?;
-    // Path components are compared literally even on case-insensitive APFS.
-    let mac_bundle = cfg!(target_os = "macos")
-        && resources.file_name()? == "Resources"
-        && resources.parent()?.file_name()? == "Contents";
-    if target.file_name()? != git_helper_target_id()?
-        || hostd.file_name()? != "hostd"
-        || (resources.file_name()? != "resources" && !mac_bundle)
-    {
+    if exe.parent()?.file_name()? != git_helper_target_id()? {
         return None;
     }
-    Some(resources.join("wsl-helpers"))
+    crate::packaged_assets::helpers_dir(Some(exe), None)
 }
 
 fn discover_git_helper_binary(base_dir: &Path) -> Option<PathBuf> {
@@ -11193,14 +11183,15 @@ mod tests {
         let Some(target) = git_helper_target_id() else {
             return;
         };
-        let resources = Path::new("release").join("resources");
+        let root = TempDir::new().unwrap();
+        let resources = root.path().join("release").join("resources");
         let binary = Path::new(target).join("poracode-hostd");
         assert_eq!(
             packaged_wsl_helpers(&resources.join("hostd").join(&binary)),
             Some(resources.join("wsl-helpers"))
         );
         assert!(packaged_wsl_helpers(&resources.join("other").join(&binary)).is_none());
-        let bundle = Path::new("Poracode Nightly.app/Contents/Resources");
+        let bundle = root.path().join("Poracode Nightly.app/Contents/Resources");
         assert_eq!(
             packaged_wsl_helpers(&bundle.join("hostd").join(&binary)),
             cfg!(target_os = "macos").then(|| bundle.join("wsl-helpers"))

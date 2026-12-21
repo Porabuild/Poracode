@@ -1,0 +1,32 @@
+[package]
+name = "poracode-quality"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+poracode-framing = { path = "../crates/poracode-framing" }
+
+[dev-dependencies]
+dhat = "=0.3.3"
+criterion = "=0.7.0"
+proptest = "=1.10.0"
+loom = "=0.7.2"
+
+[[bench]]
+name = "framing"
+harness = false
+
+[[test]]
+name = "allocation"
+path = "tests_alloc.rs"
+
+[[test]]
+name = "properties"
+path = "tests_properties.rs"
+
+[[test]]
+name = "order_model"
+path = "tests_order_model.rs"

@@ -1065,6 +1065,11 @@ fn child_process_fixture_helper() {
     };
     let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
     match mode.as_str() {
+        "wait_for_ctrl_c" => {
+            println!("CTRL_READY");
+            std::io::stdout().flush().unwrap();
+            thread::sleep(Duration::from_secs(5));
+        }
         "pipe_echo" | "hidden_pipe_echo" => {
             if mode == "hidden_pipe_echo" {
                 // SAFETY: this queries only the current process's console.
@@ -1223,6 +1228,21 @@ fn shutdown_retires_descendants_and_eof_preserves_them_until_reconnect() {
         let mut replacement = Service::new(&dir, "open");
         assert_eq!(replacement.open(1)["items"][0]["state"], "retired");
         replacement.shutdown();
+    }
+}
+
+#[test]
+fn short_executor_reconnect_and_retirement() {
+    for _ in 0..3 {
+        shutdown_retires_descendants_and_eof_preserves_them_until_reconnect();
+    }
+}
+
+#[test]
+#[ignore = "extended executor lifecycle stress"]
+fn repeated_executor_reconnect_and_retirement() {
+    for _ in 0..100 {
+        shutdown_retires_descendants_and_eof_preserves_them_until_reconnect();
     }
 }
 
@@ -4025,6 +4045,59 @@ fn pty_bridge_exit(script: &str) -> (String, Value) {
     let status = wait_before(&mut child.0, deadline, "bridge after exit frame");
     assert!(status.success(), "bridge exited {status}");
     (String::from_utf8_lossy(&output).into_owned(), exit)
+}
+
+#[test]
+fn pty_child_accepts_ctrl_c_when_executor_inherits_ignore() {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::Foundation::STATUS_CONTROL_C_EXIT;
+    use windows::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+
+    let mut child = ChildGuard(
+        Command::new(execd_executable())
+            .arg("--pty")
+            .creation_flags(CREATE_NEW_PROCESS_GROUP.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let mut env = environment();
+    env.insert("PORACODE_EXECD_CHILD_MODE".into(), "wait_for_ctrl_c".into());
+    let launch = json!({"command":std::env::current_exe().unwrap(),
+        "args":["--exact","child_process_fixture_helper","--nocapture"],
+        "cwd":std::env::temp_dir(),"env":env,"cols":100,"rows":24});
+    writeln!(stdin, "{launch}").unwrap();
+    stdin.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut output = Vec::new();
+    let mut sent = false;
+    loop {
+        let frame = read_before(&mut stdout, pipe, deadline, "waiting for Ctrl+C exit");
+        match frame["type"].as_str() {
+            Some("started") => {}
+            Some("data") => {
+                output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+                if !sent && String::from_utf8_lossy(&output).contains("CTRL_READY") {
+                    let input = json!({"type":"input","data":STANDARD.encode([3])});
+                    writeln!(stdin, "{input}").unwrap();
+                    stdin.flush().unwrap();
+                    sent = true;
+                }
+            }
+            Some("exit") => {
+                assert!(sent);
+                assert_eq!(frame["exitCode"], STATUS_CONTROL_C_EXIT.0 as u32, "{frame}");
+                break;
+            }
+            _ => panic!("unexpected bridge frame {frame}"),
+        }
+    }
+    assert!(wait_before(&mut child.0, deadline, "bridge after Ctrl+C").success());
 }
 
 #[test]

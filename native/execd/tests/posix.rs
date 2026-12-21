@@ -870,9 +870,8 @@ fn serve_survives_client_disconnect_and_readopts_on_reconnect() {
     let dir = unique_dir();
     std::fs::create_dir_all(&dir).expect("state dir");
     let endpoint = format!(
-        "/tmp/pxd-{}-{}.sock",
-        std::process::id(),
-        uuid_like(0x43).replace('-', "")
+        "/tmp/{}.sock",
+        dir.file_name().expect("directory name").to_string_lossy()
     );
     let _ = std::fs::remove_file(&endpoint);
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
@@ -1041,6 +1040,21 @@ fn serve_survives_client_disconnect_and_readopts_on_reconnect() {
     assert!(status.success(), "serve exited {status}");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(&endpoint);
+}
+
+#[test]
+fn short_executor_reconnect_and_retirement() {
+    for _ in 0..3 {
+        serve_survives_client_disconnect_and_readopts_on_reconnect();
+    }
+}
+
+#[test]
+#[ignore = "extended executor lifecycle stress"]
+fn repeated_executor_reconnect_and_retirement() {
+    for _ in 0..100 {
+        serve_survives_client_disconnect_and_readopts_on_reconnect();
+    }
 }
 
 // Pipe-mode custody: a `start` that asks for "pipe" must run the child on raw

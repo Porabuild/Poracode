@@ -8,10 +8,13 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -130,6 +133,8 @@ export function nativeSourceFingerprint(
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     )) {
       const path = join(directory, entry.name);
+      // The standalone quality workspace and its fuzz corpus never ship.
+      if (directory === workspaceRoot && entry.isDirectory() && entry.name === "quality") continue;
       if (
         (entry.isDirectory() || entry.isSymbolicLink()) &&
         (realpathSync.native(path) === targetPath ||
@@ -225,15 +230,12 @@ function cleanPackage(ctx, triple) {
     if (pkg.source === null && !local.includes(pkg.name)) local.push(pkg.name);
     pending.push(...node.dependencies);
   }
-  run(ctx.crateRoot, "cargo", [
-    "clean",
-    ...local.flatMap((id) => ["--package", id]),
-    "--target",
-    triple,
-  ]);
+  // Keep the other profiles warm and avoid deleting live Windows test executables.
+  const clean = ["clean", "--profile", ctx.profile, ...local.flatMap((id) => ["--package", id])];
+  run(ctx.crateRoot, "cargo", [...clean, "--target", triple]);
   // Build scripts and build dependencies are compiled for the host, even for
   // an explicit cross target, and have a separate set of Cargo outputs.
-  run(ctx.crateRoot, "cargo", ["clean", ...local.flatMap((id) => ["--package", id])]);
+  run(ctx.crateRoot, "cargo", clean);
 }
 
 export function stagedBinary(resourcesRoot, binaryName, id) {
@@ -301,7 +303,7 @@ export function isCurrent(
       record.fingerprint === fingerprint &&
       record.profile === profile &&
       Boolean(record.macHostArchOnly) === Boolean(macHostArchOnly) &&
-      record.binarySha256 === createHash("sha256").update(readFileSync(path)).digest("hex")
+      record.binarySha256 === binarySha256(path)
     );
   } catch {
     return false;
@@ -324,17 +326,38 @@ export function recordFreshness(
       fingerprint,
       profile,
       ...(macHostArchOnly ? { macHostArchOnly: true } : {}),
-      binarySha256: createHash("sha256").update(readFileSync(destination)).digest("hex"),
+      binarySha256: binarySha256(destination),
     }),
   );
 }
 
+function binarySha256(path) {
+  const digest = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  const fd = openSync(path, "r");
+  try {
+    for (let count; (count = readSync(fd, buffer)) > 0;) {
+      digest.update(buffer.subarray(0, count));
+    }
+    return digest.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function copyBuiltBinary(source, destination) {
-  if (!existsSync(source) || statSync(source).size === 0) {
+  const size = statSync(source, { throwIfNoEntry: false })?.size;
+  if (!size) {
     throw new Error(`Cargo did not produce ${source}`);
   }
   mkdirSync(dirname(destination), { recursive: true });
-  copyFileSync(source, destination);
+  // Windows locks running executables. A rebuilt helper can still be byte-identical.
+  if (
+    statSync(destination, { throwIfNoEntry: false })?.size !== size ||
+    binarySha256(source) !== binarySha256(destination)
+  ) {
+    copyFileSync(source, destination);
+  }
   if (process.platform !== "win32") chmodSync(destination, 0o755);
 }
 

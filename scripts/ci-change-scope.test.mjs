@@ -381,8 +381,50 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
   }
 });
 
+void test("isolated Rust quality dependencies do not rebuild shipping helpers", () => {
+  const scope = classifyChanges(["native/quality/Cargo.toml"]);
+  for (const key of ["hostServices", "rustHelper", "mcpRelay", "gitHelper"]) {
+    assert.equal(scope[key], false, key);
+  }
+});
+
+void test("quality checks cover the models, their production code and the compiler", () => {
+  for (const path of [
+    "native/quality/Cargo.lock",
+    "native/quality/fuzz/fuzz_targets/decode.rs",
+    "native/crates/poracode-framing/src/lib.rs",
+    "native/hostd/src/native_supervisor/execd_client.rs",
+    "native/hostd/src/native_supervisor/execd_client/transport.rs",
+    "native/rust-toolchain.toml",
+  ]) {
+    assert.equal(pullRequestScope([path], true).rustQuality, true, path);
+    assert.equal(pullRequestScope([path]).rustQuality, true, path);
+  }
+  assert.equal(pullRequestScope(["src/renderer/app.tsx"]).rustQuality, false);
+});
+
+void test("Rust development guidance and stable CI track the native toolchain", async () => {
+  const read = (file) => readFile(new URL(`../${file}`, import.meta.url), "utf8");
+  const pin = parseToml(await read("native/rust-toolchain.toml")).toolchain.channel;
+  const baseline = parseToml(await read("native/Cargo.toml")).workspace.package;
+  const skill = await read(".agents/skills/rust-development/SKILL.md");
+  assert.ok(skill.includes(`Rust ${pin}, Edition ${baseline.edition}`));
+  assert.ok(skill.includes(`Rust ${baseline["rust-version"]} minimum`));
+  for (const file of ["ci.yml", "native-ci.yml", "rust-quality.yml"]) {
+    const workflow = parse(await read(`.github/workflows/${file}`));
+    for (const job of Object.values(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("dtolnay/rust-toolchain@")) continue;
+        const channel = step.with.toolchain;
+        if (!channel.startsWith("nightly-")) assert.equal(channel, pin, file);
+      }
+    }
+  }
+});
+
 void test("host service source and preparation changes run only the host services lane", () => {
   for (const path of [
+    "scripts/rust-idle-qualify.mjs",
     "native/hostdb-writer/src/main.rs",
     "native/hostdb-writer/src/writer/cluster2.rs",
     "native/hostd/src/http.rs",

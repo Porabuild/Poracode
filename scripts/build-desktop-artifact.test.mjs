@@ -30,7 +30,7 @@ import {
   verifyDesktopWslTargets,
   verifyLockedComputerUseResources,
 } from "./build-desktop-artifact.mjs";
-import { seedUpgrade } from "./qualify-desktop-launch.mjs";
+import { checkDiscovery, hasTerminalResponse, seedUpgrade } from "./qualify-desktop-launch.mjs";
 
 const requireFromBuilder = createRequire(
   createRequire(import.meta.url).resolve("electron-builder"),
@@ -38,6 +38,22 @@ const requireFromBuilder = createRequire(
 const { WinPackager } = requireFromBuilder("app-builder-lib");
 const requireFromAppBuilder = createRequire(requireFromBuilder.resolve("app-builder-lib"));
 const { copyDir, DO_NOT_USE_HARD_LINKS } = requireFromAppBuilder("builder-util/out/fs.js");
+
+void test("packaged terminal requires output beyond the echoed command", () => {
+  assert.equal(hasTerminalResponse("$ echo PORACODE_SMOKE_OK\r\n"), false);
+  assert.equal(
+    hasTerminalResponse("PS> echo PORACODE_SMOKE_OK\r\n\x1b[0mPORACODE_SMOKE_OK\r\n"),
+    true,
+  );
+});
+
+void test("packaged discovery rejects missing or malformed inventories", async () => {
+  const page = (result) => ({ evaluate: async () => result });
+  await checkDiscovery(page({ windows: [{ kind: "codex" }], wsl: [] }));
+  await assert.rejects(checkDiscovery(page({ windows: [], wsl: [] })));
+  await assert.rejects(checkDiscovery(page({ windows: [{}], wsl: [] })));
+  await assert.rejects(checkDiscovery(page({ windows: [], wsl: null })));
+});
 
 void test("desktop launch checks gate both release channels before upload", () => {
   const workflow = (name) =>

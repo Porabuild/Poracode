@@ -4,10 +4,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,8 +15,8 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::binary::{
-    build_probe_command, kill_and_wait, parse_semver_triplet, read_binary_version_bounded,
-    resolve_binary_with_search, run_command_with_timeout, user_home_dir,
+    build_probe_command, parse_semver_triplet, read_binary_version_bounded,
+    resolve_binary_with_search, run_command_with_timeout, spawn_interactive_probe, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, build_context_size_capabilities, capitalize_segment,
@@ -365,20 +364,9 @@ fn spawn_opencode_v2_probe(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<String>();
-    let _reader = thread::Builder::new()
-        .name("opencode-probe-stdout".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                let _ = tx.send(line.trim().to_owned());
-                line.clear();
-            }
-        });
+    let probe =
+        spawn_interactive_probe(cmd, "opencode-probe-stdout", |line| Some(line.to_owned()))?;
+    let rx = &probe.rx;
 
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut base_url: Option<String> = None;
@@ -416,11 +404,9 @@ fn spawn_opencode_v2_probe(
     }
 
     let (Some(base), Some(pw)) = (base_url, password) else {
-        kill_and_wait(&mut child);
         return None;
     };
     if !is_loopback_base_url(&base) {
-        kill_and_wait(&mut child);
         return None;
     }
 
@@ -481,7 +467,7 @@ fn spawn_opencode_v2_probe(
     let default_model_val = get_json("/api/model/default");
     let agents_val = get_json("/api/agent");
 
-    kill_and_wait(&mut child);
+    drop(probe);
 
     let models_raw = models_val
         .as_ref()

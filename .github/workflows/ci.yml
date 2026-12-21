@@ -46,6 +46,7 @@ jobs:
       mcp_relay: ${{ steps.scope.outputs.mcp_relay }}
       git_helper: ${{ steps.scope.outputs.git_helper }}
       host_services: ${{ steps.scope.outputs.host_services }}
+      rust_quality: ${{ steps.scope.outputs.rust_quality }}
       mcp_relay_runners: ${{ steps.scope.outputs.mcp_relay_runners }}
       git_helper_runners: ${{ steps.scope.outputs.git_helper_runners }}
       host_services_runners: ${{ steps.scope.outputs.host_services_runners }}
@@ -64,6 +65,13 @@ jobs:
           CI_WORKFLOW: ci
           GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.token || '' }}
         run: node scripts/ci-change-scope.mjs
+
+      - name: Review new Rust resource lifetimes
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          HEAD: ${{ github.sha }}
+        run: node scripts/rust-review.mjs "$BASE" "$HEAD"
 
   # The web build and TUI checks share the typecheck runner's pinned workspace install.
   typecheck:
@@ -174,6 +182,11 @@ jobs:
 
       - name: Desktop packaging regression tests
         run: node --test scripts/build-desktop-artifact.test.mjs scripts/mac-notarization-dependency.test.mjs
+
+      - name: Native resource checks
+        run: |
+          node --test scripts/ci-change-scope.test.mjs scripts/rust-review.test.mjs scripts/rust-idle-qualify.test.mjs scripts/v2-perf-qualify.test.mjs
+          bun run vitest run --config tests/native-e2e/vitest.config.ts helpers/resourceBudgets.test.ts helpers/qualificationCell.test.ts helpers/processMemorySampler.test.ts helpers/processCpuSampler.test.ts helpers/windowsProcessSampler.test.ts
 
       - name: Execd preparation regression tests
         run: node --test scripts/prepare-execd.test.mjs
@@ -587,7 +600,10 @@ jobs:
           -p poracode-supervisor -p poracode-cli -p poracode-relay -p poracode-chrome-native-host -- -D warnings
 
       - name: Build execd binary for host services integration tests
-        run: cargo build --locked -p poracode-execd
+        run: cargo build --locked -p poracode-execd -p poracode-hostd
+
+      - name: Check idle host CPU, memory, I/O and shutdown
+        run: node ../scripts/rust-idle-qualify.mjs
 
       - name: Test host services
         # Keep SQLite fixtures on the runner work volume, away from Windows profile I/O.
@@ -666,6 +682,15 @@ jobs:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: test-helpers-ci
+
+      - name: Check framing, ordering and allocation budgets
+        if: needs.changes.outputs.rust_quality == 'true'
+        working-directory: native
+        env:
+          CARGO_TARGET_DIR: target
+        run: |
+          cargo test --locked --manifest-path quality/Cargo.toml --tests
+          cargo check --locked --manifest-path quality/fuzz/Cargo.toml --bin decode
 
       - name: Build debug native helpers for unit tests
         working-directory: native
