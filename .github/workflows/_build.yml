@@ -258,19 +258,8 @@ jobs:
           restore-keys: |
             electron-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install dependencies
-        run: |
-          for attempt in 1 2 3; do
-            if bun install --frozen-lockfile; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "::error::bun install failed after $attempt attempts."
-              exit 1
-            fi
-            echo "::warning::bun install attempt $attempt failed; retrying."
-            sleep $((attempt * 10))
-          done
+      - name: Install dependencies and stage Windows WSL services
+        run: bash scripts/ci-install-build-deps.sh desktop
         shell: bash
         env:
           # The packaging pipeline never launches Electron from the project's
@@ -515,16 +504,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PORACODE_CHANNEL: ${{ inputs.channel }}
           PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
-
-      - name: Prepare native WSL services
-        if: matrix.platform == 'win'
-        shell: bash
-        env:
-          PORACODE_CHANNEL: ${{ inputs.channel }}
-          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
-        run: |
-          node scripts/prepare-wslfs.mjs --require
-          node scripts/prepare-wslexec.mjs --require
 
       - name: Package Windows/Linux
         run: |
