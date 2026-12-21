@@ -1227,65 +1227,6 @@ fn shutdown_retires_descendants_and_eof_preserves_them_until_reconnect() {
 }
 
 #[test]
-fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
-    let dir = Dir::new();
-    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
-    let mut line = String::new();
-    let execution = execution(1);
-    let start = merge(
-        merge(authority(1, AUTHORITY), execution.clone()),
-        json!({"scopeKey":"scope", "command":"cmd.exe",
-        "args":["/d","/q","/c","for /l %i in (1,1,100000) do @echo 123456789012345678901234567890"],
-        "cwd":std::env::current_dir().unwrap().to_string_lossy(), "env":environment(), "cols":80, "rows":24}),
-    );
-    writeln!(stdin, "{}", envelope("start", start)).unwrap();
-    stdin.flush().unwrap();
-    line.clear();
-    stdout.read_line(&mut line).unwrap();
-    let started: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(started["type"], "started");
-    let process = unsafe {
-        OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            false,
-            started["pid"].as_u64().unwrap() as u32,
-        )
-        .unwrap()
-    };
-    fill_stdout(&stdout);
-    writeln!(stdin, "{}", envelope("close", execution)).unwrap();
-    stdin.flush().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.0.kill();
-            let _ = child.0.wait();
-            panic!("blocked output prevented close");
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    assert!(!status.success());
-    assert_eq!(unsafe { WaitForSingleObject(process, 5000) }, WAIT_OBJECT_0);
-    unsafe {
-        CloseHandle(process).unwrap();
-    }
-    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
-    let execution: (String, bool) = db
-        .query_row("SELECT state,proof FROM executions", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .unwrap();
-    assert_eq!(execution, ("retired".into(), true));
-    let closed: bool = db
-        .query_row("SELECT closed FROM instances", [], |row| row.get(0))
-        .unwrap();
-    assert!(closed);
-}
-
-#[test]
 fn frame_deadline_applies_to_a_partial_frame() {
     let mut child = ChildGuard(
         Command::new("cmd.exe")
@@ -1469,6 +1410,13 @@ fn natural_completion_in_writer_queue_survives_slow_reader() {
 }
 
 #[test]
+fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
+    // Fill the supervisor pipe with inventory replies while the target waits
+    // for input, so close cannot race a noisy producer finishing on its own.
+    forced_completion_is_bounded_when_stdout_is_stalled(ForcedCompletion::CloseWithLiveController);
+}
+
+#[test]
 fn close_after_natural_retirement_remains_bounded_when_stdout_is_stalled() {
     forced_completion_is_bounded_when_stdout_is_stalled(ForcedCompletion::CloseAfterRetirement);
 }
@@ -1490,6 +1438,7 @@ fn epoch_after_natural_retirement_remains_bounded_when_stdout_is_stalled() {
 
 #[derive(Clone, Copy)]
 enum ForcedCompletion {
+    CloseWithLiveController,
     CloseAfterRetirement,
     CloseThenResume,
     EpochWithLiveController,
@@ -1552,7 +1501,10 @@ fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion
     }
     fill_stdout(&stdout);
     assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_TIMEOUT);
-    let already_retired = !matches!(trigger, ForcedCompletion::EpochWithLiveController);
+    let already_retired = !matches!(
+        trigger,
+        ForcedCompletion::CloseWithLiveController | ForcedCompletion::EpochWithLiveController
+    );
     if already_retired {
         send_frame(
             &mut stdin,
@@ -1585,8 +1537,15 @@ fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion
         "writer was no longer backpressured"
     );
     let forced_at = Instant::now();
-    let deadline = forced_at + Duration::from_secs(12);
+    let deadline = forced_at
+        + match trigger {
+            ForcedCompletion::CloseWithLiveController => Duration::from_secs(10),
+            _ => Duration::from_secs(12),
+        };
     match trigger {
+        ForcedCompletion::CloseWithLiveController => {
+            send_frame(&mut stdin, "close", target.clone())
+        }
         ForcedCompletion::CloseAfterRetirement | ForcedCompletion::CloseThenResume => {
             let mut close = target.clone();
             for field in ["operationId", "executionGenerationId", "leaseId"] {
@@ -1710,6 +1669,10 @@ fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion
         })
         .unwrap();
     assert_eq!(state, ("retired".into(), true));
+    let closed: bool = db
+        .query_row("SELECT closed FROM instances", [], |row| row.get(0))
+        .unwrap();
+    assert!(closed);
 }
 
 #[test]
