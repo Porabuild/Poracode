@@ -8138,14 +8138,16 @@ impl WatcherActor {
                 self.pending_targets.insert(key);
                 self.pending_at = Some(self.pending_at.map_or(at, |previous| previous.min(at)));
             }
+            // Both indexes use git ls-files. Staging an ignored file can change
+            // search results without touching anything in the working tree.
+            if !due.is_empty() {
+                search.invalidate_prefix(&target.search_prefix);
+            }
             for scope in due {
                 target.pending.remove(&scope);
                 let event_type = match scope {
                     WatchScope::Git => "git-changed",
-                    WatchScope::Tree => {
-                        search.invalidate_prefix(&target.search_prefix);
-                        "project-tree-changed"
-                    }
+                    WatchScope::Tree => "project-tree-changed",
                 };
                 let mut obj = Map::new();
                 obj.insert("type".to_owned(), json!(event_type));
@@ -8275,8 +8277,8 @@ impl WslProjectWatch {
                 if let Some(path) = &worktree_path {
                     event["worktreePath"] = json!(path);
                 }
+                search.invalidate_prefix(&format!("wsl:{distro}:{root}|"));
                 if scope != "git" {
-                    search.invalidate_prefix(&format!("wsl:{distro}:{root}|"));
                     event["wslWatch"] = json!(if ready && !root.starts_with("/mnt/") { "native-v1" } else { "unavailable" });
                 }
                 events.publish(event);
@@ -11335,6 +11337,55 @@ mod tests {
         assert_eq!(actor.next_deadline(), Some(deadline));
         assert!(actor.targets[&key].pending.contains_key(&WatchScope::Tree));
         assert!(actor.pending_targets.contains(&key));
+    }
+
+    #[test]
+    fn git_index_event_refreshes_search_for_force_added_files() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        fs::write(repo.join(".gitignore"), "hidden.txt\n").unwrap();
+        fs::write(repo.join("hidden.txt"), "hidden").unwrap();
+        let (svc, bus) = make_service(tmp.path());
+        let mut actor = WatcherActor::new(bus, notify::recommended_watcher(|_| {}).unwrap());
+        actor.handle_command(WatcherCommand::WatchProject {
+            project_id: "project".into(),
+            location: serde_json::from_value(posix_loc(&repo)).unwrap(),
+            ack: mpsc::sync_channel(1).0,
+        });
+        let query = json!({"projectLocation": posix_loc(&repo), "query": "hidden.txt"});
+        let matches = || {
+            [
+                svc.handle_search_project_files(&query).unwrap(),
+                svc.handle_search_project_tree(&query).unwrap(),
+            ]
+            .map(|result| result["entries"].as_array().unwrap().len())
+        };
+        assert_eq!(matches(), [0, 0]);
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["add", "-f", "hidden.txt"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let key = WatchTargetKey::Project("project".into());
+        let index = actor.targets[&key].root.join(".git/index");
+        actor.handle_event(
+            Event::new(EventKind::Modify(notify::event::ModifyKind::Any)).add_path(index),
+        );
+        let pending = &mut actor.targets.get_mut(&key).unwrap().pending;
+        assert_eq!(pending.len(), 1);
+        let now = Instant::now();
+        *pending.get_mut(&WatchScope::Git).unwrap() = now;
+        actor.pending_at = Some(now);
+        actor.flush_due(&svc.watcher.search);
+        assert_eq!(matches(), [1, 1]);
+        svc.clean_shutdown();
     }
 
     #[test]
