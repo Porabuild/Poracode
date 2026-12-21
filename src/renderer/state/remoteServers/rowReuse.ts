@@ -1,6 +1,5 @@
 import type { Thread } from "@/shared/contracts";
 import { snapshotOlderThanAppliedSeq } from "@/renderer/state/remote/snapshotSeqArbitration";
-import { remoteThreadAppliedSeq } from "./eventSocketRegistry";
 
 /**
  * Fingerprint memo for the unchanged side of the row compare (WS6 P1-13): the
@@ -78,7 +77,7 @@ export function reuseRow<T extends object>(existing: T | undefined, incoming: T)
  * authoritative and applies unchanged.
  */
 export function reconcileThreadRowsWithAppliedEvents(
-  desktopId: string,
+  appliedThreadSeq: (threadId: string) => number | undefined,
   snapshotSeq: number,
   incoming: Thread[],
   current: readonly Thread[],
@@ -86,7 +85,7 @@ export function reconcileThreadRowsWithAppliedEvents(
   const currentById = new Map(current.map((thread) => [thread.id, thread]));
   const staleThreadIds = new Set<string>();
   const isStale = (threadId: string): boolean =>
-    snapshotOlderThanAppliedSeq(snapshotSeq, remoteThreadAppliedSeq(desktopId, threadId));
+    snapshotOlderThanAppliedSeq(snapshotSeq, appliedThreadSeq(threadId));
   let changed = false;
   const rows = incoming.map((thread) => {
     if (!isStale(thread.id)) return thread;

@@ -392,6 +392,7 @@ export function installBoundedCatalogShellPage(
   connectionKey: string,
   page: RemoteBoundedShellSnapshotPage,
   readStartedAt: number,
+  guardSeq = page.snapshotSeq,
 ): void {
   const state = ensureConnection(connectionKey);
   if (!state) return;
@@ -408,7 +409,7 @@ export function installBoundedCatalogShellPage(
     setPaintRefreshRequested(state, "threads", true);
     if (active.manualOrderConvergence) setPaintRefreshRequested(state, "projects", true);
   } else {
-    commitThreadPage(active, connectionKey, page.threads, page.snapshotSeq);
+    commitThreadPage(active, connectionKey, page.threads, guardSeq);
     if (page.projects.length > 0) commitProjectRows(active, connectionKey, page.projects);
     // Page 1 is authoritative manual paint order. It (re)starts each walk for a
     // fresh attempt, but a repeated install within the SAME attempt keeps an
@@ -536,7 +537,7 @@ function commitThreadPage(
   // the live row, and a live row the page omitted is re-appended (protected
   // from the app-row mirror with `preserveThreadIds`).
   const { rows: reconciled, staleThreadIds } = reconcileThreadRowsWithAppliedEvents(
-    connectionKey,
+    (threadId) => active.appliedThreadSeq(connectionKey, threadId),
     guardSeq,
     [...rows],
     current,
@@ -642,6 +643,7 @@ async function readPaintPage(
     if (kind === "threads") {
       const cursor = paint?.cursor ?? null;
       const proof = paint?.proof ?? null;
+      const guardSeq = active.connectionSeq(connectionKey);
       const result = await active.withClient(connectionKey, (client) =>
         cursor !== null && proof !== null
           ? client.boundedThreadListPage({
@@ -672,12 +674,7 @@ async function readPaintPage(
         );
         return null;
       }
-      commitThreadPage(
-        active,
-        connectionKey,
-        result.page.threads,
-        active.connectionSeq(connectionKey),
-      );
+      commitThreadPage(active, connectionKey, result.page.threads, guardSeq);
       return {
         ids: result.page.threads.map((row) => row.id),
         nextCursor: result.page.nextCursor,

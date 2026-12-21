@@ -630,7 +630,7 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
         // themselves are unchanged.
         const hostWorkspacesChanged = recordHostWorkspaces(desktopId, snapshot.workspaces);
         const { rows: reconciledThreads, staleThreadIds } = reconcileThreadRowsWithAppliedEvents(
-          desktopId,
+          (threadId) => remoteThreadAppliedSeq(desktopId, threadId),
           snapshot.snapshotSeq,
           snapshot.threads,
           current?.threads ?? [],

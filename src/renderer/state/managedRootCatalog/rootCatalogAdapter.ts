@@ -300,6 +300,7 @@ async function runLoadRootCatalogPageOne(
   beginBoundedCatalogAttempt(MANAGED_ROOT_CATALOG_KEY);
   try {
     const removalMark = boundedCatalogRemovalMark();
+    const guardSeq = rootSession.appliedSequence();
     const result = await activation.client.boundedShellSnapshot({
       order: "manual",
       threadLimit: BOUNDED_CATALOG_PAGE_LIMIT,
@@ -320,7 +321,7 @@ async function runLoadRootCatalogPageOne(
     shellLoadAttempt = 0;
     failedProtocolKinds.clear();
     clearShellLoadInFlight(token);
-    installBoundedCatalogShellPage(MANAGED_ROOT_CATALOG_KEY, result.page, removalMark);
+    installBoundedCatalogShellPage(MANAGED_ROOT_CATALOG_KEY, result.page, removalMark, guardSeq);
     setManagedRootCatalogStatus({ status: "ready" });
   } catch (error) {
     if (readManagedLoopbackActivation() !== activation) return;
