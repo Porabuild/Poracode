@@ -43,7 +43,7 @@ pub(crate) fn write_value(value: &Value, out: &mut String) {
     }
 }
 
-fn write_object(map: &Map<String, Value>, out: &mut String) {
+pub(crate) fn write_object(map: &Map<String, Value>, out: &mut String) {
     out.push('{');
     for (index, (key, item)) in map.iter().enumerate() {
         if index > 0 {

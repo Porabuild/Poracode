@@ -1518,7 +1518,13 @@ fn emit_session_exited_once(
 struct PendingRequestBroker {
     thread_id: String,
     sink: Arc<dyn ProviderEventSink>,
-    waiters: Mutex<WaiterMap>,
+    state: Mutex<PendingRequestState>,
+}
+
+struct PendingRequestState {
+    waiters: WaiterMap,
+    accepting: bool,
+    closed: bool,
 }
 
 impl PendingRequestBroker {
@@ -1526,7 +1532,11 @@ impl PendingRequestBroker {
         Arc::new(Self {
             thread_id: thread_id.into(),
             sink,
-            waiters: Mutex::new(HashMap::new()),
+            state: Mutex::new(PendingRequestState {
+                waiters: HashMap::new(),
+                accepting: true,
+                closed: false,
+            }),
         })
     }
 
@@ -1539,7 +1549,13 @@ impl PendingRequestBroker {
     ) -> Option<Value> {
         let request_id = format!("req-{}", Uuid::new_v4());
         let (tx, rx) = mpsc::channel::<Value>();
-        lock_unpoisoned(&self.waiters).insert(request_id.clone(), tx);
+        {
+            let mut state = lock_unpoisoned(&self.state);
+            if !state.accepting {
+                return None;
+            }
+            state.waiters.insert(request_id.clone(), tx);
+        }
 
         let mut payload = json!({ "summary": summary });
         if let Some(d) = details {
@@ -1557,22 +1573,24 @@ impl PendingRequestBroker {
         }));
 
         match rx.recv() {
-            Ok(val) => {
-                if val.get("__cancelled").and_then(Value::as_bool) == Some(true) {
-                    None
-                } else {
-                    Some(val)
-                }
-            }
+            Ok(response) => Some(response),
             Err(_) => {
-                lock_unpoisoned(&self.waiters).remove(&request_id);
+                // A concurrent cancellation can drop the sender before the
+                // opening event reaches the sink. Publish both in order here.
+                self.sink.on_runtime_event(json!({
+                    "type": "request.resolved",
+                    "threadId": self.thread_id,
+                    "requestId": request_id,
+                    "outcome": "cancelled",
+                }));
                 None
             }
         }
     }
 
     fn resolve(&self, request_id: &str, response: Value) -> Result<(), String> {
-        let tx = lock_unpoisoned(&self.waiters)
+        let tx = lock_unpoisoned(&self.state)
+            .waiters
             .remove(request_id)
             .ok_or_else(|| format!("unknown or already resolved server request: {request_id}"))?;
         let outcome = if response.get("cancelled").and_then(Value::as_bool) == Some(true) {
@@ -1602,17 +1620,23 @@ impl PendingRequestBroker {
     }
 
     fn cancel_all(&self) {
-        let drained: Vec<(String, mpsc::Sender<Value>)> =
-            lock_unpoisoned(&self.waiters).drain().collect();
-        for (request_id, tx) in drained {
-            self.sink.on_runtime_event(json!({
-                "type": "request.resolved",
-                "threadId": self.thread_id,
-                "requestId": request_id,
-                "outcome": "cancelled",
-            }));
-            let _ = tx.send(json!({ "__cancelled": true }));
+        lock_unpoisoned(&self.state).waiters.clear();
+    }
+
+    fn pause(&self, close: bool) {
+        let mut state = lock_unpoisoned(&self.state);
+        state.accepting = false;
+        state.closed |= close;
+        state.waiters.clear();
+    }
+
+    fn resume(&self) -> bool {
+        let mut state = lock_unpoisoned(&self.state);
+        if state.closed {
+            return false;
         }
+        state.accepting = true;
+        true
     }
 }
 
@@ -3541,7 +3565,9 @@ impl ProviderSessionHandle for StdioSessionHandle {
             return Ok(());
         }
         self.cancel_requested.store(true, Ordering::Release);
-        if self.codex_turns.is_none() {
+        if self.acp_dispatch.is_some() {
+            self.broker.pause(false);
+        } else if self.codex_turns.is_none() {
             self.broker.cancel_all();
         }
         (self.cancel_fn)(
@@ -3558,7 +3584,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
     fn close(&self) -> Result<(), String> {
         let mut worker = lock_unpoisoned(&self.worker);
         if !self.closed.swap(true, Ordering::AcqRel) {
-            self.broker.cancel_all();
+            self.broker.pause(true);
             if let Some(voice) = &self.voice {
                 voice.shutdown();
             }
@@ -4090,6 +4116,7 @@ fn open_acp_session(
     let worker_terminals = Arc::clone(&terminals);
     let dispatch_gate = Arc::new(Mutex::new(AcpDispatch::default()));
     let worker_gate = Arc::clone(&dispatch_gate);
+    let worker_broker = Arc::clone(&broker);
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
@@ -4214,6 +4241,12 @@ fn open_acp_session(
                         }
                         let mut gate = lock_unpoisoned(&worker_gate);
                         if !gate.begin(&turn_id) {
+                            drop(gate);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
+                            continue;
+                        }
+                        if !worker_broker.resume() {
+                            gate.running = None;
                             drop(gate);
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
                             continue;
@@ -9840,6 +9873,90 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn acp_broker_cancellation_during_open_preserves_event_order() {
+        use super::*;
+
+        struct Sink {
+            broker: OnceLock<Weak<PendingRequestBroker>>,
+            events: Mutex<Vec<Value>>,
+        }
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                if event["type"] == "request.opened" {
+                    self.broker
+                        .get()
+                        .and_then(Weak::upgrade)
+                        .expect("broker")
+                        .pause(false);
+                }
+                lock_unpoisoned(&self.events).push(event);
+            }
+        }
+        let sink = Arc::new(Sink {
+            broker: OnceLock::new(),
+            events: Mutex::new(Vec::new()),
+        });
+        let broker = PendingRequestBroker::new("thread", sink.clone());
+        assert!(sink.broker.set(Arc::downgrade(&broker)).is_ok());
+        assert!(broker.ask("approval", "cancel", None, None).is_none());
+        let events = lock_unpoisoned(&sink.events);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], "request.opened");
+        assert_eq!(events[1]["type"], "request.resolved");
+        assert_eq!(events[1]["outcome"], "cancelled");
+        assert_eq!(events[0]["requestId"], events[1]["requestId"]);
+    }
+
+    #[test]
+    fn acp_broker_rejects_late_requests_after_cancel_and_close() {
+        use super::*;
+
+        struct Sink(mpsc::Sender<Value>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                let _ = self.0.send(event);
+            }
+        }
+
+        let (events_tx, events_rx) = mpsc::channel();
+        let broker = PendingRequestBroker::new("thread", Arc::new(Sink(events_tx)));
+        let asking = Arc::clone(&broker);
+        let worker = thread::spawn(move || asking.ask("approval", "first", None, None));
+        let opened = events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("opened");
+        assert_eq!(opened["type"], "request.opened");
+        broker.pause(false);
+        assert_eq!(worker.join().expect("worker"), None);
+        let resolved = events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("resolved");
+        assert_eq!(resolved["outcome"], "cancelled");
+        assert_eq!(broker.ask("approval", "late", None, None), None);
+        assert!(events_rx.try_recv().is_err());
+
+        assert!(broker.resume());
+        let asking = Arc::clone(&broker);
+        let worker = thread::spawn(move || asking.ask("approval", "next", None, None));
+        let opened = events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("next opened");
+        broker
+            .resolve(
+                opened["requestId"].as_str().expect("request id"),
+                json!({"optionId":"allow"}),
+            )
+            .expect("resolve");
+        assert_eq!(
+            worker.join().expect("worker"),
+            Some(json!({"optionId":"allow"}))
+        );
+        broker.pause(true);
+        assert!(!broker.resume());
+        assert_eq!(broker.ask("approval", "after close", None, None), None);
+    }
+
     #[test]
     fn one_shot_result_moves_the_accumulated_stream() {
         use super::*;

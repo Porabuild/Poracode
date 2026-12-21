@@ -1144,6 +1144,10 @@ fn normalize_schedule_recurrence(mut recurrence: Value) -> Value {
     recurrence
 }
 
+pub fn read_schedule(conn: &Connection, id: &str) -> OpResult<Option<Value>> {
+    timers::get(conn, id)?.map(schedule_value).transpose()
+}
+
 /// All schedules, ordered exactly like `dbGetSchedules`.
 pub fn op_read_schedules(conn: &Connection, _params: &Value) -> OpResult<Value> {
     let mut stmt = conn
@@ -5337,13 +5341,19 @@ fn catalog_shell_page_body(
     } else {
         None
     };
+    let runtime_summaries = if summaries {
+        catalog_runtime_summaries_for(conn, &threads)?
+    } else {
+        Value::Object(Map::new())
+    };
+    let git_summaries = catalog_git_summaries_for(Some(git_summaries), &threads);
     let mut content = Map::new();
     content.insert("snapshotSeq".into(), Value::from(seq));
     if let Some(epoch) = projection.get("snapshotEpoch").and_then(Value::as_str) {
         content.insert("snapshotEpoch".into(), Value::String(epoch.to_string()));
     }
     content.insert("projects".into(), Value::Array(projects));
-    content.insert("threads".into(), Value::Array(threads.clone()));
+    content.insert("threads".into(), Value::Array(threads));
     content.insert(
         "threadsNextCursor".into(),
         threads_next_cursor.map_or(Value::Null, Value::String),
@@ -5356,18 +5366,8 @@ fn catalog_shell_page_body(
         "projectsNextCursor".into(),
         projects_next_cursor.map_or(Value::Null, Value::String),
     );
-    content.insert(
-        "runtimeSummariesByThread".into(),
-        if summaries {
-            catalog_runtime_summaries_for(conn, &threads)?
-        } else {
-            Value::Object(Map::new())
-        },
-    );
-    content.insert(
-        "gitSummariesByThread".into(),
-        catalog_git_summaries_for(Some(git_summaries), &threads),
-    );
+    content.insert("runtimeSummariesByThread".into(), runtime_summaries);
+    content.insert("gitSummariesByThread".into(), git_summaries);
     if let Some(git_state) = projection.get("gitState") {
         content.insert("gitState".into(), git_state.clone());
     }

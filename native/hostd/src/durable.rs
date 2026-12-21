@@ -563,36 +563,17 @@ impl DurableServices {
     /// Immediately trigger a scheduled task by id (backing `runScheduleNow`).
     pub fn run_schedule_now(&self, schedule_id: &str) -> Result<Value, String> {
         let _tick = lock_unpoisoned(&self.schedule_tick);
-        let schedules_doc = self.db.schedules()?;
-        let Some(schedules) = schedules_doc.get("schedules").and_then(Value::as_array) else {
-            return Err("No schedules registered.".to_owned());
-        };
-        let Some(task) = schedules
-            .iter()
-            .find(|row| row.get("id").and_then(Value::as_str) == Some(schedule_id))
-        else {
-            return Err(format!("Schedule not found: {schedule_id}"));
-        };
+        let task = self
+            .db
+            .schedule(schedule_id)?
+            .ok_or_else(|| format!("Schedule not found: {schedule_id}"))?;
         let now_ms_val = now_ms();
         let now_iso = format_iso_ms(now_ms_val);
         let launched =
-            self.execute_schedule_attempt(task, schedule_id, &now_iso, &now_iso, false)?;
-        let refreshed = self
-            .db
-            .schedules()
-            .ok()
-            .and_then(|doc| {
-                doc.get("schedules")
-                    .and_then(Value::as_array)
-                    .and_then(|rows| {
-                        rows.iter()
-                            .find(|row| row.get("id").and_then(Value::as_str) == Some(schedule_id))
-                            .cloned()
-                    })
-            })
-            .unwrap_or_else(|| task.clone());
+            self.execute_schedule_attempt(&task, schedule_id, &now_iso, &now_iso, false)?;
+        let refreshed = self.db.schedule(schedule_id).ok().flatten().unwrap_or(task);
         Ok(json!({
-            "schedule": crate::db::normalize_schedule_for_wire(refreshed),
+            "schedule": refreshed,
             "launched": launched,
         }))
     }
@@ -761,40 +742,24 @@ impl DurableServices {
         if self.shutdown.is_triggered() {
             return Ok(ScheduleTickStats::default());
         }
-        let entries = self
-            .db
-            .execute_op("read_schedules", &json!({}))
-            .map_err(|e| e.message)?;
-        let Some(entries) = entries.as_array() else {
-            return Ok(ScheduleTickStats::default());
+        let (evaluated, tasks) = self.db.due_schedules(|deadline| {
+            parse_iso_ms(deadline).is_some_and(|due| due <= now_ms_val)
+        })?;
+        let mut stats = ScheduleTickStats {
+            evaluated,
+            ..Default::default()
         };
-        let mut stats = ScheduleTickStats::default();
         let now_iso_str = format_iso_ms(now_ms_val);
-        for entry in entries {
+        for task in &tasks {
             if self.shutdown.is_triggered() {
                 break;
             }
-            let task = entry.get("task").unwrap_or(entry);
-            stats.evaluated += 1;
             let Some(schedule_id) = task.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let enabled = task
-                .get("enabled")
-                .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
-                .unwrap_or(false);
-            if !enabled {
-                continue;
-            }
             let Some(next_run_at) = task.get("nextRunAt").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(due_ms) = parse_iso_ms(next_run_at) else {
-                continue;
-            };
-            if due_ms > now_ms_val {
-                continue;
-            }
             if lock_unpoisoned(&self.schedule_state)
                 .in_flight
                 .contains_key(schedule_id)

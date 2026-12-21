@@ -7900,12 +7900,6 @@ impl WatcherActor {
         }
         if event.need_rescan() {
             self.mark_all_rescan();
-            for key in self.targets.keys().cloned().collect::<Vec<_>>() {
-                self.refresh_target_metadata(&key);
-            }
-            if self.paths_dirty {
-                self.sync_paths();
-            }
             return;
         }
         let deadline = Instant::now() + WATCHER_DEBOUNCE;
@@ -8011,6 +8005,12 @@ impl WatcherActor {
     fn mark_all_rescan(&mut self) {
         self.request_rebuild();
         self.mark_targets_dirty();
+        for key in self.targets.keys().cloned().collect::<Vec<_>>() {
+            self.refresh_target_metadata(&key);
+        }
+        if self.paths_dirty {
+            self.sync_paths();
+        }
     }
 
     fn mark_targets_dirty(&mut self) {
@@ -11084,6 +11084,42 @@ mod tests {
         actor.remove_target(&child);
         assert!(actor.routes.is_empty());
         assert!(actor.next_deadline().is_none());
+    }
+
+    #[test]
+    fn watcher_rescan_refreshes_git_paths_without_losing_pending_changes() {
+        let tmp = TempDir::new().unwrap();
+        let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
+        let root = base.join("repo");
+        let old_git = base.join("old-git");
+        let new_git = base.join("new-git");
+        for dir in [&root, &old_git, &new_git] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(root.join(".git"), format!("gitdir: {}", old_git.display())).unwrap();
+        let mut actor = WatcherActor::new(
+            Arc::new(EventBus::new()),
+            notify::recommended_watcher(|_| {}).unwrap(),
+        );
+        let key = WatchTargetKey::Project("project".into());
+        actor.insert_target(key.clone(), "project".into(), None, &root);
+        actor.sync_paths();
+        actor.handle_event(
+            Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                .add_path(root.join("source.rs")),
+        );
+        let deadline = actor.next_deadline().unwrap();
+        fs::write(root.join(".git"), format!("gitdir: {}", new_git.display())).unwrap();
+
+        // Overflow and notify errors both enter through mark_all_rescan.
+        actor.mark_all_rescan();
+        assert_eq!(actor.targets[&key].git_dirs, vec![new_git.clone()]);
+        assert!(!actor.routes.contains_key(&watch_route(&old_git)));
+        assert_eq!(actor.routes[&watch_route(&new_git)], vec![key.clone()]);
+        assert!(actor.rebuild);
+        assert_eq!(actor.next_deadline(), Some(deadline));
+        assert!(actor.targets[&key].pending.contains_key(&WatchScope::Tree));
+        assert!(actor.targets[&key].pending.contains_key(&WatchScope::Git));
     }
 
     #[test]

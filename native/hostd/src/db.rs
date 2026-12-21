@@ -1898,7 +1898,10 @@ impl EmbeddedDb {
         execute_op(&conn, "upsert_schedule", &json!({ "task": task }))
             .map_err(|error| error.message)?;
         self.wake_schedules();
-        let schedule = schedule_row_locked(&conn, schedule_id);
+        let schedule = poracode_hostdb_writer::reader::read_schedule(&conn, schedule_id)
+            .map_err(|error| error.message)?
+            .map(normalize_schedule_for_wire)
+            .unwrap_or(Value::Null);
         events.publish(json!({
             "type": "schedule-upserted",
             "kind": "schedule-upserted",
@@ -2491,6 +2494,44 @@ impl EmbeddedDb {
             return Ok(None);
         }
         project_notes_locked(&conn, project_id).map(Some)
+    }
+
+    pub(crate) fn schedule(&self, id: &str) -> Result<Option<Value>, String> {
+        poracode_hostdb_writer::reader::read_schedule(&self.lock(), id)
+            .map(|task| task.map(normalize_schedule_for_wire))
+            .map_err(|error| error.message)
+    }
+
+    pub(crate) fn due_schedules(
+        &self,
+        due: impl Fn(&str) -> bool,
+    ) -> Result<(usize, Vec<Value>), String> {
+        let conn = self.lock();
+        let mut query = conn
+            .prepare_cached(
+                "SELECT id, enabled, next_run_at FROM scheduled_tasks ORDER BY created_at, rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut rows = query.query([]).map_err(|e| e.to_string())?;
+        let mut evaluated = 0;
+        let mut tasks = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            evaluated += 1;
+            if row.get::<_, i64>(1).map_err(|e| e.to_string())? != 1 {
+                continue;
+            }
+            if let Some(deadline) = row.get::<_, Option<String>>(2).map_err(|e| e.to_string())?
+                && due(&deadline)
+            {
+                let id: String = row.get(0).map_err(|e| e.to_string())?;
+                if let Some(task) = poracode_hostdb_writer::reader::read_schedule(&conn, &id)
+                    .map_err(|error| error.message)?
+                {
+                    tasks.push(task);
+                }
+            }
+        }
+        Ok((evaluated, tasks))
     }
 
     pub(crate) fn schedule_deadlines(&self) -> Result<Vec<Value>, String> {
@@ -3324,23 +3365,6 @@ pub(crate) fn normalize_schedule_for_wire(mut row: Value) -> Value {
     row
 }
 
-/// The stored scheduled task row (canonical `hostdb-writer` `read_schedules` shape),
-/// or `Null` when absent.
-fn schedule_row_locked(conn: &Connection, schedule_id: &str) -> Value {
-    execute_op(conn, "read_schedules", &json!({}))
-        .ok()
-        .and_then(|rows| {
-            rows.as_array().and_then(|items| {
-                items
-                    .iter()
-                    .find(|item| item.get("id").and_then(Value::as_str) == Some(schedule_id))
-                    .cloned()
-                    .map(normalize_schedule_for_wire)
-            })
-        })
-        .unwrap_or(Value::Null)
-}
-
 /// Whether one PR watch exists on the caller's locked connection.
 fn pr_watch_exists_locked(
     conn: &Connection,
@@ -3972,6 +3996,48 @@ mod tests {
         assert_eq!(arr[1]["id"], json!(HOME_PROJECT_ID));
         assert_eq!(arr[1]["disabled"], json!(true));
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn due_schedules_only_decode_selected_tasks_in_creation_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+        let bus = EventBus::new();
+        let due = "2021-01-01T00:00:00.000Z";
+        for (id, enabled, next) in [
+            ("disabled", false, due),
+            ("future", true, "2099-01-01T00:00:00.000Z"),
+            ("z", true, due),
+            ("a", true, due),
+        ] {
+            db.upsert_schedule(
+                &json!({
+                    "id": id, "name": id, "enabled": enabled, "prompt": "status",
+                    "agentKind": "codex", "config": {},
+                    "recurrence": {"kind": "interval", "everyMinutes": 60},
+                    "nextRunAt": next, "createdAt": due, "updatedAt": due
+                }),
+                &bus,
+            )
+            .expect("upsert");
+        }
+        db.lock()
+            .execute(
+                "UPDATE scheduled_tasks SET recurrence='invalid' WHERE id IN ('disabled','future')",
+                [],
+            )
+            .expect("unreadable sibling");
+        let (evaluated, tasks) = db.due_schedules(|next| next == due).expect("due tasks");
+        assert_eq!(evaluated, 4);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0]["id"], "z");
+        assert_eq!(tasks[1]["id"], "a");
+        assert_eq!(
+            db.schedule("a").expect("single").expect("found")["prompt"],
+            "status"
+        );
+        assert!(db.schedule("missing").expect("missing").is_none());
+        assert!(db.schedule("future").is_err());
     }
 
     #[test]
