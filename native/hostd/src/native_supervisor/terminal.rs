@@ -398,7 +398,7 @@ impl TerminalAndCoreService {
     pub fn dispatch(&self, method: &str, payload: &Value) -> Result<Value, String> {
         match method {
             "startShell" => {
-                self.start_shell(payload)?;
+                self.start_shell(payload, None)?;
                 Ok(Value::Null)
             }
             "writeTerminal" => {
@@ -561,7 +561,11 @@ impl TerminalAndCoreService {
         Ok(confirmed)
     }
 
-    fn start_shell(&self, payload: &Value) -> Result<(), String> {
+    pub(crate) fn start_shell(
+        &self,
+        payload: &Value,
+        setup_script: Option<&str>,
+    ) -> Result<(), String> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err("Terminal service is shutting down.".to_owned());
         }
@@ -614,12 +618,46 @@ impl TerminalAndCoreService {
             self.db.as_deref(),
         )
         .ok();
-        let (command, args, cwd) = build_shell_command(
+        let (command, mut args, cwd) = build_shell_command(
             &location,
             start_in_home,
             windows_runtime,
             settings_doc.as_ref().and_then(|(v, _)| v.as_object()),
         );
+        // Only a saved host project script may supply this argument. Never
+        // derive it from a remote startShell payload or write into a later PTY.
+        if let Some(script) = setup_script {
+            let lines: Vec<_> = script
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                .collect();
+            if lines.is_empty() {
+                return Ok(());
+            }
+            match &location {
+                ProjectLocation::Windows { .. } => {
+                    if command.to_ascii_lowercase().ends_with("cmd.exe") {
+                        return Err("Worktree setup requires PowerShell.".to_owned());
+                    }
+                    let chain = lines.iter().rev().fold("exit 0".to_owned(), |tail, line| {
+                        format!("{line}; if ($?) {{ {tail} }}")
+                    });
+                    args.extend(["-Command".to_owned(), format!("{chain}; exit 1")]);
+                }
+                ProjectLocation::Wsl { .. } => {
+                    args.extend([
+                        "--exec".into(),
+                        "/bin/bash".into(),
+                        "-lc".into(),
+                        lines.join(" && "),
+                    ]);
+                }
+                ProjectLocation::Posix { .. } => {
+                    args.extend(["-c".into(), lines.join(" && ")]);
+                }
+            }
+        }
         let mut env = collect_sanitized_env();
         env.entry("TERM".to_owned())
             .or_insert_with(|| "xterm-256color".to_owned());

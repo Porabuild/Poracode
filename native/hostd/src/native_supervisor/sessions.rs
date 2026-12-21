@@ -734,7 +734,6 @@ struct LiveThreadSession {
     slash_commands: Option<Value>,
     session_config_options: Option<Value>,
     thread_mention_tools_available: bool,
-    cross_host_thread_reads_available: bool,
     mcp_title: Option<String>,
     computer_use_access: Option<ComputerUseSessionAccess>,
     app_controls_access: Option<AppControlsSessionAccess>,
@@ -781,6 +780,14 @@ impl LiveThreadSession {
         self.config = config.clone();
     }
 
+    fn cross_host_thread_reads_available(&self) -> bool {
+        self.app_controls_access.is_some()
+            && !self
+                .disabled_built_in_mcp_tools
+                .get("app-controls")
+                .is_some_and(|tools| tools.iter().any(|t| t == "read_thread"))
+    }
+
     fn snapshot_json(&self) -> Value {
         let mut obj = Map::new();
         obj.insert("threadId".to_owned(), json!(self.thread_id));
@@ -797,7 +804,7 @@ impl LiveThreadSession {
         );
         obj.insert(
             "crossHostThreadReadsAvailable".to_owned(),
-            json!(self.cross_host_thread_reads_available),
+            json!(self.cross_host_thread_reads_available()),
         );
         if let Some(session_ref) = &self.session_ref {
             obj.insert("sessionRef".to_owned(), session_ref.clone());
@@ -841,7 +848,7 @@ impl LiveThreadSession {
         );
         obj.insert(
             "crossHostThreadReadsAvailable".to_owned(),
-            json!(self.cross_host_thread_reads_available),
+            json!(self.cross_host_thread_reads_available()),
         );
         if let Some(session_ref) = &self.session_ref {
             obj.insert("sessionRef".to_owned(), session_ref.clone());
@@ -972,6 +979,27 @@ impl SessionsState {
 /// Native supervisor thread-session manager owning all 35 thread/provider RPCs.
 pub struct ThreadSessionService {
     inner: Arc<ThreadSessionInner>,
+}
+
+/// Only the session owner can prove that a command did not deliver input.
+pub(crate) enum ThreadCommandError {
+    MissingSession(String),
+    LaunchFailed(String),
+    Other(String),
+}
+
+impl ThreadCommandError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::MissingSession(msg) | Self::LaunchFailed(msg) | Self::Other(msg) => msg,
+        }
+    }
+}
+
+impl From<String> for ThreadCommandError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
 }
 
 struct AgentStartGuard<'a>(&'a ThreadSessionInner, String);
@@ -1240,13 +1268,14 @@ impl ThreadSessionService {
         }
         match method {
             "getThreadSnapshots" => Ok(self.get_thread_snapshots()),
-            "startThread" => self.start_thread(payload, false),
+            "startThread" | "sendThreadInput" => self
+                .dispatch_thread_command(method, payload)
+                .map_err(ThreadCommandError::into_message),
             "controlThreadExecution" => self.control_thread_execution(payload),
             "reserveThreadExecution" => self.reserve_thread_execution(payload),
             "controlledThreadRequest" => self.controlled_thread_request(payload),
             "appThreadRequests" => self.app_thread_requests(payload),
             "ensureThreadRunning" => self.ensure_thread_running(payload),
-            "sendThreadInput" => self.send_thread_input(payload).map(|()| Value::Null),
             "interruptThread" => self.interrupt_thread(payload).map(|()| Value::Null),
             "controlThreadGoal" => self.control_thread_goal(payload).map(|()| Value::Null),
             "listThreadSessionActions" => self.list_thread_session_actions(payload),
@@ -1688,6 +1717,13 @@ impl ThreadSessionService {
     // Core IPC Handlers
     // -----------------------------------------------------------------------
 
+    pub(crate) fn thread_snapshot(&self, thread_id: &str) -> Option<Value> {
+        lock_unpoisoned(&self.inner.state)
+            .sessions
+            .get(thread_id)
+            .map(LiveThreadSession::snapshot_json)
+    }
+
     fn get_thread_snapshots(&self) -> Value {
         let guard = lock_unpoisoned(&self.inner.state);
         let list: Vec<Value> = guard
@@ -1724,7 +1760,9 @@ impl ThreadSessionService {
                 .get("projectLocation")
                 .is_some_and(|v| v.is_object());
         if !needs_hydration {
-            return self.start_thread(payload, false);
+            return self
+                .start_thread(payload, false)
+                .map_err(ThreadCommandError::into_message);
         }
 
         let persisted = self
@@ -1797,6 +1835,7 @@ impl ThreadSessionService {
             hydrated.insert("canResumeWithConfig".to_owned(), json!(can_resume));
         }
         self.start_thread(&Value::Object(hydrated), false)
+            .map_err(ThreadCommandError::into_message)
     }
 
     fn admit_agent_start(&self, thread_id: &str) -> Result<(AgentStartGuard<'_>, Value), String> {
@@ -1829,7 +1868,36 @@ impl ThreadSessionService {
         Ok((AgentStartGuard(&self.inner, thread_id.to_owned()), document))
     }
 
-    fn start_thread(&self, payload: &Value, controlled: bool) -> Result<Value, String> {
+    pub(super) fn dispatch_thread_command(
+        &self,
+        method: &str,
+        payload: &Value,
+    ) -> Result<Value, ThreadCommandError> {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return Err("Thread session service has shut down.".to_owned().into());
+        }
+        let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
+        let result = match method {
+            "startThread" => self.start_thread(payload, false),
+            "sendThreadInput" => self.send_thread_input(payload).map(|()| Value::Null),
+            _ => Err(format!("Unknown thread command: {method}").into()),
+        };
+        if let Some(grant_id) = grant {
+            let action = if result.is_ok() { "activate" } else { "revoke" };
+            self.inner
+                .db
+                .execute_op(
+                    "cross_host_grants",
+                    &json!({
+                        "action":action,"receivingThreadId":payload["threadId"],"grantId":grant_id
+                    }),
+                )
+                .map_err(|e| e.message)?;
+        }
+        result
+    }
+
+    fn start_thread(&self, payload: &Value, controlled: bool) -> Result<Value, ThreadCommandError> {
         let thread_id = payload
             .get("threadId")
             .and_then(Value::as_str)
@@ -1843,7 +1911,7 @@ impl ThreadSessionService {
 
         let agent_kind = req_str(payload, "agentKind")?.trim().to_owned();
         if agent_kind.is_empty() {
-            return Err("agentKind is required".to_owned());
+            return Err("agentKind is required".to_owned().into());
         }
         let agent_instance_id = payload
             .get("agentInstanceId")
@@ -1857,11 +1925,15 @@ impl ThreadSessionService {
         if has_provider_switch {
             if has_session_ref {
                 return Err(
-                    "A provider switch cannot resume the previous provider's session.".to_owned(),
+                    "A provider switch cannot resume the previous provider's session."
+                        .to_owned()
+                        .into(),
                 );
             }
             if presentation_mode != PresentationMode::Gui {
-                return Err("An in-place provider switch requires GUI presentation.".to_owned());
+                return Err("An in-place provider switch requires GUI presentation."
+                    .to_owned()
+                    .into());
             }
         }
 
@@ -1908,7 +1980,7 @@ impl ThreadSessionService {
         if presentation_mode == PresentationMode::Gui
             && let Err(err) = &launch_plan
         {
-            return Err(err.clone());
+            return Err(ThreadCommandError::LaunchFailed(err.clone()));
         }
 
         // Validate the launch before retiring the incumbent session.
@@ -1923,7 +1995,9 @@ impl ThreadSessionService {
                     .is_some_and(|explicit| explicit != id)
                     || launch_plan.is_err())
             {
-                return Err("The selected provider profile could not be resolved.".into());
+                return Err(ThreadCommandError::LaunchFailed(
+                    "The selected provider profile could not be resolved.".into(),
+                ));
             }
             let mut selected = self.resolve_agent_instance_launch(driver, id, &settings)?;
             if let Some(instance) = &mut selected
@@ -1932,7 +2006,9 @@ impl ThreadSessionService {
                 && (!parse_string_array(payload.get("argsOverride")).is_empty()
                     || !instance.args.is_empty())
             {
-                return Err("Local profiles cannot override their launch arguments.".into());
+                return Err(ThreadCommandError::LaunchFailed(
+                    "Local profiles cannot override their launch arguments.".into(),
+                ));
             }
             if driver == "codex"
                 && let Some(instance) = &mut selected
@@ -2020,12 +2096,14 @@ impl ThreadSessionService {
 
         match presentation_mode {
             PresentationMode::Gui => {
+                let replacing = self.has_session(&thread_id) || has_provider_switch;
                 if !self.retire_thread_runtime(&thread_id)? {
-                    return Err(
-                        "Previous thread execution retirement was not confirmed.".to_owned()
-                    );
+                    return Err("Previous thread execution retirement was not confirmed."
+                        .to_owned()
+                        .into());
                 }
                 self.start_gui_session(
+                    replacing,
                     thread_id,
                     session_id,
                     agent_kind,
@@ -2052,9 +2130,9 @@ impl ThreadSessionService {
                     .map_or("", |plan| plan.provider_id.as_str());
                 let terminal_mcp = TerminalMcpLaunch::prepare(provider, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
-                    return Err(
-                        "Previous thread execution retirement was not confirmed.".to_owned()
-                    );
+                    return Err("Previous thread execution retirement was not confirmed."
+                        .to_owned()
+                        .into());
                 }
                 self.start_terminal_session(
                     thread_id,
@@ -2075,6 +2153,7 @@ impl ThreadSessionService {
                     policies,
                     terminal_mcp,
                 )
+                .map_err(Into::into)
             }
         }
     }
@@ -2082,6 +2161,7 @@ impl ThreadSessionService {
     #[allow(clippy::too_many_arguments)]
     fn start_gui_session(
         &self,
+        replacing: bool,
         thread_id: String,
         session_id: String,
         agent_kind: String,
@@ -2099,7 +2179,7 @@ impl ThreadSessionService {
         deepseek_settings: Value,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ThreadCommandError> {
         let mut model = config
             .get("model")
             .and_then(Value::as_str)
@@ -2265,7 +2345,6 @@ impl ThreadSessionService {
             slash_commands: None,
             session_config_options: None,
             thread_mention_tools_available: false,
-            cross_host_thread_reads_available: false,
             mcp_title,
             computer_use_access,
             app_controls_access,
@@ -2336,8 +2415,14 @@ impl ThreadSessionService {
         let handle = match self.inner.backend.open_session(session_config, sink) {
             Ok(h) => h,
             Err(err) => {
-                self.cleanup_failed_start(&thread_id, generation, &err);
-                return Err(err);
+                let removed = self.cleanup_failed_start(&thread_id, generation, &err);
+                if removed
+                    && !replacing
+                    && self.inner.backend.execd().thread_scopes_clear(&thread_id)
+                {
+                    return Err(ThreadCommandError::LaunchFailed(err));
+                }
+                return Err(err.into());
             }
         };
 
@@ -2367,7 +2452,9 @@ impl ThreadSessionService {
         }
         if let Some(stale) = handle_to_close_if_stale {
             let _ = stale.close();
-            return Err("Session was replaced before startup completed.".to_owned());
+            return Err("Session was replaced before startup completed."
+                .to_owned()
+                .into());
         }
         if let Some(ev) = initial_state_event {
             self.inner.publish_thread_state(&ev);
@@ -2639,7 +2726,6 @@ impl ThreadSessionService {
             slash_commands: None,
             session_config_options: None,
             thread_mention_tools_available: false,
-            cross_host_thread_reads_available: false,
             mcp_title: first_line_trimmed(&prompt),
             computer_use_access,
             app_controls_access,
@@ -2756,7 +2842,12 @@ impl ThreadSessionService {
         Ok(json!({ "threadId": thread_id }))
     }
 
-    fn cleanup_failed_start(&self, thread_id: &str, generation: ExecutionGeneration, err: &str) {
+    fn cleanup_failed_start(
+        &self,
+        thread_id: &str,
+        generation: ExecutionGeneration,
+        err: &str,
+    ) -> bool {
         let mut state_event: Option<Value> = None;
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
@@ -2776,7 +2867,9 @@ impl ThreadSessionService {
         let _ = self.inner.sessions_registry.remove(thread_id, generation);
         if let Some(ev) = state_event {
             self.inner.publish_thread_state(&ev);
+            return true;
         }
+        false
     }
 
     fn build_terminal_callbacks(
@@ -3081,7 +3174,7 @@ impl ThreadSessionService {
     // Input, Interrupt, Steer, Follow-Up Queue
     // -----------------------------------------------------------------------
 
-    fn send_thread_input(&self, payload: &Value) -> Result<(), String> {
+    fn send_thread_input(&self, payload: &Value) -> Result<(), ThreadCommandError> {
         let thread_id = req_str(payload, "threadId")?;
         self.assert_unowned(thread_id)?;
         let prompt = payload
@@ -3106,13 +3199,19 @@ impl ThreadSessionService {
             structured_handle,
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
-            let session = guard
+            let starting = guard.pending_starts.contains(thread_id);
+            let Some(session) = guard
                 .sessions
                 .get_mut(thread_id)
-                .ok_or_else(|| format!("Unknown thread session: {thread_id}"))?;
-            if session.status == ThreadStatus::Inactive {
-                return Err(format!("Unknown thread session: {thread_id}"));
-            }
+                .filter(|s| s.status != ThreadStatus::Inactive)
+            else {
+                let message = format!("Unknown thread session: {thread_id}");
+                return Err(if starting {
+                    ThreadCommandError::Other(message)
+                } else {
+                    ThreadCommandError::MissingSession(message)
+                });
+            };
             session.update_config(&config);
             if session.mcp_title.is_none()
                 && let Some(title) = first_line_trimmed(prompt)
@@ -3142,7 +3241,7 @@ impl ThreadSessionService {
             if !to_send.ends_with('\r') && !to_send.ends_with('\n') {
                 to_send.push('\r');
             }
-            return pty.write_input(to_send.as_bytes());
+            return pty.write_input(to_send.as_bytes()).map_err(Into::into);
         }
 
         let handle = structured_handle
@@ -3232,6 +3331,7 @@ impl ThreadSessionService {
             automatic,
             false,
         )
+        .map_err(Into::into)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3596,6 +3696,7 @@ impl ThreadSessionService {
         self.send_thread_input(&json!({
             "threadId": thread_id, "prompt": prompt, "config": config
         }))
+        .map_err(ThreadCommandError::into_message)
     }
 
     fn submit_terminal_goal(
@@ -4556,7 +4657,7 @@ impl ThreadSessionService {
                 }
                 if let Err(err) = self.start_thread(launch, true) {
                     let _ = self.cancel_controlled_execution(operation_id);
-                    return Err(err);
+                    return Err(err.into_message());
                 }
                 Ok(json!({
                     "version": THREAD_EXECUTION_CONTROL_VERSION,
@@ -8792,6 +8893,33 @@ mod tests {
             h.backend.opened_configs()[0].extra["deepseekSettings"]["codeMode"],
             true
         );
+    }
+
+    #[test]
+    fn only_a_clean_first_open_failure_proves_no_turn_was_delivered() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        let launch = gui_start_payload("gui-1", "mock-acp", "hello");
+        let start = || h.service.dispatch_thread_command("startThread", &launch);
+        *lock_unpoisoned(&h.backend.open_error) = Some("sign in required".to_owned());
+        assert!(
+            matches!(start(), Err(ThreadCommandError::LaunchFailed(msg)) if msg == "sign in required")
+        );
+        assert!(!h.service.has_session("gui-1"));
+
+        *lock_unpoisoned(&h.backend.open_error) = None;
+        lock_unpoisoned(&h.backend.next_state).fail_start_turn =
+            Some("turn interrupted".to_owned());
+        assert!(matches!(start(), Err(ThreadCommandError::Other(_))));
+        assert!(h.service.has_session("gui-1"));
+
+        *lock_unpoisoned(&h.backend.open_error) = Some("replacement failed".to_owned());
+        assert!(matches!(start(), Err(ThreadCommandError::Other(_))));
+        let (_pending, _) = h.service.admit_agent_start("gui-1").unwrap();
+        assert!(matches!(
+            h.service
+                .dispatch_thread_command("sendThreadInput", &launch),
+            Err(ThreadCommandError::Other(_))
+        ));
     }
 
     #[test]

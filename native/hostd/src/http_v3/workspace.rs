@@ -2507,12 +2507,39 @@ fn handle_procedure_call(
         return resp;
     }
     let mut payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+    let launch = matches!(procedure, "startThread" | "ensureThreadRunning");
+    if let Err(resp) = super::require_runtime_route(req, launch.then_some(&payload)) {
+        return resp;
+    }
     if super::has_untrusted_launch_overrides(procedure, &payload) {
         return V3Response::error(
             400,
             "invalid_request",
             "Process launch overrides are not allowed.",
         );
+    }
+    if procedure == "ensureThreadRunning" {
+        if crate::native_supervisor::sessions::has_reopen_input_or_switch(&payload) {
+            return V3Response::error(
+                400,
+                "invalid_reopen",
+                "Thread reopen cannot include new input or a provider switch.",
+            );
+        }
+        let Some(id) = payload["threadId"].as_str().filter(|s| !s.is_empty()) else {
+            return V3Response::error(
+                400,
+                "thread_id_required",
+                "Thread reopen requires a thread id.",
+            );
+        };
+        payload = match ctx
+            .require_db()
+            .and_then(|db| super::threads::build_reopen_launch_payload(db, id, &payload))
+        {
+            Ok(saved) => saved,
+            Err(resp) => return resp,
+        };
     }
     if let Err(resp) = authorize_project_procedure_payload(
         ctx,
@@ -2524,7 +2551,8 @@ fn handle_procedure_call(
         return resp;
     }
     let cmd_id = match req.command_id() {
-        Ok(id) => id,
+        // An earlier success cannot prove the thread is still loaded.
+        Ok(id) => id.filter(|_| procedure != "ensureThreadRunning"),
         Err(resp) => return resp,
     };
     if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {

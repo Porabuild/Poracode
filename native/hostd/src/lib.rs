@@ -10,6 +10,7 @@ pub mod attachments;
 pub mod auth;
 pub mod child_media;
 pub mod computer_use;
+mod cross_host;
 pub mod db;
 pub mod desktop_ipc;
 pub mod desktop_remote_access;

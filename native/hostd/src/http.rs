@@ -276,6 +276,7 @@ impl ServerState {
         mut self,
         native_requests: Arc<crate::desktop_ipc::protocol::NativeRequestManager>,
     ) -> Self {
+        self.events.relay.attach_desktop(&native_requests);
         self.native_requests = Some(native_requests);
         self
     }
@@ -2406,13 +2407,6 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         .map(str::to_owned)
         .filter(|epoch| !epoch.is_empty());
     let strict_epoch = request.query_param("eventEpoch") == Some("v1");
-    let declared_epoch = if strict_epoch {
-        raw_declared_epoch
-    } else {
-        state
-            .events
-            .claim_ws_session_epoch(&session_id, raw_declared_epoch)
-    };
     let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, session_id.clone());
     // A revocation racing the handshake may have flipped latches before this
     // one existed; re-checking the store after registration closes that window.
@@ -2432,6 +2426,31 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         .and_then(parse_thread_item_interests_param);
     let scopes: std::collections::HashSet<String> =
         auth.session_scopes(&session_id).into_iter().collect();
+    // A bare ticket always resumes the public snapshot sequence, even on
+    // loopback. Only a local operator can explicitly request raw mutations.
+    let local_admin = request.header("x-poracode-local-events") == Some("v1")
+        && is_direct_loopback(request, peer)
+        && request.header("origin").is_none()
+        && crate::auth::OPERATOR_SCOPES
+            .iter()
+            .all(|scope| scopes.contains(*scope))
+        && [
+            "desktopInternal",
+            "eventEpoch",
+            "catalogChanges",
+            "threadItemInterests",
+            "notices",
+            "crossHostReadRelay",
+        ]
+        .iter()
+        .all(|key| request.query_param(key).is_none());
+    let declared_epoch = if strict_epoch {
+        raw_declared_epoch
+    } else {
+        state
+            .events
+            .claim_stream_epoch(&session_id, raw_declared_epoch, !local_admin)
+    };
     let permessage_deflate_header =
         negotiate_permessage_deflate(request.header("sec-websocket-extensions"));
     Dispatch::Upgrade {
@@ -2443,6 +2462,22 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         last_desktop_seq,
         revocation,
         options: crate::ws::WsConnectionOptions {
+            local_admin,
+            relay_nonce: request
+                .query_param("crossHostReadRelay")
+                .and_then(|v| v.strip_prefix("v1."))
+                .filter(|s| crate::cross_host::valid_nonce(s))
+                .map(str::to_owned),
+            session_live: Some(Arc::new({
+                let auth = Arc::clone(auth);
+                move || auth.session_exists(&session_id)
+            })),
+            native_request: state.native_requests.clone().map(|mgr| {
+                Arc::new(move |op: &str, body| {
+                    mgr.request_operation(op, body).map_err(|e| e.to_string())
+                }) as crate::ws::NativeRequest
+            }),
+            computer_use: state.computer_use.clone(),
             desktop_internal,
             notices_capable: request.query_param("notices") == Some("v1"),
             notice_db: state.db.clone(),
@@ -5239,6 +5274,58 @@ mod tests {
         assert_eq!(percent_decode("/a+b", true), Some("/a b".to_owned()));
         assert_eq!(percent_decode("/a+b", false), Some("/a+b".to_owned()));
         assert_eq!(percent_decode("/%zz", false), None);
+    }
+
+    #[test]
+    fn plain_loopback_sockets_use_the_public_snapshot_stream_even_for_operators() {
+        let (state, auth, access) = state_with_auth();
+        for (local, origin, expected) in [
+            (false, false, false),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let (ticket, _) = auth
+                .issue_ws_ticket(&access)
+                .expect("issue WebSocket ticket");
+            let mut request = ws_request(&ticket, &[]);
+            if local {
+                request
+                    .headers
+                    .push(("x-poracode-local-events".into(), "v1".into()));
+            }
+            if origin {
+                request
+                    .headers
+                    .push(("origin".into(), "http://localhost".into()));
+            }
+            let Dispatch::Upgrade { options, .. } = dispatch_ws(&state, &request) else {
+                panic!("upgrade");
+            };
+            assert_eq!(options.local_admin, expected);
+        }
+    }
+
+    #[test]
+    fn relay_upgrade_accepts_only_the_declared_version_and_uuid_v4() {
+        let (state, auth, access) = state_with_auth();
+        let nonce = "00000000-0000-4000-8000-000000000001";
+        for (param, expected) in [
+            (format!("v1.{nonce}"), Some(nonce)),
+            (format!("v2.{nonce}"), None),
+            ("v1.invalid".into(), None),
+            ("v1.00000000-0000-1000-8000-000000000001".into(), None),
+        ] {
+            let (ticket, _) = auth
+                .issue_ws_ticket(&access)
+                .expect("issue WebSocket ticket");
+            let mut request = ws_request(&ticket, &[]);
+            request.query.push(("crossHostReadRelay".into(), param));
+            let Dispatch::Upgrade { options, .. } = dispatch_ws(&state, &request) else {
+                panic!("upgrade")
+            };
+            assert_eq!(options.relay_nonce.as_deref(), expected);
+            assert!(!options.local_admin);
+        }
     }
 
     #[test]

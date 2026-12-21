@@ -472,6 +472,18 @@ impl NativeSupervisor {
         None
     }
 
+    pub(crate) fn dispatch_thread_command(
+        &self,
+        method: &str,
+        payload: &Value,
+    ) -> Result<Value, sessions::ThreadCommandError> {
+        if self.disposed.load(Ordering::Acquire) {
+            return Err("Native supervisor has shut down.".to_owned().into());
+        }
+        self.sessions_service
+            .dispatch_thread_command(method, payload)
+    }
+
     /// Alias for [`Self::try_dispatch`].
     pub fn dispatch(&self, method: &str, payload: &Value) -> Option<Result<Value, String>> {
         self.try_dispatch(method, payload)

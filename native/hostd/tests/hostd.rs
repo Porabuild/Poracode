@@ -2053,9 +2053,8 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
         "{observer_row}"
     );
 
-    // Revoke the target session while its own WS and the observer's WS are
-    // both live. The observer sees the broadcast; the revoked socket closes
-    // with 1008 before any broadcast reaches it.
+    // The local operator receives the administrative broadcast. The observer
+    // only sees paired events and the revoked socket must close with 1008.
     let (mut revoked_ws, _ready) = ws_connect(&addr, &target_access, "");
     let (mut observer_ws, _ready) = ws_connect(&addr, &observer_access, "");
     // Live upgraded connections are reflected as `connected: true`, and the
@@ -2086,6 +2085,7 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
         );
     }
     assert_eq!(live_row(&operator_id)["connected"], json!(false), "{body}");
+    let (mut operator_ws, _) = ws_connect(&addr, &operator_access, "");
     let (status, body) = http_json(
         &addr,
         "DELETE",
@@ -2095,7 +2095,7 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["deleted"], json!(true), "{body}");
-    let event = read_ws_json(&mut observer_ws);
+    let event = read_ws_json(&mut operator_ws);
     assert_eq!(event["type"], json!("event"), "{event}");
     assert_eq!(
         event["event"]["type"],
@@ -2103,6 +2103,10 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
         "{event}"
     );
     assert_eq!(event["event"]["sessionId"], json!(target_id), "{event}");
+    observer_ws.send_frame(1, br#"{"type":"ping","id":"still-live"}"#);
+    let pong = read_ws_json(&mut observer_ws);
+    assert_eq!(pong["type"], "pong", "{pong}");
+    assert_eq!(pong["id"], "still-live");
     let (opcode, payload) = revoked_ws.read_frame();
     assert_eq!(opcode, 8, "revoked session must get a close frame");
     assert_eq!(payload, 1008u16.to_be_bytes(), "close code must be 1008");
@@ -2142,7 +2146,7 @@ fn auth_sessions_list_and_revoke_reject_the_revoked_token() {
         .iter()
         .find(|row| row["id"] == json!(operator_id))
         .expect("operator session listed");
-    assert_eq!(operator_row["connected"], json!(false), "{body}");
+    assert_eq!(operator_row["connected"], json!(true), "{body}");
     let (status, body) = http_json(
         &addr,
         "DELETE",
@@ -2613,7 +2617,7 @@ fn ws_upgrade(addr: &str, path: &str) -> (String, WsClient) {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("ws read timeout");
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nX-Poracode-Local-Events: v1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
     stream
         .write_all(request.as_bytes())
@@ -4633,15 +4637,19 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
         None,
     );
     assert_eq!(status, 200, "{descriptor}");
-    let epoch = descriptor["eventEpoch"]
+    let remote_epoch = descriptor["eventEpoch"]
         .as_str()
         .expect("event epoch")
         .to_owned();
-    assert_eq!(descriptor["eventSeq"], json!(2), "{descriptor}");
+    // Neither raw settings mutation belongs to the paired stream.
+    assert_eq!(descriptor["eventSeq"], json!(0), "{descriptor}");
 
     // First WS connection on this session with a positive lastSeenSeq and no
     // epoch must resync, not replay.
-    let (mut ws, _ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    let (mut ws, ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    assert_eq!(ready["seq"], json!(2), "{ready}");
+    let epoch = ready["epoch"].as_str().expect("local epoch").to_owned();
+    assert_ne!(epoch, remote_epoch);
     let resync = read_ws_json(&mut ws);
     assert_eq!(resync["type"], json!("resync-required"), "{resync}");
     assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
@@ -4717,7 +4725,9 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let _ = ws.read_frame();
     drop(ws);
 
-    let (mut ws, _ready) = ws_connect(&addr, &access, "&eventEpoch=v1&lastSeenSeq=1");
+    let (mut ws, ready) = ws_connect(&addr, &access, "&eventEpoch=v1&lastSeenSeq=1");
+    assert_eq!(ready["epoch"], remote_epoch);
+    assert_eq!(ready["seq"], 0);
     let resync = read_ws_json(&mut ws);
     assert_eq!(resync["type"], json!("resync-required"), "{resync}");
     assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
