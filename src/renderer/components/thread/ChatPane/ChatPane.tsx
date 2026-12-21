@@ -487,17 +487,6 @@ export function ChatPane(props: ChatPaneProps) {
     completedTurnCanRenderInTail || liveTimerContinuesCompletedTurn
       ? mostRecentCompletedTurnAnchor
       : null;
-  const checkpointGuard = useAppStore(
-    useShallow((s) =>
-      resolveCheckpointGuard({
-        threads: s.threads,
-        threadId,
-        projectId,
-        worktreePath,
-      }),
-    ),
-  );
-
   return (
     <ChatReaderFollowContext.Provider value={readerFollow}>
       <ChatPaneActionsContext.Provider value={paneActionsOverride ?? paneActions}>
@@ -646,7 +635,8 @@ export function ChatPane(props: ChatPaneProps) {
               registerScrollToIndex={registerScrollToIndex}
               suppressInlineTurnAnchorId={suppressInlineTurnAnchorId}
               canRevertCheckpoints={!isLive && !isHomeScope}
-              checkpointGuard={checkpointGuard}
+              checkpointProjectId={projectId}
+              checkpointWorktreePath={worktreePath}
               checkpointActions={checkpointActions}
               projectLocation={isHomeScope ? undefined : targetContext?.projectLocation}
             />
@@ -782,36 +772,6 @@ function lastTimelineEntryHasCompletedTurn(
   return lastEntry.kind === "item"
     ? byAnchor.has(lastEntry.id)
     : lastEntry.itemIds.some((itemId) => byAnchor.has(itemId));
-}
-
-type CheckpointGuard = {
-  scopeLabel: string;
-  hasSharedTree: boolean;
-  sharedThreadCount: number;
-};
-
-function resolveCheckpointGuard(input: {
-  threads: readonly Thread[];
-  threadId: string;
-  projectId: string;
-  worktreePath?: string | undefined;
-}): CheckpointGuard {
-  const treeKey = checkpointTreeKey(input.projectId, input.worktreePath);
-  const sharedThreadCount = input.threads.filter(
-    (thread) =>
-      thread.id !== input.threadId &&
-      !thread.archived &&
-      checkpointTreeKey(thread.projectId, thread.worktreePath) === treeKey,
-  ).length;
-  return {
-    scopeLabel: input.worktreePath ? "this worktree" : "the main project tree",
-    hasSharedTree: sharedThreadCount > 0,
-    sharedThreadCount,
-  };
-}
-
-function checkpointTreeKey(projectId: string, worktreePath: string | undefined): string {
-  return `${projectId}\0${worktreePath ?? ""}`;
 }
 
 function findBaseCheckpointItemId(

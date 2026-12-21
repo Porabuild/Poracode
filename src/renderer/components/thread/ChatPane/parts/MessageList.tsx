@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -120,7 +121,8 @@ interface MessageListProps {
    * late provider events cannot append onto a truncated timeline.
    */
   canRevertCheckpoints?: boolean;
-  checkpointGuard?: CheckpointGuard;
+  checkpointProjectId?: string;
+  checkpointWorktreePath?: string | undefined;
   checkpointActions?: CheckpointRevertActions | undefined;
   projectLocation?: ProjectLocation | undefined;
   /** Measure inline images when the pane's content is narrower than its scroller. */
@@ -192,7 +194,8 @@ export function MessageList({
   drawDistance,
   bottomInset,
   canRevertCheckpoints = true,
-  checkpointGuard,
+  checkpointProjectId,
+  checkpointWorktreePath,
   checkpointActions,
   projectLocation,
   measureInlineImageRows = false,
@@ -519,6 +522,28 @@ export function MessageList({
   const pendingCheckpoint = useAppStore((state) =>
     pendingRevert ? state.fileCheckpointsByThread[threadId]?.[pendingRevert.itemId] : undefined,
   );
+  const checkpointThreads = useAppStore((state) =>
+    pendingRevert && checkpointProjectId !== undefined ? state.threads : undefined,
+  );
+  const checkpointGuard = useMemo((): CheckpointGuard => {
+    if (!checkpointThreads) return DEFAULT_CHECKPOINT_GUARD;
+    let sharedThreadCount = 0;
+    for (const thread of checkpointThreads) {
+      if (
+        thread.id !== threadId &&
+        !thread.archived &&
+        thread.projectId === checkpointProjectId &&
+        (thread.worktreePath ?? "") === (checkpointWorktreePath ?? "")
+      ) {
+        sharedThreadCount += 1;
+      }
+    }
+    return {
+      scopeLabel: checkpointWorktreePath ? "this worktree" : "the main project tree",
+      hasSharedTree: sharedThreadCount > 0,
+      sharedThreadCount,
+    };
+  }, [checkpointThreads, checkpointProjectId, checkpointWorktreePath, threadId]);
 
   return (
     <ToolCallEntranceScope key={threadId} threadId={threadId}>
@@ -661,7 +686,7 @@ export function MessageList({
         isOpen={pendingRevert !== null}
         dontAskAgain={dontAskAgain}
         isInFlight={revertInFlight}
-        checkpointGuard={checkpointGuard ?? DEFAULT_CHECKPOINT_GUARD}
+        checkpointGuard={checkpointGuard}
         canRestoreFiles={projectLocation !== undefined && pendingCheckpoint !== undefined}
         errorMessage={revertError ?? undefined}
         onDontAskAgainChange={setDontAskAgain}
