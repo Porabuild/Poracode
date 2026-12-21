@@ -13,6 +13,7 @@
 //! WS Ping gets a Pong echo, and Close ends cleanly. Frames with RSV bits or
 //! unknown opcodes close with 1002.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -146,7 +147,7 @@ static WS_DELIVERY_BYTES: AtomicUsize = AtomicUsize::new(0);
 const MAX_TOTAL_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
 
 struct DeliveryMessage {
-    message: BusMessage,
+    message: Option<BusMessage>,
     bytes: usize,
     queued: Arc<AtomicUsize>,
 }
@@ -166,25 +167,15 @@ fn reserve_delivery_bytes(counter: &AtomicUsize, bytes: usize, limit: usize) -> 
         .is_ok()
 }
 
-fn delivery_message_bytes(message: &BusMessage) -> usize {
-    struct Counter(usize);
-    impl Write for Counter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(buf.len());
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let value = match message {
-        BusMessage::Shared(_, value)
-        | BusMessage::Desktop(_, value)
-        | BusMessage::TerminalOutput(value) => value,
-    };
-    let mut counter = Counter(64);
-    let _ = serde_json::to_writer(&mut counter, value);
-    counter.0
+fn delivery_message_bytes(message: &BusMessage, measured: &OnceCell<usize>) -> usize {
+    measured
+        .get_or_init(|| {
+            let (BusMessage::Shared(_, value)
+            | BusMessage::Desktop(_, value)
+            | BusMessage::TerminalOutput(value)) = message;
+            crate::events::serialized_json_len(value.as_ref())
+        })
+        .saturating_add(64)
 }
 
 #[derive(Clone)]
@@ -751,7 +742,7 @@ pub(crate) fn serve_connection_v3(
         let watched_for_sink = Arc::clone(&watched_threads);
         let queued_for_sink = Arc::clone(&delivery_bytes);
         let stream_for_sink = outbound_stream_for_sink;
-        let sink: V3LiveSink = Arc::new(move |msg: &BusMessage| {
+        let sink: V3LiveSink = Arc::new(move |msg: &BusMessage, measured| {
             if closed_for_sink.load(Ordering::Acquire) {
                 return;
             }
@@ -763,7 +754,7 @@ pub(crate) fn serve_connection_v3(
                     return;
                 }
             }
-            let bytes = delivery_message_bytes(msg);
+            let bytes = delivery_message_bytes(msg, measured);
             let local = reserve_delivery_bytes(&queued_for_sink, bytes, max_outbound_bytes);
             let global = local
                 && reserve_delivery_bytes(&WS_DELIVERY_BYTES, bytes, MAX_TOTAL_DELIVERY_BYTES);
@@ -776,7 +767,7 @@ pub(crate) fn serve_connection_v3(
                 return;
             }
             let delivery = DeliveryMessage {
-                message: msg.clone(),
+                message: Some(msg.clone()),
                 bytes,
                 queued: Arc::clone(&queued_for_sink),
             };
@@ -824,24 +815,13 @@ pub(crate) fn serve_connection_v3(
         match sub.replay_plan {
             ReplayPlan::Replay(missed) => {
                 for (seq, event) in &missed {
-                    if let Some((filtered, omitted)) = out.filter_outbound_event(event) {
-                        let mut frame = json!({
-                            "type": "event",
-                            "seq": seq,
-                            "space": "loopback",
-                            "event": filtered,
-                        });
-                        if !omitted.is_empty()
-                            && let Some(obj) = frame.as_object_mut()
-                        {
-                            obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
-                        }
-                        if !out.enqueue_text(&frame.to_string()) {
-                            out.close_abort();
-                            drop(out);
-                            bus.unsubscribe(&connection_id);
-                            return;
-                        }
+                    if let Some((filtered, omitted)) = out.filter_outbound_event(event)
+                        && !out.enqueue_shared_event(*seq, filtered, omitted)
+                    {
+                        out.close_abort();
+                        drop(out);
+                        bus.unsubscribe(&connection_id);
+                        return;
                     }
                 }
             }
@@ -868,7 +848,7 @@ pub(crate) fn serve_connection_v3(
                             "type": "desktop-event",
                             "seq": dseq,
                             "space": "ipc",
-                            "event": event,
+                            "event": event.as_ref(),
                         });
                         if !out.enqueue_text(&frame.to_string()) {
                             out.close_abort();
@@ -919,11 +899,10 @@ pub(crate) fn serve_connection_v3(
                     }
                 }
                 // Keep the reservation with each sequenced event until gaps close.
-                let (terminals, controls): (Vec<_>, Vec<_>) = batch
+                let (mut terminals, controls): (Vec<_>, Vec<_>) = batch
                     .into_iter()
-                    .partition(|msg| matches!(msg.message, BusMessage::TerminalOutput(_)));
-                let merged =
-                    coalesce_bus_batch(terminals.iter().map(|m| m.message.clone()).collect());
+                    .partition(|msg| matches!(msg.message, Some(BusMessage::TerminalOutput(_))));
+                let merged = coalesce_terminal_deliveries(&mut terminals);
                 let mut guard = lock_outbound(&outbound_for_delivery);
                 for delivery in controls {
                     if closed_for_delivery.load(Ordering::Acquire) || !guard.deliver(delivery) {
@@ -1331,6 +1310,16 @@ impl WsOutbound {
         self.enqueue_frame(OP_TEXT, text.as_bytes())
     }
 
+    fn enqueue_shared_event(&mut self, seq: u64, event: Value, omitted: Vec<String>) -> bool {
+        let mut frame = json!({"type":"event", "seq":seq, "space":"loopback"});
+        frame["event"] = event;
+        if !omitted.is_empty() {
+            frame["omittedRuntimeThreadIds"] =
+                Value::Array(omitted.into_iter().map(Value::String).collect());
+        }
+        self.enqueue_text(&frame.to_string())
+    }
+
     fn send_close_and_drain(&mut self, code: u16) {
         self.send_raw_close_and_drain(&code.to_be_bytes());
     }
@@ -1423,14 +1412,17 @@ impl WsOutbound {
         if self.revoked.load(Ordering::SeqCst) {
             return true;
         }
-        match &delivery.message {
+        let Some(message) = &delivery.message else {
+            return false;
+        };
+        match message {
             BusMessage::Shared(seq, _) => {
                 if *seq <= self.events_sent_seq {
                     return true;
                 }
                 self.pending_shared.insert(*seq, delivery);
                 while let Some(next) = self.pending_shared.remove(&(self.events_sent_seq + 1)) {
-                    let BusMessage::Shared(_, next_event) = &next.message else {
+                    let Some(BusMessage::Shared(_, next_event)) = &next.message else {
                         return false;
                     };
                     let next_seq = self.events_sent_seq + 1;
@@ -1438,18 +1430,7 @@ impl WsOutbound {
                     let Some((filtered, omitted)) = self.filter_outbound_event(next_event) else {
                         continue;
                     };
-                    let mut frame = json!({
-                        "type": "event",
-                        "seq": next_seq,
-                        "space": "loopback",
-                        "event": filtered,
-                    });
-                    if !omitted.is_empty()
-                        && let Some(obj) = frame.as_object_mut()
-                    {
-                        obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
-                    }
-                    if !self.enqueue_text(&frame.to_string()) {
+                    if !self.enqueue_shared_event(next_seq, filtered, omitted) {
                         return false;
                     }
                 }
@@ -1461,7 +1442,7 @@ impl WsOutbound {
                 }
                 self.pending_desktop.insert(*dseq, delivery);
                 while let Some(next) = self.pending_desktop.remove(&(self.desktop_sent_seq + 1)) {
-                    let BusMessage::Desktop(_, next_event) = &next.message else {
+                    let Some(BusMessage::Desktop(_, next_event)) = &next.message else {
                         return false;
                     };
                     let next_dseq = self.desktop_sent_seq + 1;
@@ -1470,7 +1451,7 @@ impl WsOutbound {
                         "type": "desktop-event",
                         "seq": next_dseq,
                         "space": "ipc",
-                        "event": next_event,
+                        "event": next_event.as_ref(),
                     })
                     .to_string();
                     if !self.enqueue_text(&frame) {
@@ -1512,7 +1493,7 @@ impl WsOutbound {
             let chunk_count = pending.chunks.len();
             let mut frames = Vec::new();
             while pending.next_chunk_index < chunk_count {
-                let chunk = &pending.chunks[pending.next_chunk_index];
+                let chunk = &mut pending.chunks[pending.next_chunk_index];
                 if in_flight_bytes > 0
                     && in_flight_bytes.saturating_add(chunk.utf8_bytes) > pending.max_window_bytes
                 {
@@ -1537,6 +1518,9 @@ impl WsOutbound {
                 });
                 frames.push(msg.to_string());
                 in_flight_bytes = in_flight_bytes.saturating_add(chunk.utf8_bytes);
+                // Sent data is never retransmitted. Keep cursor and byte metadata
+                // for acknowledgements without retaining the baseline text.
+                chunk.data = String::new();
                 pending.next_chunk_index += 1;
             }
             let finished = pending.next_chunk_index >= chunk_count;
@@ -1740,14 +1724,11 @@ fn handle_terminal_watch_msg(
 ) -> bool {
     {
         let mut out = lock_outbound(outbound);
-        out.pending_v2_baselines.remove(terminal_id);
-        let Some(sync) = cursor_sync else {
-            out.terminal_watches
-                .insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
-            out.sync_watched_threads();
-            return true;
-        };
-        if sync.version != 1 && sync.version != 2 {
+        if let Some(sync) = cursor_sync.as_ref()
+            && sync.version != 1
+            && sync.version != 2
+        {
+            out.pending_v2_baselines.remove(terminal_id);
             out.terminal_watches.remove(terminal_id);
             out.sync_watched_threads();
             drop(out);
@@ -1760,6 +1741,29 @@ fn handle_terminal_watch_msg(
                 Some("unsupported-version"),
             );
         }
+        if !out.terminal_watches.contains_key(terminal_id)
+            && out.terminal_watches.len() >= crate::ws_scoping::MAX_TERMINAL_WATCHES_PER_CLIENT
+        {
+            drop(out);
+            return match cursor_sync {
+                Some(sync) => send_watch_error(
+                    outbound,
+                    terminal_id,
+                    &sync.watch_id,
+                    "unavailable",
+                    true,
+                    Some("client-watch-capacity"),
+                ),
+                None => true,
+            };
+        }
+        out.pending_v2_baselines.remove(terminal_id);
+        let Some(sync) = cursor_sync else {
+            out.terminal_watches
+                .insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
+            out.sync_watched_threads();
+            return true;
+        };
         if options.native_supervisor.is_none() && options.supervisor_bridge.is_none() {
             out.terminal_watches.remove(terminal_id);
             out.sync_watched_threads();
@@ -2013,9 +2017,18 @@ fn lock_watched(watched: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<Stri
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn coalesce_bus_batch(msgs: Vec<BusMessage>) -> Vec<BusMessage> {
+fn coalesce_terminal_deliveries(deliveries: &mut [DeliveryMessage]) -> Vec<BusMessage> {
+    // Keep the delivery reservations alive until the merged output is sent.
+    coalesce_bus_batch(
+        deliveries
+            .iter_mut()
+            .filter_map(|delivery| delivery.message.take()),
+    )
+}
+
+fn coalesce_bus_batch(msgs: impl IntoIterator<Item = BusMessage>) -> Vec<BusMessage> {
     let mut control = Vec::new();
-    let mut terminals: Vec<Value> = Vec::new();
+    let mut terminals: Vec<Arc<Value>> = Vec::new();
     let mut tail_by_thread: HashMap<String, usize> = HashMap::new();
 
     for msg in msgs {
@@ -2052,7 +2065,7 @@ fn coalesce_bus_batch(msgs: Vec<BusMessage>) -> Vec<BusMessage> {
                         && prev_gen == next_gen
                         && prev_cols == next_cols
                         && prev_len.saturating_add(n_data.len()) <= MAX_COALESCED_OUTPUT_DATA_BYTES
-                        && let Some(prev_obj) = prev.as_object_mut()
+                        && let Some(prev_obj) = Arc::make_mut(prev).as_object_mut()
                     {
                         if let Some(Value::String(buf)) = prev_obj.get_mut("data") {
                             buf.push_str(n_data);
@@ -2412,7 +2425,7 @@ mod tests {
             watched_threads: Arc::new(Mutex::new(HashSet::new())),
         });
         let bus = EventBus::new();
-        let sub = bus.subscribe_v3_sink_and_plan(false, None, None, None, Arc::new(|_| {}));
+        let sub = bus.subscribe_v3_sink_and_plan(false, None, None, None, Arc::new(|_, _| {}));
         assert_eq!(bus.subscriber_count(), 1);
         let failure = Err::<(), _>(std::io::Error::other("worker unavailable"));
         assert!(require_delivery_worker(failure, &outbound, &bus, &sub.connection_id).is_none());
@@ -2467,6 +2480,121 @@ mod tests {
             watched_threads: Arc::new(Mutex::new(HashSet::new())),
         };
         (client, out)
+    }
+
+    #[test]
+    fn terminal_watch_capacity_allows_replacement_and_release() {
+        let (mut client, out) = loopback_outbound();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
+        let outbound = Mutex::new(out);
+        let options = WsConnectionOptions {
+            scopes: HashSet::from(["terminal:read".to_owned()]),
+            ..Default::default()
+        };
+        let limit = crate::ws_scoping::MAX_TERMINAL_WATCHES_PER_CLIENT;
+        for index in 0..limit {
+            assert!(handle_terminal_watch_msg(
+                &outbound,
+                &format!("t{index}"),
+                None,
+                &options
+            ));
+        }
+        assert!(handle_terminal_watch_msg(
+            &outbound, "overflow", None, &options
+        ));
+        assert_eq!(lock_outbound(&outbound).terminal_watches.len(), limit);
+        let sync = crate::ws_scoping::TerminalCursorSyncRequest {
+            version: 2,
+            watch_id: "watch".to_owned(),
+            max_chunk_bytes: None,
+            max_window_bytes: None,
+            resume: None,
+        };
+        assert!(handle_terminal_watch_msg(
+            &outbound,
+            "overflow",
+            Some(sync.clone()),
+            &options
+        ));
+        let expected = json!({
+            "type": "terminal-watch-result", "id": "overflow",
+            "cursorSync": {
+                "version": 1, "watchId": "watch",
+                "result": {
+                    "status": "error", "code": "unavailable",
+                    "retryable": true, "reason": "client-watch-capacity"
+                }
+            }
+        });
+        let frame = encode_ws_frame(OP_TEXT, expected.to_string().as_bytes(), false);
+        let mut received = vec![0; frame.len()];
+        client.read_exact(&mut received).expect("capacity response");
+        assert_eq!(received, frame);
+        // An existing ID is admitted even at capacity. Without a supervisor,
+        // the reliable replacement fails as unavailable and releases the ID.
+        assert!(handle_terminal_watch_msg(
+            &outbound,
+            "t0",
+            Some(sync),
+            &options
+        ));
+        assert!(!lock_outbound(&outbound).terminal_watches.contains_key("t0"));
+        let bus = EventBus::new();
+        assert!(handle_text(
+            &outbound,
+            br#"{"type":"terminal-unwatch","id":"t1"}"#,
+            &bus,
+            "connection",
+            &options
+        ));
+        assert!(handle_terminal_watch_msg(
+            &outbound, "overflow", None, &options
+        ));
+        let out = lock_outbound(&outbound);
+        assert!(out.terminal_watches.contains_key("overflow"));
+        assert!(!out.terminal_watches.contains_key("t1"));
+        assert!(
+            out.watched_threads
+                .lock()
+                .expect("watched")
+                .contains("overflow")
+        );
+    }
+
+    #[test]
+    fn terminal_baseline_releases_sent_chunk_text_before_ack() {
+        let (_client, mut out) = loopback_outbound();
+        out.pending_v2_baselines.insert(
+            "terminal".to_owned(),
+            PendingV2Baseline {
+                terminal_id: "terminal".to_owned(),
+                watch_id: "watch".to_owned(),
+                generation: None,
+                process_state: "running".to_owned(),
+                terminal_size: Value::Null,
+                resume_served: false,
+                chunks: split_utf8_chunks_with_utf16_offsets(0, "abcdefghijkl", 4),
+                max_window_bytes: 4,
+                next_chunk_index: 0,
+                acked_cursor: 0,
+                buffered_live: Vec::new(),
+                buffered_live_bytes: 0,
+            },
+        );
+        assert!(out.flush_v2_baseline("terminal"));
+        let pending = &out.pending_v2_baselines["terminal"];
+        assert_eq!(pending.next_chunk_index, 1);
+        assert_eq!(pending.chunks[0].data.capacity(), 0);
+        assert_eq!(pending.chunks[0].utf8_bytes, 4);
+        assert_eq!(pending.chunks[1].data, "efgh");
+        assert!(out.handle_v2_baseline_ack("terminal", "watch", 4));
+        let pending = &out.pending_v2_baselines["terminal"];
+        assert_eq!(pending.next_chunk_index, 2);
+        assert_eq!(pending.chunks[1].data.capacity(), 0);
+        assert_eq!(pending.chunks[2].data, "ijkl");
     }
 
     #[test]
@@ -2686,8 +2814,8 @@ mod tests {
     #[test]
     fn delivery_budget_rejects_overflow_and_releases_on_drop() {
         let queued = Arc::new(AtomicUsize::new(0));
-        let message = BusMessage::Shared(1, json!({"type": "test"}));
-        let bytes = delivery_message_bytes(&message);
+        let message = BusMessage::Shared(1, Arc::new(json!({"type": "test"})));
+        let bytes = delivery_message_bytes(&message, &OnceCell::new());
         assert!(reserve_delivery_bytes(&queued, bytes, bytes));
         assert!(!reserve_delivery_bytes(&queued, 1, bytes));
         assert!(reserve_delivery_bytes(
@@ -2696,7 +2824,7 @@ mod tests {
             usize::MAX
         ));
         let delivery = DeliveryMessage {
-            message,
+            message: Some(message),
             bytes,
             queued: Arc::clone(&queued),
         };
@@ -3608,9 +3736,37 @@ mod tests {
     }
 
     #[test]
+    fn coalesce_terminal_deliveries_moves_payload_and_retains_reservations() {
+        let payload = json!({"threadId": "t", "data": "x".repeat(32_000)});
+        let data_ptr = payload["data"].as_str().expect("data").as_ptr();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let message = BusMessage::TerminalOutput(Arc::new(payload));
+        let bytes = delivery_message_bytes(&message, &OnceCell::new());
+        assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
+        assert!(reserve_delivery_bytes(
+            &WS_DELIVERY_BYTES,
+            bytes,
+            usize::MAX
+        ));
+        let mut deliveries = vec![DeliveryMessage {
+            message: Some(message),
+            bytes,
+            queued: Arc::clone(&queued),
+        }];
+        let merged = coalesce_terminal_deliveries(&mut deliveries);
+        assert!(
+            matches!(merged.as_slice(), [BusMessage::TerminalOutput(value)]
+            if value["data"].as_str().expect("data").as_ptr() == data_ptr)
+        );
+        assert_eq!(queued.load(Ordering::Acquire), bytes);
+        drop(deliveries);
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
     fn coalesce_bus_batch_merges_contiguous_terminal_output_and_prioritizes_control() {
         let mk_out = |tid: &str, gen_id: &str, from: u64, to: u64, data: &str, cols: u64| {
-            BusMessage::TerminalOutput(json!({
+            BusMessage::TerminalOutput(Arc::new(json!({
                 "type": "thread-output",
                 "threadId": tid,
                 "terminalInstanceId": gen_id,
@@ -3618,12 +3774,12 @@ mod tests {
                 "outputLength": to,
                 "terminalColumns": cols,
                 "data": data,
-            }))
+            })))
         };
         let batch = vec![
             mk_out("t1", "g1", 0, 5, "hello", 80),
             mk_out("t2", "g2", 0, 3, "foo", 80),
-            BusMessage::Shared(10, json!({ "type": "runtime.truncated" })),
+            BusMessage::Shared(10, Arc::new(json!({ "type": "runtime.truncated" }))),
             mk_out("t1", "g1", 5, 11, " world", 80),
             // Gap -> must not merge.
             mk_out("t1", "g1", 12, 14, "!!", 80),
@@ -3640,7 +3796,7 @@ mod tests {
 
         let extract = |idx: usize| -> &Value {
             match &coalesced[idx] {
-                BusMessage::TerminalOutput(v) => Some(v),
+                BusMessage::TerminalOutput(v) => Some(v.as_ref()),
                 _ => None,
             }
             .expect("expected TerminalOutput")
@@ -3713,9 +3869,9 @@ mod tests {
         let send = |out: &mut WsOutbound, seq| {
             let message = BusMessage::Shared(
                 seq,
-                json!({"type":"thread-state","threadId":"t","status":"working"}),
+                Arc::new(json!({"type":"thread-state","threadId":"t","status":"working"})),
             );
-            let bytes = delivery_message_bytes(&message);
+            let bytes = delivery_message_bytes(&message, &OnceCell::new());
             assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
             assert!(reserve_delivery_bytes(
                 &WS_DELIVERY_BYTES,
@@ -3723,7 +3879,7 @@ mod tests {
                 usize::MAX
             ));
             assert!(out.deliver(DeliveryMessage {
-                message,
+                message: Some(message),
                 bytes,
                 queued: Arc::clone(&queued)
             }));

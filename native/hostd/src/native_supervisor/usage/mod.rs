@@ -354,7 +354,6 @@ impl UsageService {
     pub fn get_provider_usage(&self, params: &Value) -> Result<Value, String> {
         self.ensure_auto_refresh_started();
         let settings_doc = if self.inner.snapshots.lock().is_ok_and(|g| g.is_empty()) {
-            self.inner.load_cache_from_disk();
             self.inner.read_settings_and_prune_cache()
         } else {
             self.inner.read_settings_doc()
@@ -1246,6 +1245,30 @@ mod tests {
         let events = Arc::new(EventBus::new());
         let svc = UsageService::new(dir.path().to_path_buf(), db, None, events);
         (dir, svc)
+    }
+
+    #[test]
+    fn empty_usage_reads_do_not_restore_retired_disk_entries() {
+        let (_dir, svc) = test_usage_service();
+        svc.clean_shutdown();
+        svc.inner.snapshots.lock().unwrap().insert(
+            "claude".into(),
+            CachedUsage {
+                value: json!({"providerId": "claude", "status": "ok"}),
+                scope: None,
+            },
+        );
+        svc.inner
+            .rate_limit_attempts
+            .lock()
+            .unwrap()
+            .insert("claude".into(), 3);
+        svc.inner.write_cache_to_disk();
+        svc.inner.snapshots.lock().unwrap().clear();
+        svc.inner.rate_limit_attempts.lock().unwrap().clear();
+        svc.get_provider_usage(&json!({})).unwrap();
+        assert!(svc.inner.snapshots.lock().unwrap().is_empty());
+        assert!(svc.inner.rate_limit_attempts.lock().unwrap().is_empty());
     }
 
     #[test]

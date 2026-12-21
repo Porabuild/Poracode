@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc;
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1469,7 +1469,53 @@ fn parse_commandcode_models_output(output: &str) -> Vec<ParsedCommandCodeRow> {
     rows
 }
 
-fn fetch_commandcode_live_model_names() -> HashMap<String, String> {
+const COMMANDCODE_MODEL_NAMES_TTL: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Default)]
+struct CommandCodeModelNamesCache {
+    state: Mutex<CommandCodeModelNamesState>,
+}
+
+#[derive(Default)]
+struct CommandCodeModelNamesState {
+    names: Arc<HashMap<String, String>>,
+    refreshed: Option<Instant>,
+    attempted: Option<Instant>,
+}
+
+impl CommandCodeModelNamesCache {
+    fn get(&self, fetch: impl FnOnce() -> HashMap<String, String>) -> Arc<HashMap<String, String>> {
+        // Only this public catalog shares the lock. A caller waiting on an
+        // in-flight request shares its result even when the download fails.
+        let started = Instant::now();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .refreshed
+            .is_some_and(|at| at.elapsed() < COMMANDCODE_MODEL_NAMES_TTL)
+            || state.attempted.is_some_and(|at| at > started)
+        {
+            return Arc::clone(&state.names);
+        }
+        let names = fetch();
+        state.attempted = Some(Instant::now());
+        if !names.is_empty() {
+            state.names = Arc::new(names);
+            state.refreshed = state.attempted;
+        }
+        Arc::clone(&state.names)
+    }
+}
+
+fn fetch_commandcode_live_model_names() -> Arc<HashMap<String, String>> {
+    static CACHE: LazyLock<CommandCodeModelNamesCache> =
+        LazyLock::new(CommandCodeModelNamesCache::default);
+    CACHE.get(download_commandcode_live_model_names)
+}
+
+fn download_commandcode_live_model_names() -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(tls) = tls_config() else {
         return map;
@@ -1996,6 +2042,51 @@ pub fn probe_fx(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commandcode_model_names_cache_coalesces_and_preserves_stale_public_names() {
+        use std::sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let cache = Arc::new(CommandCodeModelNamesCache::default());
+        let barrier = Arc::new(Barrier::new(8));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let names = HashMap::from([("model".to_owned(), "Model".to_owned())]);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                let (cache, barrier, calls, names) = (&cache, &barrier, &calls, &names);
+                scope.spawn(move || {
+                    barrier.wait();
+                    let result = cache.get(|| {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        names.clone()
+                    });
+                    assert_eq!(result.as_ref(), names);
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        cache.state.lock().unwrap().refreshed = None;
+        assert_eq!(*cache.get(HashMap::new), names);
+        assert_eq!(
+            *cache.get(|| HashMap::from([("new".to_owned(), "New".to_owned())])),
+            HashMap::from([("new".to_owned(), "New".to_owned())])
+        );
+    }
+
+    #[test]
+    fn commandcode_model_names_cache_retries_after_initial_failure() {
+        let cache = CommandCodeModelNamesCache::default();
+        assert!(cache.get(HashMap::new).is_empty());
+        assert_eq!(
+            cache
+                .get(|| HashMap::from([("model".to_owned(), "Model".to_owned())]))
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn commandcode_maps_mixed_case_and_dated_acp_ids_without_guessing_effort() {

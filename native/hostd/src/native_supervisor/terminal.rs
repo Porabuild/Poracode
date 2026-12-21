@@ -144,6 +144,32 @@ struct LiveTerminalSession {
     latest_unacked_commit: Option<(String, u64)>,
 }
 
+impl LiveTerminalSession {
+    fn pending_output_ack(&mut self, generation: &str, high_water: u64) -> Option<(String, u64)> {
+        self.latest_unacked_commit = Some((generation.to_owned(), high_water));
+        if self.last_acked_gen_id.as_deref() != Some(generation)
+            || high_water.saturating_sub(self.last_acked_byte) >= TERMINAL_ACK_BATCH_BYTES
+        {
+            Some((generation.to_owned(), high_water))
+        } else {
+            None
+        }
+    }
+
+    fn output_ack_sent(&mut self, generation: &str, high_water: u64) {
+        if self
+            .latest_unacked_commit
+            .as_ref()
+            .is_some_and(|(current, byte)| current == generation && *byte >= high_water)
+            && (self.last_acked_gen_id.as_deref() != Some(generation)
+                || high_water > self.last_acked_byte)
+        {
+            self.last_acked_gen_id = Some(generation.to_owned());
+            self.last_acked_byte = high_water;
+        }
+    }
+}
+
 #[derive(Clone)]
 struct RetainedTerminalSnapshot {
     generation: String,
@@ -747,20 +773,7 @@ impl TerminalAndCoreService {
                     .then_some(cols_val);
                 let (from, to) = s.scrollback.append(&text, col_opt);
                 let ack = if ack_immediately && let Some(c) = chunk.stream_commit {
-                    s.latest_unacked_commit =
-                        Some((c.execution_generation_id.to_owned(), c.high_water_byte));
-                    let gen_changed =
-                        s.last_acked_gen_id.as_deref() != Some(c.execution_generation_id);
-                    if gen_changed
-                        || c.high_water_byte.saturating_sub(s.last_acked_byte)
-                            >= TERMINAL_ACK_BATCH_BYTES
-                    {
-                        s.last_acked_gen_id = Some(c.execution_generation_id.to_owned());
-                        s.last_acked_byte = c.high_water_byte;
-                        Some((c.execution_generation_id.to_owned(), c.high_water_byte))
-                    } else {
-                        None
-                    }
+                    s.pending_output_ack(c.execution_generation_id, c.high_water_byte)
                 } else {
                     None
                 };
@@ -780,8 +793,12 @@ impl TerminalAndCoreService {
                     stream_commit: chunk.stream_commit,
                 },
             );
-            if let Some((exec_gen_id, high_water_byte)) = ack_target {
-                let _ = execd_out.send_output_ack(&exec_gen_id, high_water_byte);
+            if let Some((exec_gen_id, high_water_byte)) = ack_target
+                && execd_out
+                    .send_output_ack(&exec_gen_id, high_water_byte)
+                    .is_ok()
+            {
+                lock_unpoisoned(&session_out).output_ack_sent(&exec_gen_id, high_water_byte);
             }
         });
 
@@ -874,11 +891,6 @@ impl TerminalAndCoreService {
                     s.last_acked_gen_id.as_deref() != Some(gen_id.as_str())
                         || *byte > s.last_acked_byte
                 });
-                if let Some((ref gen_id, byte)) = final_ack {
-                    s.last_acked_gen_id = Some(gen_id.clone());
-                    s.last_acked_byte = byte;
-                }
-
                 let (r_from, r_to, r_data, r_changes) =
                     s.scrollback.read_tail(MAX_TERMINAL_SCROLLBACK_CHARS);
                 let workspace_close = if s.report_workspace_close {
@@ -3482,6 +3494,48 @@ fn crossagent_routing_snapshot(statuses: &[Value], settings: &Value) -> Value {
 mod tests {
     use super::super::execd_client::ExecdClientConfig;
     use super::*;
+
+    #[test]
+    fn failed_output_ack_remains_due_until_sent() {
+        let mut session = LiveTerminalSession {
+            id: "shell:test".to_owned(),
+            instance_id: "instance".to_owned(),
+            is_shell: true,
+            project_location: None,
+            worktree_path: None,
+            start_in_home: false,
+            cols: 80,
+            rows: 24,
+            scrollback: LiveScrollbackRing::new(MAX_TERMINAL_SCROLLBACK_CHARS),
+            utf8: Utf8StreamBuffer::default(),
+            exited: false,
+            exit_code: None,
+            latest_title: None,
+            latest_cwd: None,
+            report_workspace_close: false,
+            handle: None,
+            last_acked_gen_id: None,
+            last_acked_byte: 0,
+            latest_unacked_commit: None,
+        };
+        assert_eq!(
+            session.pending_output_ack("gen", 10),
+            Some(("gen".to_owned(), 10))
+        );
+        // A failed send does not advance the acknowledged watermark.
+        assert_eq!(
+            session.pending_output_ack("gen", 20),
+            Some(("gen".to_owned(), 20))
+        );
+        session.output_ack_sent("gen", 20);
+        assert_eq!(session.pending_output_ack("gen", 21), None);
+        assert_eq!(
+            session.pending_output_ack("gen", 20 + TERMINAL_ACK_BATCH_BYTES),
+            Some(("gen".to_owned(), 20 + TERMINAL_ACK_BATCH_BYTES))
+        );
+        session.output_ack_sent("gen", 10);
+        assert_eq!(session.last_acked_byte, 20);
+    }
 
     #[test]
     fn retained_reads_share_scrollback_until_expiry() {

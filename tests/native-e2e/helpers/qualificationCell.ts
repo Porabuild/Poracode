@@ -476,26 +476,47 @@ export function buildFixtureThreads(input: {
 async function readHostThreadsByIds(
   cdp: ManagedCdpClient,
   ids: readonly string[],
-): Promise<{ readonly found: Map<string, Thread>; readonly pagesScanned: number }> {
+  projectId: string,
+  catalogThreads: number,
+): Promise<{ found: Map<string, Thread>; pagesScanned: number; catalogThreadCount: number }> {
   const wanted = new Set(ids);
   const found = new Map<string, Thread>();
   let cursor: string | undefined;
   let pagesScanned = 0;
-  for (let page = 0; page < 5; page += 1) {
+  const inactive = new Set<string>();
+  const pageLimit = 5 + Math.ceil(catalogThreads / 200);
+  for (let page = 0; page < pageLimit; page += 1) {
     const result = (await cdp.invokeProcedure("dbGetThreadsPage", {
+      projectId,
       limit: 200,
       ...(cursor === undefined ? {} : { cursor }),
     })) as { threads?: Thread[]; nextCursor?: string | null } | null;
     pagesScanned += 1;
     for (const thread of result?.threads ?? []) {
       if (wanted.has(thread.id)) found.set(thread.id, thread);
+      if (catalogThreads > 0 && thread.id.startsWith("v2q-inactive-")) {
+        if (
+          thread.status !== "inactive" ||
+          thread.projectId !== projectId ||
+          inactive.has(thread.id)
+        ) {
+          throw new Error(`Invalid or duplicate inactive catalog thread ${thread.id}`);
+        }
+        inactive.add(thread.id);
+      }
     }
-    if (found.size === wanted.size) break;
+    if (catalogThreads === 0 && found.size === wanted.size) break;
     const next = result?.nextCursor ?? null;
     if (next === null) break;
+    if (catalogThreads > 0 && page + 1 === pageLimit) {
+      throw new Error("Inactive catalog read-back exceeded the page limit");
+    }
     cursor = next;
   }
-  return { found, pagesScanned };
+  if (inactive.size !== catalogThreads) {
+    throw new Error(`Expected ${catalogThreads} inactive catalog threads, found ${inactive.size}`);
+  }
+  return { found, pagesScanned, catalogThreadCount: inactive.size };
 }
 
 /**
@@ -572,7 +593,12 @@ export async function seedQualificationFixture(input: {
   }
 
   const expectedIds = rows.map((row) => row.thread.id);
-  const { found, pagesScanned } = await readHostThreadsByIds(input.cdp, expectedIds);
+  const { found, pagesScanned, catalogThreadCount } = await readHostThreadsByIds(
+    input.cdp,
+    expectedIds,
+    project.id,
+    input.spec.catalogThreads,
+  );
   const missing = expectedIds.filter((id) => !found.has(id));
   if (missing.length > 0) {
     throw new Error(`host did not return seeded fixture threads: ${missing.join(", ")}`);
@@ -625,7 +651,7 @@ export async function seedQualificationFixture(input: {
     ],
     terminalThreadId: terminalRow.thread.id,
     structuredThreadId,
-    catalogThreadCount: input.spec.catalogThreads,
+    catalogThreadCount,
     threadCreationLatenciesMs,
     projectSelection,
     historySeeding: "unavailable-host-owned",

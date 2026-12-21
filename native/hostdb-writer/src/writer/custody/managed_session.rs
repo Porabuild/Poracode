@@ -137,7 +137,30 @@ impl ManagedCustodySession {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_failed)?;
         refresh_retirement_index(&tx)?;
-        let result = if params["query"] == "executionScopesClear" {
+        let result = if params["query"] == "startupBlockedScopes" {
+            check_authority(&tx, params)?;
+            // Before admission every live claim belongs to a prior generation.
+            // Global contradictions block launch, but do not identify a thread.
+            let mut query = tx
+                .prepare(
+                    "SELECT scope_key FROM execution_claims WHERE state <> 'retired'
+                 UNION SELECT scope_key FROM executor_quarantined_scopes
+                 UNION SELECT scope_key FROM inventory_v6_quarantine
+                 UNION SELECT scope_key FROM executor_rejected_constraints
+                 UNION SELECT scope_key FROM executor_contradiction_scopes
+                 UNION SELECT scope_key FROM temp.managed_unproven_retirements",
+                )
+                .map_err(sql_failed)?;
+            let blocked = query
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(sql_failed)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sql_failed)?;
+            json!(blocked)
+        } else if params["query"] == "executionScopesClear"
+            || params["query"] == "recoveryScopesClear"
+        {
+            let include_global = params["query"] == "executionScopesClear";
             check_authority(&tx, params)?;
             let scopes = params["scopeKeys"]
                 .as_array()
@@ -156,7 +179,7 @@ impl ManagedCustodySession {
                     "SELECT EXISTS(SELECT 1 FROM execution_claims INDEXED BY execution_claims_live_scope WHERE scope_kind='controlled-windows-terminal' AND scope_key=?1 AND state<>'retired')",
                     [scope], |row| row.get(0)
                 ).map_err(sql_failed)?;
-                if active || is_scope_quarantined(&tx, scope, None, true)? {
+                if active || is_scope_quarantined(&tx, scope, None, include_global)? {
                     clear = false;
                     break;
                 }
@@ -578,6 +601,12 @@ mod tests {
             "query":"executionScopesClear","scopeKeys":keys})
         };
         let clear = |keys: Value| session.read(&query(keys)).map_err(|e| e.message);
+        let blocked = || {
+            session
+                .read(&json!({"path":path, "authority":authority, "query":"startupBlockedScopes"}))
+                .map_err(|e| e.message)
+        };
+        assert_eq!(blocked()?, json!(["worker"]));
         assert_eq!(clear(json!(["worker"]))?, false);
         assert_eq!(clear(json!(["other"]))?, true);
         assert_eq!(clear(json!(["other", "worker"]))?, false);
@@ -590,12 +619,15 @@ mod tests {
             [&generation]
         )?;
         assert_eq!(clear(json!(["worker"]))?, false);
+        assert_eq!(blocked()?, json!(["worker"]));
         foreign.execute(
             "UPDATE execution_operations SET state='rejected',operation_seq=NULL WHERE operation_id=?1",
             [&generation]
         )?;
         assert_eq!(clear(json!(["worker", "other"]))?, true);
+        assert_eq!(blocked()?, json!([]));
         open(&owner, &request(&path)).map_err(|e| e.message)?;
+        assert!(blocked().is_err());
         assert!(clear(json!(["other"])).is_err());
         Ok(())
     }

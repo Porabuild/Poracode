@@ -130,10 +130,13 @@ fn action(
     commit(recovery, action, payload)
 }
 
+type ReleaseCallback = Arc<dyn Fn(&[&str]) -> Result<(), String> + Send + Sync>;
+
 pub(super) struct FencedInventory {
     binding: Value,
     receipt: Value,
-    orphans: std::collections::HashMap<String, Value>,
+    pub(super) orphans: std::collections::HashMap<String, Value>,
+    pub(super) on_release: Option<ReleaseCallback>,
     active: bool,
 }
 
@@ -356,6 +359,7 @@ impl Transfer {
                     binding: b.clone(),
                     receipt: receipt.clone(),
                     orphans: std::mem::take(&mut self.orphans),
+                    on_release: None,
                     active: false,
                 });
                 self.binding = None;
@@ -422,7 +426,46 @@ pub(super) fn opened(conn: &ExecdConnection, reply: &Value) -> Result<(), String
     Ok(())
 }
 
-pub(super) fn orphan_retired(conn: &ExecdConnection, frame: &Value) -> Result<(), String> {
+pub(super) fn scopes_clear(
+    conn: &ExecdConnection,
+    mut scopes: Vec<String>,
+    query: &str,
+) -> Result<bool, String> {
+    scopes.retain(|scope| scope.encode_utf16().count() <= 200);
+    conn.recovery
+        .as_ref()
+        .ok_or("Missing recovery authority")?
+        .read(
+            query,
+            json!({"authority":authority(conn), "scopeKeys":scopes}),
+        )?
+        .as_bool()
+        .ok_or_else(|| "Invalid execution scope result".to_owned())
+}
+
+// The reader also delivers launch acknowledgements. Never wait for admission_order here.
+fn project_retirement(
+    conn: &ExecdConnection,
+    key: &str,
+    notify: &ReleaseCallback,
+) -> Result<(), String> {
+    let mut released = Vec::new();
+    for id in super::ExecdClient::thread_ids_for_scope(key) {
+        if scopes_clear(
+            conn,
+            super::ExecdClient::thread_scopes(id),
+            "recoveryScopesClear",
+        )? {
+            released.push(id);
+        }
+    }
+    if !released.is_empty() {
+        notify(&released)?;
+    }
+    Ok(())
+}
+
+pub(super) fn orphan_retired(conn: &Arc<ExecdConnection>, frame: &Value) -> Result<(), String> {
     let generation = uuid(frame, "executionGenerationId")?;
     let mut guard = lock_unpoisoned(&conn.recovery_receipt);
     let state = guard
@@ -462,7 +505,33 @@ pub(super) fn orphan_retired(conn: &ExecdConnection, frame: &Value) -> Result<()
         Some((&state.binding["snapshotId"], item)),
     )?;
     if completed {
+        if let Some(notify) = &state.on_release
+            && let Some(key) = item["scopeKey"].as_str()
+            && project_retirement(conn, key, notify).is_err()
+        {
+            // Retry only the projection, rechecking custody each time. The
+            // retirement proof has already been committed exactly once.
+            let weak = Arc::downgrade(conn);
+            let notify = Arc::clone(notify);
+            let key = key.to_owned();
+            tokio::spawn(async move {
+                for delay in [100, 500, 2000] {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    let Some(conn) = weak.upgrade() else { return };
+                    if conn.stopping.load(std::sync::atomic::Ordering::Acquire)
+                        || conn.failed.load(std::sync::atomic::Ordering::Acquire)
+                        || project_retirement(&conn, &key, &notify).is_ok()
+                    {
+                        return;
+                    }
+                }
+                eprintln!("Failed to project retired execution status");
+            });
+        }
         state.orphans.remove(&generation);
+        if state.orphans.is_empty() {
+            state.on_release = None;
+        }
     }
     Ok(())
 }

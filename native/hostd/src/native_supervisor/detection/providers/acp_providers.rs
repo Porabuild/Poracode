@@ -1193,6 +1193,7 @@ fn apply_grok_catalog(caps: &mut ProbedCapabilities, acp: &AcpProbeResult) {
 
 pub fn probe_grok(
     bin: Option<&Path>,
+    passive_startup: bool,
     version: Option<&str>,
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
@@ -1271,7 +1272,7 @@ pub fn probe_grok(
             ("grok-4.5".to_owned(), json!(["low", "medium", "high"])),
         ]));
     }
-    if let Some(exe) = bin.filter(|_| auth_state == "authenticated") {
+    if let Some(exe) = bin.filter(|_| !passive_startup && auth_state == "authenticated") {
         let opts = AcpProbeOptions {
             args: &["--no-auto-update", "agent", "stdio"],
             env: env.clone(),
@@ -2321,13 +2322,18 @@ mod tests {
             dir.path().to_string_lossy().into_owned(),
         )]);
         assert!(
-            probe_grok(None, None, Some(&env))
+            probe_grok(None, false, None, Some(&env))
                 .capabilities
                 .models
                 .is_empty()
         );
         env.insert("GROK_API_KEY".to_owned(), "fixture-key".to_owned());
-        let caps = probe_grok(None, None, Some(&env)).capabilities;
+        let status = probe_grok(Some(&dir.path().join("grok")), true, None, Some(&env));
+        assert_eq!(
+            status.runtime_variants.expect("runtimes")["acp"]["installed"],
+            true
+        );
+        let caps = status.capabilities;
         assert_eq!(
             caps.models
                 .iter()
@@ -2351,7 +2357,7 @@ mod tests {
             "GROK_HOME".to_owned(),
             dir.path().to_string_lossy().into_owned(),
         )]);
-        let status = probe_grok(None, None, Some(&env));
+        let status = probe_grok(None, false, None, Some(&env));
         assert_eq!(status.auth_state.as_deref(), Some("missing"));
         assert_eq!(status.login_command.as_deref(), Some("grok login"));
         assert_eq!(

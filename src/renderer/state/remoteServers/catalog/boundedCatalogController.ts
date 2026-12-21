@@ -8,7 +8,7 @@ import {
   type RemoteBoundedThreadListResult,
   type RemoteDesktopClient,
 } from "@/shared/remote/client";
-import { reconcileThreadRowsWithAppliedEvents, reuseRemoteRows } from "../rowReuse";
+import { reconcileThreadRowsWithAppliedEvents, reuseRow } from "../rowReuse";
 import {
   BOUNDED_CATALOG_INVENTORY_LIMIT,
   BOUNDED_CATALOG_MEMBERSHIP_BATCH,
@@ -392,6 +392,7 @@ export function installBoundedCatalogShellPage(
   connectionKey: string,
   page: RemoteBoundedShellSnapshotPage,
   readStartedAt: number,
+  guardSeq = page.snapshotSeq,
 ): void {
   const state = ensureConnection(connectionKey);
   if (!state) return;
@@ -408,7 +409,7 @@ export function installBoundedCatalogShellPage(
     setPaintRefreshRequested(state, "threads", true);
     if (active.manualOrderConvergence) setPaintRefreshRequested(state, "projects", true);
   } else {
-    commitThreadPage(active, connectionKey, page.threads, page.snapshotSeq);
+    commitThreadPage(active, connectionKey, page.threads, guardSeq);
     if (page.projects.length > 0) commitProjectRows(active, connectionKey, page.projects);
     // Page 1 is authoritative manual paint order. It (re)starts each walk for a
     // fresh attempt, but a repeated install within the SAME attempt keeps an
@@ -536,12 +537,12 @@ function commitThreadPage(
   // the live row, and a live row the page omitted is re-appended (protected
   // from the app-row mirror with `preserveThreadIds`).
   const { rows: reconciled, staleThreadIds } = reconcileThreadRowsWithAppliedEvents(
-    connectionKey,
+    (threadId) => active.appliedThreadSeq(connectionKey, threadId),
     guardSeq,
     [...rows],
     current,
   );
-  const merged = mergeCatalogRows(current, reuseRemoteRows([...current], [...reconciled]));
+  const merged = mergeCatalogRows(current, reconciled);
   active.commitThreadRows(
     connectionKey,
     merged,
@@ -556,7 +557,7 @@ function commitProjectRows(
   rows: readonly Project[],
 ): void {
   const current = active.runtimeProjects(connectionKey) ?? [];
-  const merged = mergeCatalogRows(current, reuseRemoteRows([...current], [...rows]));
+  const merged = mergeCatalogRows(current, rows);
   active.commitProjectRows(connectionKey, merged);
 }
 
@@ -571,8 +572,10 @@ function mergeCatalogRows<T extends { readonly id: string }>(
     const replacement = incomingById.get(row.id);
     if (!replacement) return row;
     incomingById.delete(row.id);
-    if (replacement !== row) changed = true;
-    return replacement;
+    if (replacement === row) return row;
+    const resolved = reuseRow(row, replacement);
+    if (resolved !== row) changed = true;
+    return resolved;
   });
   if (incomingById.size > 0) {
     changed = true;
@@ -642,6 +645,7 @@ async function readPaintPage(
     if (kind === "threads") {
       const cursor = paint?.cursor ?? null;
       const proof = paint?.proof ?? null;
+      const guardSeq = active.connectionSeq(connectionKey);
       const result = await active.withClient(connectionKey, (client) =>
         cursor !== null && proof !== null
           ? client.boundedThreadListPage({
@@ -672,12 +676,7 @@ async function readPaintPage(
         );
         return null;
       }
-      commitThreadPage(
-        active,
-        connectionKey,
-        result.page.threads,
-        active.connectionSeq(connectionKey),
-      );
+      commitThreadPage(active, connectionKey, result.page.threads, guardSeq);
       return {
         ids: result.page.threads.map((row) => row.id),
         nextCursor: result.page.nextCursor,

@@ -543,6 +543,38 @@ impl SettingsAuthority {
         self.lock_state().persisted_contents.clone()
     }
 
+    pub(crate) fn locked_use_flags(&self) -> Option<(bool, bool)> {
+        let state = self.lock_state();
+        if state.settings.is_empty() {
+            return None;
+        }
+        let flag = |key: &str| {
+            state
+                .settings
+                .get(key)
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        Some((
+            flag("computerUseLockedUse"),
+            flag("computerUseLockedUseDimDisplay"),
+        ))
+    }
+
+    pub(crate) fn persisted_settings_for_keys(&self, keys: &[&str]) -> Option<Value> {
+        let state = self.lock_state();
+        if state.sequence == 0 && state.persisted_contents.is_none() {
+            return None;
+        }
+        let mut selected = Map::new();
+        for &key in keys {
+            if let Some(value) = state.settings.get(key) {
+                selected.insert(key.to_owned(), value.clone());
+            }
+        }
+        Some(Value::Object(selected))
+    }
+
     /// Monotonic per-subject write counter (`0` if untouched since `open`).
     pub fn subject_counter(&self, subject: &SettingsSubject) -> u64 {
         let state = self.lock_state();
@@ -2391,6 +2423,13 @@ pub fn read_compat_shared_object(
     settings: Option<&SettingsAuthority>,
     db: Option<&crate::db::EmbeddedDb>,
 ) -> Result<(Value, i64), String> {
+    if let Some(auth) = settings {
+        let state = auth.lock_state();
+        if state.sequence > 0 || state.persisted_contents.is_some() {
+            let version = i64::try_from(state.sequence).unwrap_or(i64::MAX);
+            return Ok((Value::Object(state.settings.clone()), version));
+        }
+    }
     let doc = read_compat_settings_doc(settings, db)?;
     let obj = doc
         .get("settings")
@@ -3155,6 +3194,11 @@ mod tests {
         assert_eq!(merged["locale"], json!("fr"));
         assert_eq!(merged["themeMode"], json!("dark"));
         assert!(dir.path().join("settings.json").is_file());
+        let doc = read_compat_settings_doc(Some(&auth), Some(&db)).expect("read document");
+        let (shared, version) =
+            read_compat_shared_object(Some(&auth), Some(&db)).expect("read shared");
+        assert_eq!(shared, doc["settings"][crate::db::SETTINGS_KEY]);
+        assert_eq!(version, doc["version"].as_i64().unwrap());
 
         let after_doc = read_compat_settings_doc(Some(&auth), Some(&db)).expect("read unified");
         assert_eq!(after_doc["version"], json!(1));

@@ -1524,6 +1524,7 @@ fn reason_for(status: u16) -> &'static str {
         408 => "Request Timeout",
         413 => "Payload Too Large",
         416 => "Range Not Satisfiable",
+        422 => "Unprocessable Entity",
         426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",

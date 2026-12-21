@@ -515,21 +515,35 @@ pub(crate) fn map_catalog_read_result(
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("Catalog read refused.");
-        let status = if kind == "catalog-cursor" { 400 } else { 503 };
-        let code = if kind == "catalog-cursor" {
-            "invalid_cursor"
-        } else {
-            "catalog_item_too_large"
-        };
-        let mut err = serde_json::Map::new();
-        err.insert(
-            "error".to_owned(),
-            json!({ "code": code, "message": message }),
-        );
-        err.insert("code".to_owned(), json!(code));
-        err.insert("message".to_owned(), json!(message));
-        err.insert("$poracodeReadFailure".to_owned(), failure.clone());
-        return V3Response::json(status, Value::Object(err));
+        match kind {
+            "history-too-large" | "catalog-too-large" | "legacy-too-large" => {
+                if let Some(body) = failure.get("body").filter(|body| body.is_object()) {
+                    if kind == "legacy-too-large" {
+                        let mut response = V3Response::json(503, body.clone());
+                        response.headers.push(("Retry-After".into(), "1".into()));
+                        return response;
+                    }
+                    return V3Response::json(422, body.clone());
+                }
+            }
+            "catalog-cursor" => {
+                let code = if failure["resource"] == "project" {
+                    "invalid_project_cursor"
+                } else {
+                    "invalid_thread_cursor"
+                };
+                return V3Response::error(400, code, message);
+            }
+            "http" => {
+                if let (Some(status @ 400..=599), Some(code)) =
+                    (failure["status"].as_u64(), failure["code"].as_str())
+                {
+                    return V3Response::error(status as u16, code, message);
+                }
+            }
+            _ => {}
+        }
+        return V3Response::error(503, "read_failure", message);
     }
 
     if !is_shell {
@@ -638,14 +652,13 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         let projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
-            "gitSummaries": ctx.all_git_summaries(),
         });
-        return match db.execute_op(
-            "read_catalog_shell",
+        return match db.catalog_shell_with_git(
             &json!({
                 "projection": projection,
                 "negotiation": negotiation,
             }),
+            &|ids| ctx.ordered_git_summaries(ids),
         ) {
             Ok(val) => map_catalog_read_result(val, true, req.header("if-none-match")),
             Err(err) => V3Response::error(400, &err.code, &err.message),
@@ -671,7 +684,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Some(limit) => json!({ "threadListLimit": limit }),
         None => json!({}),
     };
-    let legacy = match db.execute_op("read_legacy_shell_catalog", &json!({ "query": query })) {
+    let mut legacy = match db.execute_op("read_legacy_shell_catalog", &json!({ "query": query })) {
         Ok(val) => val,
         Err(err) => return V3Response::error(400, &err.code, &err.message),
     };
@@ -679,31 +692,30 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         return map_catalog_read_result(legacy, false, None);
     }
     let mut projects = legacy
-        .get("projects")
-        .and_then(Value::as_array)
-        .cloned()
+        .get_mut("projects")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
     for project in &mut projects {
         sanitize_remote_project(project);
     }
     let mut threads = legacy
-        .get("threads")
-        .and_then(Value::as_array)
-        .cloned()
+        .get_mut("threads")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
     for thread in &mut threads {
         strip_null_keys(thread);
     }
     let summaries = legacy
-        .get("summaries")
-        .filter(|v| v.is_object())
-        .cloned()
+        .as_object_mut()
+        .and_then(|object| object.remove("summaries"))
+        .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     let mut out = Map::new();
     out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
     out.insert("snapshotEpoch".to_owned(), json!(snapshot_epoch));
     out.insert("projects".to_owned(), Value::Array(projects));
-    out.insert("threads".to_owned(), Value::Array(threads.clone()));
     if let Some(cursor) = legacy
         .get("nextCursor")
         .and_then(Value::as_str)
@@ -724,6 +736,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             ctx.supplemental_git_summaries(&ids)
         },
     );
+    out.insert("threads".to_owned(), Value::Array(threads));
     out.insert("updatedAt".to_owned(), json!(now_iso()));
     V3Response::json(200, Value::Object(out))
 }
@@ -2196,6 +2209,41 @@ mod tests {
     }
 
     #[test]
+    fn catalog_read_refusals_preserve_status_and_client_error_shape() {
+        let map = |failure| {
+            map_catalog_read_result(json!({"$poracodeReadFailure": failure}), false, None)
+        };
+        let body =
+            json!({"error":{"code":"legacy_read_too_large"},"legacyRead":{"resource":"catalog"}});
+        let legacy = map(json!({"kind":"legacy-too-large","body": body}));
+        assert_eq!(legacy.status, 503);
+        assert_eq!(
+            legacy.headers,
+            vec![("Retry-After".to_owned(), "1".to_owned())]
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&legacy.body).expect("legacy"),
+            body
+        );
+        let missing = map(
+            json!({"kind":"http","code":"thread_not_found","status":404,"message":"Thread not found."}),
+        );
+        assert_eq!(missing.status, 404);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&missing.body).expect("error")["error"]["code"],
+            "thread_not_found"
+        );
+        for resource in ["project", "thread"] {
+            let cursor = map(json!({"kind":"catalog-cursor","resource":resource}));
+            assert_eq!(cursor.status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&cursor.body).expect("cursor")["error"]["code"],
+                format!("invalid_{resource}_cursor")
+            );
+        }
+    }
+
+    #[test]
     fn conversation_search_rejects_invalid_cursors_and_never_falls_back_to_unfiltered_results() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("state.sqlite");
@@ -2357,6 +2405,19 @@ mod tests {
         )
         .expect("project");
 
+        for (index, id) in ["t1", "t2"].into_iter().enumerate() {
+            db.upsert_thread(
+                &json!({
+                    "id": id, "projectId": "p1", "title": id, "agentKind": "claude",
+                    "config": {"model": "sonnet"}, "status": "idle", "attention": "none",
+                    "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"
+                }),
+                index as i64,
+                &events,
+            )
+            .expect("thread");
+        }
+
         let (ctx_helper, token) = test_ctx(&db, &auth, &events, "helper");
         let env_helper = build_environment_descriptor(&ctx_helper);
         assert!(env_helper["capabilities"]["boundedReads"].is_object());
@@ -2414,6 +2475,28 @@ mod tests {
             assert!(body["updatedAt"].is_string());
             assert!(body["projects"][0].get("icon").is_none());
         }
+
+        let page = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/snapshot",
+                query: &[("threadLimit".to_owned(), "1".to_owned())],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx_desktop,
+        )
+        .expect("matched legacy snapshot");
+        assert_eq!(page.status, 200);
+        let page: Value = serde_json::from_slice(&page.body).expect("page json");
+        assert_eq!(page["threads"].as_array().expect("threads").len(), 1);
+        assert_eq!(page["threads"][0]["id"], "t1");
+        assert!(
+            page["threadsNextCursor"]
+                .as_str()
+                .is_some_and(|cursor| !cursor.is_empty())
+        );
+        assert!(page["runtimeSummariesByThread"].is_object());
 
         let statuses = dispatch_v3_api(
             &V3Request {

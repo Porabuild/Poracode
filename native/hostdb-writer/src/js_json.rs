@@ -23,7 +23,7 @@ pub fn json_string(value: &Value) -> String {
     out
 }
 
-fn write_value(value: &Value, out: &mut String) {
+pub(crate) fn write_value(value: &Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
@@ -43,7 +43,7 @@ fn write_value(value: &Value, out: &mut String) {
     }
 }
 
-fn write_object(map: &Map<String, Value>, out: &mut String) {
+pub(crate) fn write_object(map: &Map<String, Value>, out: &mut String) {
     out.push('{');
     for (index, (key, item)) in map.iter().enumerate() {
         if index > 0 {

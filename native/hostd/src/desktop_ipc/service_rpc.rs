@@ -132,6 +132,13 @@ impl std::error::Error for ServiceRpcError {}
 pub trait DesktopHostContext: Send + Sync {
     // ── Settings ──────────────────────────────────────────────────────
     fn get_shared_settings(&self) -> Result<Value, ServiceRpcError>;
+    fn get_locked_use_flags(&self) -> Result<Option<(bool, bool)>, ServiceRpcError> {
+        let settings = self.get_shared_settings()?;
+        Ok(settings
+            .as_object()
+            .filter(|map| !map.is_empty())
+            .map(|_| crate::computer_use::extract_locked_use_flags(&settings)))
+    }
     fn set_shared_settings(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
     fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError>;
@@ -279,12 +286,32 @@ impl EmbeddedServiceSupport {
         self.renderer_window_present.load(Ordering::SeqCst)
     }
 
-    /// Current supplemental git summaries pushed by the renderer.
-    pub fn git_summaries(&self) -> Option<Value> {
-        self.git_summaries
+    pub fn git_summaries_for(&self, ids: &[&str]) -> Option<Value> {
+        let summaries = self
+            .git_summaries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = summaries.as_ref()?.as_object()?;
+        Some(Value::Object(
+            ids.iter()
+                .filter_map(|id| map.get(*id).map(|value| ((*id).to_owned(), value.clone())))
+                .collect(),
+        ))
+    }
+
+    pub fn git_summaries_in_order(&self, ids: &[&str]) -> Option<Value> {
+        let ids: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        let summaries = self
+            .git_summaries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = summaries.as_ref()?.as_object()?;
+        Some(Value::Object(
+            map.iter()
+                .filter(|(id, _)| ids.contains(id.as_str()))
+                .map(|(id, summary)| (id.clone(), summary.clone()))
+                .collect(),
+        ))
     }
 
     /// Read shared settings from [`EmbeddedDb`].
@@ -1127,6 +1154,10 @@ impl DesktopHostContext for HostdServiceContext {
     fn get_shared_settings(&self) -> Result<Value, ServiceRpcError> {
         let snapshot = self.settings.read_full().map_err(Self::map_settings_err)?;
         Ok(Value::Object(snapshot.settings))
+    }
+
+    fn get_locked_use_flags(&self) -> Result<Option<(bool, bool)>, ServiceRpcError> {
+        Ok(self.settings.locked_use_flags())
     }
 
     fn set_shared_settings(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
@@ -2337,12 +2368,15 @@ mod tests {
         support
             .publish_remote_git_summaries(&json!({ "p1": { "branch": "main" } }))
             .expect("publish git summaries");
-        assert!(support.git_summaries().is_some());
+        assert_eq!(
+            support.git_summaries_for(&["p1", "missing"]),
+            Some(json!({ "p1": { "branch": "main" } }))
+        );
         support
             .set_renderer_window_present(false)
             .expect("clear window present");
         assert!(!support.renderer_window_present());
-        assert!(support.git_summaries().is_none());
+        assert!(support.git_summaries_for(&["p1"]).is_none());
 
         let revoked = support
             .revoke_remote_access_session("missing-session")
@@ -2523,6 +2557,8 @@ mod tests {
             root.join("settings.json"),
             serde_json::to_string(&json!({
                 "$poracodeSettingsVersion": 4,
+                "computerUseLockedUse": true,
+                "computerUseLockedUseDimDisplay": false,
                 "crossagentRoutingOverrides": [
                     { "tags": ["backend", "review"], "agentKind": "claude", "modelId": "sonnet", "updatedAt": 1 },
                     { "tags": ["frontend"], "agentKind": "codex", "modelId": "gpt-5", "updatedAt": 2 }
@@ -2558,6 +2594,10 @@ mod tests {
             events,
         ));
         let ctx = HostdServiceContext::new(support, settings.clone(), durable);
+        assert_eq!(
+            ctx.get_locked_use_flags().expect("locked use flags"),
+            Some((true, false))
+        );
 
         let result = dispatch_service_rpc(
             &ctx,

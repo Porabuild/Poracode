@@ -390,8 +390,22 @@ const SAFE_COLUMN_REPAIRS: &[(&str, &str, &str)] = &[
 /// transaction from `migrate_connection`).
 pub fn repair_safe_schema_drift(conn: &Connection) -> Result<(), String> {
     sql::workspace_grants_preflight(conn)?;
+    let mut columns = std::collections::HashMap::new();
+    let mut repair_column = |table: &'static str, column: &str, definition: &str| {
+        let names = columns
+            .entry(table)
+            .or_insert_with(|| column_names(conn, table));
+        if !names.contains(column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+            ))
+            .map_err(|e| e.to_string())?;
+            names.insert(column.to_owned());
+        }
+        Ok::<(), String>(())
+    };
     for (table, column, definition) in SAFE_COLUMN_REPAIRS {
-        add_column_if_missing(conn, table, column, definition)?;
+        repair_column(table, column, definition)?;
     }
     create_runtime_item_parent_index(conn)?;
     let schema = read_stored_schema_version(conn);
@@ -399,17 +413,16 @@ pub fn repair_safe_schema_drift(conn: &Connection) -> Result<(), String> {
         create_runtime_goal_index(conn)?;
     }
     if schema >= 70 {
-        add_column_if_missing(conn, "threads", "interrupted_turn", "TEXT")?;
+        repair_column("threads", "interrupted_turn", "TEXT")?;
     }
     if schema >= 74 {
-        add_column_if_missing(conn, "threads", "error_message", "TEXT")?;
+        repair_column("threads", "error_message", "TEXT")?;
     }
     if schema >= 80 {
-        add_column_if_missing(conn, "thread_terminal_scrollback", "column_changes", "TEXT")?;
+        repair_column("thread_terminal_scrollback", "column_changes", "TEXT")?;
     }
     if schema >= 82 {
-        add_column_if_missing(
-            conn,
+        repair_column(
             "thread_terminal_scrollback",
             "generation_boundaries",
             "TEXT",
@@ -584,6 +597,8 @@ fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, S
           ON thread_runtime_items (thread_id) WHERE type = 'tool_call';
         CREATE INDEX IF NOT EXISTS idx_runtime_inline_image_blob_hash
           ON runtime_inline_image_blobs (blob_hash);
+        CREATE INDEX IF NOT EXISTS idx_threads_catalog_updated ON threads(updated_at, id);
+        CREATE INDEX IF NOT EXISTS idx_threads_catalog_created ON threads(created_at, id);
     ";
     if let Some(tx) = bootstrap {
         for &(version, _, _) in REGISTRY_MIGRATIONS {
@@ -636,6 +651,22 @@ mod tests {
         conn.execute_batch(BASE_SCHEMA_DDL)
             .map_err(|e| e.to_string())?;
         Ok(conn)
+    }
+
+    #[test]
+    fn repairs_multiple_missing_columns_in_one_table() -> Result<(), String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        super::migrate_on_connection(&conn)?;
+        conn.execute_batch(
+            "ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN search_settings;",
+        )
+        .map_err(|e| e.to_string())?;
+
+        super::repair_safe_schema_drift(&conn)?;
+        let columns = super::column_names(&conn, "projects");
+        assert!(columns.contains("icon"));
+        assert!(columns.contains("search_settings"));
+        super::repair_safe_schema_drift(&conn)
     }
 
     #[test]
@@ -802,6 +833,30 @@ mod tests {
             );
             assert!(reopened.table_exists(None, "thread_terminal_stream_ledger")?);
             super::validate_managed_profile(&reopened)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_date_indexes_support_seek_on_new_and_reopened_databases()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let conn = Connection::open_in_memory()?;
+        for _ in 0..2 {
+            super::migrate_on_connection(&conn)?;
+            for order in ["updated", "created"] {
+                let index = format!("idx_threads_catalog_{order}");
+                let plan: String = conn.query_row(
+                    &format!(
+                        "EXPLAIN QUERY PLAN SELECT id FROM threads
+                        WHERE ({order}_at, id) < (?1, ?2)
+                        ORDER BY {order}_at DESC, id DESC LIMIT 100"
+                    ),
+                    ["2026-01-01", "t1"],
+                    |row| row.get(3),
+                )?;
+                assert!(plan.contains(&index), "{plan}");
+                conn.execute_batch(&format!("DROP INDEX {index}"))?;
+            }
         }
         Ok(())
     }

@@ -100,7 +100,11 @@ const MAX_GOAL_OBJECTIVE_LENGTH: usize = 4000;
 const MAX_OFFER_SDP_BYTES: usize = 64_000;
 const SUBAGENT_VIEWER_LEASE_MS: u64 = 90_000;
 const MAX_LIVE_SUBAGENT_VIEWERS: usize = 512;
-const MAX_BUFFERED_SUBAGENT_EVENTS_PER_PARENT: usize = 2000;
+const MAX_BUFFERED_SUBAGENT_EVENTS_PER_PARENT: usize = 256;
+const MAX_BUFFERED_SUBAGENT_BYTES_PER_PARENT: usize = 256 * 1024;
+const MAX_BUFFERED_SUBAGENT_EVENTS_GLOBAL: usize = 2048;
+const MAX_BUFFERED_SUBAGENT_BYTES_GLOBAL: usize = 2 * 1024 * 1024;
+const MAX_CHILD_TO_PARENT_ENTRIES: usize = 10_000;
 const THREAD_EXECUTION_CONTROL_VERSION: u64 = 2;
 const THREAD_EXECUTION_RESERVATION_VERSION: u64 = 1;
 const CONTROLLED_THREAD_REQUEST_VERSION: u64 = 2;
@@ -408,12 +412,86 @@ struct SubagentSubscriptionState {
     /// Scoped viewer leases: `(thread_id, parent_item_id) -> viewer_id -> expires_at_ms`
     viewers: HashMap<(String, String), HashMap<String, u64>>,
     /// Buffered child events: `(thread_id, parent_item_id) -> events`
-    buffers: HashMap<(String, String), Vec<Value>>,
+    buffers: HashMap<(String, String), SubagentEventBuffer>,
+    buffer_order: VecDeque<(String, String)>,
+    buffer_bytes: usize,
+    buffer_events: usize,
     /// `(thread_id, child_item_id) -> parent_item_id`
     child_to_parent: HashMap<(String, String), String>,
+    child_order: VecDeque<(String, String)>,
+}
+
+#[derive(Default)]
+struct SubagentEventBuffer {
+    events: Vec<Value>,
+    bytes: usize,
 }
 
 impl SubagentSubscriptionState {
+    fn remove_buffer(&mut self, key: &(String, String)) -> Vec<Value> {
+        let Some(buffer) = self.buffers.remove(key) else {
+            return Vec::new();
+        };
+        self.buffer_bytes -= buffer.bytes;
+        self.buffer_events -= buffer.events.len();
+        if self.buffer_order.front() == Some(key) {
+            self.buffer_order.pop_front();
+        } else {
+            self.buffer_order.retain(|entry| entry != key);
+        }
+        buffer.events
+    }
+
+    fn drain_buffers(&mut self, thread_id: Option<&str>) -> Vec<(String, Vec<Value>)> {
+        let keys: Vec<_> = self
+            .buffer_order
+            .iter()
+            .filter(|(thread, _)| thread_id.is_none_or(|id| thread == id))
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .map(|key| (key.0.clone(), self.remove_buffer(&key)))
+            .collect()
+    }
+
+    fn buffer_event(
+        &mut self,
+        thread_id: &str,
+        parent_id: String,
+        event: &mut Value,
+        released: &mut Vec<(String, Vec<Value>)>,
+    ) {
+        let key = (thread_id.to_owned(), parent_id);
+        let bytes = crate::events::serialized_json_len(event);
+        if self.buffers.get(&key).is_some_and(|buffer| {
+            buffer.events.len() >= MAX_BUFFERED_SUBAGENT_EVENTS_PER_PARENT
+                || bytes > MAX_BUFFERED_SUBAGENT_BYTES_PER_PARENT.saturating_sub(buffer.bytes)
+        }) {
+            released.push((thread_id.to_owned(), self.remove_buffer(&key)));
+        }
+        if bytes > MAX_BUFFERED_SUBAGENT_BYTES_PER_PARENT {
+            released.push((thread_id.to_owned(), vec![event.take()]));
+            return;
+        }
+        while self.buffer_events >= MAX_BUFFERED_SUBAGENT_EVENTS_GLOBAL
+            || bytes > MAX_BUFFERED_SUBAGENT_BYTES_GLOBAL.saturating_sub(self.buffer_bytes)
+        {
+            let Some(oldest) = self.buffer_order.front().cloned() else {
+                break;
+            };
+            let events = self.remove_buffer(&oldest);
+            released.push((oldest.0, events));
+        }
+        if !self.buffers.contains_key(&key) {
+            self.buffer_order.push_back(key.clone());
+        }
+        let buffer = self.buffers.entry(key).or_default();
+        buffer.bytes += bytes;
+        buffer.events.push(event.take());
+        self.buffer_bytes += bytes;
+        self.buffer_events += 1;
+    }
+
     fn sweep_expired(&mut self, now: u64) {
         self.viewers.retain(|_, leases| {
             leases.retain(|_, expires| *expires > now);
@@ -468,7 +546,7 @@ impl SubagentSubscriptionState {
             self.subscribed.insert(key.clone());
             None
         };
-        let buffered = self.buffers.remove(&key).unwrap_or_default();
+        let buffered = self.remove_buffer(&key);
         Ok((buffered, lease_ms))
     }
 
@@ -486,16 +564,43 @@ impl SubagentSubscriptionState {
         }
     }
 
-    fn route_event(&mut self, thread_id: &str, event: &Value, now: u64) -> SubagentRouteDecision {
+    fn route_event(
+        &mut self,
+        thread_id: &str,
+        event: &mut Value,
+        now: u64,
+    ) -> SubagentRouteDecision {
         let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let mut released = Vec::new();
         if event_type == "item.started"
             && let Some(item_id) = event.get("itemId").and_then(Value::as_str)
             && let Some(parent_id) = event.get("parentItemId").and_then(Value::as_str)
         {
-            self.child_to_parent.insert(
-                (thread_id.to_owned(), item_id.to_owned()),
-                parent_id.to_owned(),
-            );
+            let key = (thread_id.to_owned(), item_id.to_owned());
+            if self.child_to_parent.get(&key).map(String::as_str) != Some(parent_id) {
+                let displaced = if let Some(previous) = self.child_to_parent.remove(&key) {
+                    self.child_order.retain(|entry| entry != &key);
+                    Some((thread_id.to_owned(), previous))
+                } else if self.child_to_parent.len() >= MAX_CHILD_TO_PARENT_ENTRIES {
+                    self.child_order.pop_front().and_then(|oldest| {
+                        self.child_to_parent
+                            .remove(&oldest)
+                            .map(|parent| (oldest.0, parent))
+                    })
+                } else {
+                    None
+                };
+                // A later delta can arrive without a parent ID. Release its
+                // buffered start before the mapping stops routing those deltas.
+                if let Some(owner) = displaced {
+                    let prefix = self.remove_buffer(&owner);
+                    if !prefix.is_empty() {
+                        released.push((owner.0, prefix));
+                    }
+                }
+                self.child_order.push_back(key.clone());
+                self.child_to_parent.insert(key, parent_id.to_owned());
+            }
         }
 
         let parent_for_child = event
@@ -515,26 +620,26 @@ impl SubagentSubscriptionState {
 
         if let Some(parent_id) = parent_for_child {
             if !self.is_subscribed(thread_id, &parent_id, now) {
-                let buf = self
-                    .buffers
-                    .entry((thread_id.to_owned(), parent_id))
-                    .or_default();
-                if buf.len() >= MAX_BUFFERED_SUBAGENT_EVENTS_PER_PARENT {
-                    buf.remove(0);
-                }
-                buf.push(event.clone());
-                return SubagentRouteDecision::Buffered;
+                self.buffer_event(thread_id, parent_id, event, &mut released);
+            } else if released.is_empty() {
+                return SubagentRouteDecision::EmitDirect;
+            } else {
+                released.push((thread_id.to_owned(), vec![event.take()]));
             }
-            return SubagentRouteDecision::EmitDirect;
+            return SubagentRouteDecision::PublishBatches(released);
         }
 
         if event_type == "item.completed"
             && let Some(item_id) = event.get("itemId").and_then(Value::as_str)
         {
             let key = (thread_id.to_owned(), item_id.to_owned());
-            let buffered = self.buffers.remove(&key).unwrap_or_default();
+            let buffered = self.remove_buffer(&key);
+            self.subscribed.remove(&key);
+            self.viewers.remove(&key);
             self.child_to_parent
                 .retain(|(t, _), p| !(t == thread_id && p == item_id));
+            self.child_order
+                .retain(|key| self.child_to_parent.contains_key(key));
             if !buffered.is_empty() {
                 return SubagentRouteDecision::FlushPrefixThenEmit(buffered);
             }
@@ -545,13 +650,14 @@ impl SubagentSubscriptionState {
     fn clear_thread(&mut self, thread_id: &str) {
         self.subscribed.retain(|(t, _)| t != thread_id);
         self.viewers.retain(|(t, _), _| t != thread_id);
-        self.buffers.retain(|(t, _), _| t != thread_id);
+        self.drain_buffers(Some(thread_id));
         self.child_to_parent.retain(|(t, _), _| t != thread_id);
+        self.child_order.retain(|(t, _)| t != thread_id);
     }
 }
 
 enum SubagentRouteDecision {
-    Buffered,
+    PublishBatches(Vec<(String, Vec<Value>)>),
     EmitDirect,
     FlushPrefixThenEmit(Vec<Value>),
 }
@@ -1321,10 +1427,16 @@ impl ThreadSessionService {
             pty: Option<Arc<ExecdExecutionHandle>>,
             state_event: Value,
         }
+        let routing = lock_unpoisoned(&self.inner.runtime_routing);
+        let batches = lock_unpoisoned(&self.inner.state)
+            .subagents
+            .drain_buffers(None);
+        for (thread_id, events) in batches {
+            self.inner.emit_runtime_events_batch(&thread_id, events);
+        }
         let drained: Vec<DrainedSession> = {
             // Wait for accepted events before detaching sessions. Never close a
             // provider handle under this lock, since close may invoke callbacks.
-            let _routing = lock_unpoisoned(&self.inner.runtime_routing);
             let mut guard = lock_unpoisoned(&self.inner.state);
             let keys: Vec<String> = guard.sessions.keys().cloned().collect();
             let mut out = Vec::with_capacity(keys.len());
@@ -1351,12 +1463,13 @@ impl ThreadSessionService {
             guard.retained_terminals.clear();
             guard.controlled_executions.clear();
             guard.controlled_owners.clear();
-            guard.subagents.buffers.clear();
             guard.subagents.subscribed.clear();
             guard.subagents.viewers.clear();
             guard.subagents.child_to_parent.clear();
+            guard.subagents.child_order.clear();
             out
         };
+        drop(routing);
 
         for DrainedSession {
             thread_id: tid,
@@ -4779,12 +4892,20 @@ impl ThreadSessionService {
             "threadId": thread_id,
         }));
 
+        let routing = lock_unpoisoned(&self.inner.runtime_routing);
+        let batches = lock_unpoisoned(&self.inner.state)
+            .subagents
+            .drain_buffers(Some(thread_id));
+        for (thread_id, events) in batches {
+            self.inner.emit_runtime_events_batch(&thread_id, events);
+        }
         let removed = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             guard.follow_up_queues.remove(thread_id);
             guard.subagents.clear_thread(thread_id);
             let Some(mut session) = guard.sessions.remove(thread_id) else {
                 drop(guard);
+                drop(routing);
                 return Ok(self.inner.backend.execd().thread_scopes_clear(thread_id));
             };
             if let Some(sid) = session.provider_session_id().map(str::to_owned) {
@@ -4803,6 +4924,7 @@ impl ThreadSessionService {
             });
             Some((session.generation, state_event, structured, pty))
         };
+        drop(routing);
 
         let Some((generation, state_event, structured, pty)) = removed else {
             return Ok(true);
@@ -5132,6 +5254,7 @@ impl ThreadSessionInner {
                     let Some(mut session) = state.sessions.remove(&thread_id) else {
                         return;
                     };
+                    state.subagents.clear_thread(&thread_id);
                     if let Some(sid) = session.provider_session_id().map(str::to_owned) {
                         state.index_session_ref(&thread_id, Some(&sid), None);
                     }
@@ -5882,11 +6005,15 @@ impl ProviderEventSink for SessionProviderSink {
 
             guard
                 .subagents
-                .route_event(&self.thread_id, &event, now_ms())
+                .route_event(&self.thread_id, &mut event, now_ms())
         };
 
         match decision {
-            SubagentRouteDecision::Buffered => {}
+            SubagentRouteDecision::PublishBatches(batches) => {
+                for (thread_id, events) in batches {
+                    inner.emit_runtime_events_batch(&thread_id, events);
+                }
+            }
             SubagentRouteDecision::EmitDirect => inner.emit_runtime_event(&self.thread_id, event),
             SubagentRouteDecision::FlushPrefixThenEmit(mut prefix) => {
                 prefix.push(event);
@@ -7779,7 +7906,7 @@ mod tests {
                 match msg {
                     BusMessage::Shared(_, v)
                     | BusMessage::Desktop(_, v)
-                    | BusMessage::TerminalOutput(v) => out.push(v),
+                    | BusMessage::TerminalOutput(v) => out.push(Arc::unwrap_or_clone(v)),
                 }
             }
             out
@@ -7801,7 +7928,7 @@ mod tests {
                         let val = match msg {
                             BusMessage::Shared(_, v)
                             | BusMessage::Desktop(_, v)
-                            | BusMessage::TerminalOutput(v) => v,
+                            | BusMessage::TerminalOutput(v) => Arc::unwrap_or_clone(v),
                         };
                         if pred(&val) {
                             return Some(val);
@@ -9621,6 +9748,130 @@ mod tests {
             .dispatch("reloadAgentMcpServers", &json!({ "agentKind": "mock-acp" }))
             .expect("reload mcp");
         assert_eq!(handle.calls().len(), before);
+    }
+
+    #[test]
+    fn subagent_tail_is_published_once_before_close_or_shutdown() {
+        for close in [true, false] {
+            let h = Harness::new(vec![fake_manifest("mock-acp")]);
+            h.service
+                .dispatch("startThread", &gui_start_payload("t-sub", "mock-acp", ""))
+                .expect("start");
+            let handle = h.backend.latest_handle();
+            let _ = h.drain_events();
+            handle.sink.on_runtime_event(json!({
+                "type": "item.started", "itemId": "tail", "parentItemId": "parent", "itemType": "tool_call"
+            }));
+            assert!(h.drain_events().is_empty());
+            if close {
+                h.service
+                    .dispatch("closeThread", &json!({"threadId":"t-sub"}))
+                    .expect("close");
+            }
+            h.service.clean_shutdown();
+            let events = h.drain_events();
+            let tails: Vec<_> = events
+                .iter()
+                .filter(|ev| ev["type"] == "thread-runtime-events")
+                .collect();
+            assert_eq!(tails.len(), 1);
+            assert_eq!(tails[0]["events"][0]["itemId"], "tail");
+        }
+    }
+
+    #[test]
+    fn subagent_buffer_limits_release_prefixes_and_drain_by_thread() {
+        let mut state = SubagentSubscriptionState::default();
+        for i in 0..=MAX_BUFFERED_SUBAGENT_EVENTS_GLOBAL {
+            let mut event = json!({
+                "type": "item.started",
+                "itemId": format!("child-{i}"),
+                "parentItemId": format!("parent-{i}")
+            });
+            let SubagentRouteDecision::PublishBatches(released) =
+                state.route_event("thread", &mut event, 0)
+            else {
+                panic!("expected buffered child");
+            };
+            if i == MAX_BUFFERED_SUBAGENT_EVENTS_GLOBAL {
+                assert_eq!(released.len(), 1);
+                assert_eq!(released[0].0, "thread");
+                assert_eq!(released[0].1[0]["itemId"], "child-0");
+            } else {
+                assert!(released.is_empty());
+            }
+        }
+        assert_eq!(state.buffer_events, MAX_BUFFERED_SUBAGENT_EVENTS_GLOBAL);
+        let drained = state.drain_buffers(Some("thread"));
+        assert_eq!(drained.len(), MAX_BUFFERED_SUBAGENT_EVENTS_GLOBAL);
+        assert_eq!(state.buffer_events, 0);
+        assert_eq!(state.buffer_bytes, 0);
+        assert!(state.buffer_order.is_empty());
+    }
+
+    #[test]
+    fn subagent_oversized_event_releases_prior_prefix_first() {
+        let mut state = SubagentSubscriptionState::default();
+        let first = json!({"type":"content.delta", "parentItemId":"parent", "delta":"first"});
+        state.route_event("thread", &mut first.clone(), 0);
+        let large = json!({"type":"content.delta", "parentItemId":"parent", "delta":"x".repeat(MAX_BUFFERED_SUBAGENT_BYTES_PER_PARENT)});
+        let SubagentRouteDecision::PublishBatches(released) =
+            state.route_event("thread", &mut large.clone(), 0)
+        else {
+            panic!("expected buffered child");
+        };
+        assert_eq!(released.len(), 2);
+        assert_eq!(released[0].1, vec![first]);
+        assert_eq!(released[1].1, vec![large]);
+        assert_eq!(state.buffer_events, 0);
+    }
+
+    #[test]
+    fn subagent_child_index_evicts_oldest_without_retaining_closed_threads() {
+        let mut state = SubagentSubscriptionState::default();
+        state
+            .subscribed
+            .insert(("thread".to_owned(), "parent".to_owned()));
+        let mut first = json!({"type":"item.started","itemId":"child-0","parentItemId":"pending"});
+        state.route_event("other", &mut first, 0);
+        for i in 1..=MAX_CHILD_TO_PARENT_ENTRIES {
+            let decision = state.route_event(
+                "thread",
+                &mut json!({
+                    "type": "item.started",
+                    "itemId": format!("child-{i}"),
+                    "parentItemId": "parent"
+                }),
+                0,
+            );
+            if i == MAX_CHILD_TO_PARENT_ENTRIES {
+                let SubagentRouteDecision::PublishBatches(released) = decision else {
+                    panic!("expected displaced prefix");
+                };
+                assert_eq!(released.len(), 2);
+                assert_eq!(released[0].0, "other");
+                assert_eq!(released[0].1[0]["itemId"], "child-0");
+                assert_eq!(released[1].0, "thread");
+                assert_eq!(released[1].1[0]["itemId"], format!("child-{i}"));
+            }
+        }
+        assert_eq!(state.buffer_events, 0);
+        let mut delta = json!({"type":"content.delta","itemId":"child-0","delta":"after"});
+        assert!(matches!(
+            state.route_event("other", &mut delta, 0),
+            SubagentRouteDecision::EmitDirect
+        ));
+
+        assert_eq!(state.child_to_parent.len(), MAX_CHILD_TO_PARENT_ENTRIES);
+        assert!(
+            !state
+                .child_to_parent
+                .contains_key(&("other".to_owned(), "child-0".to_owned()))
+        );
+        assert_eq!(state.child_order.len(), MAX_CHILD_TO_PARENT_ENTRIES);
+        state.clear_thread("thread");
+        assert!(state.child_to_parent.is_empty());
+        assert!(state.child_order.is_empty());
     }
 
     #[test]

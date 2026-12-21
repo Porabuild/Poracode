@@ -289,6 +289,7 @@ struct PendingOutput {
 impl PendingOutput {
     fn new(
         data: String,
+        chars: usize,
         output_length: usize,
         terminal_instance_id: String,
         from_cursor: usize,
@@ -296,7 +297,6 @@ impl PendingOutput {
         stream_commit: Option<StreamCommitRef>,
     ) -> Self {
         let bytes = data.len();
-        let chars = utf16_len(&data);
         let mut chunks = VecDeque::new();
         let mut chunk_bytes = VecDeque::new();
         let mut chunk_utf16_units = VecDeque::new();
@@ -326,11 +326,11 @@ impl PendingOutput {
     fn append_chunk(
         &mut self,
         data: String,
+        chunk_chars: usize,
         output_length: usize,
         terminal_columns: Option<u32>,
         stream_commit: Option<StreamCommitRef>,
     ) -> usize {
-        let chunk_chars = utf16_len(&data);
         let event_from_cursor = output_length.saturating_sub(chunk_chars);
         if event_from_cursor != self.output_length {
             self.geometry_contiguous = false;
@@ -958,19 +958,19 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                 };
                 state.in_flight.insert(thread_id.to_owned());
                 let commit = state.active_stream_commit(&output);
-                let column_changes = output.column_changes();
                 let clear_epoch = state.clear_epochs.get(thread_id).copied().unwrap_or(0);
-                let data = output.materialize();
-                (output, commit, column_changes, clear_epoch, data)
+                (output, commit, clear_epoch)
             };
 
-            let (output, commit, column_changes, clear_epoch, data) = extracted;
+            let (output, commit, clear_epoch) = extracted;
+            let column_changes = output.column_changes();
+            let data = output.materialize();
             let mut params = json!({
                 "threadId": thread_id,
-                "data": data,
                 "outputLength": output.output_length,
             });
             if let Some(obj) = params.as_object_mut() {
+                obj.insert("data".to_owned(), Value::String(data));
                 if let Some(changes) = column_changes {
                     obj.insert(
                         "columnChanges".to_owned(),
@@ -1109,7 +1109,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             let clears: Vec<String> = state.pending_clears.iter().cloned().collect();
             let mut threads: Vec<String> = state.retrying.keys().cloned().collect();
             for key in state.pending.keys() {
-                if !threads.contains(key) {
+                if !state.retrying.contains_key(key) {
                     threads.push(key.clone());
                 }
             }
@@ -1285,6 +1285,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             let _ = self.flush_thread(thread_id);
         }
 
+        let chunk_chars = utf16_len(&data);
         let mut overflowed: Vec<String> = Vec::new();
         let mut notify_worker;
 
@@ -1292,7 +1293,6 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             let mut state = self.lock_state();
             notify_worker = state.pending.is_empty();
             state.exited_threads.remove(thread_id);
-            let chunk_chars = utf16_len(&data);
             let event_from_cursor = output_length.saturating_sub(chunk_chars);
 
             let should_replace_existing = state.pending.get(thread_id).is_some_and(|existing| {
@@ -1309,6 +1309,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                 }
                 let added = existing.append_chunk(
                     data,
+                    chunk_chars,
                     output_length,
                     terminal_columns,
                     stream_commit.clone(),
@@ -1317,6 +1318,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             } else {
                 let entry = PendingOutput::new(
                     data,
+                    chunk_chars,
                     output_length,
                     terminal_instance_id.to_owned(),
                     event_from_cursor,
@@ -1503,10 +1505,24 @@ mod tests {
     }
 
     #[test]
+    fn queued_mixed_unicode_uses_cached_chunk_counts_when_flushed() {
+        let store = Arc::new(RecordingStore::new());
+        let persistence = TerminalScrollbackPersistence::with_defaults(Arc::clone(&store));
+        persistence.enqueue_output("unicode", "a😀".to_owned(), 3, "inst", Some(80), None);
+        persistence.enqueue_output("unicode", "é🦀".to_owned(), 6, "inst", Some(90), None);
+        assert_eq!(persistence.pending_chars("unicode"), 6);
+        persistence.flush_thread("unicode").expect("flush");
+        let appends = store.appends.lock().expect("appends");
+        assert_eq!(appends[0]["data"], "a😀é🦀");
+        assert_eq!(appends[0]["outputLength"], 6);
+        assert_eq!(appends[0]["columnChanges"][1]["fromCursor"], 3);
+    }
+
+    #[test]
     fn trimming_a_large_chunk_releases_its_discarded_prefix() {
         let data = "x".repeat(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS * 4);
         let length = data.len();
-        let mut pending = PendingOutput::new(data, length, "inst".into(), 0, None, None);
+        let mut pending = PendingOutput::new(data, length, length, "inst".into(), 0, None, None);
         assert_eq!(
             pending.trim_to_retention(),
             length - MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS
@@ -1530,7 +1546,7 @@ mod tests {
     fn compacting_a_unicode_chunk_preserves_utf16_cursors() {
         let data = "😀".repeat(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS * 2);
         let length = utf16_len(&data);
-        let mut pending = PendingOutput::new(data, length, "inst".into(), 0, None, None);
+        let mut pending = PendingOutput::new(data, length, length, "inst".into(), 0, None, None);
         let dropped = pending.trim_to_retention();
         assert_eq!(
             dropped,
@@ -1738,6 +1754,26 @@ mod tests {
         worker.stop();
         assert_eq!(store.clears.lock().unwrap().len(), 3);
         assert_eq!(store.appends.lock().unwrap()[0]["data"], "new");
+        assert_eq!(persistence.pending_bytes(), 0);
+    }
+
+    #[test]
+    fn flush_all_handles_retrying_and_pending_for_the_same_thread_once() {
+        let store = Arc::new(RecordingStore::new());
+        let persistence = TerminalScrollbackPersistence::new(
+            Arc::clone(&store),
+            TerminalScrollbackOptions::default(),
+        );
+        persistence.enqueue_output("t1", "first-".to_owned(), 6, "inst", None, None);
+        store.fail_next_append.store(true, Ordering::SeqCst);
+        assert!(persistence.flush_thread("t1").is_err());
+        persistence.enqueue_output("t1", "second".to_owned(), 12, "inst", None, None);
+        persistence.enqueue_output("t2", "other".to_owned(), 5, "inst", None, None);
+
+        let results = persistence.flush_all();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|(_, result)| result.is_ok()));
+        assert_eq!(store.append_count.load(Ordering::SeqCst), 3);
         assert_eq!(persistence.pending_bytes(), 0);
     }
 

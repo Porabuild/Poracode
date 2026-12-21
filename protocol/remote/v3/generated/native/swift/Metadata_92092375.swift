@@ -8,7 +8,7 @@ public enum RemoteContractMetadata {
   public static let protocolVersion = 17
   public static let bindingFormatVersion = 2
   public static let generatorVersion = 9
-  public static let sourceHash = "sha256:f45704399d48b49a35c633f7dd8864177ad7ecc2d23793c72788d2954821227e"
+  public static let sourceHash = "sha256:46e1746148a1d7f528e6734feef21fab8c224243ea5cd20b5bcd202d664975a5"
   public static let manifestHash = "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788"
   public static let validationBoundary: RemoteValidationBoundary = .rootCodecOnly
   public static let generatedModelCodableSemantics: RemoteGeneratedSerializerSemantics = .nonValidatingRepresentationOnly
@@ -308,9 +308,9 @@ public enum RemoteContractMetadata {
     .init(name: "pluginCatalog", scope: "session:operate", owner: "desktop", resultKind: "json", requestType: "ProcedurepluginCatalogRequest_ded6409c4e", resultType: "ProcedurepluginCatalogResult_e5c9a0e5d2"),
     .init(name: "probeMcpServer", scope: "session:operate", owner: "optionalProjectLocation", resultKind: "json", requestType: "ProcedurebeginMcpServerOauthRequest_338293a42e", resultType: "ProcedureprobeMcpServerResult_bea1bdef18"),
     .init(name: "queueThreadFollowUp", scope: "session:operate", owner: "thread", resultKind: "omitted", requestType: "ProcedurequeueThreadFollowUpRequest_c46e0cc357", resultType: "RemoteUnit"),
-    .init(name: "readAbsoluteFile", scope: "projects:manage", owner: "projectLocation", resultKind: "json", requestType: "ProcedurereadAbsoluteFileRequest_f6983a322f", resultType: "ProcedurereadAbsoluteFileResult_eaf8a91849"),
-    .init(name: "readExternalFile", scope: "projects:manage", owner: "projectLocation", resultKind: "json", requestType: "ProcedurereadAbsoluteFileRequest_f6983a322f", resultType: "ProcedurereadExternalFileResult_9ba1e93599"),
-    .init(name: "readProjectFile", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProceduredeleteProjectEntryRequest_56df8e6416", resultType: "ProcedurereadProjectFileResult_891e9ab241"),
+    .init(name: "readAbsoluteFile", scope: "projects:manage", owner: "projectLocation", resultKind: "json", requestType: "ProcedurereadAbsoluteFileRequest_f6983a322f", resultType: "ProcedurereadAbsoluteFileResult_4698b2874c"),
+    .init(name: "readExternalFile", scope: "projects:manage", owner: "projectLocation", resultKind: "json", requestType: "ProcedurereadAbsoluteFileRequest_f6983a322f", resultType: "ProcedurereadExternalFileResult_451e163996"),
+    .init(name: "readProjectFile", scope: "session:read", owner: "projectLocation", resultKind: "json", requestType: "ProceduredeleteProjectEntryRequest_56df8e6416", resultType: "ProcedurereadProjectFileResult_2c04349b1d"),
     .init(name: "readTerminalScrollback", scope: "session:read", owner: "thread", resultKind: "json", requestType: "ProcedurecancelExtractContextRequest_09b78d9c1d", resultType: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b"),
     .init(name: "readTerminalSize", scope: "session:read", owner: "thread", resultKind: "json", requestType: "ProcedurecancelExtractContextRequest_09b78d9c1d", resultType: "ProcedurereadTerminalSizeResult_2d2a48957e"),
     .init(name: "readTerminalSnapshot", scope: "session:read", owner: "thread", resultKind: "json", requestType: "ProcedurecancelExtractContextRequest_09b78d9c1d", resultType: "ProcedurereadTerminalSnapshotResult_979d193c97"),

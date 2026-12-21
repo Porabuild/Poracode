@@ -329,20 +329,20 @@ val RemoteRootCodecs.procedureU2EQueueThreadFollowUpU2ERequest: RemoteRootCodec<
 val RemoteRootCodecs.procedureU2EReadAbsoluteFileU2ERequest: RemoteRootCodec<ProcedurereadAbsoluteFileRequest_f6983a322f>
     get() = RemoteRootCodec("procedure.readAbsoluteFile.request", serializer<ProcedurereadAbsoluteFileRequest_f6983a322f>(), schema_f6983a322fa14ff5)
 
-val RemoteRootCodecs.procedureU2EReadAbsoluteFileU2EResult: RemoteRootCodec<ProcedurereadAbsoluteFileResult_eaf8a91849>
-    get() = RemoteRootCodec("procedure.readAbsoluteFile.result", serializer<ProcedurereadAbsoluteFileResult_eaf8a91849>(), schema_eaf8a91849801b20)
+val RemoteRootCodecs.procedureU2EReadAbsoluteFileU2EResult: RemoteRootCodec<ProcedurereadAbsoluteFileResult_4698b2874c>
+    get() = RemoteRootCodec("procedure.readAbsoluteFile.result", serializer<ProcedurereadAbsoluteFileResult_4698b2874c>(), schema_4698b2874c553d5d)
 
 val RemoteRootCodecs.procedureU2EReadExternalFileU2ERequest: RemoteRootCodec<ProcedurereadAbsoluteFileRequest_f6983a322f>
     get() = RemoteRootCodec("procedure.readExternalFile.request", serializer<ProcedurereadAbsoluteFileRequest_f6983a322f>(), schema_f6983a322fa14ff5)
 
-val RemoteRootCodecs.procedureU2EReadExternalFileU2EResult: RemoteRootCodec<ProcedurereadExternalFileResult_9ba1e93599>
-    get() = RemoteRootCodec("procedure.readExternalFile.result", serializer<ProcedurereadExternalFileResult_9ba1e93599>(), schema_9ba1e93599d271dc)
+val RemoteRootCodecs.procedureU2EReadExternalFileU2EResult: RemoteRootCodec<ProcedurereadExternalFileResult_451e163996>
+    get() = RemoteRootCodec("procedure.readExternalFile.result", serializer<ProcedurereadExternalFileResult_451e163996>(), schema_451e163996f61727)
 
 val RemoteRootCodecs.procedureU2EReadProjectFileU2ERequest: RemoteRootCodec<ProceduredeleteProjectEntryRequest_56df8e6416>
     get() = RemoteRootCodec("procedure.readProjectFile.request", serializer<ProceduredeleteProjectEntryRequest_56df8e6416>(), schema_56df8e6416f18e3e)
 
-val RemoteRootCodecs.procedureU2EReadProjectFileU2EResult: RemoteRootCodec<ProcedurereadProjectFileResult_891e9ab241>
-    get() = RemoteRootCodec("procedure.readProjectFile.result", serializer<ProcedurereadProjectFileResult_891e9ab241>(), schema_891e9ab2413a4e77)
+val RemoteRootCodecs.procedureU2EReadProjectFileU2EResult: RemoteRootCodec<ProcedurereadProjectFileResult_2c04349b1d>
+    get() = RemoteRootCodec("procedure.readProjectFile.result", serializer<ProcedurereadProjectFileResult_2c04349b1d>(), schema_2c04349b1d081165)
 
 val RemoteRootCodecs.procedureU2EReadTerminalScrollbackU2ERequest: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d>
     get() = RemoteRootCodec("procedure.readTerminalScrollback.request", serializer<ProcedurecancelExtractContextRequest_09b78d9c1d>(), schema_09b78d9c1d4c3a6b)

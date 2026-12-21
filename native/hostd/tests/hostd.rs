@@ -1639,6 +1639,37 @@ fn exchange_refresh(addr: &str, refresh: &str) -> Value {
 }
 
 #[test]
+fn headless_startup_clears_stale_idle_status_and_terminal_queue() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    seed_host_database(&root);
+    rusqlite::Connection::open(root.join("state.sqlite"))
+        .expect("open")
+        .execute(
+            "UPDATE threads SET status='idle', presentation_mode='terminal' WHERE id='t-seed'",
+            [],
+        )
+        .expect("seed stale terminal");
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let grant = exchange_pairing(
+        &addr,
+        running.ready["pairingToken"].as_str().expect("pairing"),
+    );
+    let token = grant["accessToken"].as_str().expect("access");
+    for path in [
+        "/api/threads/t-seed/history",
+        "/api/threads/t-seed/history?reads=bounded-v1&notices=v1",
+    ] {
+        let (status, body) = http_json(&addr, "GET", path, Some(token), None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["thread"]["status"], "inactive");
+        assert_eq!(body.get("followUpQueue"), Some(&Value::Null));
+    }
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");

@@ -306,10 +306,8 @@ impl DesktopHostRouter {
         if let Some(desktop) = &payload.desktop
             && let Some(cu_cfg) = &desktop.computer_use
         {
-            let (locked_enabled, dim_display) = match &self.service_ctx.get_shared_settings() {
-                Ok(val @ Value::Object(map)) if !map.is_empty() => {
-                    crate::computer_use::extract_locked_use_flags(val)
-                }
+            let (locked_enabled, dim_display) = match self.service_ctx.get_locked_use_flags() {
+                Ok(Some(flags)) => flags,
                 _ => crate::computer_use::read_initial_locked_use_flags(None, Some(&self.db)),
             };
             let cu_config = crate::computer_use::ComputerUseConfig {

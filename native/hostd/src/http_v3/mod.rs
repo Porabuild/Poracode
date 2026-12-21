@@ -209,10 +209,14 @@ pub struct V3Response {
 impl V3Response {
     /// Construct a JSON response.
     pub fn json(status: u16, value: Value) -> Self {
+        Self::serialized_json(status, value.to_string())
+    }
+
+    fn serialized_json(status: u16, body: String) -> Self {
         Self {
             status,
             content_type: "application/json".to_owned(),
-            body: value.to_string().into_bytes(),
+            body: body.into_bytes(),
             file: None,
             content_length: None,
             cache_control: Some("no-store".into()),
@@ -464,44 +468,27 @@ impl<'a> V3DispatchContext<'a> {
 
     /// Merge supplemental git summaries from desktop IPC cache and durable `GitStateCache`.
     pub(crate) fn supplemental_git_summaries(&self, thread_ids: &[&str]) -> Value {
-        let mut merged = serde_json::Map::new();
-        if let Some(durable) = self.durable
-            && let Some(map) = durable.git_summaries_for(thread_ids).as_object()
-        {
-            for (k, v) in map {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
+        let mut merged = match self.durable.map(|d| d.git_summaries_for(thread_ids)) {
+            Some(Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
         if let Some(support) = self.service_support
-            && let Some(supp) = support.git_summaries()
-            && let Some(map) = supp.as_object()
+            && let Some(Value::Object(map)) = support.git_summaries_for(thread_ids)
         {
-            for id in thread_ids {
-                if let Some(v) = map.get(*id) {
-                    merged.insert((*id).to_owned(), v.clone());
-                }
-            }
+            merged.extend(map);
         }
         Value::Object(merged)
     }
 
-    /// Merge all cached git summaries from durable cache and desktop IPC support.
-    pub(crate) fn all_git_summaries(&self) -> Value {
-        let mut merged = serde_json::Map::new();
-        if let Some(durable) = self.durable
-            && let Some(map) = durable.all_git_summaries().as_object()
-        {
-            for (k, v) in map {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
+    pub(crate) fn ordered_git_summaries(&self, thread_ids: &[&str]) -> Value {
+        let mut merged = match self.durable.map(|d| d.git_summaries_in_order(thread_ids)) {
+            Some(Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
         if let Some(support) = self.service_support
-            && let Some(supp) = support.git_summaries()
-            && let Some(map) = supp.as_object()
+            && let Some(Value::Object(map)) = support.git_summaries_in_order(thread_ids)
         {
-            for (k, v) in map {
-                merged.insert(k.clone(), v.clone());
-            }
+            merged.extend(map);
         }
         Value::Object(merged)
     }

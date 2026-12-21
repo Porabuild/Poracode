@@ -121,10 +121,8 @@ export function applyRootCatalogThreadRows(
       );
     }
     let changed = false;
-    const existingIds = new Set<string>();
     const next = state.threads.map((existing) => {
       if (!isManagedRootRow(existing)) return existing;
-      existingIds.add(existing.id);
       const incoming = incomingById.get(existing.id);
       if (!incoming) return existing;
       incomingById.delete(existing.id);
@@ -145,7 +143,7 @@ export function applyRootCatalogThreadRows(
     });
     for (const row of rows) {
       const incoming = incomingById.get(row.id);
-      if (!incoming || existingIds.has(row.id)) continue;
+      if (!incoming) continue;
       incomingById.delete(row.id);
       changed = true;
       next.push(incoming);
@@ -259,15 +257,14 @@ function syncRootRuntimeConfigs(
   skipThreadIds: ReadonlySet<string>,
 ): void {
   useAppStore.setState((state) => {
-    let changed = false;
-    const next = { ...state.lastRuntimeConfigByThreadId };
+    let next = state.lastRuntimeConfigByThreadId;
     for (const thread of rows) {
       if (preserveThreadIds.has(thread.id) || skipThreadIds.has(thread.id)) continue;
       if (next[thread.id] === thread.config) continue;
+      if (next === state.lastRuntimeConfigByThreadId) next = { ...next };
       next[thread.id] = thread.config;
-      changed = true;
     }
-    if (!changed) return state;
+    if (next === state.lastRuntimeConfigByThreadId) return state;
     return { lastRuntimeConfigByThreadId: next };
   });
 }

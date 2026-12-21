@@ -360,6 +360,8 @@ fn find_windows_agent_binary(
     let mut selected = None;
     let mut fallback = None;
     let mut windows_apps = None;
+    let mut current_dir = None;
+    let mut system_dirs = None;
     for dir in dirs {
         if !dir.is_absolute() {
             continue;
@@ -371,19 +373,25 @@ fn find_windows_agent_binary(
             continue;
         };
         let key = canonical.to_string_lossy().to_lowercase();
-        if env::current_dir()
-            .ok()
-            .and_then(|path| fs::canonicalize(path).ok())
-            .is_some_and(|path| path.to_string_lossy().to_lowercase() == key)
-        {
+        let current_dir = current_dir.get_or_insert_with(|| {
+            env::current_dir()
+                .ok()
+                .and_then(|path| fs::canonicalize(path).ok())
+                .map(|path| path.to_string_lossy().to_lowercase())
+        });
+        if current_dir.as_deref() == Some(key.as_str()) {
             continue;
         }
-        if let Some(root) = env::var_os("SystemRoot").map(PathBuf::from)
-            && [root.clone(), root.join("System32"), root.join("SysWOW64")]
-                .iter()
+        let system_dirs = system_dirs.get_or_insert_with(|| {
+            env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .into_iter()
+                .flat_map(|root| [root.clone(), root.join("System32"), root.join("SysWOW64")])
                 .filter_map(|path| fs::canonicalize(path).ok())
-                .any(|path| path.to_string_lossy().to_lowercase() == key)
-        {
+                .map(|path| path.to_string_lossy().to_lowercase())
+                .collect::<HashSet<_>>()
+        });
+        if system_dirs.contains(&key) {
             return Some(candidate);
         }
         if is_windows_alias_dir(dir) {
@@ -1034,6 +1042,30 @@ SET "CLI_JS=%~dp0\node_modules\demo\bin\cli.js"
             Some(root.path().join("npm/codex.cmd"))
         );
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_system_directory_keeps_priority_over_path_candidates() {
+        let Some(root) = env::var_os("SystemRoot").map(PathBuf::from) else {
+            return;
+        };
+        let system = root.join("System32");
+        let system_cmd = system.join("cmd.exe");
+        if !system_cmd.is_file() {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let candidate = temp.path().join("cmd.exe");
+        fs::write(&candidate, "synthetic candidate").expect("candidate");
+        assert_eq!(
+            find_windows_agent_binary(
+                "cmd",
+                &[temp.path().to_path_buf(), system.clone()],
+                &[temp.path().to_path_buf()],
+            ),
+            Some(system_cmd)
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn resolves_cmd_shim_in_custom_search_dir() {
