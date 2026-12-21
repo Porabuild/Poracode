@@ -8,7 +8,6 @@ on:
   push:
     branches: [master]
     paths:
-      - bun.lock
       - native/Cargo.lock
       - native/Cargo.toml
       - native/rust-toolchain.toml
@@ -79,11 +78,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: ${{ runner.os == 'Windows' && 'none' || 'bun' }}
-
-      - name: Warm Bun registry cache
-        if: runner.os != 'Windows'
-        run: bun install --frozen-lockfile --ignore-scripts
+          registry-cache: none
 
       - name: Install Linux helper build tools
         if: runner.os == 'Linux'
