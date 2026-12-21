@@ -468,23 +468,14 @@ impl<'a> V3DispatchContext<'a> {
 
     /// Merge supplemental git summaries from desktop IPC cache and durable `GitStateCache`.
     pub(crate) fn supplemental_git_summaries(&self, thread_ids: &[&str]) -> Value {
-        let mut merged = serde_json::Map::new();
-        if let Some(durable) = self.durable
-            && let Some(map) = durable.git_summaries_for(thread_ids).as_object()
-        {
-            for (k, v) in map {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
+        let mut merged = match self.durable.map(|d| d.git_summaries_for(thread_ids)) {
+            Some(Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
         if let Some(support) = self.service_support
-            && let Some(supp) = support.git_summaries()
-            && let Some(map) = supp.as_object()
+            && let Some(Value::Object(map)) = support.git_summaries_for(thread_ids)
         {
-            for id in thread_ids {
-                if let Some(v) = map.get(*id) {
-                    merged.insert((*id).to_owned(), v.clone());
-                }
-            }
+            merged.extend(map);
         }
         Value::Object(merged)
     }

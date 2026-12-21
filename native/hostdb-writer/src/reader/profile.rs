@@ -8,7 +8,7 @@ use super::{
 use crate::writer::{OpResult, failed, sql_failed};
 use indexmap::{IndexMap, IndexSet};
 use rusqlite::Connection;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -553,28 +553,42 @@ fn project_token_stats(rollup: &Tokens, params: &Value) -> OpResult<Value> {
         }
     }
     for sample in &rollup.recent {
-        let sample_provider = sample["provider"].as_str();
+        let sample_provider = sample.provider.as_deref();
         if provider_filter.is_some_and(|expected| sample_provider != Some(expected)) {
             continue;
         }
-        let sample_ts = sample["ts"].as_i64().unwrap_or(i64::MAX);
+        let sample_ts = sample.ts;
         if sample_ts > now {
             valid_until = valid_until.min(sample_ts);
             continue;
         }
-        let day = sample["dayIndex"].as_i64().unwrap_or(0);
-        let token_model = sample["tokenModelKey"].as_str().unwrap_or("");
-        let cost_model = sample["costModelKey"].as_str().unwrap_or("");
+        let day = sample.day_index;
+        let token_model = sample.token_model_key.as_str();
+        let mut row = super::CostTotals::empty();
+        super::add_cost_sample(&mut row, sample.value, sample.cost_details.as_ref());
+        let totals = row.to_value();
         if day >= recent_start && day <= today {
             for p in &mut period {
-                p.add_sample(day, sample_provider, token_model, sample);
+                p.add_bucket(day, sample_provider, token_model, &totals);
             }
         }
         if start.is_some_and(|start| day < start || day > today) {
             continue;
         }
-        costs.add_sample(day, sample_provider, cost_model, sample);
-        let count = sample["value"].as_i64().unwrap_or(0);
+        let prices = sample
+            .cost_details
+            .as_ref()
+            .and_then(|d| d.get("estimate"))
+            .and_then(|e| e.get("pricing"))
+            .map_or(&[][..], std::slice::from_ref);
+        costs.add_bucket(
+            day,
+            sample_provider,
+            &sample.cost_model_key,
+            &totals,
+            prices,
+        );
+        let count = sample.value;
         if count > 0 {
             lifetime += count;
             *daily.entry(day).or_default() += count;
@@ -668,17 +682,11 @@ impl TokenPeriod {
             ..Self::default()
         }
     }
-    fn add_parts(
-        &mut self,
-        day: i64,
-        provider: Option<&str>,
-        model: &str,
-        value: i64,
-        cost: &Value,
-    ) {
+    fn add_bucket(&mut self, day: i64, provider: Option<&str>, model: &str, cost: &Value) {
         if day < self.start || day > self.end {
             return;
         }
+        let value = cost["tokens"].as_i64().unwrap_or(0);
         if value > 0 {
             self.tokens += value;
             if let Some(provider) = provider {
@@ -702,29 +710,6 @@ impl TokenPeriod {
                 *self.observed.entry(currency.to_string()).or_default() += amount;
             }
         }
-    }
-    fn add_bucket(&mut self, day: i64, provider: Option<&str>, model: &str, totals: &Value) {
-        self.add_parts(
-            day,
-            provider,
-            model,
-            totals["tokens"].as_i64().unwrap_or(0),
-            totals,
-        );
-    }
-    fn add_sample(&mut self, day: i64, provider: Option<&str>, model: &str, sample: &Value) {
-        let details = &sample["costDetails"];
-        let tokens = &details["tokens"];
-        let cost = json!({"estimatedUsd":details["estimate"]["amount"].as_f64().unwrap_or(0.0),
-            "categories":{"input":tokens["input"].as_i64().unwrap_or(0),"output":tokens["output"].as_i64().unwrap_or(0),"cacheRead":tokens["cacheRead"].as_i64().unwrap_or(0),"cacheWrite":tokens["cacheWrite"].as_i64().unwrap_or(0)},
-            "observed":details.get("observed").and_then(Value::as_object).map(|_|vec![details["observed"].clone()]).unwrap_or_default()});
-        self.add_parts(
-            day,
-            provider,
-            model,
-            sample["value"].as_i64().unwrap_or(0),
-            &cost,
-        );
     }
     fn finish(&self) -> Value {
         let mut observed: Vec<_> = self.observed.iter().collect();
@@ -776,7 +761,7 @@ impl CostProjection {
             today,
         }
     }
-    fn add(
+    fn add_bucket(
         &mut self,
         day: i64,
         provider: Option<&str>,
@@ -840,31 +825,6 @@ impl CostProjection {
                 self.pricing.insert(id.to_string(), price.clone());
             }
         }
-    }
-    fn add_bucket(
-        &mut self,
-        day: i64,
-        provider: Option<&str>,
-        model: &str,
-        cost: &Value,
-        pricing: &[Value],
-    ) {
-        self.add(day, provider, model, cost, pricing)
-    }
-    fn add_sample(&mut self, day: i64, provider: Option<&str>, model: &str, sample: &Value) {
-        let mut row = super::CostTotals::empty();
-        super::add_cost_sample(
-            &mut row,
-            sample["value"].as_i64().unwrap_or(0),
-            sample.get("costDetails"),
-        );
-        let cost = row.to_value();
-        let prices = sample
-            .get("costDetails")
-            .and_then(|d| d.get("estimate"))
-            .and_then(|e| e.get("pricing"))
-            .map_or(&[][..], std::slice::from_ref);
-        self.add(day, provider, model, &cost, prices);
     }
     fn finish(self) -> Value {
         let mut days = Vec::new();
@@ -1040,13 +1000,26 @@ impl Core {
 }
 
 pub(super) type TokenBuckets = IndexMap<(i64, Option<String>, String, String), HistoricalBucket>;
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentSample {
+    ts: i64,
+    day_index: i64,
+    provider: Option<String>,
+    token_model_key: String,
+    cost_model_key: String,
+    value: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_details: Option<Value>,
+}
+
 #[derive(Default)]
 struct Tokens {
     first: Option<i64>,
     activity: IndexMap<String, i64>,
     exact: IndexSet<String>,
     buckets: TokenBuckets,
-    recent: Vec<Value>,
+    recent: Vec<RecentSample>,
 }
 impl Tokens {
     fn fold(
@@ -1130,20 +1103,15 @@ impl Tokens {
                     cost_details.as_ref(),
                 );
             } else {
-                let mut sample = Map::new();
-                sample.insert("ts".into(), Value::from(ts));
-                sample.insert("dayIndex".into(), Value::from(day_index));
-                sample.insert(
-                    "provider".into(),
-                    provider.clone().map_or(Value::Null, Value::String),
-                );
-                sample.insert("tokenModelKey".into(), Value::String(token_model_key));
-                sample.insert("costModelKey".into(), Value::String(cost_model_key));
-                sample.insert("value".into(), Value::from(value));
-                if let Some(cost_details) = cost_details {
-                    sample.insert("costDetails".into(), cost_details);
-                }
-                self.recent.push(Value::Object(sample));
+                self.recent.push(RecentSample {
+                    ts,
+                    day_index,
+                    provider,
+                    token_model_key,
+                    cost_model_key,
+                    value,
+                    cost_details,
+                });
             }
         }
         Ok(())
@@ -1175,7 +1143,7 @@ impl Tokens {
             result["firstExactTs"] = Value::from(first);
         }
         result["historicalBuckets"] = Value::Array(historical_buckets);
-        result["recentSamples"] = Value::Array(self.recent.clone());
+        result["recentSamples"] = json!(self.recent);
         result
     }
 }
@@ -1206,6 +1174,42 @@ fn incremental_matches_fresh_across_appends_pruning_and_calendar_changes() -> Re
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn recent_token_periods_match_snapshot_and_preserve_costs() -> Result<(), String> {
+    let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    conn.execute_batch(r#"CREATE TABLE usage_events(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, provider TEXT, model TEXT, value INTEGER, cost_details TEXT);
+        INSERT INTO usage_events VALUES
+        (1,1,'tokens_v2','test',NULL,7,'{"version":1,"observed":{"currency":"USD","amount":0.5},"tokens":{"input":3,"output":2,"cacheRead":1,"cacheWrite":1}}'),
+        (2,2,'tokens',NULL,NULL,3,NULL);"#).map_err(|e| e.to_string())?;
+    let params = json!({"todayIndex":0,"offset":0,"nowMs":1});
+    let mut live = Rollups::default();
+    let stats = live
+        .read(&conn, "read_profile_token_stats", &params)
+        .map_err(|e| e.message)?;
+    for key in ["today", "last7d", "last30d"] {
+        let period = &stats["recent"][key];
+        assert_eq!(period["tokens"], 7);
+        assert_eq!(period["inputTokens"], 3);
+        assert_eq!(period["outputTokens"], 2);
+        assert_eq!(period["cacheReadTokens"], 1);
+        assert_eq!(period["cacheWriteTokens"], 1);
+        assert_eq!(period["observed"], json!([{"currency":"USD","amount":0.5}]));
+    }
+    assert_eq!(stats["recent"]["yesterday"]["tokens"], 0);
+    let snapshot = live
+        .read(&conn, "read_profile_token_rollup", &params)
+        .map_err(|e| e.message)?;
+    assert_eq!(
+        snapshot["recentSamples"][0]["costDetails"]["observed"]["amount"],
+        0.5
+    );
+    assert_eq!(
+        snapshot["recentSamples"][1],
+        json!({"ts":2,"dayIndex":0,"provider":null,"tokenModelKey":"","costModelKey":"","value":3})
+    );
     Ok(())
 }
 

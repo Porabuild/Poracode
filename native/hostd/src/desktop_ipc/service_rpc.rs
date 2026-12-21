@@ -294,6 +294,19 @@ impl EmbeddedServiceSupport {
             .clone()
     }
 
+    pub fn git_summaries_for(&self, ids: &[&str]) -> Option<Value> {
+        let summaries = self
+            .git_summaries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = summaries.as_ref()?.as_object()?;
+        Some(Value::Object(
+            ids.iter()
+                .filter_map(|id| map.get(*id).map(|value| ((*id).to_owned(), value.clone())))
+                .collect(),
+        ))
+    }
+
     /// Read shared settings from [`EmbeddedDb`].
     pub fn get_shared_settings(&self) -> Result<Value, ServiceRpcError> {
         let envelope = self.db.settings().map_err(ServiceRpcError::Failed)?;

@@ -1827,6 +1827,47 @@ fn acquire_keyed_lock(
     Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
+fn collect_worktree_status_batch(
+    paths: &[String],
+    query: impl FnOnce(&[String], usize) -> Result<Option<Value>, String>,
+    decode: impl Fn(&str, &Value) -> Option<GitStatusResult>,
+    mut fallback: impl FnMut(&str) -> Result<GitStatusResult, String>,
+) -> Result<Map<String, Value>, String> {
+    let mut seen = HashSet::new();
+    let paths: Vec<String> = paths
+        .iter()
+        .filter(|path| seen.insert(path.as_str()))
+        .cloned()
+        .collect();
+    let mut statuses = Map::new();
+    if paths.is_empty() {
+        return Ok(statuses);
+    }
+    let concurrency = paths.len().min(4);
+    let response = query(&paths, concurrency)?;
+    let entries = response
+        .as_ref()
+        .and_then(|response| response.get("statuses"))
+        .and_then(Value::as_object);
+    for path in paths {
+        let status = entries
+            .and_then(|entries| entries.get(&path))
+            .and_then(|entry| decode(&path, entry));
+        let status = match status {
+            Some(status) => status,
+            None => match fallback(&path) {
+                Ok(status) => status,
+                Err(err) if is_git_admission_error(&err) => return Err(err),
+                Err(_) => continue,
+            },
+        };
+        if let Ok(value) = serde_json::to_value(status) {
+            statuses.insert(path, value);
+        }
+    }
+    Ok(statuses)
+}
+
 fn non_repo_status() -> GitStatusResult {
     GitStatusResult {
         detail: None,
@@ -2509,51 +2550,67 @@ impl GitWorkspaceService {
                     }),
                 )
             };
-            if let Some(resp) = helper_resp
-                && let Some(entry_val) = resp
-                    .get("statuses")
-                    .and_then(Value::as_object)
-                    .and_then(|m| m.get(&location.fs_path()))
-                && let Ok(mut parsed) = serde_json::from_value::<Value>(entry_val.clone())
-                && let Some(obj) = parsed.as_object_mut()
+            if let Some(entry) = helper_resp
+                .as_ref()
+                .and_then(|resp| resp.get("statuses"))
+                .and_then(Value::as_object)
+                .and_then(|statuses| statuses.get(&location.fs_path()))
+                && let Some(status) = self.decode_helper_status(location, detail, entry)
             {
-                let remote_out = obj
-                    .remove("remoteOutput")
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                obj.remove("hasSshOverrides");
-                let is_repo = obj.get("isRepo").and_then(Value::as_bool).unwrap_or(false);
-                if !is_repo {
-                    return Ok(if detail == "summary" {
-                        non_repo_summary_status()
-                    } else {
-                        non_repo_status()
-                    });
-                }
-                let (has_remote_parsed, remote_info) = if detail == "summary" {
-                    (false, None)
-                } else {
-                    parse_remote_info(&remote_out)
-                };
-                if let Some(existing_has) = obj.get("hasRemote").and_then(Value::as_bool) {
-                    obj.insert(
-                        "hasRemote".to_owned(),
-                        json!(existing_has || has_remote_parsed),
-                    );
-                }
-                obj.insert(
-                    "remoteInfo".to_owned(),
-                    remote_info
-                        .map(|ri| serde_json::to_value(ri).unwrap_or(Value::Null))
-                        .unwrap_or(Value::Null),
-                );
-                if let Ok(mut res) = serde_json::from_value::<GitStatusResult>(parsed) {
-                    self.attach_fetch_problem(location, &mut res);
-                    return Ok(res);
-                }
+                return Ok(status);
             }
         }
+        self.get_status_without_helper(location, detail)
+    }
 
+    fn decode_helper_status(
+        &self,
+        location: &ProjectLocation,
+        detail: &str,
+        entry: &Value,
+    ) -> Option<GitStatusResult> {
+        let mut parsed = entry.clone();
+        let obj = parsed.as_object_mut()?;
+        let remote_out = obj
+            .remove("remoteOutput")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        obj.remove("hasSshOverrides");
+        let is_repo = obj.get("isRepo").and_then(Value::as_bool).unwrap_or(false);
+        if !is_repo {
+            return Some(if detail == "summary" {
+                non_repo_summary_status()
+            } else {
+                non_repo_status()
+            });
+        }
+        let (has_remote_parsed, remote_info) = if detail == "summary" {
+            (false, None)
+        } else {
+            parse_remote_info(&remote_out)
+        };
+        if let Some(existing_has) = obj.get("hasRemote").and_then(Value::as_bool) {
+            obj.insert(
+                "hasRemote".to_owned(),
+                json!(existing_has || has_remote_parsed),
+            );
+        }
+        obj.insert(
+            "remoteInfo".to_owned(),
+            remote_info
+                .map(|ri| serde_json::to_value(ri).unwrap_or(Value::Null))
+                .unwrap_or(Value::Null),
+        );
+        let mut status = serde_json::from_value::<GitStatusResult>(parsed).ok()?;
+        self.attach_fetch_problem(location, &mut status);
+        Some(status)
+    }
+
+    fn get_status_without_helper(
+        &self,
+        location: &ProjectLocation,
+        detail: &str,
+    ) -> Result<GitStatusResult, String> {
         if detail == "summary" {
             let status_opts = GitExecOptions {
                 timeout: GIT_STATUS_TIMEOUT,
@@ -5741,19 +5798,34 @@ impl GitWorkspaceService {
             .and_then(Value::as_str)
             .unwrap_or("full");
 
-        let mut statuses = Map::new();
-        for wt_path in worktree_paths {
-            let wt_loc = location.with_worktree_path(&wt_path);
-            match self.get_status_internal(&wt_loc, detail) {
-                Ok(st) => {
-                    if let Ok(val) = serde_json::to_value(st) {
-                        statuses.insert(wt_path, val);
-                    }
+        let statuses = collect_worktree_status_batch(
+            &worktree_paths,
+            |paths, concurrency| {
+                if location.is_wsl() {
+                    return Ok(None);
                 }
-                Err(err) if is_git_admission_error(&err) => return Err(err),
-                Err(_) => {}
-            }
-        }
+                let _guard = global_git_admission().admit(
+                    GitProcessClass::Short,
+                    concurrency,
+                    GitProcessEnvironment::from_kind(location.kind_str()),
+                    Some("status"),
+                )?;
+                Ok(self.helper.query(
+                    &self.base_dir,
+                    json!({
+                        "kind": "statusBatch",
+                        "paths": paths,
+                        "detail": detail,
+                        "timeoutMs": GIT_STATUS_TIMEOUT.as_millis() as u64,
+                        "maxConcurrency": concurrency,
+                    }),
+                ))
+            },
+            |path, entry| {
+                self.decode_helper_status(&location.with_worktree_path(path), detail, entry)
+            },
+            |path| self.get_status_without_helper(&location.with_worktree_path(path), detail),
+        )?;
         Ok(json!({ "statuses": statuses }))
     }
 
@@ -10248,6 +10320,68 @@ mod tests {
         let bus = Arc::new(EventBus::new());
         let svc = GitWorkspaceService::new(base.to_path_buf(), Arc::clone(&bus));
         (svc, bus)
+    }
+
+    #[test]
+    fn worktree_status_batch_queries_once_and_falls_back_per_missing_path() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let paths = ["one", "two", "one", "three", "four"].map(str::to_owned);
+        let mut fallbacks = Vec::new();
+        let statuses = collect_worktree_status_batch(
+            &paths,
+            |paths, concurrency| {
+                assert_eq!(paths, ["one", "two", "three", "four"]);
+                assert_eq!(concurrency, 4);
+                Ok(Some(json!({"statuses": {
+                    "one": {"isRepo": false},
+                    "two": {"isRepo": true}
+                }})))
+            },
+            |_, entry| {
+                let location = ProjectLocation::Posix {
+                    path: tmp.path().to_string_lossy().into_owned(),
+                    remote_server_id: None,
+                };
+                svc.decode_helper_status(&location, "summary", entry)
+            },
+            |path| {
+                fallbacks.push(path.to_owned());
+                if path == "four" {
+                    return Err("temporary failure".to_owned());
+                }
+                let mut status = non_repo_summary_status();
+                status.branch = path.to_owned();
+                Ok(status)
+            },
+        )
+        .unwrap();
+        assert_eq!(fallbacks, ["two", "three", "four"]);
+        assert_eq!(statuses.len(), 3);
+        assert_eq!(statuses["one"]["isRepo"], false);
+        assert_eq!(statuses["two"]["branch"], "two");
+        assert_eq!(statuses["three"]["branch"], "three");
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn worktree_status_batch_propagates_admission_errors() {
+        let paths = ["one".to_owned(), "two".to_owned()];
+        let query_error = "git_admission_queue_full: test".to_owned();
+        let result = collect_worktree_status_batch(
+            &paths,
+            |_, _| Err(query_error.clone()),
+            |_, _| None,
+            |_| unreachable!(),
+        );
+        assert_eq!(result.unwrap_err(), query_error);
+        let result = collect_worktree_status_batch(
+            &paths,
+            |_, _| Ok(None),
+            |_, _| None,
+            |_| Err(query_error.clone()),
+        );
+        assert_eq!(result.unwrap_err(), query_error);
     }
 
     #[test]

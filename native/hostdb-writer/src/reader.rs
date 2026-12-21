@@ -5109,6 +5109,7 @@ fn catalog_thread_page(
     negotiation: &Map<String, Value>,
     cursor: Option<&str>,
     projection: &Map<String, Value>,
+    git_for_ids: Option<CatalogGitLookup<'_>>,
 ) -> OpResult<Option<Value>> {
     let Some(caps) = catalog_caps(negotiation.get("caps")) else {
         return Ok(None);
@@ -5167,10 +5168,13 @@ fn catalog_thread_page(
             Value::Object(Map::new())
         },
     );
-    page.insert(
-        "gitSummariesByThread".into(),
-        catalog_git_summaries_for(projection.get("gitSummaries"), &threads),
-    );
+    let git = if let Some(get) = git_for_ids {
+        let ids: Vec<&str> = threads.iter().filter_map(|t| t["id"].as_str()).collect();
+        get(&ids)
+    } else {
+        catalog_git_summaries_for(projection.get("gitSummaries"), &threads)
+    };
+    page.insert("gitSummariesByThread".into(), git);
     page.insert(
         "nextCursor".into(),
         next_cursor.map_or(Value::Null, Value::String),
@@ -5397,6 +5401,16 @@ fn catalog_snapshot(
 }
 
 pub fn op_read_catalog_thread_page(conn: &Connection, params: &Value) -> OpResult<Value> {
+    read_catalog_thread_page_with_git(conn, params, None)
+}
+
+pub type CatalogGitLookup<'a> = &'a dyn Fn(&[&str]) -> Value;
+
+pub fn read_catalog_thread_page_with_git(
+    conn: &Connection,
+    params: &Value,
+    git_for_ids: Option<CatalogGitLookup<'_>>,
+) -> OpResult<Value> {
     let negotiation = params["negotiation"]
         .as_object()
         .ok_or_else(|| failed("params.negotiation must be an object"))?;
@@ -5409,7 +5423,7 @@ pub fn op_read_catalog_thread_page(conn: &Connection, params: &Value) -> OpResul
         _ => return Ok(catalog::cursor_error("thread")),
     };
     catalog_snapshot(conn, |tx| {
-        catalog_thread_page(tx, negotiation, cursor, projection)
+        catalog_thread_page(tx, negotiation, cursor, projection, git_for_ids)
     })
 }
 
@@ -9584,6 +9598,30 @@ mod tests {
         let complete = execute(&conn, "read_legacy_shell_catalog", json!({"query": {}}))?;
         assert_eq!(complete["threads"].as_array().map(Vec::len), Some(3));
         assert_eq!(complete["nextCursor"], Value::Null);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_thread_page_requests_git_only_for_packed_threads() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        seed_thread_with_order(&conn, "t2", 1)?;
+        seed_thread_with_order(&conn, "t3", 2)?;
+        let params = json!({
+            "projection": {"seq": 3, "gitSummaries": {"t1": {"branch": "main"}, "t2": {"branch": "dev"}, "t3": {"branch": "other"}}},
+            "negotiation": {"mode": "page", "order": "manual", "limit": 2, "summaries": false, "caps": caps_value()}
+        });
+        let expected = read_catalog_thread_page_with_git(
+            &conn,
+            &params,
+            Some(&|ids| {
+                assert_eq!(ids, &["t1", "t2"]);
+                json!({"t1": {"branch": "main"}, "t2": {"branch": "dev"}})
+            }),
+        )
+        .map_err(|error| error.message)?;
+        let actual = op_read_catalog_thread_page(&conn, &params).map_err(|error| error.message)?;
+        assert_eq!(parse_body(&expected)?, parse_body(&actual)?);
         Ok(())
     }
 

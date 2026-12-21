@@ -207,13 +207,13 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
             .query_param("cursor")
             .map(|s| json!(s))
             .unwrap_or(Value::Null);
-        return match db.execute_op(
-            "read_catalog_thread_page",
+        return match db.catalog_thread_page_with_git(
             &json!({
                 "negotiation": negotiation,
-                "projection": { "gitSummaries": ctx.all_git_summaries() },
+                "projection": {},
                 "cursor": cursor,
             }),
+            &|ids| ctx.supplemental_git_summaries(ids),
         ) {
             Ok(val) => super::session::map_catalog_read_result(val, false, None),
             Err(err) => V3Response::error(400, &err.code, &err.message),

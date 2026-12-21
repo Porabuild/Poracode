@@ -1677,7 +1677,55 @@ struct AcpManagedTerminal {
 struct AcpTerminalRegistry {
     execd: Arc<ExecdClient>,
     default_cwd: String,
-    terminals: Mutex<HashMap<String, Arc<AcpManagedTerminal>>>,
+    state: Mutex<AcpTerminalRegistryState>,
+}
+
+#[derive(Default)]
+struct AcpTerminalRegistryState {
+    terminals: HashMap<String, Arc<AcpManagedTerminal>>,
+    generation: u64,
+    creating: usize,
+    interrupted: bool,
+    closed: bool,
+}
+
+impl AcpTerminalRegistryState {
+    fn reserve(&mut self) -> Result<u64, RpcError> {
+        if self.interrupted || self.closed {
+            return Err(RpcError::new(
+                -32602,
+                "ACP terminal session is interrupted.",
+            ));
+        }
+        if self.terminals.len() + self.creating >= MAX_ACP_TERMINALS_PER_SESSION {
+            return Err(RpcError::new(
+                -32602,
+                "ACP terminal limit reached; release existing terminals before creating more.",
+            ));
+        }
+        self.creating += 1;
+        Ok(self.generation)
+    }
+
+    fn accepts(&self, generation: u64) -> bool {
+        !self.closed && !self.interrupted && self.generation == generation
+    }
+
+    fn interrupt(&mut self) {
+        self.interrupted = true;
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
+struct AcpTerminalCreation<'a> {
+    registry: &'a AcpTerminalRegistry,
+    generation: u64,
+}
+
+impl Drop for AcpTerminalCreation<'_> {
+    fn drop(&mut self) {
+        lock_unpoisoned(&self.registry.state).creating -= 1;
+    }
 }
 
 impl AcpTerminalRegistry {
@@ -1685,17 +1733,19 @@ impl AcpTerminalRegistry {
         Arc::new(Self {
             execd,
             default_cwd: default_cwd.into(),
-            terminals: Mutex::new(HashMap::new()),
+            state: Mutex::new(AcpTerminalRegistryState::default()),
+        })
+    }
+
+    fn begin_create(&self) -> Result<AcpTerminalCreation<'_>, RpcError> {
+        let mut state = lock_unpoisoned(&self.state);
+        Ok(AcpTerminalCreation {
+            registry: self,
+            generation: state.reserve()?,
         })
     }
 
     fn create(&self, params: &Value) -> Result<Value, RpcError> {
-        if lock_unpoisoned(&self.terminals).len() >= MAX_ACP_TERMINALS_PER_SESSION {
-            return Err(RpcError::new(
-                -32602,
-                "ACP terminal limit reached; release existing terminals before creating more.",
-            ));
-        }
         let command = params
             .get("command")
             .and_then(Value::as_str)
@@ -1770,12 +1820,24 @@ impl AcpTerminalRegistry {
         start_params.args = resolved_args;
         start_params.env = env;
 
+        let creation = self.begin_create()?;
         let exec_handle = self
             .execd
             .open_execution(start_params, callbacks)
             .map_err(|err| RpcError::new(-32000, err))?;
-        *lock_unpoisoned(&term.handle) = Some(exec_handle);
-        lock_unpoisoned(&self.terminals).insert(terminal_id.clone(), term);
+        {
+            let mut state = lock_unpoisoned(&self.state);
+            if !state.accepts(creation.generation) {
+                drop(state);
+                let _ = exec_handle.close();
+                return Err(RpcError::new(
+                    -32602,
+                    "ACP terminal request was interrupted.",
+                ));
+            }
+            *lock_unpoisoned(&term.handle) = Some(exec_handle);
+            state.terminals.insert(terminal_id.clone(), term);
+        }
         Ok(json!({ "terminalId": terminal_id }))
     }
 
@@ -1784,7 +1846,8 @@ impl AcpTerminalRegistry {
             .get("terminalId")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(-32602, "missing terminalId"))?;
-        lock_unpoisoned(&self.terminals)
+        lock_unpoisoned(&self.state)
+            .terminals
             .get(id)
             .cloned()
             .ok_or_else(|| RpcError::new(-32000, format!("unknown terminalId: {id}")))
@@ -1829,7 +1892,8 @@ impl AcpTerminalRegistry {
 
     fn kill(&self, params: &Value) -> Result<Value, RpcError> {
         let term = self.get(params)?;
-        if let Some(handle) = lock_unpoisoned(&term.handle).as_ref() {
+        let handle = lock_unpoisoned(&term.handle).clone();
+        if let Some(handle) = handle {
             let _ = handle.close();
         }
         Ok(json!({}))
@@ -1840,21 +1904,43 @@ impl AcpTerminalRegistry {
             .get("terminalId")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(-32602, "missing terminalId"))?;
-        if let Some(term) = lock_unpoisoned(&self.terminals).remove(id)
-            && let Some(handle) = lock_unpoisoned(&term.handle).take()
-        {
-            let _ = handle.close();
+        let term = lock_unpoisoned(&self.state).terminals.remove(id);
+        if let Some(term) = term {
+            let handle = lock_unpoisoned(&term.handle).take();
+            if let Some(handle) = handle {
+                let _ = handle.close();
+            }
         }
         Ok(json!({}))
     }
 
     fn close_all(&self) {
-        let drained: Vec<Arc<AcpManagedTerminal>> = lock_unpoisoned(&self.terminals)
-            .drain()
-            .map(|(_, t)| t)
-            .collect();
-        for term in drained {
-            if let Some(handle) = lock_unpoisoned(&term.handle).take() {
+        let drained: Vec<_> = {
+            let mut state = lock_unpoisoned(&self.state);
+            state.closed = true;
+            state.generation = state.generation.wrapping_add(1);
+            state.terminals.drain().map(|(_, term)| term).collect()
+        };
+        Self::stop_terminals(drained);
+    }
+
+    fn interrupt(&self) -> Vec<Arc<AcpManagedTerminal>> {
+        let mut state = lock_unpoisoned(&self.state);
+        state.interrupt();
+        state.terminals.values().cloned().collect()
+    }
+
+    fn resume(&self) {
+        let mut state = lock_unpoisoned(&self.state);
+        if !state.closed {
+            state.interrupted = false;
+        }
+    }
+
+    fn stop_terminals(terminals: Vec<Arc<AcpManagedTerminal>>) {
+        for term in terminals {
+            let handle = lock_unpoisoned(&term.handle).take();
+            if let Some(handle) = handle {
                 let _ = handle.close();
             }
         }
@@ -3307,6 +3393,7 @@ struct StdioSessionHandle {
     active_turn_id: Mutex<Option<String>>,
     cancel_requested: Arc<AtomicBool>,
     acp_dispatch: Option<Arc<Mutex<AcpDispatch>>>,
+    acp_terminals: Option<Arc<AcpTerminalRegistry>>,
     closed: AtomicBool,
     exited_emitted: Arc<AtomicBool>,
     sink: Arc<dyn ProviderEventSink>,
@@ -3581,11 +3668,20 @@ impl ProviderSessionHandle for StdioSessionHandle {
         } else if self.codex_turns.is_none() {
             self.broker.cancel_all();
         }
-        (self.cancel_fn)(
+        let terminals = self
+            .acp_terminals
+            .as_ref()
+            .map(|registry| registry.interrupt());
+        let result = (self.cancel_fn)(
             &self.pipe_writer,
             session_id.as_deref(),
             active_turn.as_deref(),
-        )
+        );
+        drop(dispatch);
+        if let Some(terminals) = terminals {
+            AcpTerminalRegistry::stop_terminals(terminals);
+        }
+        result
     }
 
     fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
@@ -4262,6 +4358,7 @@ fn open_acp_session(
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
                             continue;
                         }
+                        worker_terminals.resume();
                         let mut dispatch = Some(gate);
                         let mut on_sent = || drop(dispatch.take());
                         let mut on_update = |update: &SessionUpdate| {
@@ -4369,6 +4466,7 @@ fn open_acp_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: Some(dispatch_gate),
+        acp_terminals: Some(Arc::clone(&terminals)),
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -4718,6 +4816,7 @@ fn open_devin_session(
         active_turn_id: Mutex::new(None),
         cancel_requested: Arc::new(AtomicBool::new(false)),
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6223,6 +6322,7 @@ fn open_codex_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6784,6 +6884,7 @@ fn open_muse_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -7121,6 +7222,7 @@ fn open_pi_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -7415,6 +7517,7 @@ fn open_claude_stream_session(
         active_turn_id: Mutex::new(None),
         cancel_requested,
         acp_dispatch: None,
+        acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -9884,6 +9987,28 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn acp_terminal_creation_is_fenced_across_interrupt_and_resume() {
+        use super::*;
+
+        let mut state = AcpTerminalRegistryState::default();
+        let pending = state.reserve().expect("initial reservation");
+        assert!(state.accepts(pending));
+        state.interrupt();
+        assert!(state.reserve().is_err());
+        assert!(!state.accepts(pending));
+        state.interrupted = false;
+        assert!(!state.accepts(pending));
+        let next = state.reserve().expect("next reservation");
+        assert!(state.accepts(next));
+        state.creating = MAX_ACP_TERMINALS_PER_SESSION;
+        assert!(state.reserve().is_err());
+        state.creating = 0;
+        state.closed = true;
+        assert!(!state.accepts(next));
+        assert!(state.reserve().is_err());
+    }
+
     #[test]
     fn acp_terminal_output_keeps_only_bounded_tail() {
         use super::*;
