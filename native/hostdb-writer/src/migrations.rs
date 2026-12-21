@@ -597,6 +597,8 @@ fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, S
           ON thread_runtime_items (thread_id) WHERE type = 'tool_call';
         CREATE INDEX IF NOT EXISTS idx_runtime_inline_image_blob_hash
           ON runtime_inline_image_blobs (blob_hash);
+        CREATE INDEX IF NOT EXISTS idx_threads_catalog_updated ON threads(updated_at, id);
+        CREATE INDEX IF NOT EXISTS idx_threads_catalog_created ON threads(created_at, id);
     ";
     if let Some(tx) = bootstrap {
         for &(version, _, _) in REGISTRY_MIGRATIONS {
@@ -831,6 +833,30 @@ mod tests {
             );
             assert!(reopened.table_exists(None, "thread_terminal_stream_ledger")?);
             super::validate_managed_profile(&reopened)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_date_indexes_support_seek_on_new_and_reopened_databases()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let conn = Connection::open_in_memory()?;
+        for _ in 0..2 {
+            super::migrate_on_connection(&conn)?;
+            for order in ["updated", "created"] {
+                let index = format!("idx_threads_catalog_{order}");
+                let plan: String = conn.query_row(
+                    &format!(
+                        "EXPLAIN QUERY PLAN SELECT id FROM threads
+                        WHERE ({order}_at, id) < (?1, ?2)
+                        ORDER BY {order}_at DESC, id DESC LIMIT 100"
+                    ),
+                    ["2026-01-01", "t1"],
+                    |row| row.get(3),
+                )?;
+                assert!(plan.contains(&index), "{plan}");
+                conn.execute_batch(&format!("DROP INDEX {index}"))?;
+            }
         }
         Ok(())
     }
