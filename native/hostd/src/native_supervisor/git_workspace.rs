@@ -4194,8 +4194,6 @@ pub struct GitWorkspaceService {
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     fetch_problems: Mutex<HashMap<String, GitRemoteFetchProblem>>,
     untracked_stats_cache: Mutex<HashMap<String, (String, usize)>>,
-    tree_search_cache: Mutex<SearchIndexCache<ProjectTreeEntry>>,
-    file_search_cache: Mutex<SearchIndexCache<FileEntry>>,
     watcher: Arc<WatcherCoordinator>,
     shutdown: AtomicBool,
 }
@@ -4209,8 +4207,6 @@ impl GitWorkspaceService {
             repo_locks: Mutex::new(HashMap::new()),
             fetch_problems: Mutex::new(HashMap::new()),
             untracked_stats_cache: Mutex::new(HashMap::new()),
-            tree_search_cache: Mutex::new(SearchIndexCache::new(TREE_SEARCH_CACHE_TTL)),
-            file_search_cache: Mutex::new(SearchIndexCache::new(FILE_SEARCH_CACHE_TTL)),
             watcher: WatcherCoordinator::new(events),
             shutdown: AtomicBool::new(false),
         }
@@ -4242,14 +4238,7 @@ impl GitWorkspaceService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
-        self.tree_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
-        self.file_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.watcher.search.invalidate_prefix("");
     }
 
     pub fn dispatch(&self, method: &str, payload: &Value) -> Result<Value, String> {
@@ -4363,15 +4352,9 @@ impl GitWorkspaceService {
     }
 
     fn invalidate_caches_for_location(&self, location: &ProjectLocation) {
-        let prefix = format!("{}|", location.identity());
-        self.tree_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invalidate_prefix(&prefix);
-        self.file_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .invalidate_prefix(&prefix);
+        self.watcher
+            .search
+            .invalidate_prefix(&format!("{}|", location.identity()));
         if !location.is_wsl() {
             let _ = self.helper.query(
                 &self.base_dir,
@@ -6878,14 +6861,7 @@ impl GitWorkspaceService {
         exec_git(&new_location, &["worktree", "repair"])?;
         let worktrees = self.list_worktrees_internal(&new_location)?;
         let repaired_worktrees = worktrees.into_iter().filter(|w| !w.is_main).count();
-        self.tree_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
-        self.file_search_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.watcher.search.invalidate_prefix("");
         self.watcher.watch_project(project_id, new_location);
         Ok(json!({ "repairedWorktrees": repaired_worktrees }))
     }
@@ -7394,6 +7370,7 @@ struct WatchedTarget {
     project_id: String,
     worktree_path: Option<String>,
     root: PathBuf,
+    search_prefix: String,
     git_dirs: Vec<PathBuf>,
     paths: HashSet<PathBuf>,
     pending: HashMap<WatchScope, Instant>,
@@ -7760,6 +7737,14 @@ impl WatcherActor {
                 project_id,
                 worktree_path,
                 root,
+                search_prefix: if cfg!(windows) {
+                    format!(
+                        "windows:{}|",
+                        to_forward_slash(&fs_path.to_string_lossy()).to_lowercase()
+                    )
+                } else {
+                    format!("posix:{}|", fs_path.display())
+                },
                 git_dirs,
                 paths,
                 pending: HashMap::new(),
@@ -7819,7 +7804,10 @@ impl WatcherActor {
                     self.remove_target(&key);
                 } else {
                     let fs_path = PathBuf::from(location.fs_path());
-                    self.insert_target(key, project_id, None, &fs_path);
+                    self.insert_target(key.clone(), project_id, None, &fs_path);
+                    if let Some(target) = self.targets.get_mut(&key) {
+                        target.search_prefix = format!("{}|", location.identity());
+                    }
                 }
                 Some(ack)
             }
@@ -8033,7 +8021,7 @@ impl WatcherActor {
         self.pending_at.into_iter().chain(self.retry_at).min()
     }
 
-    fn flush_due(&mut self) {
+    fn flush_due(&mut self, search: &SearchCaches) {
         let Some(deadline) = self.pending_at else {
             return;
         };
@@ -8067,7 +8055,10 @@ impl WatcherActor {
                 target.pending.remove(&scope);
                 let event_type = match scope {
                     WatchScope::Git => "git-changed",
-                    WatchScope::Tree => "project-tree-changed",
+                    WatchScope::Tree => {
+                        search.invalidate_prefix(&target.search_prefix);
+                        "project-tree-changed"
+                    }
                 };
                 let mut obj = Map::new();
                 obj.insert("type".to_owned(), json!(event_type));
@@ -8174,6 +8165,7 @@ struct WslProjectWatch {
 
 impl WslProjectWatch {
     fn start(
+        search: Arc<SearchCaches>,
         events: Arc<EventBus>,
         project_id: String,
         distro: String,
@@ -8197,6 +8189,7 @@ impl WslProjectWatch {
                     event["worktreePath"] = json!(path);
                 }
                 if scope != "git" {
+                    search.invalidate_prefix(&format!("wsl:{distro}:{root}|"));
                     event["wslWatch"] = json!(if ready && !root.starts_with("/mnt/") { "native-v1" } else { "unavailable" });
                 }
                 events.publish(event);
@@ -8300,6 +8293,7 @@ impl Drop for WslProjectWatch {
 }
 
 struct WatcherCoordinator {
+    search: Arc<SearchCaches>,
     wsl_watches: Mutex<HashMap<String, WslProjectWatch>>,
     wsl_worktrees: Mutex<HashMap<(String, String), WslProjectWatch>>,
     events: Arc<EventBus>,
@@ -8312,6 +8306,7 @@ struct WatcherCoordinator {
 impl WatcherCoordinator {
     fn new(events: Arc<EventBus>) -> Arc<Self> {
         Arc::new(Self {
+            search: Arc::new(SearchCaches::new()),
             wsl_watches: Mutex::new(HashMap::new()),
             wsl_worktrees: Mutex::new(HashMap::new()),
             events,
@@ -8378,6 +8373,7 @@ impl WatcherCoordinator {
             }
             self.unwatch_project(project_id);
             let watch = WslProjectWatch::start(
+                Arc::clone(&self.search),
                 Arc::clone(&self.events),
                 project_id.to_owned(),
                 distro,
@@ -8426,6 +8422,7 @@ impl WatcherCoordinator {
                         continue;
                     }
                     slot.insert(WslProjectWatch::start(
+                        Arc::clone(&self.search),
                         Arc::clone(&self.events),
                         project_id.to_owned(),
                         distro.clone(),
@@ -8539,7 +8536,7 @@ impl WatcherCoordinator {
                 actor.mark_all_rescan();
             }
             actor.retry_due();
-            actor.flush_due();
+            actor.flush_due(&self.search);
 
             let msg = match actor.next_deadline() {
                 Some(deadline) => {
@@ -8643,12 +8640,38 @@ struct HostDirectoryEntry {
     entry_type: String,
 }
 
+struct SearchCaches {
+    tree: Mutex<SearchIndexCache<ProjectTreeEntry>>,
+    files: Mutex<SearchIndexCache<FileEntry>>,
+}
+
+impl SearchCaches {
+    fn new() -> Self {
+        Self {
+            tree: Mutex::new(SearchIndexCache::new(TREE_SEARCH_CACHE_TTL)),
+            files: Mutex::new(SearchIndexCache::new(FILE_SEARCH_CACHE_TTL)),
+        }
+    }
+
+    fn invalidate_prefix(&self, prefix: &str) {
+        self.tree
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate_prefix(prefix);
+        self.files
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate_prefix(prefix);
+    }
+}
+
 struct CachedSearchEntry<T> {
     created_at: Instant,
     entries: Arc<[T]>,
 }
 
 struct SearchIndexCache<T> {
+    revision: u64,
     ttl: Duration,
     order: VecDeque<String>,
     slots: HashMap<String, CachedSearchEntry<T>>,
@@ -8657,10 +8680,28 @@ struct SearchIndexCache<T> {
 impl<T> SearchIndexCache<T> {
     fn new(ttl: Duration) -> Self {
         Self {
+            revision: 0,
             ttl,
             order: VecDeque::new(),
             slots: HashMap::new(),
         }
+    }
+
+    fn get_or_build(cache: &Mutex<Self>, key: String, build: impl FnOnce() -> Vec<T>) -> Arc<[T]> {
+        let revision = {
+            let mut index = cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = index.get(&key) {
+                return hit;
+            }
+            index.revision
+        };
+        let entries: Arc<[T]> = build().into();
+        let mut index = cache.lock().unwrap_or_else(|p| p.into_inner());
+        // A filesystem event during the scan must not repopulate stale results.
+        if index.revision == revision {
+            index.insert(key, Arc::clone(&entries));
+        }
+        entries
     }
 
     fn get(&mut self, key: &str) -> Option<Arc<[T]>> {
@@ -8698,13 +8739,9 @@ impl<T> SearchIndexCache<T> {
     }
 
     fn invalidate_prefix(&mut self, prefix: &str) {
+        self.revision = self.revision.wrapping_add(1);
         self.slots.retain(|k, _| !k.starts_with(prefix));
         self.order.retain(|k| !k.starts_with(prefix));
-    }
-
-    fn clear(&mut self) {
-        self.slots.clear();
-        self.order.clear();
     }
 }
 
@@ -9759,27 +9796,9 @@ impl GitWorkspaceService {
             serde_json::to_string(&sorted_excludes).unwrap_or_default()
         );
 
-        let index = {
-            let mut cache = self
-                .tree_search_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            cache.get(&cache_key)
-        };
-        let entries = match index {
-            Some(cached) => cached,
-            None => {
-                let built: Arc<[ProjectTreeEntry]> = self
-                    .build_tree_search_index(&location, use_ignore_files, &exclude_patterns)
-                    .into();
-                let mut cache = self
-                    .tree_search_cache
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                cache.insert(cache_key, built.clone());
-                built
-            }
-        };
+        let entries = SearchIndexCache::get_or_build(&self.watcher.search.tree, cache_key, || {
+            self.build_tree_search_index(&location, use_ignore_files, &exclude_patterns)
+        });
 
         let folded_query = fold_search_text(raw_query);
         let terms: Vec<&str> = folded_query.split_whitespace().collect();
@@ -9878,27 +9897,9 @@ impl GitWorkspaceService {
             serde_json::to_string(&exclude_patterns).unwrap_or_default()
         );
 
-        let cached = {
-            let mut cache = self
-                .file_search_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            cache.get(&cache_key)
-        };
-        let entries = match cached {
-            Some(c) => c,
-            None => {
-                let built: Arc<[FileEntry]> = self
-                    .build_file_search_index(&location, use_ignore_files, &exclude_patterns)
-                    .into();
-                let mut cache = self
-                    .file_search_cache
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                cache.insert(cache_key, built.clone());
-                built
-            }
-        };
+        let entries = SearchIndexCache::get_or_build(&self.watcher.search.files, cache_key, || {
+            self.build_file_search_index(&location, use_ignore_files, &exclude_patterns)
+        });
         let total_indexed = entries.len();
         if query.is_empty() {
             let sliced: Vec<&FileEntry> = entries.iter().take(limit).collect();
@@ -10738,6 +10739,17 @@ mod tests {
     }
 
     #[test]
+    fn invalidation_during_search_does_not_cache_stale_results() {
+        let search = SearchCaches::new();
+        let files = SearchIndexCache::get_or_build(&search.files, "project|files".into(), || {
+            search.invalidate_prefix("project|");
+            vec![FileEntry::new("gone.rs".into(), false)]
+        });
+        assert_eq!(files.len(), 1);
+        assert!(search.files.lock().unwrap().get("project|files").is_none());
+    }
+
+    #[test]
     fn search_snapshots_share_storage_and_survive_invalidation() {
         let mut cache = SearchIndexCache::new(Duration::from_secs(60));
         let snapshot: Arc<[FileEntry]> = vec![FileEntry::new("src/a.rs".into(), false)].into();
@@ -11039,7 +11051,7 @@ mod tests {
         pending.insert(WatchScope::Git, later);
         actor.pending_targets.insert(child.clone());
         actor.pending_at = Some(now);
-        actor.flush_due();
+        actor.flush_due(&SearchCaches::new());
         assert_eq!(actor.next_deadline(), Some(later));
         assert_eq!(actor.targets[&child].pending.len(), 1);
         assert_eq!(actor.targets[&child].pending[&WatchScope::Git], later);
@@ -11106,7 +11118,7 @@ mod tests {
             .pending
             .insert(WatchScope::Tree, now);
         actor.pending_at = Some(now);
-        actor.flush_due();
+        actor.flush_due(&SearchCaches::new());
         assert!(actor.pending_targets.is_empty());
         assert!(
             actor
@@ -11128,6 +11140,7 @@ mod tests {
         let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
         let watcher = notify::recommended_watcher(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let search = SearchCaches::new();
         let mut ignored = Vec::new();
         let mut normal = Vec::new();
         let mut external_git = Vec::new();
@@ -11171,7 +11184,7 @@ mod tests {
             let start = Instant::now();
             for event in events {
                 actor.handle_event(event);
-                actor.flush_due();
+                actor.flush_due(&search);
                 std::hint::black_box(actor.next_deadline());
             }
             eprintln!("128 targets, {count} {name} events: {:?}", start.elapsed());
@@ -11553,6 +11566,21 @@ mod tests {
         )
         .unwrap();
 
+        let search = |command| {
+            let response = svc
+                .dispatch(
+                    command,
+                    &json!({"projectLocation":loc, "query":"watched.txt"}),
+                )
+                .unwrap();
+            response["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["path"] == "watched.txt")
+        };
+        assert!(!search("searchProjectTree"));
+        assert!(!search("searchProjectFiles"));
         fs::write(repo.join("watched.txt"), "hello").unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -11566,6 +11594,8 @@ mod tests {
             }
         }
         assert!(saw_tree, "expected project-tree-changed event from watcher");
+        assert!(search("searchProjectTree"));
+        assert!(search("searchProjectFiles"));
 
         // Trigger a commit so .git/refs/heads/main updates -> git-changed
         let out = Command::new("git")
