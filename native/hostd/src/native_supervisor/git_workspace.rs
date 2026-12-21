@@ -42,7 +42,7 @@ const GIT_WORKTREE_REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 const CHECKPOINT_TIMEOUT_MS: u64 = 60_000;
 
 const MAX_GIT_STDOUT_BYTES: usize = 50 * 1024 * 1024;
-const MAX_EDITABLE_FILE_SIZE: usize = 1_000_000;
+pub(crate) const MAX_EDITABLE_FILE_SIZE: usize = 1_000_000;
 const MAX_HOST_DIRECTORY_ENTRIES: usize = 5_000;
 const MAX_TREE_SEARCH_INDEX_SIZE: usize = 50_000;
 const MAX_FILE_SEARCH_INDEX_SIZE: usize = 100_000;
@@ -7735,13 +7735,25 @@ impl WatcherActor {
         worktree_path: Option<String>,
         fs_path: &Path,
     ) {
-        self.remove_target(&key);
         let Ok(root) = fs::canonicalize(fs_path).map(|p| strip_windows_verbatim(&p)) else {
+            self.remove_target(&key);
             return;
         };
         if !root.is_dir() {
+            self.remove_target(&key);
             return;
         }
+        if self
+            .targets
+            .get(&key)
+            .is_some_and(|target| target.root == root)
+        {
+            if self.refresh_target_metadata(&key) {
+                self.mark_target_dirty(key, WatchScope::Git, Instant::now() + WATCHER_DEBOUNCE);
+            }
+            return;
+        }
+        self.remove_target(&key);
         let git_dirs = resolve_git_dirs_for_watch(&root);
         let mut paths = HashSet::from([root.clone()]);
         paths.extend(
@@ -7944,7 +7956,14 @@ impl WatcherActor {
                 if let Some(name) = relative_watch_name(&target.root, path) {
                     if name == ".git" {
                         refresh_keys.push(target.key.clone());
-                        if path.is_file() {
+                        if path.is_file()
+                            || matches!(
+                                event.kind,
+                                EventKind::Create(_)
+                                    | EventKind::Remove(_)
+                                    | EventKind::Modify(notify::event::ModifyKind::Name(_))
+                            )
+                        {
                             dirty.push((target.key.clone(), WatchScope::Git));
                         }
                     } else if let Some(git_rel) = name.strip_prefix(".git/") {
@@ -7963,6 +7982,10 @@ impl WatcherActor {
                         continue;
                     }
                     let Some(git_rel) = relative_watch_name(git_dir, path) else {
+                        if route == watch_route(git_dir) {
+                            refresh_keys.push(target.key.clone());
+                            dirty.push((target.key.clone(), WatchScope::Git));
+                        }
                         continue;
                     };
                     if index > 0 && git_rel.starts_with("worktrees/") {
@@ -7991,11 +8014,15 @@ impl WatcherActor {
             self.sync_paths();
         }
         for (key, scope) in dirty {
-            if let Some(target) = self.targets.get_mut(&key) {
-                target.pending.entry(scope).or_insert(deadline);
-                self.pending_targets.insert(key);
-                self.pending_at.get_or_insert(deadline);
-            }
+            self.mark_target_dirty(key, scope, deadline);
+        }
+    }
+
+    fn mark_target_dirty(&mut self, key: WatchTargetKey, scope: WatchScope, deadline: Instant) {
+        if let Some(target) = self.targets.get_mut(&key) {
+            target.pending.entry(scope).or_insert(deadline);
+            self.pending_targets.insert(key);
+            self.pending_at.get_or_insert(deadline);
         }
     }
 
@@ -9190,7 +9217,7 @@ fn score_file_search_entry(
     Some(total + phrase_bonus)
 }
 
-fn is_media_or_pdf_path(path: &str) -> bool {
+pub(crate) fn is_media_or_pdf_path(path: &str) -> bool {
     let ext = Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -10967,6 +10994,30 @@ mod tests {
         actor.remove_target(&child);
         assert!(actor.routes.is_empty());
         assert!(actor.next_deadline().is_none());
+    }
+
+    #[test]
+    fn watcher_repeated_project_watch_preserves_pending_changes() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let key = WatchTargetKey::Project("project".into());
+        actor.insert_target(key.clone(), "project".into(), None, &root);
+        let root = actor.targets[&key].root.clone();
+        actor.handle_event(
+            Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                .add_path(root.join("src.rs")),
+        );
+        let deadline = actor.next_deadline().unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        actor.insert_target(key.clone(), "project".into(), None, &root);
+        assert_eq!(actor.targets[&key].git_dirs, vec![root.join(".git")]);
+        assert!(actor.targets[&key].pending.contains_key(&WatchScope::Git));
+        assert_eq!(actor.next_deadline(), Some(deadline));
+        assert!(actor.targets[&key].pending.contains_key(&WatchScope::Tree));
+        assert!(actor.pending_targets.contains(&key));
     }
 
     #[test]

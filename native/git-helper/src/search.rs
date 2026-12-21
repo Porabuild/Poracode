@@ -427,7 +427,29 @@ impl NativeSearchCache {
         }
 
         let query_lower = params.query.to_lowercase();
+        let cmp = |&(idx_a, score_a): &(usize, u8), &(idx_b, score_b): &(usize, u8)| -> Ordering {
+            let s_ord = score_b.cmp(&score_a);
+            if s_ord != Ordering::Equal {
+                return s_ord;
+            }
+            let ea = &index.entries[idx_a];
+            let eb = &index.entries[idx_b];
+            if ea.is_dir != eb.is_dir {
+                return if !ea.is_dir {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+            }
+            let len_ord = ea.path_utf16_len.cmp(&eb.path_utf16_len);
+            if len_ord != Ordering::Equal {
+                return len_ord;
+            }
+            natural_cmp_ignore_case(index.path(ea), index.path(eb))
+        };
+
         let mut scored: Vec<(usize, u8)> = Vec::new();
+        let mut worst: Option<(usize, u8)> = None;
         for (idx, entry) in index.entries.iter().enumerate() {
             let score = if entry.is_ascii && query_lower.is_ascii() {
                 let name_l = index.folded_name(entry);
@@ -454,30 +476,18 @@ impl NativeSearchCache {
                 }
             };
             if score > 0 {
-                scored.push((idx, score));
+                let candidate = (idx, score);
+                if worst.is_some_and(|w| cmp(&candidate, &w) != Ordering::Less) {
+                    continue;
+                }
+                scored.push(candidate);
+                if scored.len() == params.limit.saturating_mul(2) {
+                    scored.select_nth_unstable_by(params.limit - 1, cmp);
+                    scored.truncate(params.limit);
+                    worst = scored.last().copied();
+                }
             }
         }
-
-        let cmp = |&(idx_a, score_a): &(usize, u8), &(idx_b, score_b): &(usize, u8)| -> Ordering {
-            let s_ord = score_b.cmp(&score_a);
-            if s_ord != Ordering::Equal {
-                return s_ord;
-            }
-            let ea = &index.entries[idx_a];
-            let eb = &index.entries[idx_b];
-            if ea.is_dir != eb.is_dir {
-                return if !ea.is_dir {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                };
-            }
-            let len_ord = ea.path_utf16_len.cmp(&eb.path_utf16_len);
-            if len_ord != Ordering::Equal {
-                return len_ord;
-            }
-            natural_cmp_ignore_case(index.path(ea), index.path(eb))
-        };
 
         let keep = params.limit.min(scored.len());
         if scored.len() > keep {
@@ -1378,6 +1388,41 @@ mod tests {
         assert!(m2.is_match("src/api/types.gen.ts"));
         assert!(m2.is_match("src/types.gen.ts"));
         assert!(!m2.is_match("src/types.ts"));
+    }
+
+    #[test]
+    fn bounded_file_search_matches_full_ranking() {
+        let cache = NativeSearchCache::new();
+        let raw = (0..1000)
+            .rev()
+            .map(|n| (format!("src/file-{n}.ts"), false))
+            .collect();
+        let index = Arc::new(CompactPathIndex::from_raw_entries(raw));
+        insert_lru(
+            &cache.file_slots,
+            build_cache_key("/fixture", true, &[]),
+            normalize_root_key("/fixture"),
+            index,
+            FILES_CACHE_TTL,
+        );
+        let limiter = SubprocessLimiter::new(1);
+        let mut params = SearchParams {
+            root_path: "/fixture",
+            query: "file",
+            limit: 1000,
+            entry_type: None,
+            use_ignore_files: true,
+            exclude_patterns: &[],
+            timeout: Duration::from_secs(1),
+        };
+        let (all, _) = cache.search_files(&params, &limiter);
+        params.limit = 7;
+        let (limited, total) = cache.search_files(&params, &limiter);
+        assert_eq!(total, 1000);
+        assert_eq!(
+            limited.iter().map(|e| &e.path).collect::<Vec<_>>(),
+            all.iter().take(7).map(|e| &e.path).collect::<Vec<_>>()
+        );
     }
 
     #[test]

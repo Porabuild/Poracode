@@ -1119,12 +1119,12 @@ fn build_origin_map(
     out
 }
 
-struct ParsedBatch {
+struct ParsedBatch<'a> {
     thread_id: String,
-    events: Vec<Value>,
+    events: &'a [Value],
 }
 
-fn parse_batches(params: &Value) -> OpResult<Vec<ParsedBatch>> {
+fn parse_batches(params: &Value) -> OpResult<Vec<ParsedBatch<'_>>> {
     let Some(batch_values) = params.get("batches").and_then(Value::as_array) else {
         return Err(failed("params.batches must be an array"));
     };
@@ -1139,10 +1139,7 @@ fn parse_batches(params: &Value) -> OpResult<Vec<ParsedBatch>> {
         let Some(events) = map.get("events").and_then(Value::as_array) else {
             return Err(failed("batch.events must be an array"));
         };
-        batches.push(ParsedBatch {
-            thread_id,
-            events: events.clone(),
-        });
+        batches.push(ParsedBatch { thread_id, events });
     }
     Ok(batches)
 }
@@ -2524,7 +2521,7 @@ fn apply_batches_inner(
     origins: &HashMap<(usize, usize), PayloadOrigin>,
 ) -> OpResult<()> {
     for (batch_idx, batch) in batches.iter().enumerate() {
-        apply_thread_events(conn, &batch.thread_id, &batch.events, batch_idx, origins)?;
+        apply_thread_events(conn, &batch.thread_id, batch.events, batch_idx, origins)?;
     }
     Ok(())
 }
@@ -2564,10 +2561,7 @@ fn op_apply_thread_runtime_events(conn: &Connection, params: &Value) -> OpResult
     if events.is_empty() {
         return Ok(serde_json::json!({"outcome": "committed"}));
     }
-    let batches = vec![ParsedBatch {
-        thread_id,
-        events: events.clone(),
-    }];
+    let batches = vec![ParsedBatch { thread_id, events }];
     let origins = build_origin_map(&batches, params.get("origins"));
     let mut stats = Some(false);
     Ok(
@@ -2607,6 +2601,23 @@ mod tests {
 
     fn op(conn: &Connection, name: &str, params: Value) -> Result<Value, String> {
         super::super::execute_op(conn, name, &params).map_err(|e| e.message)
+    }
+
+    #[test]
+    fn parsed_batches_borrow_event_payloads() -> Result<(), String> {
+        let params = serde_json::json!({"batches": [
+            {"threadId": "t1", "events": [{"payload": {"text": "first"}}]},
+            {"threadId": "t2", "events": [{"payload": {"text": "second"}}]}
+        ]});
+        let batches = parse_batches(&params).map_err(|e| e.message)?;
+        assert_eq!(batches.len(), 2);
+        for (index, batch) in batches.iter().enumerate() {
+            let events = params["batches"][index]["events"]
+                .as_array()
+                .ok_or("missing events")?;
+            assert!(std::ptr::eq(batch.events.as_ptr(), events.as_ptr()));
+        }
+        Ok(())
     }
 
     #[test]

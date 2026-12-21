@@ -1041,18 +1041,7 @@ impl ProviderExecutor {
             return Err("one-shot prompt cancelled".to_owned());
         }
 
-        let guard = lock_unpoisoned(&sink.state);
-        if guard.completed_state.as_deref() == Some("failed")
-            && let Some(err) = &guard.error
-        {
-            return Err(err.clone());
-        }
-        if guard.text.is_empty()
-            && let Some(err) = &guard.error
-        {
-            return Err(err.clone());
-        }
-        Ok(guard.text.clone())
+        sink.take_result()
     }
 
     /// Close all active provider sessions and cleanly shut down the sidecar.
@@ -1109,6 +1098,16 @@ impl OneShotSink {
 
     fn attach_session(&self, session: Arc<dyn ProviderSessionHandle>) {
         *lock_unpoisoned(&self.session) = Some(Arc::downgrade(&session));
+    }
+
+    fn take_result(&self) -> Result<String, String> {
+        let mut state = lock_unpoisoned(&self.state);
+        if (state.completed_state.as_deref() == Some("failed") || state.text.is_empty())
+            && let Some(error) = &state.error
+        {
+            return Err(error.clone());
+        }
+        Ok(std::mem::take(&mut state.text))
     }
 }
 
@@ -9841,6 +9840,23 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn one_shot_result_moves_the_accumulated_stream() {
+        use super::*;
+
+        let sink = OneShotSink::new();
+        for _ in 0..1024 {
+            sink.on_runtime_event(json!({
+                "type": "content.delta", "stream": "assistant_text", "delta": "answer\n"
+            }));
+        }
+        let allocation = lock_unpoisoned(&sink.state).text.as_ptr();
+        let result = sink.take_result().expect("one-shot result");
+        assert_eq!(result, "answer\n".repeat(1024));
+        assert_eq!(result.as_ptr(), allocation);
+        assert!(lock_unpoisoned(&sink.state).text.is_empty());
+    }
+
     #[test]
     fn muse_interrupt_targets_native_turn_with_uuid_v7_command() {
         use super::*;

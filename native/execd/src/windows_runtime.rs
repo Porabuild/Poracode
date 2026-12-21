@@ -2040,6 +2040,8 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                     }
                 }
                 if output.len() > 0 && !ending {
+                    // This record can only be replayed or acknowledged from here on.
+                    output.compact();
                     finals.insert(
                         id.clone(),
                         FinalRecord {

@@ -2629,25 +2629,25 @@ impl EmbeddedDb {
         }
         let limit = limit.clamp(1, 500);
         let fetch_limit = (limit as i64 + 1).to_string();
-        let (mut rows, estimated_bytes) = match before_position {
+        let (mut rows, estimated_bytes, has_more) = match before_position {
             Some(before) => {
                 let before_text = before.to_string();
-                query_rows_with_bytes(
+                query_page_with_bytes(
                     &conn,
                     "SELECT * FROM thread_runtime_items WHERE thread_id = ? AND position < ? \
                      ORDER BY position DESC LIMIT ?",
                     &[thread_id, before_text.as_str(), fetch_limit.as_str()],
+                    limit,
                 )?
             }
-            None => query_rows_with_bytes(
+            None => query_page_with_bytes(
                 &conn,
                 "SELECT * FROM thread_runtime_items WHERE thread_id = ? \
                  ORDER BY position DESC LIMIT ?",
                 &[thread_id, fetch_limit.as_str()],
+                limit,
             )?,
         };
-        let has_more = rows.len() > limit;
-        rows.truncate(limit);
         rows.reverse();
         let estimated_bytes =
             estimated_bytes.saturating_add(load_item_streams(&conn, thread_id, &mut rows)?);
@@ -2743,25 +2743,25 @@ impl EmbeddedDb {
             },
         };
         let fetch_limit = (limit as i64 + 1).to_string();
-        let (mut rows, estimated_bytes) = match before_idx {
+        let (mut rows, estimated_bytes, has_more) = match before_idx {
             Some(before) => {
                 let before_text = before.to_string();
-                query_rows_with_bytes(
+                query_page_with_bytes(
                     &conn,
                     "SELECT * FROM thread_completed_turns WHERE thread_id = ? AND idx < ? \
                      ORDER BY idx DESC LIMIT ?",
                     &[thread_id, before_text.as_str(), fetch_limit.as_str()],
+                    limit,
                 )?
             }
-            None => query_rows_with_bytes(
+            None => query_page_with_bytes(
                 &conn,
                 "SELECT * FROM thread_completed_turns WHERE thread_id = ? \
                  ORDER BY idx DESC LIMIT ?",
                 &[thread_id, fetch_limit.as_str()],
+                limit,
             )?,
         };
-        let has_more = rows.len() > limit;
-        rows.truncate(limit);
         rows.reverse();
         let turns: Vec<Value> = rows.into_iter().map(turn_row_view).collect();
         shrink_sqlite_memory_locked(&conn, estimated_bytes);
@@ -3115,15 +3115,30 @@ fn query_rows_with_bytes(
     sql: &str,
     params: &[&str],
 ) -> Result<(Vec<Value>, usize), String> {
+    let (rows, bytes, _) = query_page_with_bytes(conn, sql, params, usize::MAX)?;
+    Ok((rows, bytes))
+}
+
+fn query_page_with_bytes(
+    conn: &Connection,
+    sql: &str,
+    params: &[&str],
+    limit: usize,
+) -> Result<(Vec<Value>, usize, bool), String> {
     let mut estimated_bytes = 0usize;
+    let mut has_more = false;
     let rows = {
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows = Vec::new();
-        let row_iter = stmt
+        let mut row_iter = stmt
             .query(rusqlite::params_from_iter(params.iter()))
             .map_err(|e| e.to_string())?;
-        let mut mapped = row_iter.mapped(|row| {
+        while let Some(row) = row_iter.next().map_err(|e| e.to_string())? {
+            if rows.len() == limit {
+                has_more = true;
+                break;
+            }
             let mut map = Map::new();
             let mut row_bytes = 0usize;
             for (index, name) in names.iter().enumerate() {
@@ -3133,16 +3148,12 @@ fn query_rows_with_bytes(
                 row_bytes = row_bytes.saturating_add(sqlite_value_estimated_bytes(&raw));
                 map.insert(name.clone(), sqlite_value_to_json(&raw));
             }
-            Ok((Value::Object(map), row_bytes))
-        });
-        for item in &mut mapped {
-            let (val, row_bytes) = item.map_err(|e| e.to_string())?;
             estimated_bytes = estimated_bytes.saturating_add(row_bytes);
-            rows.push(val);
+            rows.push(Value::Object(map));
         }
         rows
     };
-    Ok((rows, estimated_bytes))
+    Ok((rows, estimated_bytes, has_more))
 }
 
 /// Run a `SELECT` and map every row to a JSON object keyed by column name.
@@ -5201,6 +5212,35 @@ mod tests {
             .expect("page")
             .expect("present");
         assert_eq!(page["items"].as_array().map(Vec::len), Some(2));
+        let first = db
+            .thread_history_items_page("t-large", 1, None)
+            .expect("first page")
+            .expect("present");
+        assert_eq!(first["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(first["hasMore"], true);
+        let before = first["nextCursor"].as_i64().expect("cursor");
+        let second = db
+            .thread_history_items_page("t-large", 1, Some(before))
+            .expect("second page")
+            .expect("present");
+        assert_eq!(second["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(second["hasMore"], false);
+        assert_eq!(second["nextCursor"], Value::Null);
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn history_page_does_not_materialize_the_extra_row() {
+        let conn = Connection::open_in_memory().expect("connection");
+        let (rows, bytes, has_more) = query_page_with_bytes(
+            &conn,
+            "SELECT 'small' AS payload UNION ALL SELECT zeroblob(1000000)",
+            &[],
+            1,
+        )
+        .expect("page");
+        assert_eq!(rows, vec![json!({"payload": "small"})]);
+        assert_eq!(bytes, "payload".len() + "small".len());
+        assert!(has_more);
     }
 }

@@ -671,7 +671,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Some(limit) => json!({ "threadListLimit": limit }),
         None => json!({}),
     };
-    let legacy = match db.execute_op("read_legacy_shell_catalog", &json!({ "query": query })) {
+    let mut legacy = match db.execute_op("read_legacy_shell_catalog", &json!({ "query": query })) {
         Ok(val) => val,
         Err(err) => return V3Response::error(400, &err.code, &err.message),
     };
@@ -679,31 +679,30 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         return map_catalog_read_result(legacy, false, None);
     }
     let mut projects = legacy
-        .get("projects")
-        .and_then(Value::as_array)
-        .cloned()
+        .get_mut("projects")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
     for project in &mut projects {
         sanitize_remote_project(project);
     }
     let mut threads = legacy
-        .get("threads")
-        .and_then(Value::as_array)
-        .cloned()
+        .get_mut("threads")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
     for thread in &mut threads {
         strip_null_keys(thread);
     }
     let summaries = legacy
-        .get("summaries")
-        .filter(|v| v.is_object())
-        .cloned()
+        .as_object_mut()
+        .and_then(|object| object.remove("summaries"))
+        .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     let mut out = Map::new();
     out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
     out.insert("snapshotEpoch".to_owned(), json!(snapshot_epoch));
     out.insert("projects".to_owned(), Value::Array(projects));
-    out.insert("threads".to_owned(), Value::Array(threads.clone()));
     if let Some(cursor) = legacy
         .get("nextCursor")
         .and_then(Value::as_str)
@@ -724,6 +723,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             ctx.supplemental_git_summaries(&ids)
         },
     );
+    out.insert("threads".to_owned(), Value::Array(threads));
     out.insert("updatedAt".to_owned(), json!(now_iso()));
     V3Response::json(200, Value::Object(out))
 }
@@ -2357,6 +2357,19 @@ mod tests {
         )
         .expect("project");
 
+        for (index, id) in ["t1", "t2"].into_iter().enumerate() {
+            db.upsert_thread(
+                &json!({
+                    "id": id, "projectId": "p1", "title": id, "agentKind": "claude",
+                    "config": {"model": "sonnet"}, "status": "idle", "attention": "none",
+                    "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"
+                }),
+                index as i64,
+                &events,
+            )
+            .expect("thread");
+        }
+
         let (ctx_helper, token) = test_ctx(&db, &auth, &events, "helper");
         let env_helper = build_environment_descriptor(&ctx_helper);
         assert!(env_helper["capabilities"]["boundedReads"].is_object());
@@ -2414,6 +2427,28 @@ mod tests {
             assert!(body["updatedAt"].is_string());
             assert!(body["projects"][0].get("icon").is_none());
         }
+
+        let page = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/snapshot",
+                query: &[("threadLimit".to_owned(), "1".to_owned())],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx_desktop,
+        )
+        .expect("matched legacy snapshot");
+        assert_eq!(page.status, 200);
+        let page: Value = serde_json::from_slice(&page.body).expect("page json");
+        assert_eq!(page["threads"].as_array().expect("threads").len(), 1);
+        assert_eq!(page["threads"][0]["id"], "t1");
+        assert!(
+            page["threadsNextCursor"]
+                .as_str()
+                .is_some_and(|cursor| !cursor.is_empty())
+        );
+        assert!(page["runtimeSummariesByThread"].is_object());
 
         let statuses = dispatch_v3_api(
             &V3Request {

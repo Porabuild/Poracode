@@ -17,6 +17,52 @@ use super::{
 
 const HISTORY_RESUME_REPLAY_MAX_WIRE_BYTES: usize = 1024 * 1024;
 
+fn history_projection(req: &V3Request<'_>) -> Result<(bool, bool), V3Response> {
+    let reads = req.query_param("reads");
+    let projection = req.query_param("projection");
+    let defer = req.query_param("deferBodies");
+    if projection.is_some_and(|p| p != "details-v1")
+        || (projection.is_some() && reads != Some(REMOTE_BOUNDED_READS_DECLARATION))
+    {
+        return Err(V3Response::error(
+            400,
+            "invalid_history_projection",
+            "Compact history requires bounded reads.",
+        ));
+    }
+    if defer.is_some_and(|d| d != "file_change") || (defer.is_some() && projection.is_none()) {
+        return Err(V3Response::error(
+            400,
+            "invalid_history_defer_bodies",
+            "Body deferral requires the compact history projection.",
+        ));
+    }
+    Ok((projection.is_some(), defer.is_some()))
+}
+
+fn history_items_limit(req: &V3Request<'_>, bounded: bool) -> Result<i64, V3Response> {
+    let limit = match req.query_param("limit") {
+        None if bounded => Some(500),
+        Some(raw)
+            if !bounded || (!raw.starts_with('0') && raw.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            raw.parse::<i64>().ok()
+        }
+        _ => None,
+    };
+    limit.filter(|n| (1..=500).contains(n)).ok_or_else(|| {
+        V3Response::error(
+            400,
+            if bounded {
+                "invalid_thread_limit"
+            } else {
+                "invalid_request"
+            },
+            "limit must be an integer between 1 and 500.",
+        )
+    })
+}
+
 fn encode_completed_turn_cursor(idx: i64) -> String {
     let json = format!("{{\"i\":{idx}}}");
     format!(
@@ -353,6 +399,9 @@ fn handle_history_changes(
         Ok(flag) => flag,
         Err(resp) => return resp,
     };
+    if let Err(resp) = history_projection(req) {
+        return resp;
+    }
     if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) || !notices_declared {
         return V3Response::error(
             400,
@@ -588,13 +637,26 @@ fn handle_history_conversation(
         Ok(flag) => flag,
         Err(resp) => return resp,
     };
+    if let Err(resp) = history_projection(req) {
+        return resp;
+    }
+    if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) {
+        return V3Response::error(
+            400,
+            "invalid_reads_capability",
+            "Conversation history requires bounded reads.",
+        );
+    }
     if let Err(resp) = check_runtime_notice_gate(db, thread_id, notices_declared) {
         return resp;
     }
     if !db.thread_exists(thread_id) {
         return V3Response::error(404, "thread_not_found", "Thread not found.");
     }
-    let limit = req.query_i64("limit").unwrap_or(50).clamp(1, 500);
+    let limit = match history_items_limit(req, true) {
+        Ok(limit) => limit,
+        Err(resp) => return resp,
+    };
     let before = req.query_i64("beforePosition");
     match db.execute_op(
         "read_thread_conversation_page",
@@ -629,13 +691,28 @@ fn handle_history_items(
         Ok(flag) => flag,
         Err(resp) => return resp,
     };
+    let (compact_details, defer_files) = match history_projection(req) {
+        Ok(projection) => projection,
+        Err(resp) => return resp,
+    };
     if !db.thread_exists(thread_id) {
         return V3Response::error(404, "thread_not_found", "Thread not found.");
     }
-    let limit = req.query_i64("limit").unwrap_or(50).clamp(1, 200);
+    let limit = match history_items_limit(req, req.query_param("reads").is_some()) {
+        Ok(limit) => limit,
+        Err(resp) => return resp,
+    };
     let before = req
         .query_i64("beforePosition")
         .or_else(|| req.query_i64("beforeSeq"));
+    if req.query_param("beforePosition").is_some() && !before.is_some_and(|n| n >= 0)
+        || req.query_param("targetTimelineEntryCount").is_some()
+            && !req
+                .query_i64("targetTimelineEntryCount")
+                .is_some_and(|n| (1..=100).contains(&n))
+    {
+        return V3Response::error(400, "invalid_request", "Invalid history page bounds.");
+    }
     let runtime_notice = match check_runtime_notice_gate(db, thread_id, notices_declared) {
         Ok(notice) => notice,
         Err(resp) => return resp,
@@ -649,10 +726,6 @@ fn handle_history_items(
                 "reads must be \"bounded-v1\" when present.",
             );
         }
-        let compact_details = req.query_param("projection") == Some("details-v1");
-        let defer_files = req
-            .query_param("deferBodies")
-            .is_some_and(|v| v == "1" || v == "true");
         let mut op_params = json!({
             "input": {
                 "threadId": thread_id,
@@ -735,6 +808,10 @@ fn handle_thread_history(
         Ok(flag) => flag,
         Err(resp) => return resp,
     };
+    let (compact_details, defer_files) = match history_projection(req) {
+        Ok(projection) => projection,
+        Err(resp) => return resp,
+    };
     let snapshot_seq = ctx.events.current_seq();
     let mut thread = match db.execute_op("read_thread", &json!({ "id": thread_id })) {
         Ok(val) if !val.is_null() => val,
@@ -767,10 +844,15 @@ fn handle_thread_history(
         }
         let target = req.query_i64("targetTimelineEntryCount").unwrap_or(40);
         let limit = req.query_i64("completedTurnsLimit").unwrap_or(200);
-        let compact_details = req.query_param("projection") == Some("details-v1");
-        let defer_files = req
-            .query_param("deferBodies")
-            .is_some_and(|v| v == "1" || v == "true");
+        let turn_active = thread
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|status| {
+                matches!(
+                    status,
+                    "launching" | "working" | "needs_approval" | "needs_reply"
+                )
+            });
         let caps = resolve_catalog_caps(req);
         let history_cache = req.query_param("historyCache");
         let history_revision = req.query_param("historyRevision");
@@ -787,7 +869,7 @@ fn handle_thread_history(
         let input = json!({
             "compactDetails": compact_details,
             "deferFileChangeBodies": defer_files,
-            "deferUnsettledFileChanges": defer_files,
+            "deferUnsettledFileChanges": defer_files && !turn_active,
             "includeTerminalScrollback": is_terminal && !omit_scrollback,
             "completedTurnsLimit": limit,
             "targetTimelineEntryCount": target,
@@ -3106,6 +3188,18 @@ mod tests {
                     "threadId": "t1",
                     "itemId": "cmd-item-1"
                 }),
+                json!({
+                    "type": "item.started", "threadId": "t1",
+                    "itemId": "file-1", "itemType": "file_change",
+                    "payload": {
+                        "path": "src/lib.rs",
+                        "diffSummary": { "added": 1, "removed": 0 },
+                        "diff": "x".repeat(8192)
+                    }
+                }),
+                json!({
+                    "type": "item.completed", "threadId": "t1", "itemId": "file-1"
+                }),
             ],
             &events,
         )
@@ -3244,6 +3338,8 @@ mod tests {
         let history_query = vec![
             ("reads".to_owned(), "bounded-v1".to_owned()),
             ("notices".to_owned(), "v1".to_owned()),
+            ("projection".to_owned(), "details-v1".to_owned()),
+            ("deferBodies".to_owned(), "file_change".to_owned()),
         ];
         let hist = dispatch_v3_api(
             &V3Request {
@@ -3259,6 +3355,7 @@ mod tests {
         assert_eq!(hist.status, 200);
         let hist_json: Value = serde_json::from_slice(&hist.body).expect("hist json");
         assert_eq!(hist_json["reads"], json!("bounded-v1"));
+        assert_eq!(hist_json["historyProjection"], json!("details-v1"));
         assert_eq!(
             hist_json["runtimeItems"]
                 .as_array()
@@ -3266,13 +3363,34 @@ mod tests {
                 .iter()
                 .filter_map(|item| item.get("id").and_then(Value::as_str))
                 .collect::<Vec<_>>(),
-            vec!["cmd-item-1"]
+            vec!["cmd-item-1", "file-1"]
         );
+        let file = &hist_json["runtimeItems"][1];
+        assert_eq!(file["detailsDeferred"], true);
+        assert!(file["payload"].get("diff").is_none());
+        assert_eq!(file["payload"]["path"], "src/lib.rs");
         assert!(
             hist_json["runtimeResumeCursor"]
                 .as_str()
                 .is_some_and(|c| c.starts_with("hr1."))
         );
+
+        for (limit, expected) in [("500", 200), ("501", 400), ("0", 400), ("bad", 400)] {
+            let mut query = history_query.clone();
+            query.push(("limit".to_owned(), limit.to_owned()));
+            let response = dispatch_v3_api(
+                &V3Request {
+                    method: "GET",
+                    path: "/api/threads/t1/history/items",
+                    query: &query,
+                    headers: &headers,
+                    body: &[],
+                },
+                &ctx,
+            )
+            .expect("items matched");
+            assert_eq!(response.status, expected, "limit={limit}");
+        }
 
         // A missing revision must not match an empty stamp from a failed read.
         receipt_db
@@ -3318,6 +3436,21 @@ mod tests {
         assert_eq!(detail.status, 200);
         let detail_json: Value = serde_json::from_slice(&detail.body).expect("detail json");
         assert!(detail_json["item"]["streams"].is_object());
+
+        let detail = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/t1/history/items/file-1",
+                query: &detail_query,
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("file detail matched");
+        assert_eq!(detail.status, 200);
+        let full: Value = serde_json::from_slice(&detail.body).expect("file detail");
+        assert_eq!(full["item"]["payload"]["diff"], "x".repeat(8192));
 
         // Thread reorder via catalog_intent_v2 succeeds.
         let mut cmd_headers = headers.clone();

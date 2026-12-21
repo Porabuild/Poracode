@@ -7,10 +7,10 @@ use super::{
     read_runtime_item_row, runtime_item_value, select_page, thread_has_inline_image_refs,
 };
 use crate::export_session::projections;
-use crate::js_json::json_string;
+use crate::js_json::{json_string, write_value};
 use crate::writer::{OpResult, failed, sql_failed};
 use rusqlite::{Connection, params};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 
 const SOFT_WIRE: i64 = 2 * 1024 * 1024;
@@ -39,25 +39,31 @@ pub(super) struct Window {
 
 impl Window {
     pub(super) fn body(&self, count: usize, compact: bool, notice: Option<&Value>) -> String {
-        let mut page = Map::new();
-        page.insert(
-            "items".into(),
-            Value::Array(self.items[..count].iter().rev().cloned().collect()),
-        );
+        let mut body = String::from("{\"items\":[");
+        for (index, item) in self.items[..count].iter().rev().enumerate() {
+            if index > 0 {
+                body.push(',');
+            }
+            write_value(item, &mut body);
+        }
+        body.push(']');
         if compact {
-            page.insert("historyProjection".into(), json!("details-v1"));
+            body.push_str(",\"historyProjection\":\"details-v1\"");
         }
-        let cursor = if count > 0 && (self.omitted || count < self.meta.len()) {
-            self.meta[count - 1]["position"].clone()
+        body.push_str(",\"nextCursor\":");
+        if count > 0 && (self.omitted || count < self.meta.len()) {
+            write_value(&self.meta[count - 1]["position"], &mut body);
         } else {
-            Value::Null
-        };
-        page.insert("nextCursor".into(), cursor);
-        page.insert("reads".into(), json!(CATALOG_READS_CAPABILITY));
-        if let Some(value) = notice.filter(|value| value.is_object()) {
-            page.insert("runtimeNotice".into(), value.clone());
+            body.push_str("null");
         }
-        json_string(&Value::Object(page)) + "\n"
+        body.push_str(",\"reads\":");
+        write_value(&json!(CATALOG_READS_CAPABILITY), &mut body);
+        if let Some(value) = notice.filter(|value| value.is_object()) {
+            body.push_str(",\"runtimeNotice\":");
+            write_value(value, &mut body);
+        }
+        body.push_str("}\n");
+        body
     }
 
     /// Fit the actual UTF-8 body and decoded UTF-16 length. Avoid splitting a
@@ -576,4 +582,49 @@ pub(crate) fn detail(conn: &Connection, params: &Value) -> OpResult<Value> {
         .ok_or_else(|| failed("Invalid history item identity or stream map."))?;
     tx.commit().map_err(sql_failed)?;
     Ok(previews.finish(json!({"item":item,"position":row.position})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_body_matches_page_serialization() {
+        let notice = json!({"message": "é\n\"notice\"", "cost": 0.000003});
+        for omitted in [false, true] {
+            let window = Window {
+                meta: vec![json!({"position": 9}), json!({"position": 4})],
+                items: vec![json!({"text": "first\n\""}), json!({"text": "世界"})],
+                omitted,
+            };
+            for count in 0..=window.items.len() {
+                for compact in [false, true] {
+                    for notice in [None, Some(&notice)] {
+                        let mut page = serde_json::Map::new();
+                        page.insert(
+                            "items".into(),
+                            Value::Array(window.items[..count].iter().rev().cloned().collect()),
+                        );
+                        if compact {
+                            page.insert("historyProjection".into(), json!("details-v1"));
+                        }
+                        let cursor = if count > 0 && (omitted || count < window.meta.len()) {
+                            window.meta[count - 1]["position"].clone()
+                        } else {
+                            Value::Null
+                        };
+                        page.insert("nextCursor".into(), cursor);
+                        page.insert("reads".into(), json!(CATALOG_READS_CAPABILITY));
+                        if let Some(value) = notice {
+                            page.insert("runtimeNotice".into(), value.clone());
+                        }
+                        assert_eq!(
+                            window.body(count, compact, notice),
+                            json_string(&Value::Object(page)) + "\n"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

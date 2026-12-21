@@ -919,11 +919,10 @@ pub(crate) fn serve_connection_v3(
                     }
                 }
                 // Keep the reservation with each sequenced event until gaps close.
-                let (terminals, controls): (Vec<_>, Vec<_>) = batch
+                let (mut terminals, controls): (Vec<_>, Vec<_>) = batch
                     .into_iter()
                     .partition(|msg| matches!(msg.message, BusMessage::TerminalOutput(_)));
-                let merged =
-                    coalesce_bus_batch(terminals.iter().map(|m| m.message.clone()).collect());
+                let merged = coalesce_terminal_deliveries(&mut terminals);
                 let mut guard = lock_outbound(&outbound_for_delivery);
                 for delivery in controls {
                     if closed_for_delivery.load(Ordering::Acquire) || !guard.deliver(delivery) {
@@ -1740,14 +1739,11 @@ fn handle_terminal_watch_msg(
 ) -> bool {
     {
         let mut out = lock_outbound(outbound);
-        out.pending_v2_baselines.remove(terminal_id);
-        let Some(sync) = cursor_sync else {
-            out.terminal_watches
-                .insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
-            out.sync_watched_threads();
-            return true;
-        };
-        if sync.version != 1 && sync.version != 2 {
+        if let Some(sync) = cursor_sync.as_ref()
+            && sync.version != 1
+            && sync.version != 2
+        {
+            out.pending_v2_baselines.remove(terminal_id);
             out.terminal_watches.remove(terminal_id);
             out.sync_watched_threads();
             drop(out);
@@ -1760,6 +1756,29 @@ fn handle_terminal_watch_msg(
                 Some("unsupported-version"),
             );
         }
+        if !out.terminal_watches.contains_key(terminal_id)
+            && out.terminal_watches.len() >= crate::ws_scoping::MAX_TERMINAL_WATCHES_PER_CLIENT
+        {
+            drop(out);
+            return match cursor_sync {
+                Some(sync) => send_watch_error(
+                    outbound,
+                    terminal_id,
+                    &sync.watch_id,
+                    "unavailable",
+                    true,
+                    Some("client-watch-capacity"),
+                ),
+                None => true,
+            };
+        }
+        out.pending_v2_baselines.remove(terminal_id);
+        let Some(sync) = cursor_sync else {
+            out.terminal_watches
+                .insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
+            out.sync_watched_threads();
+            return true;
+        };
         if options.native_supervisor.is_none() && options.supervisor_bridge.is_none() {
             out.terminal_watches.remove(terminal_id);
             out.sync_watched_threads();
@@ -2013,7 +2032,17 @@ fn lock_watched(watched: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<Stri
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn coalesce_bus_batch(msgs: Vec<BusMessage>) -> Vec<BusMessage> {
+fn coalesce_terminal_deliveries(deliveries: &mut [DeliveryMessage]) -> Vec<BusMessage> {
+    // Keep the delivery reservations alive until the merged output is sent.
+    coalesce_bus_batch(deliveries.iter_mut().map(|delivery| {
+        std::mem::replace(
+            &mut delivery.message,
+            BusMessage::TerminalOutput(Value::Null),
+        )
+    }))
+}
+
+fn coalesce_bus_batch(msgs: impl IntoIterator<Item = BusMessage>) -> Vec<BusMessage> {
     let mut control = Vec::new();
     let mut terminals: Vec<Value> = Vec::new();
     let mut tail_by_thread: HashMap<String, usize> = HashMap::new();
@@ -2467,6 +2496,88 @@ mod tests {
             watched_threads: Arc::new(Mutex::new(HashSet::new())),
         };
         (client, out)
+    }
+
+    #[test]
+    fn terminal_watch_capacity_allows_replacement_and_release() {
+        let (mut client, out) = loopback_outbound();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
+        let outbound = Mutex::new(out);
+        let options = WsConnectionOptions {
+            scopes: HashSet::from(["terminal:read".to_owned()]),
+            ..Default::default()
+        };
+        let limit = crate::ws_scoping::MAX_TERMINAL_WATCHES_PER_CLIENT;
+        for index in 0..limit {
+            assert!(handle_terminal_watch_msg(
+                &outbound,
+                &format!("t{index}"),
+                None,
+                &options
+            ));
+        }
+        assert!(handle_terminal_watch_msg(
+            &outbound, "overflow", None, &options
+        ));
+        assert_eq!(lock_outbound(&outbound).terminal_watches.len(), limit);
+        let sync = crate::ws_scoping::TerminalCursorSyncRequest {
+            version: 2,
+            watch_id: "watch".to_owned(),
+            max_chunk_bytes: None,
+            max_window_bytes: None,
+            resume: None,
+        };
+        assert!(handle_terminal_watch_msg(
+            &outbound,
+            "overflow",
+            Some(sync.clone()),
+            &options
+        ));
+        let expected = json!({
+            "type": "terminal-watch-result", "id": "overflow",
+            "cursorSync": {
+                "version": 1, "watchId": "watch",
+                "result": {
+                    "status": "error", "code": "unavailable",
+                    "retryable": true, "reason": "client-watch-capacity"
+                }
+            }
+        });
+        let frame = encode_ws_frame(OP_TEXT, expected.to_string().as_bytes(), false);
+        let mut received = vec![0; frame.len()];
+        client.read_exact(&mut received).expect("capacity response");
+        assert_eq!(received, frame);
+        // An existing ID is admitted even at capacity. Without a supervisor,
+        // the reliable replacement fails as unavailable and releases the ID.
+        assert!(handle_terminal_watch_msg(
+            &outbound,
+            "t0",
+            Some(sync),
+            &options
+        ));
+        assert!(!lock_outbound(&outbound).terminal_watches.contains_key("t0"));
+        let bus = EventBus::new();
+        assert!(handle_text(
+            &outbound,
+            br#"{"type":"terminal-unwatch","id":"t1"}"#,
+            &bus,
+            "connection",
+            &options
+        ));
+        assert!(handle_terminal_watch_msg(
+            &outbound, "overflow", None, &options
+        ));
+        let out = lock_outbound(&outbound);
+        assert!(out.terminal_watches.contains_key("overflow"));
+        assert!(!out.terminal_watches.contains_key("t1"));
+        assert!(
+            out.watched_threads
+                .lock()
+                .expect("watched")
+                .contains("overflow")
+        );
     }
 
     #[test]
@@ -3605,6 +3716,34 @@ mod tests {
             .expect("close");
         let _ = read_raw(&mut client);
         handle.join().expect("clean join");
+    }
+
+    #[test]
+    fn coalesce_terminal_deliveries_moves_payload_and_retains_reservations() {
+        let payload = json!({"threadId": "t", "data": "x".repeat(32_000)});
+        let data_ptr = payload["data"].as_str().expect("data").as_ptr();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let message = BusMessage::TerminalOutput(payload);
+        let bytes = delivery_message_bytes(&message);
+        assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
+        assert!(reserve_delivery_bytes(
+            &WS_DELIVERY_BYTES,
+            bytes,
+            usize::MAX
+        ));
+        let mut deliveries = vec![DeliveryMessage {
+            message,
+            bytes,
+            queued: Arc::clone(&queued),
+        }];
+        let merged = coalesce_terminal_deliveries(&mut deliveries);
+        assert!(
+            matches!(merged.as_slice(), [BusMessage::TerminalOutput(value)]
+            if value["data"].as_str().expect("data").as_ptr() == data_ptr)
+        );
+        assert_eq!(queued.load(Ordering::Acquire), bytes);
+        drop(deliveries);
+        assert_eq!(queued.load(Ordering::Acquire), 0);
     }
 
     #[test]

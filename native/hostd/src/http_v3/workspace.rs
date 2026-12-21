@@ -2207,6 +2207,8 @@ fn handle_port_operation(
 const MAX_LOCAL_PROJECT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 fn try_read_local_project_file(payload: &Value) -> Option<Value> {
+    use crate::native_supervisor::git_workspace::{MAX_EDITABLE_FILE_SIZE, is_media_or_pdf_path};
+
     let loc = payload.get("projectLocation")?;
     if loc.get("kind").and_then(Value::as_str) != Some("posix") {
         return None;
@@ -2223,30 +2225,52 @@ fn try_read_local_project_file(payload: &Value) -> Option<Value> {
     if !resolved.starts_with(&root) {
         return None;
     }
+    if is_media_or_pdf_path(req_path) {
+        return None;
+    }
     let file = open_regular_file_nofollow(&resolved).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_LOCAL_PROJECT_FILE_BYTES {
+    if !meta.is_file() {
         return None;
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.take(MAX_LOCAL_PROJECT_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_LOCAL_PROJECT_FILE_BYTES {
-        return None;
-    }
-    let content = String::from_utf8(bytes).ok()?;
     let modified_ms = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
-        .unwrap_or(0);
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+    if meta.len() > MAX_EDITABLE_FILE_SIZE as u64 {
+        return Some(json!({
+            "path": req_path,
+            "status": "too_large",
+            "modifiedAtMs": modified_ms,
+            "sizeBytes": meta.len(),
+        }));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(MAX_EDITABLE_FILE_SIZE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_EDITABLE_FILE_SIZE || bytes.contains(&0) {
+        return None;
+    }
+    let has_bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
+    if has_bom {
+        drop(bytes.drain(..3));
+    }
+    let content = String::from_utf8(bytes).ok()?;
+    let line_ending = if content.contains("\r\n") {
+        "crlf"
+    } else {
+        "lf"
+    };
     Some(json!({
         "path": req_path,
         "status": "ready",
         "modifiedAtMs": modified_ms,
         "content": content,
+        "lineEnding": line_ending,
+        "hasBom": has_bom,
     }))
 }
 
@@ -3654,7 +3678,39 @@ mod tests {
     };
 
     #[test]
-    fn project_commands_reorder_via_catalog_intent_and_read_local_large_file() {
+    fn local_editor_read_respects_size_and_encoding() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let read = |path: &str| {
+            super::try_read_local_project_file(&json!({
+                "projectLocation": { "kind": "posix", "path": tmp.path().to_string_lossy() },
+                "path": path
+            }))
+        };
+
+        std::fs::write(tmp.path().join("text.txt"), b"\xef\xbb\xbfhello\r\nworld")
+            .expect("write text");
+        let text = read("text.txt").expect("read text");
+        assert_eq!(text["content"], json!("hello\r\nworld"));
+        assert_eq!(text["lineEnding"], json!("crlf"));
+        assert_eq!(text["hasBom"], json!(true));
+
+        std::fs::write(tmp.path().join("binary.txt"), b"a\0b").expect("write binary");
+        std::fs::write(tmp.path().join("invalid.txt"), [0xff]).expect("write invalid");
+        std::fs::write(tmp.path().join("image.png"), b"text").expect("write media");
+        assert!(read("binary.txt").is_none());
+        assert!(read("invalid.txt").is_none());
+        assert!(read("image.png").is_none());
+
+        let file = std::fs::File::create(tmp.path().join("large.txt")).expect("create large");
+        file.set_len(1_000_001).expect("size large");
+        let large = read("large.txt").expect("read large metadata");
+        assert_eq!(large["status"], json!("too_large"));
+        assert_eq!(large["sizeBytes"], json!(1_000_001));
+        assert!(large.get("content").is_none());
+    }
+
+    #[test]
+    fn project_commands_reorder_via_catalog_intent_and_read_local_file() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
         let auth = AuthStore::open(&tmp.path().join("auth.json"));
@@ -3683,8 +3739,17 @@ mod tests {
         let repo_b = tmp.path().join("repo-b");
         std::fs::create_dir_all(&repo_a).expect("mkdir a");
         std::fs::create_dir_all(&repo_b).expect("mkdir b");
-        let large_bytes = vec![b'x'; 20 * 1024 * 1024];
-        std::fs::write(repo_a.join("big.txt"), &large_bytes).expect("write big file");
+        std::fs::File::create(repo_a.join("big.txt"))
+            .expect("create big file")
+            .set_len(20 * 1024 * 1024)
+            .expect("size big file");
+        let large_payload = json!({
+            "projectLocation": { "kind": "posix", "path": repo_a.to_string_lossy() },
+            "path": "big.txt"
+        });
+        let large = super::try_read_local_project_file(&large_payload).expect("large metadata");
+        assert_eq!(large["status"], json!("too_large"));
+        assert_eq!(large["sizeBytes"], json!(20 * 1024 * 1024));
 
         db.upsert_project(
             &json!({
@@ -3782,7 +3847,7 @@ mod tests {
         }
         assert!(saw_projects_changed);
 
-        // Local 20 MiB readProjectFile succeeds directly without supervisor bridge.
+        // Local editor reads return size metadata directly without the supervisor bridge.
         let proc_headers = vec![
             ("authorization".to_owned(), format!("Bearer {token}")),
             (
@@ -3811,10 +3876,9 @@ mod tests {
         .expect("matched proc");
         assert_eq!(file_resp.status, 200);
         let file_json: Value = serde_json::from_slice(&file_resp.body).expect("file json");
-        assert_eq!(
-            file_json["result"]["content"].as_str().map(str::len),
-            Some(20 * 1024 * 1024)
-        );
+        assert_eq!(file_json["result"]["status"], json!("too_large"));
+        assert_eq!(file_json["result"]["sizeBytes"], json!(20 * 1024 * 1024));
+        assert!(file_json["result"].get("content").is_none());
     }
 
     #[test]
