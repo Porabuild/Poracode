@@ -660,10 +660,12 @@ export const sharedSettingsSchema = z.object({
   /** Enable the desktop's remote access server for paired mobile/browser clients. */
   remoteAccessEnabled: z.boolean(),
   /**
-   * Retired: the desktop listens on the LAN whenever remote access is enabled, so
-   * this no longer gates anything. Kept so older settings files stay valid.
+   * Retired: Node ignored this flag. Keep older settings valid without
+   * treating a stale value as an explicit choice for remoteAccessLanAllowed.
    */
   remoteAccessLanEnabled: z.boolean(),
+  /** Allow local network connections when Remote Access is enabled. */
+  remoteAccessLanAllowed: z.boolean(),
   /**
    * Advertise a Tailscale MagicDNS HTTPS URL for remote access. When enabled and
    * the local Tailscale daemon is healthy, the app runs `tailscale serve` to
@@ -1044,6 +1046,7 @@ export const defaultSharedSettings: SharedSettings = {
   closeToTray: true,
   remoteAccessEnabled: false,
   remoteAccessLanEnabled: false,
+  remoteAccessLanAllowed: true,
   remoteAccessTailscaleHttps: false,
   remoteAccessAdvertisedUrl: "",
   threadRemoveAction: "archive",

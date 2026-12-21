@@ -166,6 +166,7 @@ export function selectSharedSettings(state: SharedSettings): SharedSettingsInput
     closeToTray: state.closeToTray,
     remoteAccessEnabled: state.remoteAccessEnabled,
     remoteAccessLanEnabled: state.remoteAccessLanEnabled,
+    remoteAccessLanAllowed: state.remoteAccessLanAllowed,
     remoteAccessTailscaleHttps: state.remoteAccessTailscaleHttps,
     remoteAccessAdvertisedUrl: state.remoteAccessAdvertisedUrl,
     threadRemoveAction: state.threadRemoveAction,

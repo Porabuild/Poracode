@@ -2077,6 +2077,10 @@ msgstr "Erlauben Sie Agenten, Cookies und Speicher zu lesen/schreiben"
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Erlaube den Kamerazugriff für diese Website in den Browsereinstellungen und versuche es erneut, oder füge stattdessen den Kopplungslink ein."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "Erlaubt Verbindungen im lokalen Netzwerk. Andere im Netzwerk können HTTP-Verbindungen mitlesen. Nur in vertrauenswürdigen Netzwerken verwenden oder HTTPS einrichten."
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
@@ -10838,6 +10842,10 @@ msgstr "Der lokale Chatverlauf wurde zurückgesetzt. Der Anbieter verwendet mög
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "Lokales Modellprofil"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Local network access"
+msgstr "Lokaler Netzwerkzugriff"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -22003,6 +22011,10 @@ msgstr "Grok Build SDK kann nicht aktualisiert werden."
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "Erlernte Tags konnten nicht aktualisiert werden."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "Der lokale Netzwerkzugriff konnte nicht aktualisiert werden."
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."

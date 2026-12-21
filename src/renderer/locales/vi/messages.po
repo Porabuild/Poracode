@@ -2077,6 +2077,10 @@ msgstr "Cho phép tác nhân đọc/ghi cookie và bộ nhớ lưu trữ"
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Cho phép trang này truy cập camera trong cài đặt trình duyệt rồi thử lại, hoặc dán liên kết ghép nối thay thế."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "Cho phép kết nối trên mạng cục bộ. Người khác trên mạng có thể đọc kết nối HTTP. Chỉ dùng trên mạng đáng tin cậy hoặc cấu hình HTTPS."
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
@@ -10838,6 +10842,10 @@ msgstr "Lịch sử trò chuyện cục bộ đã được hoàn nguyên. Nhà c
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "Hồ sơ mô hình cục bộ"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Local network access"
+msgstr "Truy cập mạng cục bộ"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -22003,6 +22011,10 @@ msgstr "Không thể cập nhật Grok Build SDK."
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "Không thể cập nhật thẻ đã học."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "Không thể cập nhật quyền truy cập mạng cục bộ."
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."

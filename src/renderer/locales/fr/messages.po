@@ -2077,6 +2077,10 @@ msgstr "Autoriser les agents à lire/écrire les cookies et le stockage"
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Autorisez l'accès à la caméra pour ce site dans les réglages du navigateur et réessayez, ou collez plutôt le lien d'association."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "Autorise les connexions sur votre réseau local. D’autres personnes sur le réseau peuvent lire les connexions HTTP. Utilisez uniquement des réseaux de confiance ou configurez HTTPS."
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
@@ -10838,6 +10842,10 @@ msgstr "L’historique local du chat a été rétabli. Le fournisseur peut toujo
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "Profil de modèle local"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Local network access"
+msgstr "Accès au réseau local"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -22002,6 +22010,10 @@ msgstr "Impossible de mettre à jour le Grok Build SDK."
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "Impossible de mettre à jour les étiquettes apprises."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "Impossible de mettre à jour l’accès au réseau local."
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."

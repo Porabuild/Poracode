@@ -1664,6 +1664,7 @@ fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), Setting
         "closeToTray",
         "remoteAccessEnabled",
         "remoteAccessLanEnabled",
+        "remoteAccessLanAllowed",
         "remoteAccessTailscaleHttps",
         "autoMarkDoneOnPrMerge",
         "homeScopeEnabled",

@@ -687,14 +687,39 @@ impl HttpServer {
     pub fn bind_with_tls(
         host: &str,
         port: u16,
-        mut state: ServerState,
+        state: ServerState,
         tls: Option<Arc<rustls::ServerConfig>>,
     ) -> std::io::Result<Self> {
+        let acknowledged = std::env::var("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Ok("1");
+        Self::bind_listener(host, port, state, tls, acknowledged)
+    }
+
+    /// The desktop's Remote Access and LAN switches are its explicit opt-in.
+    /// Standalone and helper listeners must always use bind_with_tls.
+    pub(crate) fn bind_desktop_remote_access(
+        host: &str,
+        port: u16,
+        state: ServerState,
+        tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> std::io::Result<Self> {
+        if state.host_mode != "desktop" || state.auth.is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Desktop remote access requires an authenticated desktop server",
+            ));
+        }
+        Self::bind_listener(host, port, state, tls, true)
+    }
+
+    fn bind_listener(
+        host: &str,
+        port: u16,
+        mut state: ServerState,
+        tls: Option<Arc<rustls::ServerConfig>>,
+        lan_acknowledged: bool,
+    ) -> std::io::Result<Self> {
         let host = if tls.is_none() {
-            plaintext_bind_host(
-                host,
-                std::env::var("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Ok("1"),
-            )?
+            plaintext_bind_host(host, lan_acknowledged)?
         } else {
             host
         };
@@ -6228,6 +6253,19 @@ mod tests {
         };
         assert_eq!(null_resp.status, 403);
         assert_eq!(error_code(&null_resp), "origin_not_allowed");
+    }
+
+    #[test]
+    fn desktop_lan_requires_authentication() {
+        let state = ServerState::new("test".to_owned(), json!({})).with_host_mode("desktop");
+        let result = HttpServer::bind_desktop_remote_access("127.0.0.1", 0, state, None);
+        assert_eq!(
+            result
+                .err()
+                .expect("must reject missing desktop auth")
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
     }
 
     #[test]

@@ -157,6 +157,8 @@ describe("device-local terminal settings", () => {
   });
   it("never exposes network enablement in the remote-editable settings subset", () => {
     expect(REMOTE_SETTINGS_KEYS).not.toContain("remoteAccessLanEnabled");
+    expect(REMOTE_SETTINGS_KEYS).not.toContain("remoteAccessLanAllowed");
+    expect(remoteSettingsPatchSchema.parse({ remoteAccessLanAllowed: true })).toEqual({});
     expect(pickRemoteSettings(defaultSharedSettings)).not.toHaveProperty("remoteAccessLanEnabled");
   });
   it("excludes the font preference from native/browser remote settings", () => {

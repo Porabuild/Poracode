@@ -59,6 +59,13 @@ impl RunningProcess {
 fn spawn_desktop_ipc(root: &Path) -> RunningProcess {
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
         .args(["--desktop-ipc", "--root"])
+        .env_remove("PORACODE_REMOTE_ACCESS_HOST")
+        .env_remove("PORACODE_REMOTE_BIND_MODE")
+        .env("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST", "192.0.2.1")
+        .env_remove("PORACODE_REMOTE_ACCESS_PORT")
+        .env_remove("PORACODE_ALLOW_PLAINTEXT_LAN")
+        .env_remove("PORACODE_REMOTE_TLS_CERT")
+        .env_remove("PORACODE_REMOTE_TLS_KEY")
         .arg(root)
         .arg("--exit-on-stdin-eof")
         .stdin(Stdio::piped())
@@ -332,6 +339,108 @@ fn ws_connect(addr: &str, path: &str) -> WsClient {
         stream,
         leftover,
         pos: 0,
+    }
+}
+
+#[test]
+fn desktop_upgrades_lan_and_remembers_an_explicit_opt_out() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let settings = root.path().join("settings.json");
+    std::fs::write(
+        &settings,
+        br#"{"remoteAccessEnabled":true,"remoteAccessLanEnabled":true}"#,
+    )
+    .expect("seed existing LAN preference");
+    let host = spawn_desktop_ipc(root.path());
+    assert_eq!(host.ready["host"], "0.0.0.0");
+    assert_eq!(host.ready["desktopIpc"]["host"], "127.0.0.1");
+    let ipc = &host.ready["desktopIpc"];
+    let addr = SocketAddr::from((
+        [127, 0, 0, 1],
+        u16::try_from(ipc["port"].as_u64().expect("IPC port")).expect("valid port"),
+    ));
+    let mut client = DesktopIpcClient::connect_tcp(
+        addr,
+        "host",
+        "supervisor",
+        Some(ipc["token"].as_str().expect("IPC token")),
+    )
+    .expect("connect");
+    let mut call = |id: &str, name: &str, payload| {
+        desktop_request_reply(
+            &mut client,
+            &BackendHostRequest::CallService {
+                id: id.into(),
+                call: BackendServiceCall {
+                    name: name.into(),
+                    payload,
+                },
+            },
+        )
+    };
+    let info = call("pair", "getRemoteAccessPairing", json!({})).expect("initial pairing");
+    assert_eq!(info["status"], "ready");
+    assert_eq!(
+        info["lanHttpBaseUrl"],
+        format!("http://192.0.2.1:{}", host.ready["port"])
+    );
+    let disabled = call(
+        "disable",
+        "setRemoteAccessEnabled",
+        json!({"enabled": false}),
+    )
+    .expect("disable remote access");
+    assert_eq!(disabled["status"], "disabled");
+    assert!(disabled.get("lanHttpBaseUrl").is_none());
+    let restored = call("enable", "setRemoteAccessEnabled", json!({"enabled": true}))
+        .expect("restore remote access");
+    assert!(
+        restored["lanHttpBaseUrl"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("http://192.0.2.1:"))
+    );
+    let local = call(
+        "off",
+        "setRemoteAccessLanEnabled",
+        json!({"enabled": false}),
+    )
+    .expect("turn off LAN");
+    assert_eq!(local["status"], "ready");
+    assert!(local.get("lanHttpBaseUrl").is_none());
+    let endpoint = local["localHttpBaseUrl"]
+        .as_str()
+        .expect("local URL")
+        .strip_prefix("http://")
+        .expect("HTTP origin");
+    TcpStream::connect(endpoint).expect("local listener survives LAN opt-out");
+    client.close();
+    host.shutdown();
+
+    let saved: Value = serde_json::from_slice(&std::fs::read(&settings).expect("read settings"))
+        .expect("parse settings");
+    assert_eq!(saved["remoteAccessLanEnabled"], true);
+    assert_eq!(saved["remoteAccessLanAllowed"], false);
+    assert_eq!(saved["remoteAccessEnabled"], true);
+    let restarted = spawn_desktop_ipc(root.path());
+    assert_eq!(restarted.ready["host"], "127.0.0.1");
+    restarted.shutdown();
+}
+
+#[test]
+fn global_switch_gates_desktop_lan_even_with_retired_preferences() {
+    for (enabled, legacy, expected) in [(false, true, "127.0.0.1"), (true, false, "0.0.0.0")] {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            root.path().join("settings.json"),
+            json!({
+                "remoteAccessEnabled": enabled, "remoteAccessLanEnabled": legacy,
+            })
+            .to_string(),
+        )
+        .expect("seed legacy preferences");
+        let host = spawn_desktop_ipc(root.path());
+        assert_eq!(host.ready["host"], expected);
+        host.shutdown();
     }
 }
 
