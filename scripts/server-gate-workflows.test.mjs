@@ -1577,6 +1577,24 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   );
   assert.equal(warmRustCache.with["prefix-key"], "server-fast-ci");
   assert.equal(warmRustCache.with["add-job-id-key"], false);
+  assert.equal(warmRustCache.with.key, "server-host");
+  assert.ok(
+    serverRustCache.with.key.startsWith(
+      "${{ inputs.qualification_mode == 'fast' && 'server-host' || format('execd-{0}', hashFiles(",
+    ),
+  );
+  const warmHelpers = warmWorkflow.jobs.warm_bun_and_fast_rust.steps.find(
+    (step) => step.name === "Warm ci-release native helper dependencies",
+  );
+  assert.equal(warmHelpers.env.PORACODE_NATIVE_CARGO_PROFILE, "ci-release");
+  assert.match(
+    warmHelpers.run,
+    /prebuild-native-workspace\.mjs --set server-host --target "\$TARGET"/u,
+  );
+  const warmGradle = warmWorkflow.jobs.warm_gradle.steps.find((step) =>
+    step.run?.includes("./gradlew"),
+  );
+  assert.match(warmGradle.run, /\btestDebugUnitTest\b/u);
   const assembleStep = serverArtifact.jobs.build.steps.find(
     (step) => step.name === "Build and assemble the server artifact",
   );

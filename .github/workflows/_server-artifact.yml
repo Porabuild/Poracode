@@ -280,7 +280,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: ${{ inputs.qualification_mode == 'fast' && 'server-fast-ci' || 'v0-rust' }}
           add-job-id-key: ${{ inputs.qualification_mode != 'fast' }}
-          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+          # Match warm-ci-caches across source edits. rust-cache already keys
+          # dependencies on the toolchain, manifests, Cargo config and lockfile.
+          key: ${{ inputs.qualification_mode == 'fast' && 'server-host' || format('execd-{0}', hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts')) }}
 
       - name: Cache prebuilt server helpers
         id: prebuilt-server-helpers-master
