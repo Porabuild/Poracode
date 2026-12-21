@@ -4450,6 +4450,13 @@ fn probe_spec_instance_mode(
                 version.as_deref(),
                 Some(&probe_env),
             ))
+        } else if passive_startup && spec.kind == "grok" {
+            Some(super::detection::providers::acp_providers::probe_grok(
+                resolved_bin.as_deref(),
+                true,
+                version.as_deref(),
+                Some(&probe_env),
+            ))
         } else {
             probe_provider_runtime(
                 spec.kind,
@@ -4995,6 +5002,41 @@ mod tests {
         status["providerMetadata"] = cached["providerMetadata"].clone();
         reuse_gemini_startup_inventory(&mut status, &[cached]);
         assert_eq!(status["authState"], "unknown");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grok_startup_does_not_authenticate_but_refresh_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("grok-fixture");
+        let invoked = dir.path().join("grok-fixture.invoked");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
+        )
+        .expect("fixture");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))
+            .expect("permissions");
+        let spec = find_detection_spec("grok").expect("grok spec");
+        let instance = ConfiguredAgentInstance {
+            kind: "grok:fixture".to_owned(),
+            driver: "grok".to_owned(),
+            binary: Some(bin.to_string_lossy().into_owned()),
+            env: BTreeMap::from([
+                (
+                    "GROK_HOME".to_owned(),
+                    dir.path().to_string_lossy().into_owned(),
+                ),
+                ("GROK_API_KEY".to_owned(), "fixture".to_owned()),
+            ]),
+            ..ConfiguredAgentInstance::default()
+        };
+        let status = probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
+        assert_eq!(status["authState"], "authenticated");
+        assert!(!invoked.exists());
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
+        assert!(invoked.exists());
     }
 
     #[cfg(unix)]

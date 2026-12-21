@@ -2488,6 +2488,14 @@ impl EmbeddedDb {
         project_notes_locked(&conn, project_id).map(Some)
     }
 
+    pub(crate) fn schedule_deadlines(&self) -> Result<Vec<Value>, String> {
+        query_rows(
+            &self.lock(),
+            "SELECT enabled, next_run_at AS nextRunAt FROM scheduled_tasks WHERE enabled <> 0",
+            &[],
+        )
+    }
+
     /// Scheduled tasks (`scheduled_tasks`, canonical `hostdb-writer` `read_schedules` shape).
     pub fn schedules(&self) -> Result<Value, String> {
         let conn = self.lock();

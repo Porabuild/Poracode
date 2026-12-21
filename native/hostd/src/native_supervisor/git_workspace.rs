@@ -1,7 +1,7 @@
 //! Native Git, worktree, checkpoint, project-tree, search, file I/O, and
 //! filesystem-watcher service for `poracode-hostd`'s native supervisor.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -2124,8 +2124,8 @@ fn format_unix_iso(secs: u64, millis: u32) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
-fn split_combined_diff(raw: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
+fn split_combined_diff(raw: &str) -> Map<String, Value> {
+    let mut map = Map::new();
     if raw.trim().is_empty() {
         return map;
     }
@@ -2153,7 +2153,7 @@ fn split_combined_diff(raw: &str) -> BTreeMap<String, String> {
         if let Some(first_line) = chunk.lines().next()
             && let Some(path) = extract_b_path_from_diff_header(first_line)
         {
-            map.insert(to_forward_slash(&path), chunk.to_owned());
+            map.insert(to_forward_slash(&path), Value::String(chunk.to_owned()));
         }
     }
     map
@@ -2928,19 +2928,25 @@ impl GitWorkspaceService {
             timeout: GIT_DIFF_TIMEOUT,
             ..GitExecOptions::default()
         };
-        let staged_raw = exec_git_opts(&location, &["diff", "--cached"], &opts).unwrap_or_default();
-        let unstaged_raw = exec_git_opts(&location, &["diff"], &opts).unwrap_or_default();
-
-        let staged = split_combined_diff(&staged_raw);
-        let mut unstaged = split_combined_diff(&unstaged_raw);
+        let staged = {
+            let raw = exec_git_opts(&location, &["diff", "--cached"], &opts).unwrap_or_default();
+            split_combined_diff(&raw)
+        };
+        let mut unstaged = {
+            let raw = exec_git_opts(&location, &["diff"], &opts).unwrap_or_default();
+            split_combined_diff(&raw)
+        };
         for file_path in untracked_paths {
             if let Ok(diff) = self.get_diff_internal(&location, Some(&file_path), false, None)
                 && !diff.trim().is_empty()
             {
-                unstaged.insert(file_path, diff);
+                unstaged.insert(file_path, Value::String(diff));
             }
         }
-        Ok(json!({ "staged": staged, "unstaged": unstaged }))
+        Ok(Value::Object(Map::from_iter([
+            ("staged".to_owned(), Value::Object(staged)),
+            ("unstaged".to_owned(), Value::Object(unstaged)),
+        ])))
     }
 
     fn handle_get_git_file_content(&self, payload: &Value) -> Result<Value, String> {
@@ -10281,6 +10287,15 @@ mod tests {
             )
             .unwrap();
         assert!(untracked_diff["diff"].as_str().unwrap().contains("+alpha"));
+        let batch = svc
+            .dispatch(
+                "getGitDiffBatch",
+                &json!({"projectLocation":loc, "untrackedPaths":["notes.txt"]}),
+            )
+            .unwrap();
+        assert_eq!(batch["unstaged"]["README.md"], diff["diff"]);
+        assert_eq!(batch["unstaged"]["notes.txt"], untracked_diff["diff"]);
+        assert_eq!(batch["staged"], json!({}));
 
         svc.dispatch(
             "gitStagePaths",
@@ -10293,6 +10308,17 @@ mod tests {
             .unwrap();
         assert_eq!(staged_status["staged"].as_array().unwrap().len(), 2);
         assert_eq!(staged_status["unstaged"].as_array().unwrap().len(), 0);
+        let staged_batch = svc
+            .dispatch("getGitDiffBatch", &json!({"projectLocation":loc}))
+            .unwrap();
+        assert_eq!(staged_batch["staged"]["README.md"], diff["diff"]);
+        assert!(
+            staged_batch["staged"]["notes.txt"]
+                .as_str()
+                .unwrap()
+                .contains("+alpha")
+        );
+        assert_eq!(staged_batch["unstaged"], json!({}));
 
         let commit = svc
             .dispatch(

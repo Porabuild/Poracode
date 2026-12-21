@@ -2355,12 +2355,9 @@ fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, Str
                 let mut revision = svc.db.schedule_revision();
                 let read_deadline = |retry| {
                     svc.db
-                        .execute_op("read_schedules", &json!({}))
+                        .schedule_deadlines()
                         .ok()
-                        .and_then(|rows| {
-                            rows.as_array()
-                                .map(|rows| next_schedule_deadline(rows, retry))
-                        })
+                        .map(|rows| next_schedule_deadline(&rows, retry))
                 };
                 let deadline = match read_deadline(None) {
                     Some(Some(due)) if due <= now_ms() => {
@@ -2836,6 +2833,29 @@ mod tests {
         worker.join().expect("schedule timer shutdown");
         svc.events.unsubscribe(&subscription);
         assert!(ran, "committed due schedule must wake the timer");
+    }
+
+    #[test]
+    fn schedule_deadline_projection_omits_disabled_tasks_and_payloads() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let due = "2020-01-01T00:00:00.000Z";
+        for (id, enabled) in [("enabled", true), ("disabled", false)] {
+            svc.db
+                .upsert_schedule(
+                    &json!({
+                        "id": id, "name": id, "enabled": enabled, "prompt": "large prompt",
+                        "agentKind": "codex", "config": {"model": "test"},
+                        "recurrence": {"kind": "interval", "everyMinutes": 60},
+                        "nextRunAt": due, "createdAt": due, "updatedAt": due
+                    }),
+                    &svc.events,
+                )
+                .expect("save schedule");
+        }
+        let deadlines = svc.db.schedule_deadlines().expect("read deadlines");
+        assert_eq!(deadlines, vec![json!({"enabled": 1, "nextRunAt": due})]);
+        assert_eq!(next_schedule_deadline(&deadlines, None), parse_iso_ms(due));
     }
 
     #[test]
