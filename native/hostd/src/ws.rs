@@ -166,7 +166,10 @@ fn reserve_delivery_bytes(counter: &AtomicUsize, bytes: usize, limit: usize) -> 
         .is_ok()
 }
 
-fn delivery_message_bytes(message: &BusMessage) -> usize {
+fn delivery_message_bytes(message: &BusMessage, measured: Option<usize>) -> usize {
+    if let Some(bytes) = measured {
+        return bytes.saturating_add(64);
+    }
     let value = match message {
         BusMessage::Shared(_, value) | BusMessage::Desktop(_, value) => value.as_ref(),
         BusMessage::TerminalOutput(value) => value,
@@ -738,7 +741,7 @@ pub(crate) fn serve_connection_v3(
         let watched_for_sink = Arc::clone(&watched_threads);
         let queued_for_sink = Arc::clone(&delivery_bytes);
         let stream_for_sink = outbound_stream_for_sink;
-        let sink: V3LiveSink = Arc::new(move |msg: &BusMessage| {
+        let sink: V3LiveSink = Arc::new(move |msg: &BusMessage, measured| {
             if closed_for_sink.load(Ordering::Acquire) {
                 return;
             }
@@ -750,7 +753,7 @@ pub(crate) fn serve_connection_v3(
                     return;
                 }
             }
-            let bytes = delivery_message_bytes(msg);
+            let bytes = delivery_message_bytes(msg, measured);
             let local = reserve_delivery_bytes(&queued_for_sink, bytes, max_outbound_bytes);
             let global = local
                 && reserve_delivery_bytes(&WS_DELIVERY_BYTES, bytes, MAX_TOTAL_DELIVERY_BYTES);
@@ -811,24 +814,13 @@ pub(crate) fn serve_connection_v3(
         match sub.replay_plan {
             ReplayPlan::Replay(missed) => {
                 for (seq, event) in &missed {
-                    if let Some((filtered, omitted)) = out.filter_outbound_event(event) {
-                        let mut frame = json!({
-                            "type": "event",
-                            "seq": seq,
-                            "space": "loopback",
-                            "event": filtered,
-                        });
-                        if !omitted.is_empty()
-                            && let Some(obj) = frame.as_object_mut()
-                        {
-                            obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
-                        }
-                        if !out.enqueue_text(&frame.to_string()) {
-                            out.close_abort();
-                            drop(out);
-                            bus.unsubscribe(&connection_id);
-                            return;
-                        }
+                    if let Some((filtered, omitted)) = out.filter_outbound_event(event)
+                        && !out.enqueue_shared_event(*seq, filtered, omitted)
+                    {
+                        out.close_abort();
+                        drop(out);
+                        bus.unsubscribe(&connection_id);
+                        return;
                     }
                 }
             }
@@ -1317,6 +1309,16 @@ impl WsOutbound {
         self.enqueue_frame(OP_TEXT, text.as_bytes())
     }
 
+    fn enqueue_shared_event(&mut self, seq: u64, event: Value, omitted: Vec<String>) -> bool {
+        let mut frame = json!({"type":"event", "seq":seq, "space":"loopback"});
+        frame["event"] = event;
+        if !omitted.is_empty() {
+            frame["omittedRuntimeThreadIds"] =
+                Value::Array(omitted.into_iter().map(Value::String).collect());
+        }
+        self.enqueue_text(&frame.to_string())
+    }
+
     fn send_close_and_drain(&mut self, code: u16) {
         self.send_raw_close_and_drain(&code.to_be_bytes());
     }
@@ -1424,18 +1426,7 @@ impl WsOutbound {
                     let Some((filtered, omitted)) = self.filter_outbound_event(next_event) else {
                         continue;
                     };
-                    let mut frame = json!({
-                        "type": "event",
-                        "seq": next_seq,
-                        "space": "loopback",
-                        "event": filtered,
-                    });
-                    if !omitted.is_empty()
-                        && let Some(obj) = frame.as_object_mut()
-                    {
-                        obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
-                    }
-                    if !self.enqueue_text(&frame.to_string()) {
+                    if !self.enqueue_shared_event(next_seq, filtered, omitted) {
                         return false;
                     }
                 }
@@ -2428,7 +2419,7 @@ mod tests {
             watched_threads: Arc::new(Mutex::new(HashSet::new())),
         });
         let bus = EventBus::new();
-        let sub = bus.subscribe_v3_sink_and_plan(false, None, None, None, Arc::new(|_| {}));
+        let sub = bus.subscribe_v3_sink_and_plan(false, None, None, None, Arc::new(|_, _| {}));
         assert_eq!(bus.subscriber_count(), 1);
         let failure = Err::<(), _>(std::io::Error::other("worker unavailable"));
         assert!(require_delivery_worker(failure, &outbound, &bus, &sub.connection_id).is_none());
@@ -2785,7 +2776,7 @@ mod tests {
     fn delivery_budget_rejects_overflow_and_releases_on_drop() {
         let queued = Arc::new(AtomicUsize::new(0));
         let message = BusMessage::Shared(1, Arc::new(json!({"type": "test"})));
-        let bytes = delivery_message_bytes(&message);
+        let bytes = delivery_message_bytes(&message, None);
         assert!(reserve_delivery_bytes(&queued, bytes, bytes));
         assert!(!reserve_delivery_bytes(&queued, 1, bytes));
         assert!(reserve_delivery_bytes(
@@ -3711,7 +3702,7 @@ mod tests {
         let data_ptr = payload["data"].as_str().expect("data").as_ptr();
         let queued = Arc::new(AtomicUsize::new(0));
         let message = BusMessage::TerminalOutput(payload);
-        let bytes = delivery_message_bytes(&message);
+        let bytes = delivery_message_bytes(&message, None);
         assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
         assert!(reserve_delivery_bytes(
             &WS_DELIVERY_BYTES,
@@ -3841,7 +3832,7 @@ mod tests {
                 seq,
                 Arc::new(json!({"type":"thread-state","threadId":"t","status":"working"})),
             );
-            let bytes = delivery_message_bytes(&message);
+            let bytes = delivery_message_bytes(&message, None);
             assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
             assert!(reserve_delivery_bytes(
                 &WS_DELIVERY_BYTES,

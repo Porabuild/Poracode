@@ -67,7 +67,7 @@ struct BoundedEventLog {
 }
 
 impl BoundedEventLog {
-    fn push(&mut self, seq: u64, event: Arc<Value>) {
+    fn push(&mut self, seq: u64, event: Arc<Value>) -> usize {
         let bytes = serialized_json_len(event.as_ref());
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.entries.push_back(LogEntry { seq, event, bytes });
@@ -78,6 +78,7 @@ impl BoundedEventLog {
             };
             self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
         }
+        bytes
     }
 
     fn len(&self) -> usize {
@@ -172,7 +173,9 @@ pub enum BusMessage {
     TerminalOutput(Value),
 }
 
-pub type V3LiveSink = Arc<dyn Fn(&BusMessage) + Send + Sync>;
+// Replayable events already have a measured payload size. Terminal output
+// is measured only by clients that watch that terminal.
+pub type V3LiveSink = Arc<dyn Fn(&BusMessage, Option<usize>) + Send + Sync>;
 
 pub struct V3SubscriptionSnapshot {
     pub connection_id: String,
@@ -357,7 +360,7 @@ impl EventBus {
             let sinks = Arc::clone(v3_sinks);
             drop(inner);
             for (_, sink) in sinks.values() {
-                sink(&msg);
+                sink(&msg, None);
             }
             return 0;
         }
@@ -365,7 +368,7 @@ impl EventBus {
             inner.desktop_seq += 1;
             let dseq = inner.desktop_seq;
             let event = Arc::new(event);
-            inner.desktop_log.push(dseq, Arc::clone(&event));
+            let bytes = inner.desktop_log.push(dseq, Arc::clone(&event));
             let msg = BusMessage::Desktop(dseq, event);
             let Inner {
                 v3_subscribers,
@@ -391,7 +394,7 @@ impl EventBus {
             drop(inner);
             for (desktop_internal, sink) in sinks.values() {
                 if *desktop_internal {
-                    sink(&msg);
+                    sink(&msg, Some(bytes));
                 }
             }
             return dseq;
@@ -400,7 +403,7 @@ impl EventBus {
         let seq = inner.seq;
         observe_thread_history(&mut inner, &event, seq);
         let event = Arc::new(event);
-        inner.log.push(seq, Arc::clone(&event));
+        let bytes = inner.log.push(seq, Arc::clone(&event));
         let Inner {
             subscribers,
             v3_subscribers,
@@ -439,7 +442,7 @@ impl EventBus {
         let sinks = Arc::clone(v3_sinks);
         drop(inner);
         for (_, sink) in sinks.values() {
-            sink(&msg);
+            sink(&msg, Some(bytes));
         }
         seq
     }
@@ -1023,6 +1026,24 @@ mod tests {
     }
 
     #[test]
+    fn live_sink_receives_exact_replay_bytes_only_for_logged_events() {
+        let bus = EventBus::new();
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::clone(&sizes);
+        let sink: V3LiveSink = Arc::new(move |_, bytes| {
+            received.lock().expect("sizes").push(bytes);
+        });
+        bus.subscribe_v3_sink_and_plan(true, None, None, None, sink);
+        let mut expected = Vec::new();
+        for kind in ["test", "provider-usage-all", "thread-output"] {
+            let event = json!({"type":kind, "data": "é🙂\n\""});
+            expected.push((kind != "thread-output").then(|| event.to_string().len()));
+            bus.publish(event);
+        }
+        assert_eq!(*sizes.lock().expect("sizes"), expected);
+    }
+
+    #[test]
     fn live_sink_changes_apply_after_the_current_publication() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1032,11 +1053,11 @@ mod tests {
         let weak_bus = Arc::downgrade(&bus);
         let sink_id = Arc::clone(&id);
         let sink_calls = Arc::clone(&calls);
-        let sink: V3LiveSink = Arc::new(move |_| {
+        let sink: V3LiveSink = Arc::new(move |_, _| {
             let bus = weak_bus.upgrade().expect("bus");
             bus.unsubscribe(&sink_id.lock().expect("id").take().expect("subscription"));
             let calls = Arc::clone(&sink_calls);
-            let next: V3LiveSink = Arc::new(move |_| {
+            let next: V3LiveSink = Arc::new(move |_, _| {
                 calls.fetch_add(1, Ordering::SeqCst);
             });
             bus.subscribe_v3_sink_and_plan(false, None, None, None, next);

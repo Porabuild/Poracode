@@ -2479,7 +2479,7 @@ fn spawn_schedule_observer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, 
     let pending = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let pending_sink = Arc::clone(&pending);
     let weak_svc = Arc::downgrade(&svc);
-    let sink = Arc::new(move |message: &crate::events::BusMessage| {
+    let sink: crate::events::V3LiveSink = Arc::new(move |message, _| {
         let crate::events::BusMessage::Shared(_, event) = message else {
             return;
         };
