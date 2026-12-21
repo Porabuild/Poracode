@@ -4100,6 +4100,10 @@ msgstr "복제 중…"
 msgid "Close"
 msgstr "닫기"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close {basename}"
+msgstr "{basename} 닫기"
+
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "Close {purposeNoun} terminal"
 msgstr "{purposeNoun} 터미널 닫기"
@@ -4186,6 +4190,10 @@ msgstr "검사기 닫기"
 msgid "Close menu"
 msgstr "메뉴 닫기"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close others"
+msgstr "다른 탭 닫기"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Close overlay"
 msgstr "오버레이 닫기"
@@ -4257,6 +4265,7 @@ msgstr "분할 닫기"
 msgid "Close subagent"
 msgstr "하위 에이전트 닫기"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4274,6 +4283,10 @@ msgstr "가져오기 전에 원본 브라우저를 닫으세요. macOS에서 키
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 msgid "Close thread actions"
 msgstr "스레드 작업 닫기"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close to the right"
+msgstr "오른쪽 닫기"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -5232,6 +5245,7 @@ msgstr "프롬프트 복사"
 msgid "Copy raw address"
 msgstr "직접 주소 복사"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Relative Path"
 msgstr "상대 경로 복사"
@@ -5666,6 +5680,8 @@ msgstr "PR 생성 중…"
 
 #: src/renderer/components/thread/ChatPane/ChatPane.tsx
 #: src/renderer/components/thread/TerminalThreadContent.tsx
+#: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 msgid "Creating worktree…"
 msgstr "작업 트리 생성 중…"
@@ -6715,6 +6731,10 @@ msgstr "녹음 취소"
 #: src/renderer/components/composer/DraftRecoveryNotice.tsx
 msgid "Discard saved copy"
 msgstr "저장된 사본 삭제"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Discard unsaved changes in {count} files?"
+msgstr "{count}개 파일에서 저장되지 않은 변경 사항을 삭제하시겠습니까?"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
@@ -8144,6 +8164,7 @@ msgstr "파일이 지원되지 않는 인코딩을 사용합니다."
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "Files"
@@ -8757,6 +8778,7 @@ msgstr "확장 프로그램 받기"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -13511,6 +13533,10 @@ msgstr "실험 보드 열기"
 msgid "Open File"
 msgstr "파일 열기"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Open files"
+msgstr "열린 파일"
+
 #: src/renderer/commands/registry.ts
 msgid "Open Files"
 msgstr "파일 열기"
@@ -14376,6 +14402,10 @@ msgstr "{0}을(를) 맨 위에 고정"
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "OpenAI 호환 엔드포인트와 모델을 고정합니다. 로컬 프로필은 격리된 OpenCode 서버와 데이터베이스를 실행하며 기본 계정의 클라우드 자격 증명을 상속하지 않습니다."
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Pin tab"
+msgstr "탭 고정"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
@@ -19709,6 +19739,7 @@ msgstr "대상 공급자에게 다음에 무엇을 해야 할지 알려주세요
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
@@ -22173,6 +22204,10 @@ msgstr "읽지 않음"
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityRows.tsx
 msgid "Unresolved"
 msgstr "미해결"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Unsaved changes"
+msgstr "저장되지 않은 변경 사항"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx

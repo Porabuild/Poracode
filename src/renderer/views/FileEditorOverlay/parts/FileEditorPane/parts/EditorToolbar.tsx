@@ -3,6 +3,7 @@ import { Spinner, Tooltip } from "@heroui/react";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { readBridge } from "@/renderer/bridge";
+import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
 import { useKeybindingStore } from "@/renderer/commands/keybindingStore";
 import { formatCommandShortcut } from "@/renderer/commands/keybindingMatcher";
 import { EDITOR_TOGGLE_MARKDOWN_PREVIEW_COMMAND_ID } from "@/shared/keybindings";
@@ -46,11 +47,11 @@ export function EditorToolbar(props: {
           <Tooltip.Trigger>
             <button
               type="button"
-              className="rounded p-0.5 text-muted hover:text-foreground"
+              className={panelHeaderIconButtonClass}
               aria-label={showPreview ? t`Show source` : t`Show preview`}
               onClick={onTogglePreview}
             >
-              {showPreview ? <Code className="size-3" /> : <Eye className="size-3" />}
+              {showPreview ? <Code className="size-3.5" /> : <Eye className="size-3.5" />}
             </button>
           </Tooltip.Trigger>
           <Tooltip.Content placement="bottom">
@@ -70,13 +71,15 @@ export function EditorToolbar(props: {
           <Tooltip.Trigger>
             <button
               type="button"
-              className={`rounded p-0.5 ${isDirty ? "text-foreground" : "text-muted/40 pointer-events-none"}`}
+              className={`${panelHeaderIconButtonClass} ${
+                isDirty && !saving ? "text-foreground" : "pointer-events-none opacity-40"
+              }`}
               aria-label={t`Save`}
               disabled={!isDirty || saving}
               aria-busy={saving}
               onClick={onSave}
             >
-              {saving ? <Spinner size="sm" /> : <Save className="size-3" />}
+              {saving ? <Spinner size="sm" /> : <Save className="size-3.5" />}
             </button>
           </Tooltip.Trigger>
           <Tooltip.Content placement="bottom">
@@ -87,18 +90,20 @@ export function EditorToolbar(props: {
       {onOpenFullscreen ? (
         <button
           type="button"
-          className="rounded p-0.5 text-muted hover:text-foreground"
+          className={panelHeaderIconButtonClass}
           title={t`Open fullscreen`}
+          aria-label={t`Open fullscreen`}
           onClick={onOpenFullscreen}
         >
-          <Maximize2 className="size-3" />
+          <Maximize2 className="size-3.5" />
         </button>
       ) : null}
       {onClose ? (
         <button
           type="button"
-          className="rounded p-0.5 text-muted hover:text-foreground"
+          className={panelHeaderIconButtonClass}
           title={t`Close editor`}
+          aria-label={t`Close editor`}
           onClick={onClose}
         >
           <X className="size-3.5" />

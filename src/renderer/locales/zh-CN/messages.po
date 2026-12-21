@@ -4100,6 +4100,10 @@ msgstr "克隆…"
 msgid "Close"
 msgstr "关闭"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close {basename}"
+msgstr "关闭 {basename}"
+
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "Close {purposeNoun} terminal"
 msgstr "关闭{purposeNoun}终端"
@@ -4186,6 +4190,10 @@ msgstr "关闭检查器"
 msgid "Close menu"
 msgstr "关闭菜单"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close others"
+msgstr "关闭其他"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Close overlay"
 msgstr "关闭覆盖层"
@@ -4257,6 +4265,7 @@ msgstr "关闭分割"
 msgid "Close subagent"
 msgstr "关闭子代理"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4274,6 +4283,10 @@ msgstr "导入前请关闭来源浏览器。在 macOS 上，当钥匙串询问�
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 msgid "Close thread actions"
 msgstr "关闭线程操作"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close to the right"
+msgstr "关闭右侧"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -5232,6 +5245,7 @@ msgstr "复制提示"
 msgid "Copy raw address"
 msgstr "复制直接地址"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Relative Path"
 msgstr "复制相对路径"
@@ -5666,6 +5680,8 @@ msgstr "创建 PR 中…"
 
 #: src/renderer/components/thread/ChatPane/ChatPane.tsx
 #: src/renderer/components/thread/TerminalThreadContent.tsx
+#: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 msgid "Creating worktree…"
 msgstr "正在创建工作树…"
@@ -6715,6 +6731,10 @@ msgstr "放弃录音"
 #: src/renderer/components/composer/DraftRecoveryNotice.tsx
 msgid "Discard saved copy"
 msgstr "丢弃已保存的副本"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Discard unsaved changes in {count} files?"
+msgstr "放弃 {count} 个文件中未保存的更改？"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
@@ -8144,6 +8164,7 @@ msgstr "文件使用不受支持的编码。"
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "Files"
@@ -8757,6 +8778,7 @@ msgstr "获取扩展"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -13510,6 +13532,10 @@ msgstr "打开实验面板"
 msgid "Open File"
 msgstr "打开文件"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Open files"
+msgstr "打开的文件"
+
 #: src/renderer/commands/registry.ts
 msgid "Open Files"
 msgstr "打开文件"
@@ -14375,6 +14401,10 @@ msgstr "将 {0} 置顶"
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "固定一个 OpenAI 兼容的端点和模型。本地配置运行独立的 OpenCode 服务器和数据库，绝不继承基础账户的云凭据。"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Pin tab"
+msgstr "固定选项卡"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
@@ -19708,6 +19738,7 @@ msgstr "告诉目标提供商下一步该做什么..."
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
@@ -22172,6 +22203,10 @@ msgstr "未读"
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityRows.tsx
 msgid "Unresolved"
 msgstr "未解决"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Unsaved changes"
+msgstr "未保存的更改"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx

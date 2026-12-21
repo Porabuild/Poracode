@@ -156,6 +156,7 @@ interface FileEditorStoreState {
   discardFileChanges: (path: string) => void;
   saveFile: (path: string) => Promise<void>;
   closeTab: (path: string) => void;
+  closeTabs: (paths: readonly string[]) => void;
   reorderTabs: (fromIndex: number, toIndex: number) => void;
   renamePath: (oldPath: string, nextPath: string) => void;
   removePath: (path: string) => void;
@@ -247,6 +248,37 @@ function withGitDiff(
 ): FileEditorBuffer {
   const { gitDiff: _gitDiff, ...rest } = buffer;
   return gitDiff ? { ...rest, gitDiff } : rest;
+}
+
+function applyCloseTabs(
+  state: FileEditorStoreState,
+  targetPaths: readonly string[],
+): Partial<FileEditorStoreState> {
+  const closing = new Set(targetPaths.filter((path) => state.tabs.includes(path)));
+  if (closing.size === 0) return {};
+
+  const tabs = state.tabs.filter((tabPath) => !closing.has(tabPath));
+  const buffers = Object.fromEntries(
+    Object.entries(state.buffers).filter(([bufferPath]) => !closing.has(bufferPath)),
+  );
+  const nextActivePath =
+    state.activePath && closing.has(state.activePath)
+      ? (tabs[tabs.length - 1] ?? null)
+      : state.activePath;
+
+  return {
+    tabs,
+    buffers,
+    activePath: nextActivePath,
+    previewTab: state.previewTab && closing.has(state.previewTab) ? null : state.previewTab,
+    markdownPreviewPath:
+      state.markdownPreviewPath && closing.has(state.markdownPreviewPath)
+        ? null
+        : state.markdownPreviewPath,
+    pendingReveal:
+      state.pendingReveal && closing.has(state.pendingReveal.path) ? null : state.pendingReveal,
+    overlayMode: tabs.length === 0 && state.overlayMode !== "fullscreen" ? null : state.overlayMode,
+  };
 }
 
 function isRemoteFileEditorContext(
@@ -680,22 +712,12 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
   closeTab: (path) =>
     set((state) => {
       if (!state.tabs.includes(path)) return {};
-
-      const tabs = state.tabs.filter((tabPath) => tabPath !== path);
-      const { [path]: _, ...buffers } = state.buffers;
-      const nextActivePath =
-        state.activePath === path ? (tabs[tabs.length - 1] ?? null) : state.activePath;
-
-      return {
-        tabs,
-        buffers,
-        activePath: nextActivePath,
-        previewTab: state.previewTab === path ? null : state.previewTab,
-        markdownPreviewPath: state.markdownPreviewPath === path ? null : state.markdownPreviewPath,
-        pendingReveal: state.pendingReveal?.path === path ? null : state.pendingReveal,
-        overlayMode:
-          tabs.length === 0 && state.overlayMode !== "fullscreen" ? null : state.overlayMode,
-      };
+      return applyCloseTabs(state, [path]);
+    }),
+  closeTabs: (paths) =>
+    set((state) => {
+      if (paths.length === 0) return {};
+      return applyCloseTabs(state, paths);
     }),
   reorderTabs: (fromIndex, toIndex) =>
     set((state) => {

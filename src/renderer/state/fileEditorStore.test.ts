@@ -1045,3 +1045,70 @@ describe("fileEditorStore image viewer buffers", () => {
     expect(useFileEditorStore.getState().buffers["logo.png"]).toBe(reopened);
   });
 });
+
+describe("fileEditorStore closeTabs", () => {
+  beforeEach(() => {
+    useFileEditorStore.setState({
+      rootContext: null,
+      overlayMode: "modal",
+      tabs: ["a.ts", "b.ts", "c.ts"],
+      activePath: "b.ts",
+      previewTab: "c.ts",
+      markdownPreviewPath: "c.ts",
+      pendingReveal: { path: "b.ts", lineNumber: 12, token: 1 },
+      buffers: {
+        "a.ts": makeBuffer("a.ts"),
+        "b.ts": makeBuffer("b.ts"),
+        "c.ts": makeBuffer("c.ts"),
+      },
+      refreshToken: 0,
+    });
+  });
+
+  it("closes multiple tabs atomically and preserves the active tab when untouched", () => {
+    useFileEditorStore.getState().closeTabs(["a.ts", "c.ts"]);
+
+    const state = useFileEditorStore.getState();
+    expect(state.tabs).toEqual(["b.ts"]);
+    expect(Object.keys(state.buffers)).toEqual(["b.ts"]);
+    expect(state.activePath).toBe("b.ts");
+    expect(state.previewTab).toBeNull();
+    expect(state.markdownPreviewPath).toBeNull();
+    expect(state.pendingReveal).toEqual({ path: "b.ts", lineNumber: 12, token: 1 });
+    expect(state.overlayMode).toBe("modal");
+  });
+
+  it("switches activePath and clears pendingReveal when active tab is closed", () => {
+    useFileEditorStore.getState().closeTabs(["b.ts", "c.ts"]);
+
+    const state = useFileEditorStore.getState();
+    expect(state.tabs).toEqual(["a.ts"]);
+    expect(state.activePath).toBe("a.ts");
+    expect(state.pendingReveal).toBeNull();
+    expect(state.overlayMode).toBe("modal");
+  });
+
+  it("closes modal overlay when all tabs are closed but keeps fullscreen overlay open", () => {
+    useFileEditorStore.getState().closeTabs(["a.ts", "b.ts", "c.ts"]);
+    expect(useFileEditorStore.getState().overlayMode).toBeNull();
+    expect(useFileEditorStore.getState().activePath).toBeNull();
+
+    useFileEditorStore.setState({
+      overlayMode: "fullscreen",
+      tabs: ["a.ts"],
+      activePath: "a.ts",
+      buffers: { "a.ts": makeBuffer("a.ts") },
+    });
+    useFileEditorStore.getState().closeTabs(["a.ts"]);
+    expect(useFileEditorStore.getState().overlayMode).toBe("fullscreen");
+    expect(useFileEditorStore.getState().tabs).toEqual([]);
+  });
+
+  it("is a no-op when called with empty or unknown paths", () => {
+    const before = useFileEditorStore.getState();
+    useFileEditorStore.getState().closeTabs([]);
+    expect(useFileEditorStore.getState().tabs).toBe(before.tabs);
+    useFileEditorStore.getState().closeTabs(["missing.ts"]);
+    expect(useFileEditorStore.getState().tabs).toBe(before.tabs);
+  });
+});

@@ -1,10 +1,24 @@
 import { useShallow } from "zustand/shallow";
+import { createArrayKeyedMap } from "./derivations";
+import { buildTabParentLabels } from "./editorTabLabels";
 import { useFileEditorStore } from "./fileEditorStore";
 import type { ProjectFileReadStatus } from "@/shared/contracts";
+
+const getTabParentLabel = createArrayKeyedMap((tabs: string[]) => buildTabParentLabels(tabs));
 
 /** Ordered list of open tab paths (shallow-stable). */
 export function useTabPaths(): string[] {
   return useFileEditorStore(useShallow((s) => s.tabs));
+}
+
+/** Currently active (selected) tab path, or null when none is selected. */
+export function useActiveTabPath(): string | null {
+  return useFileEditorStore((s) => s.activePath);
+}
+
+/** Shortest disambiguating parent directory label when another tab shares this basename. */
+export function useTabParentLabel(path: string): string | undefined {
+  return useFileEditorStore((s) => getTabParentLabel(s.tabs, path));
 }
 
 /** Whether a specific path is the currently active (selected) tab. */
