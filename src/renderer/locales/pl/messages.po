@@ -4100,6 +4100,10 @@ msgstr "Klonowanie…"
 msgid "Close"
 msgstr "Zamknij"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close {basename}"
+msgstr "Zamknij {basename}"
+
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "Close {purposeNoun} terminal"
 msgstr "Zamknij terminal {purposeNoun}"
@@ -4186,6 +4190,10 @@ msgstr "Zamknij inspektora"
 msgid "Close menu"
 msgstr "Zamknij menu"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close others"
+msgstr "Zamknij pozostałe"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Close overlay"
 msgstr "Zamknij nakładkę"
@@ -4257,6 +4265,7 @@ msgstr "Zamknij podział"
 msgid "Close subagent"
 msgstr "Zamknij subagenta"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4274,6 +4283,10 @@ msgstr "Zamknij przeglądarkę źródłową przed importem. W macOS zezwól na d
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 msgid "Close thread actions"
 msgstr "Zamknij akcje wątku"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close to the right"
+msgstr "Zamknij po prawej"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -5232,6 +5245,7 @@ msgstr "Skopiuj prompt"
 msgid "Copy raw address"
 msgstr "Kopiuj bezpośredni adres"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Relative Path"
 msgstr "Skopiuj ścieżkę względną"
@@ -5666,6 +5680,8 @@ msgstr "Tworzenie PR…"
 
 #: src/renderer/components/thread/ChatPane/ChatPane.tsx
 #: src/renderer/components/thread/TerminalThreadContent.tsx
+#: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 msgid "Creating worktree…"
 msgstr "Tworzenie drzewa roboczego…"
@@ -6715,6 +6731,10 @@ msgstr "Odrzuć nagranie"
 #: src/renderer/components/composer/DraftRecoveryNotice.tsx
 msgid "Discard saved copy"
 msgstr "Odrzuć zapisaną kopię"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Discard unsaved changes in {count} files?"
+msgstr "Odrzucić niezapisane zmiany w {count} plikach?"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
@@ -8144,6 +8164,7 @@ msgstr "Plik używa nieobsługiwanego kodowania."
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "Files"
@@ -8757,6 +8778,7 @@ msgstr "Pobierz rozszerzenie"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -13511,6 +13533,10 @@ msgstr "Otwórz tablicę eksperymentu"
 msgid "Open File"
 msgstr "Otwórz plik"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Open files"
+msgstr "Otwarte pliki"
+
 #: src/renderer/commands/registry.ts
 msgid "Open Files"
 msgstr "Otwórz pliki"
@@ -14376,6 +14402,10 @@ msgstr "Przypnij {0} na górze"
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "Przypnij punkt końcowy i model zgodne z OpenAI. Profile lokalne uruchamiają odizolowany serwer i bazę danych OpenCode; nigdy nie dziedziczą chmurowych poświadczeń konta bazowego."
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Pin tab"
+msgstr "Przypnij kartę"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
@@ -19709,6 +19739,7 @@ msgstr "Powiedz dostawcy docelowemu, co ma dalej robić..."
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
@@ -22173,6 +22204,10 @@ msgstr "Nieprzeczytane"
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityRows.tsx
 msgid "Unresolved"
 msgstr "Nierozwiązany"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Unsaved changes"
+msgstr "Niezapisane zmiany"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx

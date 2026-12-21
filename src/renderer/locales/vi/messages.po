@@ -4100,6 +4100,10 @@ msgstr "Nhân bản…"
 msgid "Close"
 msgstr "Đóng"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close {basename}"
+msgstr "Đóng {basename}"
+
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "Close {purposeNoun} terminal"
 msgstr "Đóng terminal {purposeNoun}"
@@ -4186,6 +4190,10 @@ msgstr "Đóng trình kiểm tra"
 msgid "Close menu"
 msgstr "Đóng menu"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close others"
+msgstr "Đóng các tab khác"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Close overlay"
 msgstr "Đóng lớp phủ"
@@ -4257,6 +4265,7 @@ msgstr "Đóng Chia tách"
 msgid "Close subagent"
 msgstr "Đóng tác nhân phụ"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4274,6 +4283,10 @@ msgstr "Đóng trình duyệt nguồn trước khi nhập. Trên macOS, cho phé
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 msgid "Close thread actions"
 msgstr "Đóng hành động luồng"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close to the right"
+msgstr "Đóng sang phải"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -5232,6 +5245,7 @@ msgstr "Sao chép lời nhắc"
 msgid "Copy raw address"
 msgstr "Sao chép địa chỉ trực tiếp"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Relative Path"
 msgstr "Sao chép đường dẫn tương đối"
@@ -5666,6 +5680,8 @@ msgstr "Đang tạo PR…"
 
 #: src/renderer/components/thread/ChatPane/ChatPane.tsx
 #: src/renderer/components/thread/TerminalThreadContent.tsx
+#: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 msgid "Creating worktree…"
 msgstr "Đang tạo cây làm việc…"
@@ -6715,6 +6731,10 @@ msgstr "Hủy ghi âm"
 #: src/renderer/components/composer/DraftRecoveryNotice.tsx
 msgid "Discard saved copy"
 msgstr "Bỏ bản sao đã lưu"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Discard unsaved changes in {count} files?"
+msgstr "Hủy các thay đổi chưa được lưu trong {count} tệp?"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
@@ -8144,6 +8164,7 @@ msgstr "Tệp sử dụng mã hóa không được hỗ trợ."
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "Files"
@@ -8757,6 +8778,7 @@ msgstr "Tải tiện ích"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -13511,6 +13533,10 @@ msgstr "Mở bảng thử nghiệm"
 msgid "Open File"
 msgstr "Mở tệp"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Open files"
+msgstr "Các tệp đang mở"
+
 #: src/renderer/commands/registry.ts
 msgid "Open Files"
 msgstr "Mở tệp"
@@ -14376,6 +14402,10 @@ msgstr "Ghim {0} lên đầu"
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "Ghim endpoint và mô hình tương thích OpenAI. Hồ sơ cục bộ chạy máy chủ và cơ sở dữ liệu OpenCode riêng biệt; chúng không bao giờ kế thừa thông tin đăng nhập đám mây của tài khoản cơ sở."
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Pin tab"
+msgstr "Ghim tab"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
@@ -19709,6 +19739,7 @@ msgstr "Cho nhà cung cấp mục tiêu biết phải làm gì tiếp theo..."
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
@@ -22173,6 +22204,10 @@ msgstr "Chưa đọc"
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityRows.tsx
 msgid "Unresolved"
 msgstr "Chưa giải quyết"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Unsaved changes"
+msgstr "Thay đổi chưa được lưu"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx

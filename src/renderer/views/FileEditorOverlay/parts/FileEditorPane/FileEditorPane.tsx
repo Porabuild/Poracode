@@ -1,16 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Monaco } from "@monaco-editor/react";
-import { toast } from "@heroui/react";
+import { Dropdown, Label, toast } from "@heroui/react";
+import { ChevronDown } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { FileIcon } from "@/renderer/components/common";
+import { useIsAnyEditorTabDragging } from "@/renderer/dnd";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import {
   macosTrafficLightPadClass,
   nativeTitlebarHeight,
+  panelHeaderIconButtonClass,
   rightWindowControlsPadClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import {
   useActiveBufferStatus,
+  useActiveTabPath,
   useIsActiveBufferDirty,
+  useIsTabDirty,
+  useIsTabPreview,
+  useTabParentLabel,
   useTabPaths,
 } from "@/renderer/state/fileEditorSelectors";
 import { isSvgFile } from "@/shared/fileMedia";
@@ -19,11 +27,37 @@ import { useResolvedTheme } from "./parts/monacoThemes";
 import { SortableTab } from "./parts/SortableTab";
 import { EditorToolbar } from "./parts/EditorToolbar";
 import { MobileFileEditorActions } from "./parts/MobileFileEditorActions";
+import { useHorizontalTabStrip } from "./parts/useHorizontalTabStrip";
 import { useLspLifecycle } from "./parts/useLspSync";
-
 import { EditorBody } from "./parts/EditorBody";
 
 export { getLanguageFromPath } from "./parts/langMap";
+
+function handleEditorTabArrowKeys(
+  event: ReactKeyboardEvent<HTMLElement>,
+  paths: readonly string[],
+  currentPath: string,
+  onSelect: (path: string) => void,
+) {
+  const index = paths.indexOf(currentPath);
+  if (index === -1 || paths.length < 2) return;
+
+  let nextIndex: number;
+  if (event.key === "ArrowLeft") nextIndex = (index - 1 + paths.length) % paths.length;
+  else if (event.key === "ArrowRight") nextIndex = (index + 1) % paths.length;
+  else if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = paths.length - 1;
+  else return;
+
+  const nextPath = paths[nextIndex];
+  if (nextPath === undefined) return;
+  event.preventDefault();
+  onSelect(nextPath);
+  const tabs = event.currentTarget
+    .closest('[role="tablist"]')
+    ?.querySelectorAll<HTMLElement>('[role="tab"]');
+  tabs?.[nextIndex]?.focus();
+}
 
 export function FileEditorPane(props: {
   showTabs: boolean;
@@ -65,16 +99,36 @@ export function FileEditorPane(props: {
     useFileEditorStore.getState().toggleMarkdownPreview();
   }
 
-  function handleCloseTab(path: string) {
+  function handleCloseMultipleTabs(targetPaths: readonly string[]) {
     const store = useFileEditorStore.getState();
-    const tabBuffer = store.buffers[path];
-    if (tabBuffer?.status === "ready" && tabBuffer.isDirty) {
-      if (!window.confirm(t`Discard unsaved changes in ${path}?`)) {
+    const pathsToClose = targetPaths.filter((path) => store.tabs.includes(path));
+    if (pathsToClose.length === 0) return;
+
+    const dirtyPaths = pathsToClose.filter((path) => {
+      const tabBuffer = store.buffers[path];
+      return tabBuffer?.status === "ready" && tabBuffer.isDirty;
+    });
+
+    if (dirtyPaths.length > 0) {
+      const path = dirtyPaths[0];
+      const count = dirtyPaths.length;
+      const message =
+        count === 1 && path !== undefined
+          ? t`Discard unsaved changes in ${path}?`
+          : t`Discard unsaved changes in ${count} files?`;
+      if (!window.confirm(message)) {
         return;
       }
-      store.discardFileChanges(path);
+      for (const dirtyPath of dirtyPaths) {
+        store.discardFileChanges(dirtyPath);
+      }
     }
-    store.closeTab(path);
+
+    store.closeTabs(pathsToClose);
+  }
+
+  function handleCloseTab(path: string) {
+    handleCloseMultipleTabs([path]);
   }
 
   useEffect(() => {
@@ -127,6 +181,7 @@ export function FileEditorPane(props: {
           headerNeedsWindowControlsPad={props.headerNeedsWindowControlsPad ?? false}
           onSave={(path) => void handleSave(path)}
           handleCloseTab={handleCloseTab}
+          handleCloseMultipleTabs={handleCloseMultipleTabs}
           {...(props.onOpenFullscreen ? { onOpenFullscreen: props.onOpenFullscreen } : {})}
           {...(props.onClose ? { onClose: props.onClose } : {})}
         />
@@ -136,7 +191,7 @@ export function FileEditorPane(props: {
         <>
           {!props.showTabs && !props.mobileControls ? (
             <div
-              className={`flex shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] px-3 ${
+              className={`flex shrink-0 items-center gap-1.5 border-b border-[var(--hairline)] px-3 ${
                 props.headerNeedsTrafficLightPad ? macosTrafficLightPadClass : ""
               } ${props.headerNeedsWindowControlsPad ? `poracode-top-row-drag ${rightWindowControlsPadClass}` : ""}`}
               style={{ height: nativeTitlebarHeight() }}
@@ -146,7 +201,7 @@ export function FileEditorPane(props: {
                 {isDirty ? " *" : ""}
               </span>
               <div className="flex-1" />
-              <div className="poracode-content-over-drag-region flex items-center gap-1.5">
+              <div className="poracode-content-over-drag-region flex items-center gap-0.5">
                 <EditorToolbar
                   hasRenderedView={hasSourcePreview}
                   showPreview={showPreview}
@@ -181,6 +236,65 @@ export function FileEditorPane(props: {
   );
 }
 
+function OverflowTabRowContent(props: { path: string }) {
+  const isDirty = useIsTabDirty(props.path);
+  const isPreview = useIsTabPreview(props.path);
+  const parentLabel = useTabParentLabel(props.path);
+  const basename = getBasename(props.path);
+
+  return (
+    <>
+      <FileIcon path={props.path} className="size-3.5 shrink-0" />
+      <Label className="flex min-w-0 flex-1 items-center gap-1 text-xs">
+        <span className={`min-w-0 truncate ${isPreview ? "italic" : ""}`}>{basename}</span>
+        {parentLabel ? (
+          <span className="max-w-[120px] shrink-0 truncate text-[11px] font-normal text-muted/75">
+            {parentLabel}
+          </span>
+        ) : null}
+      </Label>
+      {isDirty ? (
+        <span aria-hidden className="ml-auto size-1.5 shrink-0 rounded-full bg-accent" />
+      ) : null}
+    </>
+  );
+}
+
+function EditorTabsOverflowMenu(props: { paths: readonly string[]; activePath: string | null }) {
+  const { t } = useLingui();
+
+  return (
+    <Dropdown>
+      <Dropdown.Trigger aria-label={t`Open files`} className={panelHeaderIconButtonClass}>
+        <ChevronDown className="size-3.5" />
+      </Dropdown.Trigger>
+      <Dropdown.Popover placement="bottom end">
+        <Dropdown.Menu
+          aria-label={t`Open files`}
+          className="poracode-menu max-h-72 min-w-52 overflow-y-auto"
+          onAction={(key) => {
+            useFileEditorStore.getState().setActivePath(String(key));
+          }}
+        >
+          {props.paths.map((path) => {
+            const isActive = path === props.activePath;
+            return (
+              <Dropdown.Item
+                key={path}
+                id={path}
+                textValue={getBasename(path)}
+                className={isActive ? "bg-[var(--row-active)] font-medium text-foreground" : ""}
+              >
+                <OverflowTabRowContent path={path} />
+              </Dropdown.Item>
+            );
+          })}
+        </Dropdown.Menu>
+      </Dropdown.Popover>
+    </Dropdown>
+  );
+}
+
 function TabStripHeader(props: {
   isDirty: boolean;
   hasRenderedView: boolean;
@@ -191,52 +305,97 @@ function TabStripHeader(props: {
   headerNeedsWindowControlsPad: boolean;
   onSave: (path: string) => void;
   handleCloseTab: (path: string) => void;
+  handleCloseMultipleTabs: (paths: readonly string[]) => void;
   onOpenFullscreen?: () => void;
   onClose?: () => void;
 }) {
   const { t } = useLingui();
   const paths = useTabPaths();
+  const activeTabPath = useActiveTabPath();
+  const isAnyTabDragging = useIsAnyEditorTabDragging();
+  const tabOrderKey = paths.join("\0");
+  const { scrollerRef, trackRef, indicator, isOverflowing } = useHorizontalTabStrip({
+    activePath: activeTabPath,
+    tabOrderKey,
+    isAnyTabDragging,
+  });
+
   if (paths.length === 0) return null;
+
+  const useStaticActiveBg = !indicator.visible || isAnyTabDragging;
 
   return (
     <div
-      className={`flex shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] pl-1 pr-3 ${
+      className={`flex shrink-0 items-center gap-1.5 border-b border-[var(--hairline)] pl-1.5 pr-2.5 ${
         props.headerNeedsTrafficLightPad ? macosTrafficLightPadClass : ""
       } ${props.headerNeedsWindowControlsPad ? `poracode-top-row-drag ${rightWindowControlsPadClass}` : ""}`}
       style={{ height: nativeTitlebarHeight() }}
     >
       <div
-        className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
-        role="tablist"
-        aria-label={t`Editor tabs`}
+        ref={scrollerRef}
+        className="poracode-editor-tab-scroller no-scrollbar flex h-full min-w-0 flex-1 items-center overflow-x-auto"
         onWheel={(event) => {
           // Map vertical wheel to horizontal scrolling so overflowed tabs are reachable.
           if (event.deltaY !== 0) event.currentTarget.scrollLeft += event.deltaY;
         }}
       >
-        {paths.map((path, index) => (
-          <SortableTab
-            key={path}
-            path={path}
-            index={index}
-            onSelect={() => useFileEditorStore.getState().setActivePath(path)}
-            onClose={() => props.handleCloseTab(path)}
-            onDoubleClick={() => useFileEditorStore.getState().pinTab(path)}
+        <div
+          ref={trackRef}
+          className="relative flex items-center gap-0.5 px-0.5"
+          role="tablist"
+          aria-label={t`Editor tabs`}
+        >
+          <span
+            aria-hidden
+            data-editor-tab-indicator=""
+            className={`poracode-editor-tab-indicator ${
+              indicator.animate ? "poracode-editor-tab-indicator--animate" : ""
+            }`}
+            style={{
+              transform: `translate3d(${indicator.x}px, 0, 0)`,
+              width: indicator.width,
+              opacity: indicator.visible ? 1 : 0,
+            }}
           />
-        ))}
+          {paths.map((path, index) => (
+            <SortableTab
+              key={path}
+              path={path}
+              index={index}
+              tabCount={paths.length}
+              useStaticActiveBg={useStaticActiveBg}
+              onSelect={() => useFileEditorStore.getState().setActivePath(path)}
+              onClose={() => props.handleCloseTab(path)}
+              onCloseOthers={() =>
+                props.handleCloseMultipleTabs(paths.filter((candidate) => candidate !== path))
+              }
+              onCloseToRight={() => props.handleCloseMultipleTabs(paths.slice(index + 1))}
+              onDoubleClick={() => useFileEditorStore.getState().pinTab(path)}
+              onArrowKey={(event) =>
+                handleEditorTabArrowKeys(event, paths, path, (nextPath) =>
+                  useFileEditorStore.getState().setActivePath(nextPath),
+                )
+              }
+            />
+          ))}
+        </div>
       </div>
 
-      <div className="poracode-content-over-drag-region flex items-center gap-1.5">
-        <EditorToolbar
-          hasRenderedView={props.hasRenderedView}
-          showPreview={props.showPreview}
-          onTogglePreview={props.onTogglePreview}
-          isDirty={props.isDirty}
-          activePath={props.activePath}
-          onSave={() => props.activePath && props.onSave(props.activePath)}
-          {...(props.onOpenFullscreen ? { onOpenFullscreen: props.onOpenFullscreen } : {})}
-          {...(props.onClose ? { onClose: props.onClose } : {})}
-        />
+      <div className="poracode-content-over-drag-region flex shrink-0 items-center gap-1">
+        {isOverflowing ? <EditorTabsOverflowMenu paths={paths} activePath={activeTabPath} /> : null}
+        <span aria-hidden className="mx-0.5 h-3.5 w-px bg-[var(--hairline)]" />
+        <div className="flex items-center gap-0.5">
+          <EditorToolbar
+            hasRenderedView={props.hasRenderedView}
+            showPreview={props.showPreview}
+            onTogglePreview={props.onTogglePreview}
+            isDirty={props.isDirty}
+            activePath={props.activePath}
+            onSave={() => props.activePath && props.onSave(props.activePath)}
+            {...(props.onOpenFullscreen ? { onOpenFullscreen: props.onOpenFullscreen } : {})}
+            {...(props.onClose ? { onClose: props.onClose } : {})}
+          />
+        </div>
       </div>
     </div>
   );

@@ -4100,6 +4100,10 @@ msgstr "Clonage…"
 msgid "Close"
 msgstr "Fermer"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close {basename}"
+msgstr "Fermer {basename}"
+
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "Close {purposeNoun} terminal"
 msgstr "Fermer le terminal {purposeNoun}"
@@ -4186,6 +4190,10 @@ msgstr "Fermer l’inspecteur"
 msgid "Close menu"
 msgstr "Fermer le menu"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close others"
+msgstr "Fermer les autres"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Close overlay"
 msgstr "Fermer la superposition"
@@ -4257,6 +4265,7 @@ msgstr "Fermer la division"
 msgid "Close subagent"
 msgstr "Fermer le sous-agent"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
@@ -4274,6 +4283,10 @@ msgstr "Fermez le navigateur source avant l’importation. Sur macOS, autorisez 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 msgid "Close thread actions"
 msgstr "Fermer les actions du fil"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Close to the right"
+msgstr "Fermer à droite"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -5232,6 +5245,7 @@ msgstr "Copier l'invite"
 msgid "Copy raw address"
 msgstr "Copier l'adresse directe"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Relative Path"
 msgstr "Copier le chemin relatif"
@@ -5666,6 +5680,8 @@ msgstr "Création PR…"
 
 #: src/renderer/components/thread/ChatPane/ChatPane.tsx
 #: src/renderer/components/thread/TerminalThreadContent.tsx
+#: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 msgid "Creating worktree…"
 msgstr "Création de l’arbre de travail…"
@@ -6715,6 +6731,10 @@ msgstr "supprimer l'enregistrement"
 #: src/renderer/components/composer/DraftRecoveryNotice.tsx
 msgid "Discard saved copy"
 msgstr "Supprimer la copie enregistrée"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Discard unsaved changes in {count} files?"
+msgstr "Abandonner les modifications non enregistrées dans {count} fichiers ?"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
@@ -8144,6 +8164,7 @@ msgstr "Le fichier utilise un encodage non pris en charge."
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "Files"
@@ -8757,6 +8778,7 @@ msgstr "Obtenir l'extension"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -13510,6 +13532,10 @@ msgstr "Ouvrir le tableau de l’expérience"
 msgid "Open File"
 msgstr "Ouvrir le fichier"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.tsx
+msgid "Open files"
+msgstr "Fichiers ouverts"
+
 #: src/renderer/commands/registry.ts
 msgid "Open Files"
 msgstr "Ouvrir des fichiers"
@@ -14375,6 +14401,10 @@ msgstr "Épingler {0} en haut"
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "Épinglez un endpoint et un modèle compatibles OpenAI. Les profils locaux exécutent un serveur et une base de données OpenCode isolés ; ils n'héritent jamais des identifiants cloud du compte de base."
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Pin tab"
+msgstr "Épingler l'onglet"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
@@ -19708,6 +19738,7 @@ msgstr "Dites au fournisseur cible quoi faire ensuite..."
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
@@ -22172,6 +22203,10 @@ msgstr "Non lu"
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityRows.tsx
 msgid "Unresolved"
 msgstr "Non résolu"
+
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
+msgid "Unsaved changes"
+msgstr "Modifications non enregistrées"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx

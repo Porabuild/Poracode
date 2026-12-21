@@ -108,6 +108,18 @@
   inherits: false;
 }
 
+@property --left-fade-size {
+  syntax: "<length>";
+  initial-value: 0px;
+  inherits: false;
+}
+
+@property --right-fade-size {
+  syntax: "<length>";
+  initial-value: 0px;
+  inherits: false;
+}
+
 @property --ring-angle-1 {
   syntax: "<angle>";
   initial-value: 0deg;
@@ -5319,12 +5331,18 @@ html[data-keyboard-navigation]
 :root {
   --right-panel-border: transparent;
   --right-panel-tab-border: transparent;
+  --editor-tab-active-bg: var(--content-surface-fill);
+  --editor-tab-active-border: var(--hairline-soft);
+  --editor-tab-active-shadow: none;
 }
 
 .light,
 [data-theme="light"] {
   --right-panel-border: color-mix(in oklab, var(--foreground) 8%, transparent);
   --right-panel-tab-border: color-mix(in oklab, var(--foreground) 10%, transparent);
+  --editor-tab-active-bg: var(--surface);
+  --editor-tab-active-border: var(--right-panel-tab-border);
+  --editor-tab-active-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 6%, transparent);
 }
 
 .poracode-right-panel-sheet,
@@ -5415,6 +5433,50 @@ html[data-keyboard-navigation]
     transform 220ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1)),
     width 220ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1)),
     opacity 150ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1));
+}
+
+.poracode-editor-tab-scroller {
+  scroll-padding-inline: 24px;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--left-fade-size, 0px),
+    black calc(100% - var(--right-fade-size, 0px)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--left-fade-size, 0px),
+    black calc(100% - var(--right-fade-size, 0px)),
+    transparent
+  );
+}
+
+.poracode-editor-tab-indicator {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: var(--radius-3xl, 0.375rem);
+  background: var(--editor-tab-active-bg);
+  border: 1px solid var(--editor-tab-active-border);
+  box-shadow: var(--editor-tab-active-shadow);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, width;
+}
+
+.poracode-editor-tab-indicator--animate {
+  transition:
+    transform 200ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1)),
+    width 200ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1));
+}
+
+.poracode-editor-tab--active-static {
+  background: var(--editor-tab-active-bg);
+  border-color: var(--editor-tab-active-border);
+  box-shadow: var(--editor-tab-active-shadow);
 }
 
 @keyframes poracode-right-panel-header-in {
@@ -10294,6 +10356,7 @@ html[data-compact-layout] .poracode-thread-composer-section > .m-thread-compose-
   }
 
   .poracode-right-panel-tab-indicator--animate,
+  .poracode-editor-tab-indicator--animate,
   .poracode-right-panel-tab-layer {
     transition: none !important;
   }

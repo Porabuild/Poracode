@@ -158,6 +158,10 @@ export function useIsDraggingEditorTab(path: string) {
   );
 }
 
+export function useIsAnyEditorTabDragging() {
+  return useDndSelector((snapshot) => snapshot.source?.type === "editor-tab");
+}
+
 export function useIsMainPanelDropActive() {
   return useDndSelector((snapshot) => snapshot.mainPanelDropActive);
 }
