@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::app_controls::redact_mcp_server;
-use crate::attachments::AttachmentStore;
 use crate::auth::AuthenticatedSession;
+use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
 
 use super::session::sanitize_remote_project;
 use super::{V3DispatchContext, V3Request, V3Response};
@@ -28,7 +28,7 @@ const MAX_IMAGE_TICKETS: usize = 256;
 const FILE_MEDIA_TICKET_TTL_MS: u64 = 120_000;
 const MAX_FILE_MEDIA_TICKETS: usize = 512;
 const MAX_LOCAL_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+const SINGLE_REQUEST_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 
 #[derive(Clone)]
 struct FileMediaTicket {
@@ -1457,39 +1457,39 @@ fn handle_runtime_image(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    if raw_path.trim().is_empty() {
-        return V3Response::error(400, "invalid_path", "An image reference path is required.");
+    let Ok(path) = serde_json::from_str::<Vec<Value>>(raw_path) else {
+        return V3Response::error(400, "invalid_path", "Invalid image reference path.");
+    };
+    if !(1..=8).contains(&path.len())
+        || !path.iter().all(|part| {
+            part.is_string()
+                || part
+                    .as_i64()
+                    .is_some_and(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
+        })
+    {
+        return V3Response::error(400, "invalid_path", "Invalid image reference path.");
     }
-    match db.execute_op(
+    let reference = db.execute_op(
         "read_image_reference",
         &json!({
             "threadId": thread_id,
             "itemId": item_id,
-            "path": raw_path,
+            "path": path,
+            "mode": "full",
         }),
-    ) {
-        Ok(val) => {
-            let Some(mime) = val.get("mime").and_then(Value::as_str) else {
-                return V3Response::error(
-                    404,
-                    "image_not_found",
-                    "No inline image at that reference.",
-                );
-            };
-            let Some(b64) = val.get("dataBase64").and_then(Value::as_str) else {
-                return V3Response::error(
-                    404,
-                    "image_not_found",
-                    "No inline image at that reference.",
-                );
-            };
-            let Ok(bytes) = STANDARD.decode(b64) else {
-                return V3Response::error(500, "internal_error", "Corrupt inline image payload.");
-            };
-            hardened_image_response(mime, bytes)
-        }
-        Err(_) => V3Response::error(404, "image_not_found", "No inline image at that reference."),
+    );
+    if let Ok(value) = reference
+        && let Some((mime, bytes)) = poracode_hostdb_writer::reader::decode_image_reference(&value)
+        && let Some(subtype) = mime.strip_prefix("image/")
+        && !subtype.is_empty()
+        && subtype
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return hardened_image_response(&mime, bytes);
     }
+    V3Response::error(404, "image_not_found", "No inline image at that reference.")
 }
 
 fn hardened_image_response(mime: &str, bytes: Vec<u8>) -> V3Response {
@@ -1516,7 +1516,11 @@ fn handle_attachment_upload(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
     };
     let thread_id = req.query_param("threadId").unwrap_or("").trim();
     let file_name = req.query_param("name").unwrap_or("").trim();
-    if thread_id.is_empty() || file_name.is_empty() || file_name.len() > 255 {
+    if thread_id.is_empty()
+        || thread_id.encode_utf16().count() > 1024
+        || file_name.is_empty()
+        || file_name.encode_utf16().count() > 255
+    {
         return V3Response::error(
             400,
             "invalid_attachment",
@@ -1526,18 +1530,21 @@ fn handle_attachment_upload(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
     if req.body.is_empty() {
         return V3Response::error(400, "empty_attachment", "The attachment is empty.");
     }
-    let store = AttachmentStore::new(base_dir);
-    let b64 = STANDARD.encode(req.body);
-    let mime = req
-        .header("content-type")
-        .unwrap_or("application/octet-stream");
-    match store.put_json(&json!({
-        "name": file_name,
-        "mimeType": mime,
-        "dataBase64": b64,
-    })) {
-        Ok(record) => V3Response::json(200, json!({ "path": record.id })),
-        Err(_) => V3Response::error(400, "invalid_attachment", "Attachment upload failed."),
+    if req.body.len() > SINGLE_REQUEST_ATTACHMENT_BYTES {
+        return V3Response::error(413, "attachment_too_large", "The attachment is too large.");
+    }
+    match save_attachment(
+        &base_dir.join("attachments"),
+        thread_id,
+        file_name,
+        req.body,
+    ) {
+        Ok(path) => V3Response::json(200, json!({ "path": path.to_string_lossy() })),
+        Err(_) => V3Response::error(
+            500,
+            "attachment_storage_error",
+            "Unable to save the attachment.",
+        ),
     }
 }
 
@@ -1553,23 +1560,22 @@ fn handle_attachment_upload_create(
             "Chunked attachment uploads are unavailable.",
         );
     };
-    let mut body = match req.json_body() {
+    let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
     let scope_key = session.map(|s| s.session_id.as_str()).unwrap_or("local");
-    let attachments_dir = base_dir.join("attachments");
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("scopeKey".to_owned(), json!(scope_key));
-        obj.insert(
-            "attachmentsDir".to_owned(),
-            json!(attachments_dir.to_string_lossy()),
-        );
-    }
+    let params = json!({
+        "scopeKey": scope_key,
+        "attachmentsDir": base_dir.join("attachments").to_string_lossy(),
+        "threadId": body["threadId"],
+        "name": body["name"],
+        "size": body["size"],
+    });
     let reply = {
         let mut uploads = uploads_mutex.lock().unwrap_or_else(|p| p.into_inner());
         uploads
-            .dispatch(base_dir, "host.upload.create", &body)
+            .dispatch(base_dir, "host.upload.create", &params)
             .and_then(resolve_host_reply)
     };
     match reply {
@@ -1653,6 +1659,7 @@ fn handle_attachment_upload_cancel(
             .and_then(resolve_host_reply)
     };
     match reply {
+        Ok(val) if val["cancelled"] == true => V3Response::json(200, json!({ "ok": true })),
         Ok(val) => upload_reply_to_response(val),
         Err(_) => V3Response::error(500, "attachment_store_error", "Upload cancel failed."),
     }
@@ -1893,7 +1900,7 @@ fn handle_schedule_runs_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -
     let Some(id) = req.query_param("id").filter(|s| !s.is_empty()) else {
         return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
     };
-    match db.execute_op("read_schedule_runs", &json!({ "id": id })) {
+    match db.execute_op("read_schedule_runs", &json!({ "scheduleId": id })) {
         Ok(runs) => V3Response::json(200, json!({ "runs": runs })),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
@@ -1918,7 +1925,7 @@ fn handle_schedule_run_inbox(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -
     };
     let query = inbox_query_json(req);
     match db.execute_op("read_schedule_inbox", &query) {
-        Ok(val) => V3Response::json(200, val),
+        Ok(runs) => V3Response::json(200, json!({ "runs": runs })),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
 }

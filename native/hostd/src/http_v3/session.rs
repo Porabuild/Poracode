@@ -13,6 +13,7 @@ use crate::app_controls::{
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
 use crate::http::launch_plan_json;
+use crate::managed_upload::{MAX_CHUNK_BYTES, MAX_PARALLEL_CHUNKS, MAX_UPLOAD_BYTES};
 use poracode_hostdb_writer::writer::now_iso;
 
 use super::{REMOTE_BOUNDED_READS_DECLARATION, V3DispatchContext, V3Request, V3Response};
@@ -208,6 +209,17 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
         json!({ "versions": [1, 2] }),
     );
     capabilities.insert("terminalInput".to_owned(), json!({ "versions": [1] }));
+    if ctx.base_dir.is_some() && ctx.uploads.is_some() {
+        capabilities.insert(
+            "chunkedAttachmentUpload".to_owned(),
+            json!({
+                "versions": [1, 2],
+                "maxBytes": MAX_UPLOAD_BYTES,
+                "chunkBytes": MAX_CHUNK_BYTES,
+                "maxParallelChunks": MAX_PARALLEL_CHUNKS,
+            }),
+        );
+    }
     capabilities.insert("catalogMutations".to_owned(), json!({ "versions": [1] }));
     capabilities.insert("flatThreadReorder".to_owned(), json!({ "versions": [1] }));
     capabilities.insert(
@@ -1227,6 +1239,43 @@ fn handle_profile_identity(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
     }
 }
 
+// Profiles can be sparse. Apply the required remoteSettingsSchema defaults only
+// to the response so reads and unrelated patches never persist missing keys.
+fn remote_settings(raw: &Value) -> Value {
+    let mut settings = json!({
+        "agentSettings": {},
+        "hiddenModels": {},
+        "disabledAgents": [],
+        "providerOrder": [],
+        "conflictResolverPresentationMode": "gui",
+        "wslConflictResolverPresentationMode": "gui",
+        "worktreeStorageMode": "global",
+        "worktreeBasePath": "",
+        "wslWorktreeBasePath": "",
+        "prAutomationDefault": "off",
+        "prMergeMethod": "squash",
+    });
+    for prefix in [
+        "titleGen",
+        "commitGen",
+        "conflictResolver",
+        "wslTitleGen",
+        "wslCommitGen",
+        "wslConflictResolver",
+    ] {
+        settings[format!("{prefix}Provider")] = json!("auto");
+        settings[format!("{prefix}Model")] = json!("");
+        settings[format!("{prefix}Effort")] = json!("");
+        settings[format!("{prefix}Fast")] = json!(false);
+    }
+    if let (Value::Object(out), Value::Object(stored)) =
+        (&mut settings, redact_shared_settings(raw))
+    {
+        out.extend(stored);
+    }
+    settings
+}
+
 fn handle_settings_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     if ctx.settings.is_none() && ctx.db.is_none() {
         return V3Response::error(
@@ -1239,7 +1288,7 @@ fn handle_settings_read(ctx: &V3DispatchContext<'_>) -> V3Response {
         Ok((raw, version)) => V3Response::json(
             200,
             json!({
-                "settings": redact_shared_settings(&raw),
+                "settings": remote_settings(&raw),
                 "version": version,
                 "settingsVersion": version,
             }),
@@ -1308,7 +1357,7 @@ fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Ok((merged, version)) => V3Response::json(
             200,
             json!({
-                "settings": redact_shared_settings(&merged),
+                "settings": remote_settings(&merged),
                 "version": version,
                 "settingsVersion": version,
             }),

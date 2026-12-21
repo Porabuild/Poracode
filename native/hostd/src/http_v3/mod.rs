@@ -2099,6 +2099,129 @@ mod tests {
     }
 
     #[test]
+    fn raw_attachment_upload_returns_readable_thread_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = EventBus::new();
+        let images = Mutex::new(LocalImages::default());
+        let mut ctx = test_ctx(&db, &auth, &events);
+        ctx.local_images = Some(&images);
+        ctx.base_dir = Some(dir.path());
+        let token = mint_token(&auth, &OPERATOR_SCOPES);
+        let headers = [
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                "content-type".to_owned(),
+                "application/octet-stream".to_owned(),
+            ),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let upload = |body: &[u8]| {
+            dispatch_v3_api(
+                &V3Request {
+                    method: "POST",
+                    path: "/api/files/attachment",
+                    query: &[
+                        ("threadId".to_owned(), "thread-1".to_owned()),
+                        ("name".to_owned(), "clipboard.png".to_owned()),
+                    ],
+                    headers: &headers,
+                    body,
+                },
+                &ctx,
+            )
+            .expect("attachment route")
+        };
+        let thread = dir.path().join("attachments").join("thread-1");
+        for (name, bytes) in [
+            ("clipboard.png", b"\x89PNG\r\n\x1a\n\0"),
+            ("clipboard (2).png", b"\x89PNG\r\n\x1a\n\xff"),
+        ] {
+            let response = upload(bytes);
+            assert_eq!(response.status, 200, "{:?}", response.error_message());
+            let result: Value = serde_json::from_slice(&response.body).expect("json");
+            let path = result["path"].as_str().expect("path");
+            assert_eq!(
+                Path::new(path).canonicalize().unwrap(),
+                thread.join(name).canonicalize().unwrap()
+            );
+            let preview = dispatch_v3_api(
+                &V3Request {
+                    method: "GET",
+                    path: "/api/files/image",
+                    query: &[("path".to_owned(), path.to_owned())],
+                    headers: &headers,
+                    body: &[],
+                },
+                &ctx,
+            )
+            .expect("image route");
+            assert_eq!(preview.status, 200);
+            assert_eq!(preview.body, bytes);
+        }
+        assert_eq!(upload(&vec![0; 20 * 1024 * 1024 + 1]).status, 413);
+    }
+
+    #[test]
+    fn chunked_attachment_upload_advertises_host_limits_and_acknowledges_cancel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = EventBus::new();
+        let uploads = Mutex::new(Uploads::default());
+        let mut ctx = test_ctx(&db, &auth, &events);
+        ctx.base_dir = Some(dir.path());
+        let capability = |ctx: &V3DispatchContext<'_>| {
+            session::build_environment_descriptor(ctx)["capabilities"]["chunkedAttachmentUpload"]
+                .take()
+        };
+        assert!(capability(&ctx).is_null());
+        ctx.uploads = Some(&uploads);
+        assert_eq!(
+            capability(&ctx),
+            json!({
+                "versions": [1, 2], "chunkBytes": 4194304, "maxBytes": 2147483648_u64, "maxParallelChunks": 4
+            })
+        );
+        let token = mint_token(&auth, &OPERATOR_SCOPES);
+        let post = |path: &str, body: &[u8]| {
+            let response = dispatch_v3_api(
+                &V3Request {
+                    method: "POST",
+                    path,
+                    query: &[],
+                    headers: &[
+                        ("authorization".to_owned(), format!("Bearer {token}")),
+                        (
+                            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                        ),
+                    ],
+                    body,
+                },
+                &ctx,
+            )
+            .expect("upload route");
+            assert_eq!(response.status, 200);
+            serde_json::from_slice::<Value>(&response.body).expect("json")
+        };
+        let created = post(
+            "/api/files/attachment-uploads",
+            br#"{"threadId":"t","name":"video.mp4","size":25000000,"chunkBytes":1}"#,
+        );
+        assert_eq!(created["chunkBytes"], capability(&ctx)["chunkBytes"]);
+        let id = created["uploadId"].as_str().expect("upload id");
+        assert_eq!(
+            post(&format!("/api/files/attachment-uploads/{id}/cancel"), &[]),
+            json!({"ok":true})
+        );
+    }
+
+    #[test]
     fn forwarding_requires_authorization_and_a_configured_registry() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
