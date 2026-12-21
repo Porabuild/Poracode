@@ -227,13 +227,12 @@ jobs:
             native/target/.poracode-helper-freshness
           key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
-      # Windows installs from the registry: unpacking the 1.4 GB Bun cache
-      # archive there took 3 minutes, against 80 to 100 seconds for a cold
-      # `bun install` (20 seconds with the cache restored).
+      # Only Linux x64 shares its npm cache with other jobs. The Linux arm64
+      # desktop build was the sole writer and reader of a 291 MB archive.
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: ${{ runner.os == 'Windows' && 'none' || 'all' }}
+          registry-cache: ${{ runner.os == 'Linux' && runner.arch == 'X64' && 'npm' || 'none' }}
 
       - name: Set package version
         env:
@@ -670,7 +669,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: all
+          registry-cache: npm
 
       - name: Set package version
         env:
@@ -842,7 +841,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: all
+          registry-cache: npm
 
       - name: Set package version
         env:
@@ -1087,7 +1086,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
 
       - name: Install manifest dependencies
         run: bun install --frozen-lockfile --ignore-scripts

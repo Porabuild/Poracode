@@ -6155,6 +6155,41 @@ pub(crate) fn op_read_image_reference(conn: &Connection, params: &Value) -> OpRe
     Ok(result)
 }
 
+/// Decode either representation returned by a full image reference read.
+pub fn decode_image_reference(reference: &Value) -> Option<(String, Vec<u8>)> {
+    use crate::migrations::transforms::{ImageKind, classify_inline_image};
+    use base64::engine::general_purpose::STANDARD;
+
+    match reference["kind"].as_str()? {
+        "blob" => Some((
+            reference["mime"].as_str()?.to_owned(),
+            STANDARD.decode(reference["data"].as_str()?).ok()?,
+        )),
+        "inline" => {
+            let value = reference["value"].as_str()?;
+            let image = classify_inline_image(value)?;
+            let data = match image.kind {
+                ImageKind::RawSvg => return Some((image.mime, value.as_bytes().to_vec())),
+                ImageKind::Base64 => value,
+                ImageKind::DataUrl => {
+                    let (header, data) = value.split_once(',')?;
+                    if !header.to_ascii_lowercase().ends_with(";base64") {
+                        return None;
+                    }
+                    data
+                }
+            };
+            let bytes = if data.contains(char::is_whitespace) {
+                STANDARD.decode(data.replace(char::is_whitespace, ""))
+            } else {
+                STANDARD.decode(data)
+            };
+            Some((image.mime, bytes.ok()?))
+        }
+        _ => None,
+    }
+}
+
 pub fn op_read_bounded_snapshot(conn: &Connection, params: &Value) -> OpResult<Value> {
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
     let mut previews = inline_images::Previews::new(params);

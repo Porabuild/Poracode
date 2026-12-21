@@ -171,7 +171,7 @@ void test("Windows setup excludes the actual npm cache and canonical temp before
       ? [index]
       : [],
   );
-  assert.ok(cacheIndexes.length >= 6, "expected master save and non-master restore cache steps");
+  assert.equal(cacheIndexes.length, 4, "expected save and restore steps for the binary and npm");
   assert.ok(defenderIndex > setupNodeIndex, "npm must be available before locating its cache");
   for (const cacheIndex of cacheIndexes)
     assert.ok(defenderIndex < cacheIndex, "exclusions must precede every cache restore");
@@ -181,34 +181,40 @@ void test("Windows setup excludes the actual npm cache and canonical temp before
   assert.match(defender.run, /\$npmCache,/u);
 });
 
-void test("release Windows jobs install from the registry instead of restoring a package cache", async () => {
+void test("setup caches the pinned Bun binary and only the requested npm downloads", async () => {
   const action = parse(
     await readFile(new URL("../.github/actions/setup-bun/action.yml", import.meta.url), "utf8"),
   );
-  assert.equal(action.inputs["registry-cache"].default, "all");
-  // Both modes share one exact-key Bun archive. Only "all" needs npm.
-  // Windows uses "none" since unpacking Bun took longer than a cold install.
-  const caches = action.runs.steps.filter((step) => String(step.with?.key).startsWith("registry-"));
+  assert.equal(action.inputs["registry-cache"].default, "npm");
+  const caches = action.runs.steps.filter((step) => step.uses?.startsWith("actions/cache"));
   assert.equal(caches.length, 4);
-  for (const [manager, lockfile, when] of [
-    ["npm", "scripts/device-hub-runtime/package-lock.json", "inputs.registry-cache == 'all'"],
-    ["bun", "bun.lock", "(inputs.registry-cache == 'bun' || inputs.registry-cache == 'all')"],
+  for (const [prefix, path, key, when] of [
+    ["bun", "${{ runner.temp }}/poracode-bun", "${{ steps.bun-version.outputs.version }}", ""],
+    [
+      "registry-npm",
+      "${{ steps.registry-cache.outputs.npm }}",
+      "${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}",
+      "inputs.registry-cache == 'npm' && ",
+    ],
   ]) {
-    const pair = caches.filter((step) => step.with.key.startsWith(`registry-${manager}-`));
+    const pair = caches.filter((step) => step.with.key.startsWith(`${prefix}-`));
     const save = pair.find((step) => step.uses.startsWith("actions/cache@"));
     const restore = pair.find((step) => step.uses.startsWith("actions/cache/restore@"));
-    assert.equal(save.if, `${when} && github.ref == 'refs/heads/master'`);
-    assert.equal(restore.if, `${when} && github.ref != 'refs/heads/master'`);
+    assert.equal(save.if, `${when}github.ref == 'refs/heads/master'`);
+    assert.equal(restore.if, `${when}github.ref != 'refs/heads/master'`);
     assert.deepEqual(restore.with, save.with);
-    assert.equal(save.with.path, `\${{ steps.registry-cache.outputs.${manager} }}`);
-    assert.ok(save.with.key.includes("${{ runner.os }}-${{ runner.arch }}-"));
-    assert.ok(save.with.key.endsWith(`\${{ hashFiles('${lockfile}') }}`));
-    assert.equal(save.with["restore-keys"], undefined);
+    assert.deepEqual(save.with, {
+      path,
+      key: `${prefix}-\${{ runner.os }}-\${{ runner.arch }}-${key}`,
+    });
   }
-  for (const workflowName of ["_build.yml", "_server-artifact.yml"]) {
+  for (const [workflowName, mode] of [
+    ["_build.yml", "${{ runner.os == 'Linux' && runner.arch == 'X64' && 'npm' || 'none' }}"],
+    ["_server-artifact.yml", "${{ runner.os == 'Windows' && 'none' || 'npm' }}"],
+  ]) {
     const workflow = await readWorkflow(workflowName);
     const setup = workflow.jobs.build.steps.find((step) => step.name === "Setup Bun");
-    assert.equal(setup.with["registry-cache"], "${{ runner.os == 'Windows' && 'none' || 'all' }}");
+    assert.equal(setup.with["registry-cache"], mode);
   }
 });
 
@@ -221,7 +227,7 @@ void test("the TUI manifest every build waits for comes from one Linux job", asy
   assert.equal(job["runs-on"], "ubuntu-latest");
   const steps = job.steps;
   const setup = steps.find((step) => step.name === "Setup Bun");
-  assert.equal(setup.with["registry-cache"], "bun");
+  assert.equal(setup.with["registry-cache"], "none");
   const build = steps.find((step) => step.name === "Build TUI binaries and the manifest");
   assert.match(
     build.run,
@@ -1471,20 +1477,29 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     }
   }
 
-  // 2. Every Gradle cache step stays read-only off master (including merge_group).
-  for (const workflowName of ["native-ci.yml", "release-mobile.yml", "warm-ci-caches.yml"]) {
+  // 2. Only Compose, release and warming jobs can write Gradle caches on master.
+  const readOnlyOffMaster = "${{ github.ref != 'refs/heads/master' }}";
+  for (const [workflowName, expected] of [
+    [
+      "native-ci.yml",
+      {
+        android: readOnlyOffMaster,
+        remote_v3_contract: true,
+        android_api37_runtime: true,
+        android_api34_runtime: true,
+      },
+    ],
+    ["release-mobile.yml", { android: readOnlyOffMaster }],
+    ["warm-ci-caches.yml", { warm_gradle: readOnlyOffMaster }],
+  ]) {
     const workflow = await readWorkflow(workflowName);
-    const gradleSteps = Object.values(workflow.jobs).flatMap((job) =>
-      (job.steps ?? []).filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@")),
+    const gradleSteps = Object.entries(workflow.jobs).flatMap(([id, job]) =>
+      (job.steps ?? [])
+        .filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@"))
+        .map((step) => [id, step.with?.["cache-read-only"]]),
     );
-    assert.ok(gradleSteps.length > 0, `${workflowName} should configure setup-gradle`);
-    for (const step of gradleSteps) {
-      assert.equal(
-        step.with?.["cache-read-only"],
-        "${{ github.ref != 'refs/heads/master' }}",
-        `${workflowName} Gradle cache must be read-only off master`,
-      );
-    }
+    assert.equal(gradleSteps.length, Object.keys(expected).length, workflowName);
+    assert.deepEqual(Object.fromEntries(gradleSteps), expected, workflowName);
   }
 
   // 3. Destroyed merge groups have their orphaned runs cancelled safely (candidates
@@ -1528,10 +1543,15 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   );
   assert.equal(serverRustCache.with["add-job-id-key"], false);
   const warmWorkflow = await readWorkflow("warm-ci-caches.yml");
+  assert.ok(!warmWorkflow.on.push.paths.includes("bun.lock"));
+  const warmSteps = warmWorkflow.jobs.warm_bun_and_fast_rust.steps;
+  assert.equal(warmSteps.find((step) => step.name === "Setup Bun").with["registry-cache"], "none");
+  assert.ok(!warmSteps.some((step) => step.run?.includes("bun install")));
   const warmRustCache = warmWorkflow.jobs.warm_bun_and_fast_rust.steps.find((step) =>
     step.uses?.startsWith("Swatinem/rust-cache@"),
   );
   assert.equal(warmRustCache.with["prefix-key"], "server-fast-ci");
+  assert.equal(warmRustCache.id, "fast-rust-cache");
   assert.equal(warmRustCache.with["add-job-id-key"], false);
   assert.equal(warmRustCache.with.key, "server-host");
   assert.equal(
@@ -1542,6 +1562,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     (step) => step.name === "Warm ci-release native helper dependencies",
   );
   assert.equal(warmHelpers.env.PORACODE_NATIVE_CARGO_PROFILE, "ci-release");
+  assert.equal(warmHelpers.if, "steps.fast-rust-cache.outputs.cache-hit != 'true'");
   assert.match(
     warmHelpers.run,
     /prebuild-native-workspace\.mjs --set server-host --target "\$TARGET"/u,

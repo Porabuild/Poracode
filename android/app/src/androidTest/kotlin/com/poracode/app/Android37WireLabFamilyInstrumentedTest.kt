@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -233,7 +235,10 @@ class Android37WireLabFamilyInstrumentedTest {
         val command = if (isRealPeer) "printf '%s%s\\n' fam- ily" else "echo family-pty"
         compose.onNodeWithTag("terminal_input").performTextInput(command)
         waitForEnabledTag("terminal_send")
-        compose.onNodeWithTag("terminal_send").performClick()
+        // The IME can move the enabled Send button between touch targeting and dispatch.
+        compose.onNodeWithTag("terminal_send").performSemanticsAction(SemanticsActions.OnClick) { click ->
+            org.junit.Assert.assertTrue("terminal Send must accept the click", click())
+        }
         if (isRealPeer) {
             val resultMarker = "fam-ily"
             pollRealPeerState()
@@ -245,7 +250,7 @@ class Android37WireLabFamilyInstrumentedTest {
             val commandIndex = rows.indexOfFirst { it.contains(command) }
             val resultIndex = rows.indexOfFirst { it.trim() == resultMarker }
             org.junit.Assert.assertTrue(
-                "echoed command row must precede the result row: $rows",
+                "echoed command row must precede the result row",
                 commandIndex >= 0 && resultIndex > commandIndex,
             )
         } else {

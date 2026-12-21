@@ -2850,6 +2850,10 @@ mod tests {
         let server = Arc::new(server);
         let addr = server.start("127.0.0.1").expect("start listener");
         let mut client = TcpStream::connect(addr).expect("connect");
+        // macOS can reject SO_RCVTIMEO after shutdown resets an unread request.
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
         client
             .write_all(b"POST /mcp HTTP/1.1\r\n")
             .expect("partial request");
@@ -2859,9 +2863,6 @@ mod tests {
         }
         assert_eq!(server.incoming.lock().unwrap().len(), 1);
         server.stop();
-        client
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("read timeout");
         let result = client.read(&mut [0u8; 1]);
         assert!(match result {
             Ok(0) => true,

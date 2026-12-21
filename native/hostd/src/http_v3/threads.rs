@@ -139,8 +139,8 @@ pub fn handle(
         "thread-history-changes" => handle_history_changes(req, ctx, params),
         "thread-history-item" => handle_history_item(req, ctx, params),
         "thread-history-prompts" => handle_history_prompts(req, ctx, params),
-        "thread-history-conversation" => handle_history_conversation(req, ctx, params),
-        "thread-history-items" => handle_history_items(req, ctx, params),
+        "thread-history-conversation" => handle_history_items(req, ctx, params, true),
+        "thread-history-items" => handle_history_items(req, ctx, params, false),
         "thread-history" => handle_thread_history(req, ctx, params),
         "thread-turns" => handle_thread_turns(req, ctx, params),
         "thread-start-existing" | "thread-runtime-start" => {
@@ -666,64 +666,11 @@ fn handle_history_prompts(
     }
 }
 
-fn handle_history_conversation(
-    req: &V3Request<'_>,
-    ctx: &V3DispatchContext<'_>,
-    params: &BTreeMap<String, String>,
-) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
-    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    if let Some(supervisor) = ctx.native_supervisor {
-        supervisor.flush_runtime_events(thread_id);
-    }
-    let notices_declared = match parse_notices_declaration(req) {
-        Ok(flag) => flag,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = history_projection(req, false) {
-        return resp;
-    }
-    if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) {
-        return V3Response::error(
-            400,
-            "invalid_reads_capability",
-            "Conversation history requires bounded reads.",
-        );
-    }
-    if let Err(resp) = check_runtime_notice_gate(db, thread_id, notices_declared) {
-        return resp;
-    }
-    if !db.thread_exists(thread_id) {
-        return V3Response::error(404, "thread_not_found", "Thread not found.");
-    }
-    let limit = match history_items_limit(req, true) {
-        Ok(limit) => limit,
-        Err(resp) => return resp,
-    };
-    let before = req.query_i64("beforePosition");
-    match db.execute_op(
-        "read_thread_conversation_page",
-        &json!({
-            "threadId": thread_id,
-            "beforePosition": before,
-            "limit": limit,
-        }),
-    ) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(400, &err.code, &err.message),
-    }
-}
-
 fn handle_history_items(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
+    conversation_only: bool,
 ) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -744,6 +691,13 @@ fn handle_history_items(
         Ok(projection) => projection,
         Err(resp) => return resp,
     };
+    if conversation_only && req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) {
+        return V3Response::error(
+            400,
+            "invalid_reads_capability",
+            "Conversation history requires bounded reads.",
+        );
+    }
     if !db.thread_exists(thread_id) {
         return V3Response::error(404, "thread_not_found", "Thread not found.");
     }
@@ -780,7 +734,7 @@ fn handle_history_items(
                 "threadId": thread_id,
                 "limit": limit,
                 "beforePosition": before,
-                "conversationOnly": false,
+                "conversationOnly": conversation_only,
                 "targetTimelineEntryCount": req.query_i64("targetTimelineEntryCount").unwrap_or(40),
             },
             "caps": resolve_catalog_caps(req),
@@ -800,7 +754,7 @@ fn handle_history_items(
     let limit_usize = usize::try_from(limit).unwrap_or(50);
     match db.thread_history_items_page(thread_id, limit_usize, before) {
         Ok(Some(mut val)) => {
-            strip_null_keys(&mut val);
+            strip_null_keys(&mut val["items"]);
             if let Some(notice) = runtime_notice
                 && let Some(obj) = val.as_object_mut()
             {

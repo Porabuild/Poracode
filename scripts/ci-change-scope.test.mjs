@@ -596,7 +596,7 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
     );
     const check = steps.findIndex((step) => step.run === command);
     assert.ok(setup >= 0, job);
-    assert.equal(steps[setup].with?.["registry-cache"], "bun", job);
+    assert.equal(steps[setup].with?.["registry-cache"], "none", job);
     assert.ok(install > setup, job);
     assert.ok(check > install, job);
   }
