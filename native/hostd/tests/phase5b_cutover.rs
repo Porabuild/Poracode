@@ -319,7 +319,7 @@ fn ws_connect(addr: &str, path: &str) -> WsClient {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("timeout");
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nX-Poracode-Local-Events: v1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).expect("write ws");
     let mut raw = Vec::new();

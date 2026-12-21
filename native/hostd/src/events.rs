@@ -70,6 +70,11 @@ struct BoundedEventLog {
 impl BoundedEventLog {
     fn push(&mut self, seq: u64, event: Arc<Value>) -> usize {
         let bytes = serialized_json_len(event.as_ref());
+        self.push_measured(seq, event, bytes);
+        bytes
+    }
+
+    fn push_measured(&mut self, seq: u64, event: Arc<Value>, bytes: usize) {
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.entries.push_back(LogEntry { seq, event, bytes });
         while self.entries.len() > EVENT_LOG_CAPACITY || self.total_bytes > EVENT_LOG_MAX_BYTES {
@@ -79,7 +84,6 @@ impl BoundedEventLog {
             };
             self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
         }
-        bytes
     }
 
     fn len(&self) -> usize {
@@ -201,13 +205,16 @@ struct Inner {
     epoch: String,
     seq: u64,
     log: BoundedEventLog,
+    remote_epoch: String,
+    remote_seq: u64,
+    remote_log: BoundedEventLog,
     desktop_seq: u64,
     desktop_log: BoundedEventLog,
     settings_wakes: Vec<std::sync::Weak<dyn Fn() + Send + Sync>>,
     subscribers: HashMap<String, SyncSender<(u64, String)>>,
     thread_states: HashMap<String, tokio::sync::broadcast::Sender<Value>>,
     v3_subscribers: HashMap<String, (bool, SyncSender<BusMessage>)>,
-    v3_sinks: Arc<HashMap<String, (bool, V3LiveSink)>>,
+    v3_sinks: Arc<HashMap<String, (bool, bool, V3LiveSink)>>,
     observed_ws_sessions: ObservedWsSessions,
     /// Per-connection declared `thread-item-interests` (`None` = never declared,
     /// `Some(vec)` = explicitly scoped, including empty list `[]`).
@@ -239,6 +246,8 @@ pub(crate) trait GitObserver: Send + Sync {
 pub struct EventBus {
     git: std::sync::OnceLock<std::sync::Weak<dyn GitObserver>>,
     inner: Mutex<Inner>,
+    pub(crate) browser: crate::ws::BrowserWatches,
+    pub(crate) relay: crate::cross_host::ReadRelay,
 }
 
 impl Default for EventBus {
@@ -251,11 +260,16 @@ impl EventBus {
     /// A fresh bus with a unique per-process epoch and `seq` starting at 0.
     pub fn new() -> Self {
         EventBus {
+            browser: Default::default(),
+            relay: Default::default(),
             git: Default::default(),
             inner: Mutex::new(Inner {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 seq: 0,
                 log: BoundedEventLog::default(),
+                remote_epoch: uuid::Uuid::new_v4().to_string(),
+                remote_seq: 0,
+                remote_log: BoundedEventLog::default(),
                 desktop_seq: 0,
                 desktop_log: BoundedEventLog::default(),
                 settings_wakes: Vec::new(),
@@ -290,6 +304,14 @@ impl EventBus {
         self.lock().seq
     }
 
+    pub fn remote_seq(&self) -> u64 {
+        self.lock().remote_seq
+    }
+
+    pub fn remote_epoch(&self) -> String {
+        self.lock().remote_epoch.clone()
+    }
+
     /// The most recently assigned desktop-internal sequence number.
     pub fn desktop_seq(&self) -> u64 {
         self.lock().desktop_seq
@@ -319,6 +341,18 @@ impl EventBus {
     /// bounded ring, and fan the framed form out to live subscribers.
     /// Returns the assigned seq.
     pub fn publish(&self, event: Value) -> u64 {
+        if event["type"] == "cross-host-thread-grants-retired"
+            && let Some(id) = event["threadId"].as_str()
+        {
+            self.relay.cancel_thread(id);
+        }
+        if matches!(
+            event["type"].as_str(),
+            Some("browser-frame" | "browser-state" | "browser-mirror-status")
+        ) {
+            self.browser.publish(&event);
+            return 0;
+        }
         if matches!(
             event["type"].as_str(),
             Some(
@@ -395,7 +429,7 @@ impl EventBus {
             let sinks = Arc::clone(v3_sinks);
             drop(inner);
             let bytes = OnceCell::new();
-            for (_, sink) in sinks.values() {
+            for (_, _, sink) in sinks.values() {
                 sink(&msg, &bytes);
             }
             return 0;
@@ -429,18 +463,28 @@ impl EventBus {
             let sinks = Arc::clone(v3_sinks);
             drop(inner);
             let bytes = OnceCell::from(bytes);
-            for (desktop_internal, sink) in sinks.values() {
+            for (desktop_internal, _, sink) in sinks.values() {
                 if *desktop_internal {
                     sink(&msg, &bytes);
                 }
             }
             return dseq;
         }
+        let event = Arc::new(event);
         inner.seq += 1;
         let seq = inner.seq;
-        let event = Arc::new(event);
         let bytes = inner.log.push(seq, Arc::clone(&event));
-        observe_thread_history(&mut inner, &event, seq, bytes);
+        // The local administration feed also carries settings, notes and
+        // database writes. Those must never consume a remote sequence number.
+        let remote = crate::ws_scoping::is_remotely_consumed_event(&event).then(|| {
+            inner.remote_seq += 1;
+            let remote_seq = inner.remote_seq;
+            inner
+                .remote_log
+                .push_measured(remote_seq, Arc::clone(&event), bytes);
+            observe_thread_history(&mut inner, &event, remote_seq, bytes);
+            BusMessage::Shared(remote_seq, Arc::clone(&event))
+        });
         let Inner {
             subscribers,
             v3_subscribers,
@@ -479,8 +523,12 @@ impl EventBus {
         let sinks = Arc::clone(v3_sinks);
         drop(inner);
         let bytes = OnceCell::from(bytes);
-        for (_, sink) in sinks.values() {
-            sink(&msg, &bytes);
+        for (_, paired, sink) in sinks.values() {
+            if !paired {
+                sink(&msg, &bytes);
+            } else if let Some(remote) = &remote {
+                sink(remote, &bytes);
+            }
         }
         seq
     }
@@ -521,9 +569,32 @@ impl EventBus {
         session_id: &str,
         declared_epoch: Option<String>,
     ) -> Option<String> {
+        self.claim_stream_epoch(session_id, declared_epoch, false)
+    }
+
+    pub(crate) fn claim_stream_epoch(
+        &self,
+        session_id: &str,
+        declared_epoch: Option<String>,
+        paired: bool,
+    ) -> Option<String> {
         let mut inner = self.lock();
-        let observed = inner.observed_ws_sessions.observe(session_id);
-        declared_epoch.or_else(|| observed.then(|| inner.epoch.clone()))
+        let observed = if paired {
+            inner
+                .observed_ws_sessions
+                .observe(&format!("paired:{session_id}"))
+        } else {
+            inner.observed_ws_sessions.observe(session_id)
+        };
+        declared_epoch.or_else(|| {
+            observed.then(|| {
+                if paired {
+                    inner.remote_epoch.clone()
+                } else {
+                    inner.epoch.clone()
+                }
+            })
+        })
     }
 
     pub fn subscribe_v3_sink_and_plan(
@@ -534,13 +605,39 @@ impl EventBus {
         after_desktop_seq: Option<u64>,
         sink: V3LiveSink,
     ) -> V3SinkSnapshot {
+        self.subscribe_sink_and_plan(
+            desktop_internal,
+            false,
+            after_seq,
+            declared_epoch,
+            after_desktop_seq,
+            sink,
+        )
+    }
+
+    pub(crate) fn subscribe_sink_and_plan(
+        &self,
+        desktop_internal: bool,
+        paired: bool,
+        after_seq: Option<u64>,
+        declared_epoch: Option<&str>,
+        after_desktop_seq: Option<u64>,
+        sink: V3LiveSink,
+    ) -> V3SinkSnapshot {
         let connection_id = uuid::Uuid::new_v4().to_string();
         let mut inner = self.lock();
-        let epoch = inner.epoch.clone();
-        let current_seq = inner.seq;
+        let (epoch, current_seq, log) = if paired {
+            (
+                inner.remote_epoch.clone(),
+                inner.remote_seq,
+                &inner.remote_log,
+            )
+        } else {
+            (inner.epoch.clone(), inner.seq, &inner.log)
+        };
         let current_desktop_seq = inner.desktop_seq;
         let replay_plan =
-            compute_log_replay_plan(&inner.log, current_seq, &epoch, after_seq, declared_epoch);
+            compute_log_replay_plan(log, current_seq, &epoch, after_seq, declared_epoch);
         let desktop_replay_plan = if desktop_internal {
             compute_log_replay_plan(
                 &inner.desktop_log,
@@ -552,7 +649,8 @@ impl EventBus {
         } else {
             ReplayPlan::Replay(Vec::new())
         };
-        Arc::make_mut(&mut inner.v3_sinks).insert(connection_id.clone(), (desktop_internal, sink));
+        Arc::make_mut(&mut inner.v3_sinks)
+            .insert(connection_id.clone(), (desktop_internal, paired, sink));
         V3SinkSnapshot {
             connection_id,
             epoch,
@@ -642,11 +740,12 @@ impl EventBus {
             .v3_sinks
             .values()
             .next()
-            .map(|(_, sink)| Arc::clone(sink))
+            .map(|(_, _, sink)| Arc::clone(sink))
     }
 
     /// Drop a subscriber and its recorded interests.
     pub fn unsubscribe(&self, connection_id: &str) {
+        self.relay.disconnect(connection_id);
         let mut inner = self.lock();
         inner.subscribers.remove(connection_id);
         inner.thread_states.remove(connection_id);

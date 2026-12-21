@@ -306,7 +306,7 @@ impl Session {
 
 const MAX_TERMINAL_WS_INPUT_CHARS: usize = 65_536;
 
-fn valid_message(kind: &str, message: &Value) -> bool {
+pub(crate) fn valid_message(kind: &str, message: &Value) -> bool {
     let string = |name: &str, max: usize| {
         message[name]
             .as_str()
@@ -456,8 +456,6 @@ fn valid_cross_host_result(message: &Value) -> bool {
             "requestId",
             "targetThreadId",
             "reference",
-            "sourceHostId",
-            "sourceThreadId",
             "grantId",
             "outcome",
         ],
@@ -466,8 +464,6 @@ fn valid_cross_host_result(message: &Value) -> bool {
         && uuid("requestId")
         && uuid("grantId")
         && portable("targetThreadId", 512)
-        && portable("sourceHostId", 256)
-        && portable("sourceThreadId", 512)
         && reference
         && outcome
 }
@@ -478,7 +474,7 @@ fn exact_object_fields(value: &Value, expected: &[&str]) -> bool {
     })
 }
 
-fn valid_relay_page(page: &Value) -> bool {
+pub(crate) fn valid_relay_page(page: &Value) -> bool {
     let exact_fields = |object: &Value, required: &[&str], optional: &[&str]| {
         object.as_object().is_some_and(|fields| {
             required.iter().all(|field| fields.contains_key(*field))

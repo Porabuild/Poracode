@@ -2166,6 +2166,53 @@ impl EmbeddedDb {
         Ok(stored)
     }
 
+    /// Keep other owner operations out of the provisional row until the import
+    /// journal commits or rolls it back. A crash leaves the marker for recovery.
+    pub(crate) fn import_thread(&self, thread: &Value, events: &[Value]) -> Result<(), String> {
+        let conn = self.lock();
+        let id = &thread["id"];
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+        let saved = execute_op(
+            &conn,
+            "catalog_save_thread",
+            &json!({"kind":"import","thread":thread,"expected":null,"sortOrder":-now_ms}),
+        )
+        .map_err(|e| e.message)?;
+        let settle = |action: &str| {
+            execute_op(
+                &conn,
+                "settle_session_import",
+                &json!({
+                    "threadId":id, "owner":saved["owner"], "action":action
+                }),
+            )
+            .map_err(|e| e.message)
+        };
+        for chunk in events.chunks(200) {
+            let result = execute_op(
+                &conn,
+                "apply_thread_runtime_events",
+                &json!({
+                    "threadId":id, "events":chunk
+                }),
+            );
+            let failure = match result {
+                Ok(value) if value["outcome"] == "committed" => continue,
+                Ok(value) => value["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Import replay failed.")
+                    .to_owned(),
+                Err(err) => err.message,
+            };
+            settle("abort")?;
+            return Err(failure);
+        }
+        settle("complete")?;
+        Ok(())
+    }
+
     /// Fork an existing thread's metadata, runtime items (optionally truncated
     /// inclusively at `through_item_id`), completed turns, and fork context into
     /// a new inactive thread row, returning the stored `read_thread` record.
@@ -4455,6 +4502,46 @@ mod tests {
             assert_eq!(journal_mode, "wal");
         }
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn session_import_rolls_back_a_failed_suffix_and_keeps_a_completed_replay() {
+        let dir = tempfile::tempdir().expect("temporary database directory");
+        let path = dir.path().join("host.sqlite");
+        let db = EmbeddedDb::open(&path).expect("open database");
+        db.lock()
+            .execute_batch(
+                "INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01')",
+            )
+            .expect("seed project");
+        let thread = json!({
+            "id":"t","projectId":"p","title":"Imported","agentKind":"test",
+            "config":{"model":"m","importedFrom":{"path":"source","importedAt":"now"}},
+            "sessionRef":{"providerSessionId":"external","discoveredAt":"now"},
+            "status":"inactive","attention":"none","createdAt":"now","updatedAt":"now"
+        });
+        let mut events: Vec<_> = (0..200).map(|i| json!({
+            "type":"item.started","threadId":"t","itemId":format!("import-{i}"),"itemType":"assistant_message"
+        })).collect();
+        events.push(json!({"type":"content.delta","itemId":"import-0","stream":"assistant_text"}));
+        assert!(db.import_thread(&thread, &events).is_err());
+        assert!(!db.thread_exists("t"));
+        events.pop();
+        db.import_thread(&thread, &events)
+            .expect("import transcript");
+        assert!(db.import_thread(&thread, &events).is_err());
+        drop(db);
+        let db = EmbeddedDb::open(&path).expect("reopen database");
+        assert_eq!(
+            db.thread_history_items_page("t", 500, None)
+                .expect("read imported history")
+                .expect("imported thread")["items"]
+                .as_array()
+                .expect("history items")
+                .len(),
+            200
+        );
     }
 
     #[test]
