@@ -69,8 +69,14 @@ export function observeVisibleBalances(
       };
       if (!saved.accountTag) return stop(true);
       if (owned && tab.webContents.isFocused()) {
-        pending = setTimeout(tick, SESSION_RELOAD_MINUTES * 60_000);
-        return;
+        // On macOS the guest can report the window's focus even with its drawer hidden.
+        const focused: unknown =
+          await tab.webContents.mainFrame.executeJavaScript("document.hasFocus()");
+        if (!attached()) return stop(false);
+        if (focused !== false) {
+          pending = setTimeout(tick, SESSION_RELOAD_MINUTES * 60_000);
+          return;
+        }
       }
       const reading = owned
         ? await reloadBalance(tab.webContents, controller.signal, config.read)

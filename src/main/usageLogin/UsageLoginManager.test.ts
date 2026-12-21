@@ -309,7 +309,13 @@ describe("visible balance updates", () => {
       isAttached: () => true,
       isDestroyed: () => false,
       webContents: Object.assign(new EventEmitter(), {
-        isFocused: () => false,
+        isFocused: () => true,
+        mainFrame: {
+          executeJavaScript: vi
+            .fn<() => Promise<boolean>>()
+            .mockResolvedValueOnce(true)
+            .mockResolvedValue(false),
+        },
         isDestroyed: () => false,
         isLoadingMainFrame: () => false,
         reload: vi.fn<() => void>(),
@@ -338,6 +344,9 @@ describe("visible balance updates", () => {
     await vi.advanceTimersByTimeAsync(30 * 60_000 - 1);
     expect(read).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
+    expect(tab.webContents.mainFrame.executeJavaScript).toHaveBeenCalledWith("document.hasFocus()");
+    expect(tab.webContents.reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(tab.webContents.reload).toHaveBeenCalledOnce();
     expect(read).not.toHaveBeenCalled();
     tab.webContents.emit("did-finish-load");
