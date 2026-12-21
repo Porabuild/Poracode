@@ -304,6 +304,14 @@ describe("shared background-task fixture", () => {
     socket.ws.close();
   });
 
+  it("advertises a host keep-alive longer than Android's 55s idle eviction", async () => {
+    harness = await startLab();
+    const response = await fetch(new URL("/.well-known/poracode/environment", harness.httpBaseUrl));
+    await response.text();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("keep-alive")).toBe("timeout=65");
+  });
+
   it("holds exactly one output read, serves a fresh read while held, then releases the stale reply last", async () => {
     harness = await startLab();
     const lab = harness.lab.backgroundTasks;

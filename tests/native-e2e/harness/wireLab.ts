@@ -203,6 +203,9 @@ export class WireLab {
       }
       void handleLabHttp(this.runtime(), req, res);
     });
+    // Match RemoteHttpClients' host contract. Android evicts idle sockets at 55s.
+    // Node's 5s default can strand several pooled sockets during a held output read.
+    server.keepAliveTimeout = 65_000;
     server.on("upgrade", (req, socket, head) => {
       void handleLabUpgrade(this.runtime(), wss, req, socket, head);
     });
