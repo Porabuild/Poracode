@@ -13,6 +13,7 @@
 //! WS Ping gets a Pong echo, and Close ends cleanly. Frames with RSV bits or
 //! unknown opcodes close with 1002.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -146,7 +147,7 @@ static WS_DELIVERY_BYTES: AtomicUsize = AtomicUsize::new(0);
 const MAX_TOTAL_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
 
 struct DeliveryMessage {
-    message: BusMessage,
+    message: Option<BusMessage>,
     bytes: usize,
     queued: Arc<AtomicUsize>,
 }
@@ -166,15 +167,15 @@ fn reserve_delivery_bytes(counter: &AtomicUsize, bytes: usize, limit: usize) -> 
         .is_ok()
 }
 
-fn delivery_message_bytes(message: &BusMessage, measured: Option<usize>) -> usize {
-    if let Some(bytes) = measured {
-        return bytes.saturating_add(64);
-    }
-    let value = match message {
-        BusMessage::Shared(_, value) | BusMessage::Desktop(_, value) => value.as_ref(),
-        BusMessage::TerminalOutput(value) => value,
-    };
-    crate::events::serialized_json_len(value).saturating_add(64)
+fn delivery_message_bytes(message: &BusMessage, measured: &OnceCell<usize>) -> usize {
+    measured
+        .get_or_init(|| {
+            let (BusMessage::Shared(_, value)
+            | BusMessage::Desktop(_, value)
+            | BusMessage::TerminalOutput(value)) = message;
+            crate::events::serialized_json_len(value.as_ref())
+        })
+        .saturating_add(64)
 }
 
 #[derive(Clone)]
@@ -766,7 +767,7 @@ pub(crate) fn serve_connection_v3(
                 return;
             }
             let delivery = DeliveryMessage {
-                message: msg.clone(),
+                message: Some(msg.clone()),
                 bytes,
                 queued: Arc::clone(&queued_for_sink),
             };
@@ -900,7 +901,7 @@ pub(crate) fn serve_connection_v3(
                 // Keep the reservation with each sequenced event until gaps close.
                 let (mut terminals, controls): (Vec<_>, Vec<_>) = batch
                     .into_iter()
-                    .partition(|msg| matches!(msg.message, BusMessage::TerminalOutput(_)));
+                    .partition(|msg| matches!(msg.message, Some(BusMessage::TerminalOutput(_))));
                 let merged = coalesce_terminal_deliveries(&mut terminals);
                 let mut guard = lock_outbound(&outbound_for_delivery);
                 for delivery in controls {
@@ -1411,14 +1412,17 @@ impl WsOutbound {
         if self.revoked.load(Ordering::SeqCst) {
             return true;
         }
-        match &delivery.message {
+        let Some(message) = &delivery.message else {
+            return false;
+        };
+        match message {
             BusMessage::Shared(seq, _) => {
                 if *seq <= self.events_sent_seq {
                     return true;
                 }
                 self.pending_shared.insert(*seq, delivery);
                 while let Some(next) = self.pending_shared.remove(&(self.events_sent_seq + 1)) {
-                    let BusMessage::Shared(_, next_event) = &next.message else {
+                    let Some(BusMessage::Shared(_, next_event)) = &next.message else {
                         return false;
                     };
                     let next_seq = self.events_sent_seq + 1;
@@ -1438,7 +1442,7 @@ impl WsOutbound {
                 }
                 self.pending_desktop.insert(*dseq, delivery);
                 while let Some(next) = self.pending_desktop.remove(&(self.desktop_sent_seq + 1)) {
-                    let BusMessage::Desktop(_, next_event) = &next.message else {
+                    let Some(BusMessage::Desktop(_, next_event)) = &next.message else {
                         return false;
                     };
                     let next_dseq = self.desktop_sent_seq + 1;
@@ -2015,17 +2019,16 @@ fn lock_watched(watched: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<Stri
 
 fn coalesce_terminal_deliveries(deliveries: &mut [DeliveryMessage]) -> Vec<BusMessage> {
     // Keep the delivery reservations alive until the merged output is sent.
-    coalesce_bus_batch(deliveries.iter_mut().map(|delivery| {
-        std::mem::replace(
-            &mut delivery.message,
-            BusMessage::TerminalOutput(Value::Null),
-        )
-    }))
+    coalesce_bus_batch(
+        deliveries
+            .iter_mut()
+            .filter_map(|delivery| delivery.message.take()),
+    )
 }
 
 fn coalesce_bus_batch(msgs: impl IntoIterator<Item = BusMessage>) -> Vec<BusMessage> {
     let mut control = Vec::new();
-    let mut terminals: Vec<Value> = Vec::new();
+    let mut terminals: Vec<Arc<Value>> = Vec::new();
     let mut tail_by_thread: HashMap<String, usize> = HashMap::new();
 
     for msg in msgs {
@@ -2062,7 +2065,7 @@ fn coalesce_bus_batch(msgs: impl IntoIterator<Item = BusMessage>) -> Vec<BusMess
                         && prev_gen == next_gen
                         && prev_cols == next_cols
                         && prev_len.saturating_add(n_data.len()) <= MAX_COALESCED_OUTPUT_DATA_BYTES
-                        && let Some(prev_obj) = prev.as_object_mut()
+                        && let Some(prev_obj) = Arc::make_mut(prev).as_object_mut()
                     {
                         if let Some(Value::String(buf)) = prev_obj.get_mut("data") {
                             buf.push_str(n_data);
@@ -2812,7 +2815,7 @@ mod tests {
     fn delivery_budget_rejects_overflow_and_releases_on_drop() {
         let queued = Arc::new(AtomicUsize::new(0));
         let message = BusMessage::Shared(1, Arc::new(json!({"type": "test"})));
-        let bytes = delivery_message_bytes(&message, None);
+        let bytes = delivery_message_bytes(&message, &OnceCell::new());
         assert!(reserve_delivery_bytes(&queued, bytes, bytes));
         assert!(!reserve_delivery_bytes(&queued, 1, bytes));
         assert!(reserve_delivery_bytes(
@@ -2821,7 +2824,7 @@ mod tests {
             usize::MAX
         ));
         let delivery = DeliveryMessage {
-            message,
+            message: Some(message),
             bytes,
             queued: Arc::clone(&queued),
         };
@@ -3737,8 +3740,8 @@ mod tests {
         let payload = json!({"threadId": "t", "data": "x".repeat(32_000)});
         let data_ptr = payload["data"].as_str().expect("data").as_ptr();
         let queued = Arc::new(AtomicUsize::new(0));
-        let message = BusMessage::TerminalOutput(payload);
-        let bytes = delivery_message_bytes(&message, None);
+        let message = BusMessage::TerminalOutput(Arc::new(payload));
+        let bytes = delivery_message_bytes(&message, &OnceCell::new());
         assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
         assert!(reserve_delivery_bytes(
             &WS_DELIVERY_BYTES,
@@ -3746,7 +3749,7 @@ mod tests {
             usize::MAX
         ));
         let mut deliveries = vec![DeliveryMessage {
-            message,
+            message: Some(message),
             bytes,
             queued: Arc::clone(&queued),
         }];
@@ -3763,7 +3766,7 @@ mod tests {
     #[test]
     fn coalesce_bus_batch_merges_contiguous_terminal_output_and_prioritizes_control() {
         let mk_out = |tid: &str, gen_id: &str, from: u64, to: u64, data: &str, cols: u64| {
-            BusMessage::TerminalOutput(json!({
+            BusMessage::TerminalOutput(Arc::new(json!({
                 "type": "thread-output",
                 "threadId": tid,
                 "terminalInstanceId": gen_id,
@@ -3771,7 +3774,7 @@ mod tests {
                 "outputLength": to,
                 "terminalColumns": cols,
                 "data": data,
-            }))
+            })))
         };
         let batch = vec![
             mk_out("t1", "g1", 0, 5, "hello", 80),
@@ -3793,7 +3796,7 @@ mod tests {
 
         let extract = |idx: usize| -> &Value {
             match &coalesced[idx] {
-                BusMessage::TerminalOutput(v) => Some(v),
+                BusMessage::TerminalOutput(v) => Some(v.as_ref()),
                 _ => None,
             }
             .expect("expected TerminalOutput")
@@ -3868,7 +3871,7 @@ mod tests {
                 seq,
                 Arc::new(json!({"type":"thread-state","threadId":"t","status":"working"})),
             );
-            let bytes = delivery_message_bytes(&message, None);
+            let bytes = delivery_message_bytes(&message, &OnceCell::new());
             assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
             assert!(reserve_delivery_bytes(
                 &WS_DELIVERY_BYTES,
@@ -3876,7 +3879,7 @@ mod tests {
                 usize::MAX
             ));
             assert!(out.deliver(DeliveryMessage {
-                message,
+                message: Some(message),
                 bytes,
                 queued: Arc::clone(&queued)
             }));

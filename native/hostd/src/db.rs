@@ -571,7 +571,13 @@ impl EmbeddedDb {
     /// connection.
     pub fn execute_op(&self, op: &str, params: &Value) -> Result<Value, OpError> {
         let conn = self.lock();
-        if matches!(op, "read_profile_core_rollup" | "read_profile_token_rollup") {
+        if matches!(
+            op,
+            "read_profile_core_rollup"
+                | "read_profile_token_rollup"
+                | "read_profile_core_stats"
+                | "read_profile_token_stats"
+        ) {
             return self
                 .profile
                 .lock()
@@ -3589,6 +3595,75 @@ fn snake_to_camel(key: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn profile_stats_share_incremental_rollups() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.sqlite");
+        let db = EmbeddedDb::open(&path).expect("open database");
+        let visits = Arc::new(AtomicUsize::new(0));
+        {
+            let conn = db.lock();
+            let counter = Arc::clone(&visits);
+            conn.create_scalar_function(
+                "count_usage_visit",
+                1,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |ctx| {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    ctx.get::<i64>(0)
+                },
+            )
+            .expect("register counter");
+            conn.execute_batch(
+                "INSERT INTO usage_events(ts,kind,provider,value) VALUES (0,'turn','test',1),(0,'tokens','test',7);
+                 CREATE TEMP VIEW usage_events AS
+                 SELECT id,count_usage_visit(ts) AS ts,kind,provider,model,mode,fast,effort,name,value,cost_details
+                 FROM main.usage_events;",
+            )
+            .expect("seed usage");
+        }
+        let params = json!({"offset":0,"todayIndex":0,"nowMs":1});
+        for (stats, rollup) in [
+            ("read_profile_core_stats", "read_profile_core_rollup"),
+            ("read_profile_token_stats", "read_profile_token_rollup"),
+        ] {
+            db.execute_op(stats, &params).expect("cold stats");
+            let count = visits.load(Ordering::Relaxed);
+            db.execute_op(rollup, &params).expect("shared rollup");
+            db.execute_op(stats, &params).expect("warm stats");
+            assert_eq!(visits.load(Ordering::Relaxed), count);
+        }
+        db.lock()
+            .execute(
+                "INSERT INTO main.usage_events(ts,kind,provider,value) VALUES (0,'tokens','test',11)",
+                [],
+            )
+            .expect("append");
+        let before = visits.load(Ordering::Relaxed);
+        let tokens = db
+            .execute_op("read_profile_token_stats", &params)
+            .expect("appended stats");
+        assert_eq!(tokens["lifetimeTokens"], 18);
+        assert!(visits.load(Ordering::Relaxed) > before);
+
+        let external = Connection::open(&path).expect("external connection");
+        external
+            .execute("DELETE FROM usage_events WHERE kind='tokens'", [])
+            .expect("prune");
+        let tokens = db
+            .execute_op("read_profile_token_stats", &params)
+            .expect("pruned stats");
+        assert_eq!(tokens["lifetimeTokens"], 0);
+        for op in ["read_profile_core_stats", "read_profile_token_stats"] {
+            let actual = db.execute_op(op, &params).expect("cached stats");
+            let expected = poracode_hostdb_writer::writer::execute_op(&db.lock(), op, &params)
+                .expect("fresh stats");
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn thread_prompt_index_matches_writer_and_preserves_host_shape_and_limits() {

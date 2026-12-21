@@ -84,7 +84,8 @@ const PIPE_BACKPRESSURE_WAIT: Duration = Duration::from_millis(250);
 const OPENCODE_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const OPENCODE_PASSWORD_GRACE: Duration = Duration::from_millis(60);
 const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(86_400);
-const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 256 * 1024;
+const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 512 * 1024;
+const MAX_ACP_TERMINALS_PER_SESSION: usize = 32;
 const ACP_TERMINAL_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 type WaiterMap = HashMap<String, mpsc::Sender<Value>>;
@@ -1645,10 +1646,25 @@ impl PendingRequestBroker {
 // ---------------------------------------------------------------------------
 
 struct AcpTerminalState {
-    output: Vec<u8>,
+    output: VecDeque<u8>,
     truncated: bool,
     exit_code: Option<i32>,
     exited: bool,
+}
+
+impl AcpTerminalState {
+    fn append_output(&mut self, data: &[u8], limit: usize) {
+        let tail = &data[data.len().saturating_sub(limit)..];
+        let discard = self.output.len().saturating_sub(limit - tail.len());
+        self.truncated |= discard > 0 || tail.len() != data.len();
+        self.output.drain(..discard);
+        self.output.extend(tail);
+        if self.truncated {
+            while self.output.front().is_some_and(|byte| byte & 0xc0 == 0x80) {
+                self.output.pop_front();
+            }
+        }
+    }
 }
 
 struct AcpManagedTerminal {
@@ -1674,6 +1690,12 @@ impl AcpTerminalRegistry {
     }
 
     fn create(&self, params: &Value) -> Result<Value, RpcError> {
+        if lock_unpoisoned(&self.terminals).len() >= MAX_ACP_TERMINALS_PER_SESSION {
+            return Err(RpcError::new(
+                -32602,
+                "ACP terminal limit reached; release existing terminals before creating more.",
+            ));
+        }
         let command = params
             .get("command")
             .and_then(Value::as_str)
@@ -1698,7 +1720,6 @@ impl AcpTerminalRegistry {
             .get("outputByteLimit")
             .and_then(Value::as_u64)
             .and_then(|v| usize::try_from(v).ok())
-            .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT);
 
         let mut env = super::binary_exec::collect_sanitized_env_with_merged_path();
@@ -1716,7 +1737,7 @@ impl AcpTerminalRegistry {
         let terminal_id = format!("term-{}", Uuid::new_v4());
         let term = Arc::new(AcpManagedTerminal {
             state: Mutex::new(AcpTerminalState {
-                output: Vec::new(),
+                output: VecDeque::new(),
                 truncated: false,
                 exit_code: None,
                 exited: false,
@@ -1731,16 +1752,7 @@ impl AcpTerminalRegistry {
         let callbacks = ExecutionCallbacks::new(
             move |chunk| {
                 let mut guard = lock_unpoisoned(&out_term.state);
-                let avail = out_term.output_limit.saturating_sub(guard.output.len());
-                if avail > 0 {
-                    let take = chunk.data.len().min(avail);
-                    guard.output.extend_from_slice(&chunk.data[..take]);
-                    if take < chunk.data.len() {
-                        guard.truncated = true;
-                    }
-                } else if !chunk.data.is_empty() {
-                    guard.truncated = true;
-                }
+                guard.append_output(chunk.data, out_term.output_limit);
             },
             move |code| {
                 let mut guard = lock_unpoisoned(&exit_term.state);
@@ -1780,10 +1792,9 @@ impl AcpTerminalRegistry {
 
     fn output(&self, params: &Value) -> Result<Value, RpcError> {
         let term = self.get(params)?;
-        let guard = lock_unpoisoned(&term.state);
-        let text = String::from_utf8_lossy(&guard.output).into_owned();
+        let mut guard = lock_unpoisoned(&term.state);
         let mut out = json!({
-            "output": text,
+            "output": String::from_utf8_lossy(guard.output.make_contiguous()),
             "truncated": guard.truncated,
         });
         if guard.exited {
@@ -9873,6 +9884,34 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn acp_terminal_output_keeps_only_bounded_tail() {
+        use super::*;
+
+        let mut state = AcpTerminalState {
+            output: VecDeque::new(),
+            truncated: false,
+            exit_code: None,
+            exited: false,
+        };
+        state.append_output(b"abc", 5);
+        assert!(!state.truncated);
+        state.append_output(b"def", 5);
+        assert_eq!(state.output.make_contiguous(), b"bcdef");
+        assert!(state.truncated);
+        state.append_output(b"0123456789", 5);
+        assert_eq!(state.output.make_contiguous(), b"56789");
+        state.append_output(b"x", 5);
+        assert_eq!(state.output.make_contiguous(), b"6789x");
+        state.append_output("x\u{1f642}abc".as_bytes(), 5);
+        assert_eq!(state.output.make_contiguous(), b"abc");
+        state.append_output(&[0xc3], 5);
+        state.append_output(&[0xa9], 5);
+        assert_eq!(state.output.make_contiguous(), "abc\u{e9}".as_bytes());
+        state.append_output(b"discarded", 0);
+        assert!(state.output.is_empty());
+    }
+
     #[test]
     fn acp_broker_cancellation_during_open_preserves_event_order() {
         use super::*;

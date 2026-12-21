@@ -7904,10 +7904,9 @@ mod tests {
             let mut out = Vec::new();
             while let Ok(msg) = self.rx.try_recv() {
                 match msg {
-                    BusMessage::Shared(_, v) | BusMessage::Desktop(_, v) => {
-                        out.push(Arc::unwrap_or_clone(v))
-                    }
-                    BusMessage::TerminalOutput(v) => out.push(v),
+                    BusMessage::Shared(_, v)
+                    | BusMessage::Desktop(_, v)
+                    | BusMessage::TerminalOutput(v) => out.push(Arc::unwrap_or_clone(v)),
                 }
             }
             out
@@ -7927,10 +7926,9 @@ mod tests {
                 {
                     Ok(msg) => {
                         let val = match msg {
-                            BusMessage::Shared(_, v) | BusMessage::Desktop(_, v) => {
-                                Arc::unwrap_or_clone(v)
-                            }
-                            BusMessage::TerminalOutput(v) => v,
+                            BusMessage::Shared(_, v)
+                            | BusMessage::Desktop(_, v)
+                            | BusMessage::TerminalOutput(v) => Arc::unwrap_or_clone(v),
                         };
                         if pred(&val) {
                             return Some(val);

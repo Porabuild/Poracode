@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -8677,34 +8677,50 @@ struct CachedSearchEntry<T> {
 }
 
 struct SearchIndexCache<T> {
-    revision: u64,
     ttl: Duration,
     order: VecDeque<String>,
     slots: HashMap<String, CachedSearchEntry<T>>,
+    in_flight: HashMap<String, Weak<OnceLock<Arc<[T]>>>>,
 }
 
 impl<T> SearchIndexCache<T> {
     fn new(ttl: Duration) -> Self {
         Self {
-            revision: 0,
             ttl,
             order: VecDeque::new(),
             slots: HashMap::new(),
+            in_flight: HashMap::new(),
         }
     }
 
     fn get_or_build(cache: &Mutex<Self>, key: String, build: impl FnOnce() -> Vec<T>) -> Arc<[T]> {
-        let revision = {
+        let flight = {
             let mut index = cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = index.get(&key) {
                 return hit;
             }
-            index.revision
+            index
+                .in_flight
+                .retain(|_, flight| flight.strong_count() > 0);
+            index
+                .in_flight
+                .get(&key)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let flight = Arc::new(OnceLock::new());
+                    index.in_flight.insert(key.clone(), Arc::downgrade(&flight));
+                    flight
+                })
         };
-        let entries: Arc<[T]> = build().into();
+        let entries = Arc::clone(flight.get_or_init(|| build().into()));
         let mut index = cache.lock().unwrap_or_else(|p| p.into_inner());
         // A filesystem event during the scan must not repopulate stale results.
-        if index.revision == revision {
+        if index
+            .in_flight
+            .get(&key)
+            .is_some_and(|current| current.ptr_eq(&Arc::downgrade(&flight)))
+        {
+            index.in_flight.remove(&key);
             index.insert(key, Arc::clone(&entries));
         }
         entries
@@ -8745,7 +8761,7 @@ impl<T> SearchIndexCache<T> {
     }
 
     fn invalidate_prefix(&mut self, prefix: &str) {
-        self.revision = self.revision.wrapping_add(1);
+        self.in_flight.retain(|k, _| !k.starts_with(prefix));
         self.slots.retain(|k, _| !k.starts_with(prefix));
         self.order.retain(|k| !k.starts_with(prefix));
     }
@@ -10773,6 +10789,47 @@ mod tests {
         });
         assert_eq!(files.len(), 1);
         assert!(search.files.lock().unwrap().get("project|files").is_none());
+    }
+
+    #[test]
+    fn concurrent_cold_searches_share_one_build() {
+        let cache = Mutex::new(SearchIndexCache::<u8>::new(Duration::from_secs(60)));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let cache = &cache;
+            let first = scope.spawn(move || {
+                SearchIndexCache::get_or_build(cache, "project|files".into(), || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    vec![1]
+                })
+            });
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let second = scope.spawn(move || {
+                SearchIndexCache::get_or_build(cache, "project|files".into(), || {
+                    panic!("duplicate search build")
+                })
+            });
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let shared = loop {
+                let count = cache.lock().unwrap().in_flight["project|files"].strong_count();
+                if count >= 2 {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                thread::yield_now();
+            };
+            let other = SearchIndexCache::get_or_build(cache, "other|files".into(), || vec![2]);
+            release_tx.send(()).unwrap();
+            let first = first.join().unwrap();
+            let second = second.join().unwrap();
+            assert!(shared);
+            assert!(Arc::ptr_eq(&first, &second));
+            assert_eq!(&*other, &[2]);
+        });
     }
 
     #[test]
