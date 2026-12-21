@@ -369,19 +369,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn watcher_accepts_only_host_registered_worktrees() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = crate::db::EmbeddedDb::open(&tmp.path().join("state.sqlite")).unwrap();
+    fn watcher_accepts_only_host_registered_worktrees() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::EmbeddedDb::open(&tmp.path().join("state.sqlite"))?;
         let events = crate::events::EventBus::new();
         let path = tmp.path().join("linked").to_string_lossy().into_owned();
         let now = "2026-01-01T00:00:00.000Z";
-        db.upsert_project(&json!({"id":"p","name":"Project","location":{"kind":if cfg!(windows){"windows"}else{"posix"},"path":tmp.path()},"createdAt":now}),0,&events).unwrap();
+        let kind = if cfg!(windows) { "windows" } else { "posix" };
+        db.upsert_project(
+            &json!({
+                "id": "p", "name": "Project", "createdAt": now,
+                "location": {"kind": kind, "path": tmp.path()}
+            }),
+            0,
+            &events,
+        )?;
         let requested = HashSet::from([("p".to_string(), Some(path.clone()))]);
         assert!(resolve(&db, &requested).is_empty());
-        db.upsert_thread(&json!({"id":"t","projectId":"p","title":"Thread","agentKind":"codex","config":{},"status":"inactive","attention":"none","worktreePath":path,"createdAt":now,"updatedAt":now}),0,&events).unwrap();
+        db.upsert_thread(
+            &json!({
+                "id": "t", "projectId": "p", "title": "Thread",
+                "agentKind": "codex", "config": {}, "status": "inactive",
+                "attention": "none", "worktreePath": path, "createdAt": now, "updatedAt": now
+            }),
+            0,
+            &events,
+        )?;
         let resolved = resolve(&db, &requested);
         assert_eq!(resolved.len(), 2);
         assert!(resolved.contains_key(&("p".into(), Some(path))));
         assert!(resolved.contains_key(&("p".into(), None)));
+        Ok(())
     }
 }

@@ -2643,11 +2643,20 @@ mod tests {
         let (_client, mut out) = loopback_outbound();
         out.desktop_internal = false;
         let event = json!({"type":"remote-git-state","patch":{"revision":7,"treeChanged":{"projectId":"p"},"targets":{"k":{"ref":{"projectId":"p"},"status":{"unstaged":["private"]}}}}});
-        let (filtered, _) = out.filter_outbound_event(&event).unwrap();
+        let (filtered, _) = out
+            .filter_outbound_event(&event)
+            .expect("unsubscribed sequence frame");
         assert_eq!(filtered["patch"], json!({"revision":7,"targets":{}}));
-        out.git_interests =
-            Some(serde_json::from_value(json!([{"kind":"target","projectId":"p"}])).unwrap());
-        assert_eq!(out.filter_outbound_event(&event).unwrap().0, event);
+        out.git_interests = Some(
+            serde_json::from_value(json!([{"kind":"target","projectId":"p"}]))
+                .expect("valid checkout interest"),
+        );
+        assert_eq!(
+            out.filter_outbound_event(&event)
+                .expect("subscribed frame")
+                .0,
+            event
+        );
     }
 
     #[test]
@@ -3362,23 +3371,26 @@ mod tests {
 
     #[test]
     fn git_interest_streams_checkout_changes_without_client_polling() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary host directory");
         let repo = dir.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir(&repo).expect("create repository");
         assert!(
             std::process::Command::new("git")
                 .args(["init", "-q"])
                 .current_dir(&repo)
                 .status()
-                .unwrap()
+                .expect("run git init")
                 .success()
         );
-        let db = Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+        let db = Arc::new(
+            crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite"))
+                .expect("open host database"),
+        );
         let bus = Arc::new(EventBus::new());
         db.upsert_project(&json!({
             "id":"repo","name":"Project","location":{"kind":if cfg!(windows) {"windows"} else {"posix"},"path":repo},
             "createdAt":"2026-01-01T00:00:00.000Z"
-        }),0,&bus).unwrap();
+        }),0,&bus).expect("register checkout");
         let service = Arc::new(
             crate::native_supervisor::git_workspace::GitWorkspaceService::new(
                 dir.path().into(),
@@ -3396,20 +3408,20 @@ mod tests {
         let read = |pair: &mut TestPair| {
             let (opcode, bytes) = pair.read_server_frame();
             assert_eq!(opcode, OP_TEXT);
-            let frame: Value = serde_json::from_slice(&bytes).unwrap();
+            let frame: Value = serde_json::from_slice(&bytes).expect("decode WebSocket frame");
             assert_eq!(frame["event"]["type"], "remote-git-state");
             let patch = &frame["event"]["patch"];
             let target = patch["targets"]
                 .as_object()
-                .unwrap()
+                .expect("target map")
                 .values()
                 .next()
-                .unwrap();
+                .expect("initial or changed checkout");
             assert_eq!(target["ref"]["projectId"], "repo");
             target["status"]["unstaged"].clone()
         };
         assert_eq!(read(&mut pair), json!([]));
-        std::fs::write(repo.join("hello.txt"), "hello").unwrap();
+        std::fs::write(repo.join("hello.txt"), "hello").expect("edit fixture");
         assert_eq!(read(&mut pair)[0]["path"], "hello.txt");
         pair.send(&masked_frame(true, OP_CLOSE, b"", true));
         let _ = pair.read_server_frame();

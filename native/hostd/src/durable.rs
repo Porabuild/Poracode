@@ -3799,15 +3799,15 @@ mod tests {
         svc.db
             .update_schedule_run_state(&json!({"id":"run-1","unread":false}), &svc.events)
             .unwrap();
-        let crate::events::BusMessage::Shared(_, notice) =
-            rx.recv_timeout(Duration::from_secs(1)).unwrap()
-        else {
-            panic!("missing schedule signal")
-        };
-        assert_eq!(notice["type"], "schedule-run-updated");
-        assert_eq!(notice["scheduleId"], "sched-obs");
-        assert_eq!(notice["runId"], "run-1");
-        assert!(notice.get("result").is_none());
+        let notice = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("schedule signal");
+        assert!(matches!(notice, crate::events::BusMessage::Shared(_, event)
+            if event["type"] == "schedule-run-updated"
+                && event["scheduleId"] == "sched-obs"
+                && event["runId"] == "run-1"
+                && event.get("result").is_none()
+        ));
         svc.events.unsubscribe(&subscription);
         lock_unpoisoned(&svc.schedule_state).in_flight.insert(
             "sched-obs".to_owned(),
