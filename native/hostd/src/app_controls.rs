@@ -54,6 +54,9 @@ pub const PROTECTED_SETTINGS_KEYS: &[&str] = &[
     "disabledBuiltInMcpServers",
     "disabledBuiltInMcpTools",
     "privacy",
+    "remoteAccessEnabled",
+    "remoteAccessLanAllowed",
+    "remoteAccessLanEnabled",
 ];
 
 /// Errors returned by [`SettingsAuthority`].
@@ -3290,6 +3293,23 @@ mod tests {
                 matches!(err, SettingsAuthorityError::ProtectedKey(ref key) if key == "privacy"),
                 "unexpected error for {payload}: {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn settings_authority_blocks_remote_access_exposure_changes() {
+        let (_dir, mcp) = test_mcp();
+        for key in [
+            "remoteAccessEnabled",
+            "remoteAccessLanAllowed",
+            "remoteAccessLanEnabled",
+            "REMOTE_ACCESS_LAN_ALLOWED",
+        ] {
+            let err = mcp
+                .settings
+                .update_settings(&json!({ (key): true }), None)
+                .expect_err("agent must not change network exposure");
+            assert!(matches!(err, SettingsAuthorityError::ProtectedKey(_)));
         }
     }
 }

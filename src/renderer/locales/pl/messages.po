@@ -2077,6 +2077,10 @@ msgstr "Zezwalaj agentom na odczyt/zapis plików cookie i przechowywanie"
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Zezwól tej stronie na dostęp do kamery w ustawieniach przeglądarki i spróbuj ponownie, albo zamiast tego wklej link parowania."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "Zezwalaj na połączenia w sieci lokalnej. Inne osoby w sieci mogą odczytać połączenia HTTP. Używaj tylko w zaufanych sieciach lub skonfiguruj HTTPS."
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
@@ -10838,6 +10842,10 @@ msgstr "Przywrócono lokalną historię czatu. Dostawca może nadal korzystać z
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "Lokalny profil modelu"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Local network access"
+msgstr "Dostęp do sieci lokalnej"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -22003,6 +22011,10 @@ msgstr "Nie można zaktualizować Grok Build SDK."
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "Nie udało się zaktualizować wyuczonych tagów."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "Nie udało się zaktualizować dostępu do sieci lokalnej."
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."

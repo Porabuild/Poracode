@@ -7,6 +7,8 @@ import { RemoteAccessSettings } from "./RemoteAccessSettings";
 
 const { bridgeMock, pairingChangedState, sharedSettingsState, toDataURLMock } = vi.hoisted(() => ({
   bridgeMock: {
+    setRemoteAccessLanEnabled:
+      vi.fn<(payload: { enabled: boolean }) => Promise<RemoteAccessPairingInfo>>(),
     getRemoteAccessPairing: vi.fn<() => Promise<RemoteAccessPairingInfo>>(),
     refreshRemoteAccessPairing: vi.fn<() => Promise<RemoteAccessPairingInfo>>(),
     onRemoteAccessPairingChanged:
@@ -18,6 +20,7 @@ const { bridgeMock, pairingChangedState, sharedSettingsState, toDataURLMock } = 
     listener: null as ((info: RemoteAccessPairingInfo) => void) | null,
   },
   sharedSettingsState: {
+    remoteAccessLanAllowed: true,
     remoteAccessTailscaleHttps: true,
     remoteAccessAdvertisedUrl: "",
     remotePushEnabled: true,
@@ -87,6 +90,24 @@ describe("RemoteAccessSettings", () => {
       httpsUrl: "https://desktop.tailnet.ts.net",
     });
     toDataURLMock.mockResolvedValue("data:image/png;base64,test");
+  });
+
+  it("changes local network access through the desktop bridge", async () => {
+    bridgeMock.setRemoteAccessLanEnabled.mockResolvedValue(readyInfo("lc_pair_test"));
+    render(<RemoteAccessSettings />);
+    const control = await screen.findByRole("switch", { name: "Local network access" });
+    expect(control).toBeChecked();
+    fireEvent.click(control);
+    await waitFor(() =>
+      expect(bridgeMock.setRemoteAccessLanEnabled).toHaveBeenCalledWith({ enabled: false }),
+    );
+  });
+
+  it("allows local network access to be configured before remote access starts", async () => {
+    bridgeMock.getRemoteAccessPairing.mockResolvedValue({ status: "disabled" });
+    render(<RemoteAccessSettings />);
+    await waitFor(() => expect(bridgeMock.getRemoteAccessPairing).toHaveBeenCalled());
+    expect(await screen.findByRole("switch", { name: "Local network access" })).toBeEnabled();
   });
 
   it("does not render a prevent-sleep control in remote access settings", () => {

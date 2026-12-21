@@ -342,9 +342,14 @@ describe("shared settings defaults", () => {
     expect(normalizeSharedSettings(prior)).toMatchObject({
       ...prior,
       remoteAccessLanEnabled: false,
+      remoteAccessLanAllowed: true,
     });
     expect(normalizeSharedSettings({ ...prior, remoteAccessLanEnabled: true })).toMatchObject({
       remoteAccessLanEnabled: true,
+    });
+    expect(normalizeSharedSettings({ ...prior, remoteAccessLanAllowed: false })).toMatchObject({
+      remoteAccessEnabled: true,
+      remoteAccessLanAllowed: false,
     });
   });
 

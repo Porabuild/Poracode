@@ -2077,6 +2077,10 @@ msgstr "에이전트가 쿠키 및 저장소를 읽고 쓸 수 있도록 허용"
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "브라우저 설정에서 이 사이트의 카메라 접근을 허용하고 다시 시도하거나, 대신 페어링 링크를 붙여넣으세요."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "로컬 네트워크의 연결을 허용합니다. 네트워크의 다른 사용자가 HTTP 연결을 읽을 수 있습니다. 신뢰할 수 있는 네트워크에서만 사용하거나 HTTPS를 구성하세요."
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
@@ -10838,6 +10842,10 @@ msgstr "로컬 채팅 기록을 되돌렸습니다. 제공업체는 삭제된 �
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "로컬 모델 프로필"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Local network access"
+msgstr "로컬 네트워크 액세스"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -22003,6 +22011,10 @@ msgstr "Grok Build SDK를 업데이트할 수 없습니다."
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "학습된 태그를 업데이트할 수 없습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "로컬 네트워크 액세스를 업데이트할 수 없습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."

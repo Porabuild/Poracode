@@ -2077,6 +2077,10 @@ msgstr "Дозволити агентам читати/записувати фа
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Дозвольте доступ до камери для цього сайту в налаштуваннях браузера й повторіть спробу, або вставте посилання для сполучення замість цього."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "Дозволяє підключення в локальній мережі. Інші користувачі мережі можуть читати HTTP-з’єднання. Використовуйте лише в довірених мережах або налаштуйте HTTPS."
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
@@ -10838,6 +10842,10 @@ msgstr "Локальну історію чату було відкочено. П
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "Локальний профіль моделі"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Local network access"
+msgstr "Доступ до локальної мережі"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -22003,6 +22011,10 @@ msgstr "Не вдалося оновити Grok Build SDK."
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "Не вдалося оновити вивчені теги."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "Не вдалося оновити доступ до локальної мережі."
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."

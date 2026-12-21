@@ -2077,6 +2077,10 @@ msgstr "允许代理读/写 cookie 和存储"
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "请在浏览器设置中允许此站点访问摄像头后重试，或改为粘贴配对链接。"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "允许本地网络上的连接。网络上的其他人可以读取 HTTP 连接。请仅在受信任的网络上使用或配置 HTTPS。"
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Allow eval"
@@ -10838,6 +10842,10 @@ msgstr "本地聊天记录已回退。提供商仍可能使用已移除的消息
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "本地模型配置"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Local network access"
+msgstr "本地网络访问"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -22002,6 +22010,10 @@ msgstr "无法更新 Grok Build SDK。"
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "无法更新已学习的标签。"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "无法更新本地网络访问。"
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."
