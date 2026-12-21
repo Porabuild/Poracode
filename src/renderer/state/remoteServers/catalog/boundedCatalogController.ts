@@ -8,7 +8,7 @@ import {
   type RemoteBoundedThreadListResult,
   type RemoteDesktopClient,
 } from "@/shared/remote/client";
-import { reconcileThreadRowsWithAppliedEvents, reuseRemoteRows } from "../rowReuse";
+import { reconcileThreadRowsWithAppliedEvents, reuseRow } from "../rowReuse";
 import {
   BOUNDED_CATALOG_INVENTORY_LIMIT,
   BOUNDED_CATALOG_MEMBERSHIP_BATCH,
@@ -542,7 +542,7 @@ function commitThreadPage(
     [...rows],
     current,
   );
-  const merged = mergeCatalogRows(current, reuseRemoteRows([...current], [...reconciled]));
+  const merged = mergeCatalogRows(current, reconciled);
   active.commitThreadRows(
     connectionKey,
     merged,
@@ -557,7 +557,7 @@ function commitProjectRows(
   rows: readonly Project[],
 ): void {
   const current = active.runtimeProjects(connectionKey) ?? [];
-  const merged = mergeCatalogRows(current, reuseRemoteRows([...current], [...rows]));
+  const merged = mergeCatalogRows(current, rows);
   active.commitProjectRows(connectionKey, merged);
 }
 
@@ -572,8 +572,10 @@ function mergeCatalogRows<T extends { readonly id: string }>(
     const replacement = incomingById.get(row.id);
     if (!replacement) return row;
     incomingById.delete(row.id);
-    if (replacement !== row) changed = true;
-    return replacement;
+    if (replacement === row) return row;
+    const resolved = reuseRow(row, replacement);
+    if (resolved !== row) changed = true;
+    return resolved;
   });
   if (incomingById.size > 0) {
     changed = true;

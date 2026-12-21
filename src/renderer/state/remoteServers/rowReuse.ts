@@ -82,25 +82,25 @@ export function reconcileThreadRowsWithAppliedEvents(
   incoming: Thread[],
   current: readonly Thread[],
 ): { rows: Thread[]; staleThreadIds: ReadonlySet<string> } {
-  const currentById = new Map(current.map((thread) => [thread.id, thread]));
+  const newerById = new Map<string, Thread>();
+  for (const thread of current) {
+    if (snapshotOlderThanAppliedSeq(snapshotSeq, appliedThreadSeq(thread.id))) {
+      newerById.set(thread.id, thread);
+    }
+  }
   const staleThreadIds = new Set<string>();
-  const isStale = (threadId: string): boolean =>
-    snapshotOlderThanAppliedSeq(snapshotSeq, appliedThreadSeq(threadId));
-  let changed = false;
+  if (newerById.size === 0) return { rows: incoming, staleThreadIds };
+
   const rows = incoming.map((thread) => {
-    if (!isStale(thread.id)) return thread;
-    const existing = currentById.get(thread.id);
+    const existing = newerById.get(thread.id);
     if (!existing) return thread;
     staleThreadIds.add(thread.id);
-    changed = true;
     return existing;
   });
-  const incomingIds = new Set(incoming.map((thread) => thread.id));
-  for (const thread of current) {
-    if (incomingIds.has(thread.id) || !isStale(thread.id)) continue;
-    staleThreadIds.add(thread.id);
-    changed = true;
+  for (const [id, thread] of newerById) {
+    if (staleThreadIds.has(id)) continue;
+    staleThreadIds.add(id);
     rows.push(thread);
   }
-  return { rows: changed ? rows : incoming, staleThreadIds };
+  return { rows, staleThreadIds };
 }
