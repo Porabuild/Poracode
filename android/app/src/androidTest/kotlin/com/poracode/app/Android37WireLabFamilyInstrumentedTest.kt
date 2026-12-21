@@ -156,8 +156,14 @@ class Android37WireLabFamilyInstrumentedTest {
         instrumentation.uiAutomation.performGlobalAction(
             android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK,
         )
+        compose.waitUntil(10_000) {
+            !hasText(context.getString(R.string.rich_chat_composer_controls))
+        }
 
         compose.onNodeWithText("Activity: 2").performClick()
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Watch live").fetchSemanticsNodes().size == 2
+        }
         compose.onAllNodesWithText("Watch live")[1].performClick()
         compose.waitUntil(10_000) {
             application.richChat.delegatedWatch.isWatching("fixture-crossagent-live")

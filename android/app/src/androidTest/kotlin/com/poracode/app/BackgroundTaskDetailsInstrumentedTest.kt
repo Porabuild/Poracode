@@ -77,6 +77,9 @@ class BackgroundTaskDetailsInstrumentedTest {
     @Test
     fun backgroundTaskDetailsJourney() {
         pairAndOpenFixtureThread()
+        val tasks = "${context.getString(R.string.rich_chat_background_tasks)} (3)"
+        waitForText(tasks)
+        compose.onNodeWithText(tasks).performClick()
         waitForTag("background-tasks-panel", timeoutMs = 15_000)
         waitForTag("background-task-open:bg-monitor")
         waitForTag("background-task-open:bg-command")

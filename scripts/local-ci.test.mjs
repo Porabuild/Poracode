@@ -211,6 +211,12 @@ void test("local CI acquires a shared slot before emulating CI and releases it a
 
 void test("test shards receive their prebuilt native helpers on a clean runner", () => {
   const { jobs } = parse(readFileSync(".github/workflows/ci.yml", "utf8"));
+  assert.equal(jobs.test_native_helpers.env.CARGO_PROFILE_DEV_DEBUG, "0");
+  const perfSteps = jobs.test_native_helpers.steps.filter((step) =>
+    step.name.includes("optimized git-helper"),
+  );
+  assert.equal(perfSteps.length, 2);
+  for (const step of perfSteps) assert.equal(step.if, jobs.test_perf.if);
   const upload = jobs.test_native_helpers.steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@"),
   );

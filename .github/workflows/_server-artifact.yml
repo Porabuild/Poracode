@@ -155,12 +155,8 @@ jobs:
       - name: Build the linux-arm64 helpers
         env:
           PORACODE_NATIVE_SKIP_CLEAN: "1"
-          PREBUILT_CACHE_HIT: ${{ steps.prebuilt-arm64-helpers-master.outputs.cache-hit == 'true' || steps.prebuilt-arm64-helpers-restore.outputs.cache-hit == 'true' }}
         run: |
           set -euo pipefail
-          if [ "${PREBUILT_CACHE_HIT}" != "true" ]; then
-            node scripts/prebuild-native-workspace.mjs --set server-linux-arm64 --target aarch64-unknown-linux-musl
-          fi
           node scripts/prepare-credstore.mjs --arch arm64 --require
           node scripts/prepare-hostdb-writer.mjs --arch arm64 --require
           node scripts/prepare-hostd.mjs --arch arm64 --require
@@ -358,7 +354,6 @@ jobs:
           PORACODE_NATIVE_SKIP_CLEAN: "1"
           PORACODE_MAC_HOST_ARCH_ONLY: ${{ inputs.qualification_mode == 'fast' && '1' || '0' }}
           PORACODE_EXECD_HOST_ONLY: ${{ inputs.qualification_mode == 'fast' && '1' || '0' }}
-          PREBUILT_CACHE_HIT: ${{ steps.prebuilt-server-helpers-master.outputs.cache-hit == 'true' || steps.prebuilt-server-helpers-restore.outputs.cache-hit == 'true' }}
         run: |
           set -euo pipefail
           bun run codex-protocol:gen
@@ -368,13 +363,11 @@ jobs:
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
             export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
           fi
-          if [ "${PREBUILT_CACHE_HIT}" != "true" ]; then
+          # Only fast qualification stages this batch. Releases build each
+          # helper with its own Cargo features in the prepare steps below.
+          if [ "$PORACODE_NATIVE_CARGO_PROFILE" = "ci-release" ]; then
             if [ "$RUNNER_OS" = "macOS" ]; then
-              if [ "$PORACODE_MAC_HOST_ARCH_ONLY" = "1" ]; then
-                node scripts/prebuild-native-workspace.mjs --set server-host --target aarch64-apple-darwin
-              else
-                node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-apple-darwin --target aarch64-apple-darwin
-              fi
+              node scripts/prebuild-native-workspace.mjs --set server-host --target aarch64-apple-darwin
             elif [ "$RUNNER_OS" = "Windows" ]; then
               node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-pc-windows-msvc
             else
