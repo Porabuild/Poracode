@@ -29,6 +29,13 @@ impl Fixture {
     fn mkdir(&self, path: &str) {
         fs::create_dir_all(self.0.join(path)).expect("mkdir fixture");
     }
+    // Exact notification counts require one filesystem mutation. Creation and
+    // writing can arrive in separate FSEvents batches across the debounce window.
+    fn publish(&self, path: &str, value: &str) {
+        let staging = Fixture::new();
+        staging.write(path, value);
+        fs::rename(staging.0.join(path), self.0.join(path)).expect("publish fixture");
+    }
     fn write(&self, path: &str, value: &str) {
         fs::write(self.0.join(path), value).expect("write fixture");
     }
@@ -459,7 +466,7 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
     daemon.send(json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":1,"kind":"unwatch"}));
     daemon.wait("unwatched", 1, None);
     root.write("src/late.ts", "retired\n");
-    other.write("active.ts", "live\n");
+    other.publish("active.ts", "live\n");
     daemon.wait_only_changed(2);
 }
 
@@ -503,7 +510,11 @@ fn replacement_and_eof_drop_pending_notifications_and_handles() {
     daemon.wait("unwatched", 1, None);
     daemon.watch(2, &new.0);
     old.write("retired.ts", "old\n");
-    new.write("live.ts", "new\n");
+    // Check the retired watch through a full notification window before the
+    // live mutation, even if macOS replays the first batch on registration.
+    let retired = daemon.changed_for(Duration::from_millis(500));
+    assert!(retired.is_empty(), "{retired:?}");
+    new.publish("live.ts", "new\n");
     daemon.wait_only_changed(2);
     daemon.stdin.take();
     let deadline = Instant::now() + Duration::from_secs(3);

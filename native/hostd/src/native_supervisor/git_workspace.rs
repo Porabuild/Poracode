@@ -12116,8 +12116,9 @@ mod tests {
         )
         .unwrap();
 
-        // FSEvents may deliver git init writes after registration. Establish
-        // that both streams have flushed before checking the idle window.
+        // FSEvents can replay git init and readiness writes in a later batch.
+        // Require both scopes and a quiet baseline within the readiness budget.
+        // A single empty receive shorter than the debounce proves neither.
         fs::write(repo.join("ready.txt"), "ready").unwrap();
         fs::write(repo.join(".git/ORIG_HEAD"), "ready").unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -12132,7 +12133,18 @@ mod tests {
                 git |= ev["type"] == "git-changed";
             }
         }
-        while rx.recv_timeout(Duration::from_millis(50)).is_ok() {}
+        let idle_window = Duration::from_millis(450);
+        loop {
+            assert!(
+                deadline.saturating_duration_since(Instant::now()) >= idle_window,
+                "watcher did not settle after setup"
+            );
+            match rx.recv_timeout(idle_window) {
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => panic!("watcher disconnected"),
+                Ok(_) => {}
+            }
+        }
 
         fs::write(repo.join("node_modules/pkg/index.js"), "console.log(1);").unwrap();
         fs::write(repo.join(".git/index.lock"), "lock").unwrap();
@@ -12143,7 +12155,7 @@ mod tests {
             fs::remove_file(cookies.join("123-4")).unwrap();
         }
 
-        let idle_deadline = Instant::now() + Duration::from_millis(450);
+        let idle_deadline = Instant::now() + idle_window;
         while Instant::now() < idle_deadline {
             if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(50)) {
                 let kind = ev["type"].as_str().unwrap_or("");
