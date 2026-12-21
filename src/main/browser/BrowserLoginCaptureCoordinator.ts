@@ -256,6 +256,7 @@ export class BrowserLoginCaptureCoordinator {
       let settled = false;
       let confirming = false;
       let reading = false;
+      let reloadApproved = false;
       const ignoredSignatures = new Set<string>();
       const finish = (result: {
         ok: boolean;
@@ -271,7 +272,12 @@ export class BrowserLoginCaptureCoordinator {
         clearTimeout(timeout);
         let retained = false;
         try {
-          retained = !!(result.ok && result.values && opts.retainConfirmed?.(tabId, result.values));
+          retained = !!(
+            reloadApproved &&
+            result.ok &&
+            result.values &&
+            opts.retainConfirmed?.(tabId, result.values)
+          );
         } catch {
           // A failed handoff must not leave a login page running.
         }
@@ -297,14 +303,18 @@ export class BrowserLoginCaptureCoordinator {
           const signature = JSON.stringify(values);
           if (ignoredSignatures.has(signature)) return;
           confirming = true;
-          const action = await this.confirmLoginCookies(opts.providerLabel ?? "provider");
+          const action = await this.confirmLoginCookies(
+            opts.providerLabel ?? "provider",
+            !!opts.retainConfirmed,
+          );
           if (settled) return;
-          if (action === "use") {
+          if (action === "use" || (action === "use-and-reload" && opts.retainConfirmed)) {
             // A billing account can change while the confirmation is open.
             if (opts.revalidate && JSON.stringify(await opts.read(tab)) !== signature) {
               confirming = false;
               return;
             }
+            reloadApproved = action === "use-and-reload";
             finish({ ok: true, values });
             return;
           }
@@ -331,7 +341,10 @@ export class BrowserLoginCaptureCoordinator {
     });
   }
 
-  private async confirmLoginCookies(providerLabel: string): Promise<UsageLoginConfirmationAction> {
+  private async confirmLoginCookies(
+    providerLabel: string,
+    allowBackgroundReload = false,
+  ): Promise<UsageLoginConfirmationAction> {
     if (!this.host.hasHostWindow()) return "cancel";
     const requestId = `usage-login-${randomUUID()}`;
     return await new Promise((resolve) => {
@@ -349,7 +362,11 @@ export class BrowserLoginCaptureCoordinator {
       this.pendingLoginConfirmations.set(requestId, { timeout, resolve: finish });
       this.host.emit({
         type: "usage-login-confirmation",
-        request: { requestId, providerLabel },
+        request: {
+          requestId,
+          providerLabel,
+          ...(allowBackgroundReload ? { allowBackgroundReload: true } : {}),
+        },
       });
     });
   }

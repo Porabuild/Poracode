@@ -392,9 +392,9 @@ msgstr "{0}은(는) 이 프로필의 격리 로그인을 공유합니다. 먼저
 msgid "{0} skipped"
 msgstr "{0}개 건너뜀"
 
+#. placeholder {0}: formatTokens(activity.tokens)
 #. placeholder {0}: formatTokens(reported.tokens.total)
 #. placeholder {0}: formatTokens(snapshot.tokens.total)
-#. placeholder {0}: formatTokens(tokens.total)
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -448,7 +448,9 @@ msgstr "{0}이 v{newVersion}로 업데이트되었습니다."
 msgid "{0} updated."
 msgstr "{0} 업데이트되었습니다."
 
+#. placeholder {0}: activity.creditsUsed.toLocaleString(i18n.locale, { maximumFractionDigits: 2 })
 #. placeholder {0}: summary.usedLabel
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} used"
 msgstr "{0} 사용됨"
@@ -5666,6 +5668,8 @@ msgstr "PR 생성 중…"
 
 #: src/renderer/components/thread/ChatPane/ChatPane.tsx
 #: src/renderer/components/thread/TerminalThreadContent.tsx
+#: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 msgid "Creating worktree…"
 msgstr "작업 트리 생성 중…"
@@ -5686,6 +5690,7 @@ msgstr "DeepSeek Search API 또는 Fetch API 호출 시 사용하는 자격 증�
 msgid "Credentials are configured."
 msgstr "자격 증명이 구성되었습니다."
 
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 msgid "Credits"
@@ -8144,6 +8149,7 @@ msgstr "파일이 지원되지 않는 인코딩을 사용합니다."
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "Files"
@@ -8757,6 +8763,7 @@ msgstr "확장 프로그램 받기"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
@@ -10794,6 +10801,7 @@ msgstr "로드 중…"
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/components/common/RemoteServerPicker.tsx
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
@@ -15786,6 +15794,10 @@ msgstr "브라우저 페이지 새로고침"
 msgid "Reload preview"
 msgstr "미리보기 새로고침"
 
+#: src/renderer/views/MainView/parts/AppOverlays.tsx
+msgid "Reload the billing page in the background every 30 minutes for this session"
+msgstr "이 세션 동안 30분마다 백그라운드에서 결제 페이지 새로고침"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Remaining"
 msgstr "남음"
@@ -19709,6 +19721,7 @@ msgstr "대상 공급자에게 다음에 무엇을 해야 할지 알려주세요
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
+#: src/renderer/components/thread/ThreadToolRailPreviews.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 #: src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx

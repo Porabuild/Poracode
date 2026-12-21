@@ -206,6 +206,28 @@ describe("BrowserLoginCaptureCoordinator.captureLoginCookies validateTabUrl gate
 });
 
 describe("confirmed billing page readings", () => {
+  it("closes the page on a normal confirmation without background consent", async () => {
+    const { coordinator, host, pendingRequestId, events } = setup({});
+    const retain = vi.fn<() => boolean>(() => true);
+    const result = coordinator.captureLoginValues({
+      loginUrl: "https://example.org/billing",
+      requiredKey: "amounts",
+      read: async () => ({ amounts: "{}" }),
+      retainConfirmed: retain,
+      timeoutMs: 60_000,
+    });
+    await flush();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ allowBackgroundReload: true }),
+      }),
+    );
+    coordinator.resolveUsageLoginConfirmation({ requestId: pendingRequestId()!, action: "use" });
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(retain).not.toHaveBeenCalled();
+    expect(host.closeTab).toHaveBeenCalledWith("tab-1");
+  });
+
   it.each([true, false])(
     "keeps a confirmed tab only on accepted handoff (%s)",
     async (accepted) => {
@@ -221,7 +243,10 @@ describe("confirmed billing page readings", () => {
       });
       await flush();
       expect(retain).not.toHaveBeenCalled();
-      coordinator.resolveUsageLoginConfirmation({ requestId: pendingRequestId()!, action: "use" });
+      coordinator.resolveUsageLoginConfirmation({
+        requestId: pendingRequestId()!,
+        action: "use-and-reload",
+      });
       await expect(result).resolves.toMatchObject({ ok: true });
       expect(retain).toHaveBeenCalledOnce();
       expect(host.closeTab).toHaveBeenCalledTimes(accepted ? 0 : 1);

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -307,10 +308,13 @@ describe("visible balance updates", () => {
       tabId: "billing",
       isAttached: () => true,
       isDestroyed: () => false,
-      webContents: {
+      webContents: Object.assign(new EventEmitter(), {
         isFocused: () => false,
+        isDestroyed: () => false,
+        isLoadingMainFrame: () => false,
+        reload: vi.fn<() => void>(),
         getURL: () => config.loginUrl + "?billing=" + account,
-      },
+      }),
     };
     const panel = {
       ...makePanel(),
@@ -334,6 +338,10 @@ describe("visible balance updates", () => {
     await vi.advanceTimersByTimeAsync(30 * 60_000 - 1);
     expect(read).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
+    expect(tab.webContents.reload).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    tab.webContents.emit("did-finish-load");
+    await vi.advanceTimersByTimeAsync(0);
     expect(publish).toHaveBeenCalledWith("gemini");
     expect(JSON.parse(getUsageSecret(cacheDir, "gemini", config.secretKey)!)).toMatchObject({
       cents: 3,

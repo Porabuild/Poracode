@@ -150,6 +150,8 @@ export class UsageLoginManager {
     panel: BrowserPanelManager,
   ): Promise<UsageLoginResult> {
     if (config.kind === "balance") {
+      // Consent is per confirmation. A new login must not inherit a previous timer.
+      panel.linkedLoginObserver?.release(providerId);
       const result = await panel.captureLoginValues({
         loginUrl: config.loginUrl,
         providerLabel: usageProviderLabel(providerId),

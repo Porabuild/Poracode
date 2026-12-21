@@ -1,5 +1,5 @@
 import { Suspense, useState } from "react";
-import { AlertDialog } from "@heroui/react";
+import { AlertDialog, Checkbox } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
 import { AgentDiscoveryOverlay } from "@/renderer/components/thread/AgentDiscoveryOverlay";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
@@ -357,11 +357,14 @@ function DeferredAddRemoteFolderModal() {
 function UsageLoginConfirmationDialog() {
   const request = useBrowserPanelStore((s) => s.usageLoginConfirmation);
 
+  const [reloadRequest, setReloadRequest] = useState<string | null>(null);
   if (!request) return null;
   const activeRequest = request;
+  const reload = !!request.allowBackgroundReload && request.requestId === reloadRequest;
 
   function respond(action: UsageLoginConfirmationAction) {
     const requestId = activeRequest.requestId;
+    setReloadRequest(null);
     useBrowserPanelStore.getState().clearUsageLoginConfirmation(requestId);
     void readBridge()
       .resolveUsageLoginConfirmation({ requestId, action })
@@ -387,6 +390,22 @@ function UsageLoginConfirmationDialog() {
                 continuing.
               </Trans>
             </p>
+            {request.allowBackgroundReload ? (
+              <Checkbox
+                className="mt-3"
+                isSelected={reload}
+                onChange={(checked) => setReloadRequest(checked ? request.requestId : null)}
+              >
+                <Checkbox.Content>
+                  <Checkbox.Control>
+                    <Checkbox.Indicator />
+                  </Checkbox.Control>
+                  <Trans>
+                    Reload the billing page in the background every 30 minutes for this session
+                  </Trans>
+                </Checkbox.Content>
+              </Checkbox>
+            ) : null}
           </AlertDialog.Body>
           <AlertDialog.Footer>
             <Button slot="close" variant="ghost" className="text-muted">
@@ -395,7 +414,7 @@ function UsageLoginConfirmationDialog() {
             <Button variant="tertiary" onPress={() => respond("change")}>
               <Trans>Change User</Trans>
             </Button>
-            <Button variant="primary" onPress={() => respond("use")}>
+            <Button variant="primary" onPress={() => respond(reload ? "use-and-reload" : "use")}>
               <Trans>Use Session</Trans>
             </Button>
           </AlertDialog.Footer>

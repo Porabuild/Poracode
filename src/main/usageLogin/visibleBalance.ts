@@ -1,13 +1,16 @@
+import { reloadBalance } from "./reloadBalance";
 import { createHash } from "node:crypto";
 import type { BrowserPanelManager } from "../browser";
 import { getUsageSecret, setUsageSecret } from "@/shared/usageSecretStore";
 import { PROVIDER_CONFIGS, USAGE_PROVIDER_BY_ID } from "./providerLoginConfigs";
 
+const SESSION_RELOAD_MINUTES = 30;
+
 export function accountTag(account: string): string {
   return createHash("sha256").update(account).digest("hex");
 }
 
-// Only observe user-opened pages. Never navigate, reload or focus a tab.
+// Only the confirmed, explicitly opted-in login tab may reload. Ordinary tabs stay passive.
 export function observeVisibleBalances(
   panel: BrowserPanelManager,
   cacheDir: string,
@@ -32,6 +35,7 @@ export function observeVisibleBalances(
         USAGE_PROVIDER_BY_ID.get(id)?.refreshPolicy?.defaultIntervalMinutes ?? 30,
       );
     const initial = minutes();
+    const controller = new AbortController();
     if (!config.matches(url) || !initial) return false;
     current?.stop(current.tabId !== tabId);
     const sessionId = "usage:" + tabId;
@@ -40,6 +44,7 @@ export function observeVisibleBalances(
     const stop = (close: boolean) => {
       if (current?.stop !== stop) return;
       current = undefined;
+      controller.abort();
       clearTimeout(pending);
       if (owned) {
         if (close && panel.getTab(tabId) === tab) void panel.closeTab(tabId).catch(() => {});
@@ -63,7 +68,13 @@ export function observeVisibleBalances(
         gcpCents?: number;
       };
       if (!saved.accountTag) return stop(true);
-      const reading = await config.read(tab.webContents);
+      if (owned && tab.webContents.isFocused()) {
+        pending = setTimeout(tick, SESSION_RELOAD_MINUTES * 60_000);
+        return;
+      }
+      const reading = owned
+        ? await reloadBalance(tab.webContents, controller.signal, config.read)
+        : await config.read(tab.webContents);
       const interval = minutes();
       if (!attached()) return stop(false);
       if (
@@ -73,9 +84,20 @@ export function observeVisibleBalances(
         original !== getUsageSecret(cacheDir, id, config.secretKey)
       )
         return stop(true);
-      pending = setTimeout(tick, Math.min(interval * 60_000, Math.max(0, expires - Date.now())));
+      pending = setTimeout(
+        tick,
+        Math.min(
+          (owned ? SESSION_RELOAD_MINUTES : interval) * 60_000,
+          Math.max(0, expires - Date.now()),
+        ),
+      );
       // An unchanged DOM is not evidence of a fresh server reading.
-      if (background && reading.cents === saved.cents && reading.gcpCents === saved.gcpCents)
+      if (
+        !owned &&
+        background &&
+        reading.cents === saved.cents &&
+        reading.gcpCents === saved.gcpCents
+      )
         return;
       setUsageSecret(
         cacheDir,
@@ -94,7 +116,7 @@ export function observeVisibleBalances(
     current = { id, tabId, url, owned, stop };
     if (owned) {
       panel.setAutomationSession(sessionId, true);
-      pending = setTimeout(tick, initial * 60_000);
+      pending = setTimeout(tick, SESSION_RELOAD_MINUTES * 60_000);
     } else {
       pending = setTimeout(() => void check(false).catch(() => stop(false)), 1500);
     }
