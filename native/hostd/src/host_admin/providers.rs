@@ -374,7 +374,12 @@ impl HostAdminService {
         let current = saved_instances(&settings);
         let (_, driver) =
             profile_instance(&current, instance_id).ok_or_else(|| PROFILE_MISSING.to_owned())?;
-        let patch = remove_instance_settings(&settings, driver, instance_id);
+        let patch = remove_instance_settings(
+            &settings,
+            instance_id,
+            driver.owned_kinds(instance_id).into_iter().collect(),
+            driver.visibility_keys(instance_id).into_iter().collect(),
+        );
         agent_profiles::assert_dependencies(&current, &saved_instances(&patch))?;
         is_active()?;
         self.patch_settings(patch, snapshot.sequence)?;
@@ -570,15 +575,14 @@ fn set_environment(instance: &mut Map<String, Value>, environment: Map<String, V
 
 /// The changed settings fields after removing one profile, mirroring
 /// `removeAgentInstanceSettings`.
-fn remove_instance_settings(
+pub(super) fn remove_instance_settings(
     settings: &Map<String, Value>,
-    driver: &ProfileDriver,
     instance_id: &str,
+    kinds: HashSet<String>,
+    mut visibility: HashSet<String>,
 ) -> Map<String, Value> {
     let mut instances = saved_instances(settings);
     instances.remove(instance_id);
-    let kinds: HashSet<String> = driver.owned_kinds(instance_id).into_iter().collect();
-    let mut visibility: HashSet<String> = driver.visibility_keys(instance_id).into_iter().collect();
     // A survivor may spell the same "<kind>-<variant>" key: keep its choices.
     for (id, instance) in &instances {
         let survivor = match driver_of(instance) {

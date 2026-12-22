@@ -694,15 +694,47 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
             "command": { "version": 1, "action": "inspect", "id": "my-acp" }
         }),
     );
-    let c_rev = c_insp["revision"].as_str().expect("crev").to_owned();
-    let _ = exec_ok(
+    let c_rev = c_insp["agent"]["revision"]
+        .as_str()
+        .expect("crev")
+        .to_owned();
+    assert_eq!(c_insp["scope"], "custom-native-acp");
+    assert_eq!(c_insp["agent"]["kind"], "acp-generic:my-acp");
+    assert_eq!(c_insp["agent"]["environmentNames"], json!(["TOKEN"]));
+    assert!(!c_insp.to_string().contains("abc"), "{c_insp}");
+    let saved = fix.service.read_settings_map().expect("settings");
+    let instance = &saved["agentInstances"]["my-acp"];
+    assert_eq!(instance["driver"], "acp-generic");
+    assert_eq!(
+        instance["config"]["environmentCommands"]["native"],
+        json!({ "binary": "/usr/local/bin/my-acp" })
+    );
+    assert_ne!(instance["environment"]["TOKEN"]["value"], "abc");
+    let configured = exec_ok(
         &fix.service,
         16,
         json!({
             "action": "custom-providers",
-            "command": { "version": 1, "action": "remove", "id": "my-acp", "expectedRevision": c_rev }
+            "command": { "version": 1, "action": "configure", "id": "my-acp",
+                "expectedRevision": c_rev, "enabled": false, "environment": { "TOKEN": "" } }
         }),
     );
+    assert_eq!(configured["agent"]["enabled"], false);
+    assert_eq!(configured["agent"]["environmentNames"], json!([]));
+    let remove = |revision: &str| {
+        json!({
+            "action": "custom-providers",
+            "command": { "version": 1, "action": "remove", "id": "my-acp",
+                "expectedRevision": revision }
+        })
+    };
+    assert!(exec_err(&fix.service, 16, remove(&c_rev)).contains("registration changed"));
+    let removed = exec_ok(
+        &fix.service,
+        16,
+        remove(configured["agent"]["revision"].as_str().expect("rev")),
+    );
+    assert_eq!(removed["removed"], true);
 
     // MCP CRUD
     let chk = exec_ok(

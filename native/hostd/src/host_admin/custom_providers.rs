@@ -1,6 +1,16 @@
-//! Custom native ACP agents.
+//! Custom native ACP agents: `acp-generic` instances that the registry did
+//! not install (`hostCustomProviders`).
 
+use super::providers::{remove_instance_settings, saved_instances};
 use super::*;
+use crate::agent_profiles;
+
+const DRIVER: &str = "acp-generic";
+/// Sealed values by name; `None` removes the name.
+type EnvironmentChanges = Vec<(String, Option<Value>)>;
+/// `agentInstanceIdSchema` leaves room for the `acp-generic:` prefix.
+const MAX_ID_LENGTH: usize = 128 - "acp-generic:".len();
+const UNKNOWN_REGISTRATION: &str = "Custom ACP registration not found. Registry installations and built-in profiles are managed separately.";
 
 impl HostAdminService {
     pub(super) fn handle_custom_providers(
@@ -16,319 +26,408 @@ impl HostAdminService {
             return Err("Unsupported custom provider contract version.".to_owned());
         }
         let action = req_nonempty_str(inner, "action", 64)?;
-        match action {
-            "list" => {
-                let settings = self.read_settings_map()?;
-                let agents = settings
-                    .get("customAcpAgents")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|item| summarize_custom_acp(&item))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(json!({
-                    "version": CUSTOM_ACP_AGENTS_VERSION,
-                    "agents": agents,
-                }))
-            }
+        let mut reply = match action {
+            "list" => self.list_custom_agents()?,
             "inspect" => {
-                let id = req_nonempty_str(inner, "id", 128)?;
-                validate_custom_acp_id(id)?;
+                let id = req_custom_id(inner)?;
                 let settings = self.read_settings_map()?;
-                let record = find_custom_acp(&settings, id)?;
-                let rev = self.custom_provider_revision(&record)?;
-                Ok(json!({
-                    "version": CUSTOM_ACP_AGENTS_VERSION,
-                    "agent": summarize_custom_acp(&record)?,
-                    "revision": rev,
-                }))
+                let instance = require_custom(&settings, id)?;
+                json!({ "agent": self.custom_summary(id, &instance)? })
             }
-            "check-add" => {
-                let id = req_nonempty_str(inner, "id", 128)?;
-                validate_custom_acp_id(id)?;
-                let _ = req_nonempty_str(inner, "displayName", 120)?;
-                let def = inner
-                    .get("definition")
-                    .ok_or_else(|| "Missing custom provider definition.".to_owned())?;
-                validate_custom_acp_definition(def)?;
-                let env_names = inner
-                    .get("environmentNames")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| "Missing environmentNames.".to_owned())?;
-                for name in env_names {
-                    let s = name
-                        .as_str()
-                        .ok_or_else(|| "Invalid environment variable name.".to_owned())?;
-                    validate_env_name(s)?;
-                }
-                if !env_names.is_empty() {
-                    self.assert_can_persist_secrets()?;
-                }
-                let settings = self.read_settings_map()?;
-                if find_custom_acp(&settings, id).is_ok() {
-                    return Err(format!("Custom provider '{id}' already exists."));
-                }
-                Ok(json!({
-                    "version": CUSTOM_ACP_AGENTS_VERSION,
-                    "checked": true,
-                    "id": id,
-                }))
-            }
-            "add" => {
-                let id = req_nonempty_str(inner, "id", 128)?;
-                validate_custom_acp_id(id)?;
-                let display_name = req_nonempty_str(inner, "displayName", 120)?;
-                let def = inner
-                    .get("definition")
-                    .ok_or_else(|| "Missing custom provider definition.".to_owned())?;
-                validate_custom_acp_definition(def)?;
-                let env_map = inner.get("environment").and_then(Value::as_object);
-                let sealed_env = if let Some(m) = env_map {
-                    self.seal_custom_env(m)?
-                } else {
-                    Map::new()
-                };
-                let mut record = Map::new();
-                record.insert("id".to_owned(), json!(id));
-                record.insert("displayName".to_owned(), json!(display_name));
-                record.insert("enabled".to_owned(), json!(true));
-                record.insert("definition".to_owned(), def.clone());
-                if !sealed_env.is_empty() {
-                    record.insert("environment".to_owned(), Value::Object(sealed_env));
-                }
-                let summary = summarize_custom_acp(&Value::Object(record.clone()))?;
-                self.edit_settings_field("customAcpAgents", is_active, |current| {
-                    let mut list = current.as_array().cloned().unwrap_or_default();
-                    if list
-                        .iter()
-                        .any(|item| item.get("id").and_then(Value::as_str) == Some(id))
-                    {
-                        return Err(format!("Custom provider '{id}' already exists."));
-                    }
-                    list.push(Value::Object(record.clone()));
-                    Ok(Value::Array(list))
-                })?;
-                Ok(json!({
-                    "version": CUSTOM_ACP_AGENTS_VERSION,
-                    "agent": summary,
-                }))
-            }
-            "configure" => {
-                let id = req_nonempty_str(inner, "id", 128)?;
-                validate_custom_acp_id(id)?;
-                let expected_rev = req_sha256_hex(inner, "expectedRevision")?;
-                let display_name = inner
-                    .get("displayName")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let enabled = inner.get("enabled").and_then(Value::as_bool);
-                let def = inner.get("definition").cloned();
-                if let Some(d) = &def {
-                    validate_custom_acp_definition(d)?;
-                }
-                let sealed_env = match inner.get("environment").and_then(Value::as_object) {
-                    Some(m) => Some(self.seal_custom_env(m)?),
-                    None => None,
-                };
-                let mut resulting = Value::Null;
-                self.edit_settings_field("customAcpAgents", is_active, |current| {
-                    let mut list = current.as_array().cloned().unwrap_or_default();
-                    let pos = list
-                        .iter()
-                        .position(|item| item.get("id").and_then(Value::as_str) == Some(id))
-                        .ok_or_else(|| format!("Custom provider '{id}' was not found."))?;
-                    let actual_rev = self.custom_provider_revision(&list[pos])?;
-                    if actual_rev != expected_rev {
-                        return Err(
-                            "Custom provider configuration changed since inspection. Retry."
-                                .to_owned(),
-                        );
-                    }
-                    let mut obj = list[pos]
-                        .as_object()
-                        .cloned()
-                        .ok_or_else(|| "Corrupted custom provider entry.".to_owned())?;
-                    if let Some(dn) = &display_name {
-                        obj.insert("displayName".to_owned(), json!(dn));
-                    }
-                    if let Some(en) = enabled {
-                        obj.insert("enabled".to_owned(), json!(en));
-                    }
-                    if let Some(d) = &def {
-                        obj.insert("definition".to_owned(), d.clone());
-                    }
-                    if let Some(env_map) = &sealed_env {
-                        let mut existing_env = obj
-                            .get("environment")
-                            .and_then(Value::as_object)
-                            .cloned()
-                            .unwrap_or_default();
-                        for (k, v) in env_map {
-                            existing_env.insert(k.clone(), v.clone());
-                        }
-                        if existing_env.is_empty() {
-                            obj.remove("environment");
-                        } else {
-                            obj.insert("environment".to_owned(), Value::Object(existing_env));
-                        }
-                    }
-                    resulting = Value::Object(obj.clone());
-                    list[pos] = Value::Object(obj);
-                    Ok(Value::Array(list))
-                })?;
-                Ok(json!({
-                    "version": CUSTOM_ACP_AGENTS_VERSION,
-                    "agent": summarize_custom_acp(&resulting)?,
-                }))
-            }
-            "remove" => {
-                let id = req_nonempty_str(inner, "id", 128)?;
-                validate_custom_acp_id(id)?;
-                let expected_rev = req_sha256_hex(inner, "expectedRevision")?;
-                self.edit_settings_field("customAcpAgents", is_active, |current| {
-                    let mut list = current.as_array().cloned().unwrap_or_default();
-                    let pos = list
-                        .iter()
-                        .position(|item| item.get("id").and_then(Value::as_str) == Some(id))
-                        .ok_or_else(|| format!("Custom provider '{id}' was not found."))?;
-                    let actual_rev = self.custom_provider_revision(&list[pos])?;
-                    if actual_rev != expected_rev {
-                        return Err(
-                            "Custom provider configuration changed since inspection. Retry."
-                                .to_owned(),
-                        );
-                    }
-                    list.remove(pos);
-                    Ok(Value::Array(list))
-                })?;
-                Ok(json!({
-                    "version": CUSTOM_ACP_AGENTS_VERSION,
-                    "removed": id,
-                }))
-            }
-            other => Err(format!("Unsupported custom-providers action '{other}'.")),
-        }
+            "check-add" => self.check_custom_agent(inner)?,
+            "add" => self.add_custom_agent(inner, is_active)?,
+            "configure" => self.configure_custom_agent(inner, is_active)?,
+            "remove" => self.remove_custom_agent(inner, is_active)?,
+            other => return Err(format!("Unsupported custom-providers action '{other}'.")),
+        };
+        reply["version"] = json!(CUSTOM_ACP_AGENTS_VERSION);
+        reply["scope"] = json!("custom-native-acp");
+        reply["action"] = json!(action);
+        Ok(reply)
     }
 
-    pub(super) fn seal_custom_env(
-        &self,
-        env_map: &Map<String, Value>,
-    ) -> Result<Map<String, Value>, String> {
-        if env_map.len() > 200 {
-            return Err("Too many custom provider environment variables.".to_owned());
+    fn list_custom_agents(&self) -> Result<Value, String> {
+        let settings = self.read_settings_map()?;
+        let agents = saved_instances(&settings)
+            .iter()
+            .filter(|(id, instance)| {
+                is_custom(&settings, id, instance) && is_native_only(&instance["config"])
+            })
+            .map(|(id, instance)| self.custom_summary(id, instance))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({ "agents": agents }))
+    }
+
+    fn check_custom_agent(&self, command: &Map<String, Value>) -> Result<Value, String> {
+        let id = req_custom_id(command)?;
+        req_nonempty_str(command, "displayName", 120)?;
+        let names = command
+            .get("environmentNames")
+            .and_then(Value::as_array)
+            .filter(|names| names.len() <= 200)
+            .ok_or_else(|| "Missing environmentNames.".to_owned())?;
+        for name in names {
+            validate_env_name(name.as_str().unwrap_or_default())?;
         }
-        if !env_map.is_empty() {
+        if !names.is_empty() {
             self.assert_can_persist_secrets()?;
         }
-        let mut out = Map::new();
-        for (name, val) in env_map {
-            validate_env_name(name)?;
-            let plain = val
-                .as_str()
-                .ok_or_else(|| format!("Environment value for '{name}' must be a string."))?;
-            if plain.len() > 16_384 {
-                return Err(format!("Environment value for '{name}' is too long."));
-            }
-            if is_encrypted_secret(plain) {
-                return Err(
-                    "Enter plaintext environment values; stored ciphertext cannot be imported."
-                        .to_owned(),
-                );
-            }
-            out.insert(name.clone(), json!(self.seal_secret(plain)?));
+        assert_new_id(&self.read_settings_map()?, id)?;
+        custom_config(command.get("definition"))?;
+        Ok(json!({ "id": id, "checked": true }))
+    }
+
+    fn add_custom_agent(
+        &self,
+        command: &Map<String, Value>,
+        is_active: ActiveGuard<'_>,
+    ) -> Result<Value, String> {
+        let id = req_custom_id(command)?;
+        let display_name = req_nonempty_str(command, "displayName", 120)?;
+        let config = custom_config(command.get("definition"))?;
+        let environment = self.submitted_environment(command)?;
+        let mut instance = json!({
+            "id": id,
+            "driver": DRIVER,
+            "displayName": display_name,
+            "enabled": true,
+            "config": config,
+        });
+        let sealed: Map<String, Value> = environment
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| value.map(|value| (name, value)))
+            .collect();
+        if !sealed.is_empty() {
+            instance["environment"] = Value::Object(sealed);
         }
-        Ok(out)
+        let settings = self.read_settings_map()?;
+        assert_new_id(&settings, id)?;
+        self.edit_settings_field("agentInstances", is_active, |current| {
+            let current = current.as_object().cloned().unwrap_or_default();
+            if current.contains_key(id) {
+                return Err(ALREADY_CONFIGURED.to_owned());
+            }
+            let mut next = current.clone();
+            next.insert(id.to_owned(), instance.clone());
+            agent_profiles::assert_dependencies(&current, &next)?;
+            Ok(Value::Object(next))
+        })?;
+        self.reconcile_custom_status(id);
+        Ok(json!({ "agent": self.custom_summary(id, &instance)? }))
     }
 
-    pub(super) fn custom_provider_revision(&self, record: &Value) -> Result<String, String> {
-        let canonical = canonical_json(record);
-        let serialized = serde_json::to_string(&canonical).map_err(|err| err.to_string())?;
-        Ok(hmac_sha256_hex(&self.hmac_secret, serialized.as_bytes()))
+    fn configure_custom_agent(
+        &self,
+        command: &Map<String, Value>,
+        is_active: ActiveGuard<'_>,
+    ) -> Result<Value, String> {
+        let id = req_custom_id(command)?;
+        let expected = req_sha256_hex(command, "expectedRevision")?;
+        let display_name = match command.get("displayName") {
+            None => None,
+            Some(_) => Some(req_nonempty_str(command, "displayName", 120)?),
+        };
+        let enabled = command.get("enabled").and_then(Value::as_bool);
+        let config = match command.get("definition") {
+            None => None,
+            definition => Some(custom_config(definition)?),
+        };
+        let environment = self.submitted_environment(command)?;
+        let mut changed = Value::Null;
+        self.edit_settings_field("agentInstances", is_active, |current| {
+            let mut settings = self.read_settings_map()?;
+            settings.insert("agentInstances".to_owned(), current.clone());
+            let mut instance = require_custom(&settings, id)?;
+            if self.custom_revision(&instance)? != expected {
+                return Err(STALE_REGISTRATION.to_owned());
+            }
+            let fields = instance
+                .as_object_mut()
+                .ok_or_else(|| UNKNOWN_REGISTRATION.to_owned())?;
+            if config.is_some() || environment.is_some() {
+                fields.remove("authAcknowledged");
+            }
+            if let Some(display_name) = display_name {
+                fields.insert("displayName".to_owned(), json!(display_name));
+            }
+            if let Some(enabled) = enabled {
+                fields.insert("enabled".to_owned(), json!(enabled));
+            }
+            if let Some(config) = &config {
+                fields.insert("config".to_owned(), config.clone());
+            }
+            if let Some(changes) = &environment {
+                let mut merged = fields
+                    .get("environment")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                for (name, value) in changes {
+                    match value {
+                        Some(value) => merged.insert(name.clone(), value.clone()),
+                        None => merged.remove(name),
+                    };
+                }
+                fields.insert("environment".to_owned(), Value::Object(merged));
+            }
+            changed = instance;
+            let current = current.as_object().cloned().unwrap_or_default();
+            let mut next = current.clone();
+            next.insert(id.to_owned(), changed.clone());
+            agent_profiles::assert_dependencies(&current, &next)?;
+            Ok(Value::Object(next))
+        })?;
+        self.reconcile_custom_status(id);
+        Ok(json!({ "agent": self.custom_summary(id, &changed)? }))
     }
-}
 
-pub(super) fn find_custom_acp(settings: &Map<String, Value>, id: &str) -> Result<Value, String> {
-    settings
-        .get("customAcpAgents")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+    fn remove_custom_agent(
+        &self,
+        command: &Map<String, Value>,
+        is_active: ActiveGuard<'_>,
+    ) -> Result<Value, String> {
+        let id = req_custom_id(command)?;
+        let expected = req_sha256_hex(command, "expectedRevision")?;
+        let snapshot = self
+            .require_settings()?
+            .read_full()
+            .map_err(|err| err.to_string())?;
+        let instance = require_custom(&snapshot.settings, id)?;
+        if self.custom_revision(&instance)? != expected {
+            return Err(STALE_REGISTRATION.to_owned());
+        }
+        let kinds: HashSet<String> = [format!("{DRIVER}:{id}")].into();
+        let patch = remove_instance_settings(&snapshot.settings, id, kinds.clone(), kinds);
+        agent_profiles::assert_dependencies(
+            &saved_instances(&snapshot.settings),
+            &saved_instances(&patch),
+        )?;
+        is_active()?;
+        self.patch_settings(patch, snapshot.sequence)?;
+        self.reconcile_custom_status(id);
+        Ok(json!({ "id": id, "removed": true }))
+    }
+
+    /// Submitted values, sealed. `None` for a name asks to remove it.
+    fn submitted_environment(
+        &self,
+        command: &Map<String, Value>,
+    ) -> Result<Option<EnvironmentChanges>, String> {
+        let Some(submitted) = command.get("environment") else {
+            return Ok(None);
+        };
+        let submitted = submitted
+            .as_object()
+            .filter(|values| values.len() <= 200)
+            .ok_or_else(|| "Invalid custom provider environment.".to_owned())?;
+        if !submitted.is_empty() {
+            self.assert_can_persist_secrets()?;
+        }
+        submitted
+            .iter()
+            .map(|(name, value)| {
+                validate_env_name(name)?;
+                let value = value
+                    .as_str()
+                    .filter(|value| value.encode_utf16().count() <= 16_384)
+                    .ok_or_else(|| format!("Invalid environment value for '{name}'."))?;
+                if is_encrypted_secret(value) {
+                    return Err(
+                        "Enter plaintext environment values; stored ciphertext cannot be imported."
+                            .to_owned(),
+                    );
+                }
+                let sealed = match value {
+                    "" => None,
+                    value => Some(json!({ "value": self.seal_secret(value)?, "sensitive": true })),
+                };
+                Ok((name.clone(), sealed))
+            })
+            .collect::<Result<_, _>>()
+            .map(Some)
+    }
+
+    fn custom_revision(&self, instance: &Value) -> Result<String, String> {
+        let serialized =
+            serde_json::to_string(&canonical_json(instance)).map_err(|err| err.to_string())?;
+        let mut message = b"custom-acp-v1\0".to_vec();
+        message.extend_from_slice(serialized.as_bytes());
+        Ok(hmac_sha256_hex(&self.hmac_secret, &message))
+    }
+
+    /// The public summary: names of environment variables, never values, and
+    /// only the count of launch arguments.
+    fn custom_summary(&self, id: &str, instance: &Value) -> Result<Value, String> {
+        let config = &instance["config"];
+        let native = &config["environmentCommands"]["native"];
+        let binary = native["binary"]
+            .as_str()
+            .filter(|binary| !binary.is_empty())
+            .ok_or_else(|| INVALID_CONFIGURATION.to_owned())?;
+        let mut launch = json!({
+            "binary": binary,
+            "argumentCount": native["args"].as_array().map_or(0, Vec::len),
+            "cwd": config["cwd"].as_str().unwrap_or("project"),
+        });
+        if let Some(fixed) = config["fixedCwd"].as_str().filter(|path| !path.is_empty()) {
+            launch["fixedCwd"] = json!(fixed);
+        }
+        let mut summary = json!({
+            "id": id,
+            "kind": format!("{DRIVER}:{id}"),
+            "displayName": instance["displayName"].as_str().unwrap_or(id),
+            "enabled": instance["enabled"] != false,
+            "revision": self.custom_revision(instance)?,
+            "command": launch,
+            "environmentNames": instance["environment"]
+                .as_object()
+                .map(|values| values.keys().collect::<Vec<_>>())
+                .unwrap_or_default(),
+            "authMode": config["authMode"].as_str().unwrap_or("none"),
+            "models": config["capabilities"]["models"]
+                .as_array()
                 .cloned()
-        })
-        .ok_or_else(|| format!("Custom provider '{id}' was not found."))
+                .unwrap_or_default(),
+        });
+        if let Some(name) = config["authEnvVar"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+        {
+            summary["authEnvVar"] = json!(name);
+        }
+        Ok(summary)
+    }
+
+    /// The configuration is already saved; a failed probe is not an error.
+    fn reconcile_custom_status(&self, id: &str) {
+        let scope = json!({
+            "wslDistros": [],
+            "scope": {
+                "agentKinds": [format!("{DRIVER}:{id}")],
+                "envs": [{ "kind": "native" }],
+            },
+        });
+        if self.call_bridge("refreshAgentStatuses", scope).is_err() {
+            eprintln!(
+                "[host-admin] Provider configuration was saved; status reconciliation failed. Run providers list --refresh to retry discovery."
+            );
+        }
+    }
 }
 
-pub(super) fn summarize_custom_acp(record: &Value) -> Result<Value, String> {
-    let obj = record
-        .as_object()
-        .ok_or_else(|| "Corrupted custom provider record.".to_owned())?;
-    let id = req_nonempty_str(obj, "id", 128)?;
-    let display_name = obj.get("displayName").and_then(Value::as_str).unwrap_or(id);
-    let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-    let env_names: Vec<String> = obj
-        .get("environment")
-        .and_then(Value::as_object)
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default();
-    let def = obj.get("definition").cloned().unwrap_or_else(|| json!({}));
-    Ok(json!({
-        "id": id,
-        "displayName": display_name,
-        "enabled": enabled,
-        "definition": def,
-        "environmentNames": env_names,
-    }))
-}
+const ALREADY_CONFIGURED: &str =
+    "That provider ID is already configured. Inspect it explicitly; nothing was replaced.";
+const STALE_REGISTRATION: &str =
+    "The selected registration changed. Inspect it again before making changes.";
+const INVALID_CONFIGURATION: &str =
+    "This registration's saved configuration is invalid. It was left unchanged.";
 
-pub(super) fn validate_custom_acp_id(id: &str) -> Result<(), String> {
+fn req_custom_id(command: &Map<String, Value>) -> Result<&str, String> {
+    let id = req_nonempty_str(command, "id", MAX_ID_LENGTH)?;
     validate_agent_instance_id(id)?;
-    if id.len() > 128 - 4 {
-        return Err("Custom provider ID exceeds maximum length.".to_owned());
+    Ok(id)
+}
+
+fn registry_owned(settings: &Map<String, Value>, id: &str) -> bool {
+    settings
+        .get("acpRegistryInstalledAgents")
+        .and_then(Value::as_object)
+        .is_some_and(|installed| installed.contains_key(id))
+}
+
+fn is_custom(settings: &Map<String, Value>, id: &str, instance: &Value) -> bool {
+    instance["driver"] == DRIVER && !registry_owned(settings, id)
+}
+
+fn is_native_only(config: &Value) -> bool {
+    let commands = &config["environmentCommands"];
+    commands["native"]["binary"]
+        .as_str()
+        .is_some_and(|binary| !binary.is_empty())
+        && commands["wsl"].as_object().is_none_or(Map::is_empty)
+}
+
+fn require_custom(settings: &Map<String, Value>, id: &str) -> Result<Value, String> {
+    let instance = saved_instances(settings)
+        .remove(id)
+        .filter(|instance| is_custom(settings, id, instance))
+        .ok_or_else(|| UNKNOWN_REGISTRATION.to_owned())?;
+    if !is_native_only(&instance["config"]) {
+        return Err(
+            "This registration is not explicitly native-only. Its existing configuration was left unchanged."
+                .to_owned(),
+        );
+    }
+    Ok(instance)
+}
+
+fn assert_new_id(settings: &Map<String, Value>, id: &str) -> Result<(), String> {
+    if saved_instances(settings).contains_key(id) || registry_owned(settings, id) {
+        return Err(ALREADY_CONFIGURED.to_owned());
     }
     Ok(())
 }
 
-pub(super) fn validate_custom_acp_definition(def: &Value) -> Result<(), String> {
-    let obj = def
-        .as_object()
-        .ok_or_else(|| "Custom ACP definition must be an object.".to_owned())?;
-    let binary = req_nonempty_str(obj, "binary", 4096)?;
-    if binary.contains('\0') {
-        return Err("NUL is not supported in binary path.".to_owned());
-    }
-    if let Some(args) = obj.get("args").and_then(Value::as_array) {
-        if args.len() > 128 {
-            return Err("Too many custom ACP arguments.".to_owned());
-        }
-        for arg in args {
-            let s = arg
+/// A submitted definition as the saved driver configuration, with the schema
+/// defaults applied and an explicit native-only command.
+fn custom_config(definition: Option<&Value>) -> Result<Value, String> {
+    let invalid = |field: &str| format!("Invalid custom ACP definition field '{field}'.");
+    let definition = definition
+        .and_then(Value::as_object)
+        .ok_or_else(|| "Missing custom provider definition.".to_owned())?;
+    let text = |value: &Value, limit: usize| {
+        value
+            .as_str()
+            .filter(|text| !text.contains('\0') && text.encode_utf16().count() <= limit)
+            .map(str::to_owned)
+    };
+    let texts = |value: &Value, count: usize, limit: usize| {
+        value
+            .as_array()
+            .filter(|items| items.len() <= count)
+            .is_some_and(|items| items.iter().all(|item| text(item, limit).is_some()))
+    };
+    let mut config = json!({ "cwd": "project", "authMode": "none" });
+    for (field, value) in definition {
+        let accepted = match field.as_str() {
+            "binary" | "fixedCwd" => text(value, 4_096).is_some_and(|text| !text.is_empty()),
+            "args" => texts(value, 128, 4_096),
+            "cwd" => value == "project" || value == "fixed",
+            "authMode" => value == "none" || value == "envVar",
+            "authEnvVar" => value
                 .as_str()
-                .ok_or_else(|| "Custom ACP args must be strings.".to_owned())?;
-            if s.len() > 4096 || s.contains('\0') {
-                return Err("Invalid custom ACP argument.".to_owned());
-            }
+                .is_some_and(|name| validate_env_name(name).is_ok()),
+            "capabilities" => value.as_object().is_some_and(|capabilities| {
+                capabilities.iter().all(|(name, list)| match name.as_str() {
+                    "models" => texts(list, 200, 256),
+                    "modes" => texts(list, 50, 128),
+                    _ => false,
+                })
+            }),
+            _ => false,
+        };
+        if !accepted {
+            return Err(invalid(field));
+        }
+        config[field.as_str()] = value.clone();
+    }
+    let binary = definition.get("binary").ok_or_else(|| invalid("binary"))?;
+    if config["cwd"] == "fixed" {
+        let fixed = config["fixedCwd"]
+            .as_str()
+            .ok_or_else(|| "Fixed cwd requires fixedCwd.".to_owned())?;
+        if !Path::new(fixed).has_root() {
+            return Err("fixedCwd must be an absolute native path on the server.".to_owned());
         }
     }
-    let cwd = obj.get("cwd").and_then(Value::as_str).unwrap_or("project");
-    if cwd != "project" && cwd != "fixed" {
-        return Err("Custom ACP cwd must be 'project' or 'fixed'.".to_owned());
+    if config["authMode"] == "envVar" && config.get("authEnvVar").is_none() {
+        return Err("Environment authentication requires authEnvVar.".to_owned());
     }
-    if cwd == "fixed" && opt_str(obj, "fixedCwd").is_none() {
-        return Err("Fixed cwd requires fixedCwd.".to_owned());
+    let mut native = json!({ "binary": binary });
+    if let Some(args) = definition.get("args") {
+        native["args"] = args.clone();
     }
-    let auth_mode = obj
-        .get("authMode")
-        .and_then(Value::as_str)
-        .unwrap_or("none");
-    if auth_mode != "none" && auth_mode != "envVar" {
-        return Err("Custom ACP authMode must be 'none' or 'envVar'.".to_owned());
-    }
-    if auth_mode == "envVar" {
-        let env_var = opt_str(obj, "authEnvVar")
-            .ok_or_else(|| "Environment authentication requires authEnvVar.".to_owned())?;
-        validate_env_name(env_var)?;
-    }
-    Ok(())
+    config["environmentCommands"] = json!({ "native": native });
+    Ok(config)
 }
