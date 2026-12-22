@@ -99,22 +99,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
                 },
             }),
         ),
-        tool(
-            "gh_list_prs",
-            "reviews",
-            "List pull requests.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "gh_get_pr",
-            "reviews",
-            "Get pull request details.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
         // Extended operations discovered via poracode_discover
         tool(
             "get_settings",
@@ -164,14 +148,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             false,
             json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
         ),
-        tool(
-            "pr_watch",
-            "schedules",
-            "List, upsert, or delete PR watches.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
     ];
     tools.extend(threads::specs());
     tools.extend(thread_runtime::specs());
@@ -189,5 +165,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());
+    tools.extend(reviews::specs());
+    tools.extend(pr_watches::specs());
     tools
 }

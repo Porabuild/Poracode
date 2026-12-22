@@ -8,10 +8,14 @@ use super::*;
 impl AppControlsMcpServer {
     pub(super) fn check_args(&self, name: &str, args: &Value) -> Result<(), String> {
         match self.tools_by_name.get(name) {
-            Some(&index) => check(&self.tools[index].input_schema, args, "arguments"),
+            Some(&index) => check_args(&self.tools[index].input_schema, args),
             None => Ok(()),
         }
     }
+}
+
+pub(super) fn check_args(schema: &Value, args: &Value) -> Result<(), String> {
+    check(schema, args, "arguments")
 }
 
 fn check(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
@@ -31,7 +35,10 @@ fn check(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
         return Err(format!("{at} must be one of {}.", allowed.join(", ")));
     }
     match value {
-        Value::String(text) => check_length(schema, text.chars().count(), at, "Length"),
+        Value::String(text) => {
+            check_length(schema, text.chars().count(), at, "Length")?;
+            check_pattern(schema, text, at)
+        }
         Value::Number(number) => check_range(schema, number.as_f64(), at),
         Value::Array(items) => {
             check_length(schema, items.len(), at, "Items")?;
@@ -55,7 +62,11 @@ fn check(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
                     None if schema["additionalProperties"] == false => {
                         return Err(format!("{at}.{key} is not a recognized argument."));
                     }
-                    None => {}
+                    None => check(
+                        &schema["additionalProperties"],
+                        value,
+                        &format!("{at}.{key}"),
+                    )?,
                 }
             }
             Ok(())
@@ -126,6 +137,17 @@ fn check_length(schema: &Value, length: usize, at: &str, what: &str) -> Result<(
     Ok(())
 }
 
+fn check_pattern(schema: &Value, text: &str, at: &str) -> Result<(), String> {
+    let Some(pattern) = schema["pattern"].as_str() else {
+        return Ok(());
+    };
+    let pattern = regex::Regex::new(pattern).map_err(|error| error.to_string())?;
+    if pattern.is_match(text) {
+        return Ok(());
+    }
+    Err(format!("{at} has an invalid format."))
+}
+
 fn check_range(schema: &Value, number: Option<f64>, at: &str) -> Result<(), String> {
     let Some(number) = number else { return Ok(()) };
     if schema["minimum"].as_f64().is_some_and(|min| number < min) {
@@ -153,10 +175,16 @@ mod tests {
                          "items": { "type": "string", "minLength": 1 } },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 3 },
                 "kind": { "type": "string", "enum": ["a", "b"] },
+                "sha": { "type": "string", "pattern": "^[0-9a-f]+$" },
+                "labels": { "type": "object", "additionalProperties": { "type": "string" } },
             },
         });
         assert_eq!(
-            check(&schema, &json!({"ids":["x"],"limit":3}), "arguments"),
+            check(
+                &schema,
+                &json!({"ids":["x"],"limit":3,"sha":"a1","labels":{"any":"text"}}),
+                "arguments"
+            ),
             Ok(())
         );
         for bad in [
@@ -168,6 +196,8 @@ mod tests {
             json!({"ids":["x"],"limit":1.5}),
             json!({"ids":["x"],"kind":"c"}),
             json!({"ids":["x"],"extra":1}),
+            json!({"ids":["x"],"sha":"xyz"}),
+            json!({"ids":["x"],"labels":{"any":1}}),
         ] {
             assert!(check(&schema, &bad, "arguments").is_err(), "{bad}");
         }

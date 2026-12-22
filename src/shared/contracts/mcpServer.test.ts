@@ -61,6 +61,8 @@ const rustAppControlsSource = [
   "thread_runtime",
   "projects",
   "memory",
+  "reviews/specs",
+  "pr_watches",
 ]
   .map((name) => readFileSync(`native/hostd/src/app_controls/${name}.rs`, "utf8"))
   .join("\n");

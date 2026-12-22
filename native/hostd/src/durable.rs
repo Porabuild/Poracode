@@ -44,6 +44,8 @@ mod recurrence;
 mod schedule_completion;
 mod schedule_input;
 mod schedule_launch;
+#[cfg(test)]
+pub(crate) use schedule_launch::tests::launching;
 mod schedule_permissions;
 mod schedule_policy;
 mod schedule_recovery;

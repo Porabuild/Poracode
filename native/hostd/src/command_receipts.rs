@@ -70,6 +70,18 @@ impl<'a> CommandReceipt<'a> {
         session: Option<&AuthenticatedSession>,
         payload: &Value,
     ) -> Result<Self, V3Response> {
+        let principal = session.map(|s| s.session_id.as_str());
+        Self::claim_as(target, route, principal, payload)
+    }
+
+    /// `claim` for a caller that is not a client session. A receipt is bound to
+    /// its request only when it has a principal.
+    pub(crate) fn claim_as(
+        target: Option<(&'a EmbeddedDb, &'a str)>,
+        route: &str,
+        principal: Option<&str>,
+        payload: &Value,
+    ) -> Result<Self, V3Response> {
         let receipt = Self {
             target,
             settled: Cell::new(false),
@@ -96,7 +108,7 @@ impl<'a> CommandReceipt<'a> {
                 &json!({
                     "commandId": command_id,
                     "route": route,
-                    "principalId": session.map(|s| &s.session_id),
+                    "principalId": principal,
                     "requestDigest": digest,
                 }),
             )

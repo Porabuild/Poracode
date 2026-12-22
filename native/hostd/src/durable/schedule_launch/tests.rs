@@ -28,7 +28,7 @@ fn write_frame(stream: &mut TcpStream, value: &Value) {
 }
 
 /// Services whose supervisor answers with `reply`, and the requests it got.
-pub(in crate::durable) fn launching(
+pub(crate) fn launching(
     dir: &Path,
     mut reply: impl FnMut(&str) -> Result<Value, &'static str> + Send + 'static,
 ) -> (

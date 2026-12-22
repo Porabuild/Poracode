@@ -197,6 +197,12 @@ impl AppControlsMcpServer {
         if let Some(result) = self.memory_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.review_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.pr_watch_tool(name, args) {
+            return result;
+        }
         match name {
             // Settings tools (enforcing allow_privacy_write = false)
             "get_settings" => {
@@ -275,29 +281,6 @@ impl AppControlsMcpServer {
                 }
             }
             // Threads
-            // PR watches
-            "pr_watch" => match args.get("action").and_then(Value::as_str) {
-                Some("list") | None => self.db.pr_watches(),
-                Some("upsert") => {
-                    let watch = args.get("watch").unwrap_or(args);
-                    self.db.save_pr_watch(watch, None, &self.events)
-                }
-                Some("delete") => {
-                    let project_id = req_str(args, "projectId")?;
-                    let pr_number = args
-                        .get("prNumber")
-                        .and_then(Value::as_i64)
-                        .ok_or_else(|| "prNumber is required".to_owned())?;
-                    let deleted = self
-                        .db
-                        .delete_pr_watch(project_id, pr_number, &self.events)?;
-                    Ok(json!({ "ok": true, "deleted": deleted }))
-                }
-                Some(other) => Err(format!("Unsupported pr_watch action: {other}")),
-            },
-            // Supervisor-routed tools (terminals, git, github, reviews, files, devices, etc.)
-            "gh_list_prs" => self.call_supervisor("ghListPrs", args.clone()),
-            "gh_get_pr" => self.call_supervisor("ghGetPrDetails", args.clone()),
             other => self.call_supervisor(other, args.clone()),
         }
     }
