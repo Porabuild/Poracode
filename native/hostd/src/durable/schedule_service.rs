@@ -157,7 +157,7 @@ impl DurableServices {
             .delete_schedule(id, &self.events)
             .map_err(ScheduleError::Failed)?;
         if let Some(run) = running {
-            self.interrupt_schedule_thread(&run.thread_id);
+            self.stop_schedule_run(&run);
         }
         Ok(())
     }

@@ -85,6 +85,9 @@ impl DurableServices {
         let _settle = lock_unpoisoned(&self.schedule_settle);
         let active = std::mem::take(&mut lock_unpoisoned(&self.schedule_state).in_flight);
         for (schedule_id, run) in active {
+            if run.evaluation.is_some() {
+                self.stop_schedule_run(&run);
+            }
             let interrupted = Outcome::new(
                 "interrupted",
                 Some("Scheduled run interrupted because the host is shutting down."),

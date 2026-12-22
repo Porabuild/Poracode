@@ -110,7 +110,8 @@ impl DurableServices {
             "lastCompletedAt": now,
             "updatedAt": now,
         });
-        if stops_schedule(&retry.run.automation, retry.run.iteration, "cancelled") {
+        let cancelled = Outcome::new("cancelled", None, None);
+        if stops_schedule(&retry.run.automation, retry.run.iteration, &cancelled) {
             patch["enabled"] = json!(false);
             patch["nextRunAt"] = Value::Null;
         }

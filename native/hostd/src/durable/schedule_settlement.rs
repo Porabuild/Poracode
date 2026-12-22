@@ -14,7 +14,7 @@ impl DurableServices {
         if run_id.is_empty() {
             return Err("Schedule run id is required.".to_owned());
         }
-        let thread_id = {
+        let taken = {
             let _settle = lock_unpoisoned(&self.schedule_settle);
             let stored = self
                 .db
@@ -39,9 +39,8 @@ impl DurableServices {
             let cancelled = Outcome::new("cancelled", None, Some("cancelled"));
             match self.take_schedule_run(run_id) {
                 Some((schedule_id, run)) => {
-                    let thread_id = run.thread_id.clone();
-                    self.finish_run(schedule_id, run, cancelled);
-                    Some(thread_id)
+                    self.finish_run(schedule_id, run.clone(), cancelled);
+                    Some(run)
                 }
                 // A row no run owns: its schedule may have run again since.
                 None => {
@@ -59,8 +58,8 @@ impl DurableServices {
                 }
             }
         };
-        if let Some(thread_id) = thread_id {
-            self.interrupt_schedule_thread(&thread_id);
+        if let Some(run) = taken {
+            self.stop_schedule_run(&run);
         }
         Ok(true)
     }
@@ -104,7 +103,7 @@ impl DurableServices {
             let Some((schedule_id, run)) = state
                 .in_flight
                 .iter_mut()
-                .find(|(_, run)| run.thread_id == thread_id)
+                .find(|(_, run)| run.thread_id == thread_id && run.evaluation.is_none())
             else {
                 return;
             };
@@ -129,26 +128,30 @@ impl DurableServices {
     pub(super) fn finish_run(
         &self,
         schedule_id: String,
-        run: ActiveScheduleRun,
+        mut run: ActiveScheduleRun,
         mut outcome: Outcome,
     ) {
-        if let Some(native) = &self.native_supervisor {
-            native.flush_runtime_events(&run.thread_id);
+        // A run under evaluation has its output already; newer items are not its.
+        let items = run.evaluation.take().unwrap_or_else(|| {
+            if let Some(native) = &self.native_supervisor {
+                native.flush_runtime_events(&run.thread_id);
+            }
+            self.db
+                .execute_op(
+                    "read_schedule_run_result_items",
+                    &json!({ "threadId": run.thread_id, "cursor": run.cursor }),
+                )
+                .unwrap_or_else(|error| {
+                    if outcome.status == "succeeded" {
+                        let reason = Some("result-unavailable");
+                        outcome = Outcome::new("failed", Some(&error.message), reason);
+                    }
+                    Value::Null
+                })
+        });
+        if !self.defer_for_evaluation(&schedule_id, &run, &outcome, &items) {
+            self.conclude_run(schedule_id, run, outcome, &items, Value::Null);
         }
-        let items = self
-            .db
-            .execute_op(
-                "read_schedule_run_result_items",
-                &json!({ "threadId": run.thread_id, "cursor": run.cursor }),
-            )
-            .unwrap_or_else(|error| {
-                if outcome.status == "succeeded" {
-                    outcome =
-                        Outcome::new("failed", Some(&error.message), Some("result-unavailable"));
-                }
-                Value::Null
-            });
-        self.conclude_run(schedule_id, run, outcome, &items, Value::Null);
     }
 
     /// Store how a run ended, then retry it or apply its schedule's stop rules.
@@ -177,7 +180,7 @@ impl DurableServices {
             if !expected.is_null() {
                 update["expected"] = expected;
             }
-            if !run.edited && stops_schedule(&run.automation, run.iteration, outcome.status) {
+            if !run.edited && stops_schedule(&run.automation, run.iteration, &outcome) {
                 update["patch"]["enabled"] = json!(false);
                 update["patch"]["nextRunAt"] = Value::Null;
             }
@@ -297,13 +300,16 @@ pub(super) fn ended_run(
 ) -> ScheduleSettlement {
     let finished_at = format_iso_ms(now_ms());
     let summary = items["summary"].as_str();
-    let result = schedule_run_result(
+    let mut result = schedule_run_result(
         outcome.status,
         summary,
         items["changedFiles"].as_array().map_or(&[], Vec::as_slice),
         outcome.stop_reason,
         Some(&finished_at),
     );
+    if items["completionEvaluation"].is_object() {
+        result["completionEvaluation"] = items["completionEvaluation"].clone();
+    }
     ScheduleSettlement {
         run_update: json!({
             "id": run.run_id,
@@ -382,6 +388,7 @@ pub(super) fn spawn_schedule_observer(svc: Arc<DurableServices>) -> Result<JoinH
                     break;
                 }
                 svc.observe_schedule_signal(&thread_id, signal);
+                svc.spawn_schedule_evaluations();
             }
             svc.events.unsubscribe(&worker_id);
             let mut subscription = lock_unpoisoned(&svc.schedule_observer_subscription);

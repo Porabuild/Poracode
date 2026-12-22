@@ -263,7 +263,7 @@ impl DurableServices {
 }
 
 /// Where a thread of `project` runs: its worktree, or the project itself.
-fn thread_location(project: &Value, thread: &Value) -> Value {
+pub(super) fn thread_location(project: &Value, thread: &Value) -> Value {
     match thread["worktreePath"]
         .as_str()
         .filter(|path| !path.is_empty())

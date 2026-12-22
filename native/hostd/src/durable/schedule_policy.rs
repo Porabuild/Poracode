@@ -36,12 +36,17 @@ pub(super) fn retry_delay(policy: &RetryPolicy, attempt: u32, outcome: &Outcome)
     }
 }
 
-/// Whether the run's final `status` disables its schedule.
-pub(super) fn stops_schedule(automation: &Automation, iteration: i64, status: &str) -> bool {
+/// Whether how the run finally ended disables its schedule.
+pub(super) fn stops_schedule(automation: &Automation, iteration: i64, outcome: &Outcome) -> bool {
     automation
         .max_iterations
         .is_some_and(|max| iteration >= i64::from(max))
-        || (automation.stop_on_error && status == "failed")
+        || (automation.stop_on_error && outcome.status == "failed")
+        // A condition that was met, or that cannot be judged, ends the loop.
+        || matches!(
+            outcome.stop_reason,
+            Some("completion-condition" | "completion-evaluation-error")
+        )
 }
 
 /// Whether a run due at `due` was missed. Time the scheduler spent launching
@@ -82,9 +87,10 @@ mod tests {
             max_iterations: Some(3),
             ..Automation::default()
         };
-        assert!(stops_schedule(&automation, 1, "failed"));
-        assert!(!stops_schedule(&automation, 1, "cancelled"));
-        assert!(stops_schedule(&automation, 3, "succeeded"));
+        let ended = |status| Outcome::new(status, None, None);
+        assert!(stops_schedule(&automation, 1, &ended("failed")));
+        assert!(!stops_schedule(&automation, 1, &ended("cancelled")));
+        assert!(stops_schedule(&automation, 3, &ended("succeeded")));
     }
 
     #[test]

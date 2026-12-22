@@ -40,6 +40,7 @@ mod git_state;
 mod memory_capture;
 mod pr_watch;
 mod recurrence;
+mod schedule_completion;
 mod schedule_input;
 mod schedule_launch;
 mod schedule_permissions;

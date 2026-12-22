@@ -28,6 +28,8 @@ pub(super) struct ActiveScheduleRun {
     pub(super) edited: bool,
     /// When the run exceeds its maximum runtime.
     pub(super) deadline_ms: Option<u64>,
+    /// What the turn produced, while its completion condition is judged.
+    pub(super) evaluation: Option<Value>,
 }
 
 #[derive(Default)]
@@ -36,6 +38,8 @@ pub(super) struct ScheduleLoopState {
     /// Outcomes the database refused, oldest first. The timer retries them.
     pub(super) unsaved: Vec<ScheduleSettlement>,
     pub(super) retries: HashMap<String, PendingRetry>,
+    /// Schedule and run ids whose evaluation has not started.
+    pub(super) evaluations: Vec<(String, String)>,
     /// The last tick's start and end; its launches delayed other due runs.
     pub(super) busy: (u64, u64),
 }
