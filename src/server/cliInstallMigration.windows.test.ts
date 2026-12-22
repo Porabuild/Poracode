@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { acquireServerUpgradeLock, readProcessIdentity } from "./serverUpgradeLock";
+import { acquireServerUpgradeLock, readServerUpgradeLockRecord } from "./serverUpgradeLock";
 import { migrateLegacyService } from "./cliInstallMigration";
 import { readCliInstallMigration } from "./cliInstallMigrationJournal";
 import {
@@ -75,6 +75,8 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
       writeServiceRegistration(registration(stable, "c".repeat(48)));
       let running = true;
       let interrupt = false;
+      const lockPids: (number | undefined)[] = [];
+      let processIdentity: string | null = null;
       const actions: string[] = [];
       const service = async (
         profile: string,
@@ -82,7 +84,15 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
         deps?: ServiceLifecycleDeps,
       ) => {
         actions.push(options.action);
-        if (options.action === "status")
+        if (options.action === "status") {
+          // The first attempt already queried PowerShell for both locks. Reuse
+          // the live worker's creation time instead of racing a third startup.
+          if (actions.length === 1) {
+            const target = deps?.existingLock?.record;
+            const migration = readServerUpgradeLockRecord(join(prefix, ".legacy-migration"));
+            lockPids.push(target?.pid, migration?.pid);
+            processIdentity = target?.processIdentity ?? migration?.processIdentity ?? null;
+          }
           return {
             native: {
               ActiveState: running ? "active" : "inactive",
@@ -91,6 +101,7 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
             ownerGeneration: running ? "g" : null,
             ownerManaged: running,
           };
+        }
         if (options.action === "uninstall") {
           if (interrupt) {
             interrupt = false;
@@ -117,10 +128,10 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
       await expect(migrateLegacyService(input)).rejects.toThrow(/Stop the existing service with/u);
       expect(actions).toEqual(["status"]);
       expect(readServiceRegistration(prefix)?.profileNamespace).toBe(stable);
-      // Retry with caller-owned locks as in cliLegacyMigrationCli. This process
-      // keeps its creation time across retries, so query PowerShell only once.
-      const processIdentity = readProcessIdentity(process.pid);
-      expect(processIdentity).toMatch(/^win32:\d+$/u);
+      expect(lockPids).toEqual([process.pid, process.pid]);
+      expect(processIdentity, "Neither Windows lock recorded the worker creation time").toMatch(
+        /^win32:\d+$/u,
+      );
       const retry = async () => {
         const migrationLock = acquireServerUpgradeLock({
           prefix: join(prefix, ".legacy-migration"),

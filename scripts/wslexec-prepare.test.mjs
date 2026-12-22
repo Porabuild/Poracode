@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { nativeSourceFingerprint } from "./lib/native-helper-prepare.mjs";
 import {
   invalidateStaleWslexecStage,
   validateWslexecHello,
   writeWslexecManifest,
+  wslexecSourceFingerprint,
   wslexecStageIsCurrent,
 } from "./lib/wslexec-prepare.mjs";
 
@@ -21,6 +23,31 @@ afterEach(() => {
 });
 
 void describe("wslexec staged capability freshness", () => {
+  void it("reuses stages across unrelated native changes only", () => {
+    const root = stageDir();
+    const files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
+    for (const dir of [
+      "wslexec",
+      "crates/poracode-paths",
+      "crates/poracode-hook-contract",
+      ".cargo",
+    ]) {
+      mkdirSync(join(root, dir), { recursive: true });
+      files.push(dir + (dir === ".cargo" ? "/config.toml" : "/lib.rs"));
+    }
+    for (const file of files) writeFileSync(join(root, file), "before");
+    const fingerprint = wslexecSourceFingerprint(root);
+    assert.notEqual(fingerprint, nativeSourceFingerprint(root));
+    mkdirSync(join(root, "hostd"));
+    writeFileSync(join(root, "hostd/main.rs"), "unrelated");
+    assert.equal(wslexecSourceFingerprint(root), fingerprint);
+    for (const file of files) {
+      writeFileSync(join(root, file), "after");
+      assert.notEqual(wslexecSourceFingerprint(root), fingerprint, file);
+      writeFileSync(join(root, file), "before");
+    }
+  });
+
   void it("invalidates legacy or altered stage binaries instead of preserving stale helpers", () => {
     const root = stageDir();
     for (const id of ["linux-x64", "linux-arm64"]) {

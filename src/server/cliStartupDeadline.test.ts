@@ -124,7 +124,7 @@ describe.skipIf(process.platform === "win32")("fatal startup bounded drain", () 
       const fixture = runFixture(profile, mode);
       try {
         await fixture.waitFor("disposing");
-        const failedAt = Date.now();
+        const failedAt = performance.now();
         // Custody stays with the failed startup until the actual process exit:
         // no successor can enter while it is alive and cleanup is unconfirmed.
         expectOwned(profile);
@@ -134,7 +134,7 @@ describe.skipIf(process.platform === "win32")("fatal startup bounded drain", () 
           DEADLINE_MS + 2_500,
         );
         expect(exit).toEqual({ code: 1, signal: null });
-        const elapsed = Date.now() - failedAt;
+        const elapsed = performance.now() - failedAt;
         expect(elapsed).toBeGreaterThanOrEqual(DEADLINE_MS - 150);
         expect(elapsed).toBeLessThan(DEADLINE_MS + 2_000);
         // A refused join reports the unconfirmed cleanup before the bound; a
@@ -159,14 +159,14 @@ describe.skipIf(process.platform === "win32")("fatal startup bounded drain", () 
     const fixture = runFixture(profile, "recovered");
     try {
       await fixture.waitFor("released");
-      const recoveredAt = Date.now();
+      const recoveredAt = performance.now();
       const exit = await withinDeadline(
         fixture.exited,
         `Fixture did not exit after a recovered startup cleanup: ${fixture.output()}`,
         3_000,
       );
       expect(exit).toEqual({ code: 1, signal: null });
-      expect(Date.now() - recoveredAt).toBeLessThan(DEADLINE_MS);
+      expect(performance.now() - recoveredAt).toBeLessThan(DEADLINE_MS);
       expect(fixture.output()).toContain("failed to start");
       expect(fixture.output()).not.toContain("forcing exit");
       expectSuccessorCanEnter(profile);
@@ -224,7 +224,7 @@ describe.skipIf(process.platform === "win32")("fatal startup bounded drain", () 
     const fixture = runFixture(profile, "wedge", { deadlineMs: WEDGE_DEADLINE_MS });
     try {
       await fixture.waitFor("wedging");
-      const wedgedAt = Date.now();
+      const wedgedAt = performance.now();
       // The deadline is shorter than the synchronous block, so the process
       // must still be alive past the deadline while the loop cannot run the
       // timer. An external watchdog is the only bound for this state.
@@ -239,7 +239,7 @@ describe.skipIf(process.platform === "win32")("fatal startup bounded drain", () 
         3_000,
       );
       expect(exit).toEqual({ code: 1, signal: null });
-      expect(Date.now() - wedgedAt).toBeGreaterThanOrEqual(WEDGE_MS - 300);
+      expect(performance.now() - wedgedAt).toBeGreaterThanOrEqual(WEDGE_MS - 300);
       expect(fixture.output()).toContain("forcing exit");
       expectSuccessorCanEnter(profile);
     } finally {

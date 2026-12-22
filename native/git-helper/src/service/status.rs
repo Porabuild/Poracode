@@ -6,8 +6,8 @@ use crate::parser::{
 use crate::protocol::{GitFileChange, NativeGitStatusEntry, StatusDetail};
 use crate::untracked::UntrackedStatsCache;
 use git2::{
-    Config, Delta, Diff, DiffFindOptions, Error, ErrorClass, ErrorCode, Patch, Repository,
-    RepositoryOpenFlags, Status, StatusOptions,
+    Config, Delta, Diff, DiffFindOptions, DiffOptions, Error, ErrorClass, ErrorCode, Patch,
+    Repository, RepositoryOpenFlags, Status, StatusOptions,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -73,6 +73,7 @@ pub(super) fn collect(
     };
     let mut options = StatusOptions::new();
     options
+        .update_index(false)
         .include_untracked(include_untracked)
         .recurse_untracked_dirs(true)
         .renames_head_to_index(renames)
@@ -134,7 +135,8 @@ pub(super) fn collect(
             apply_stats(&mut staged, &diff_stats(&repo, &diff, None)?);
         }
         if !unstaged.is_empty() {
-            let mut diff = repo.diff_index_to_workdir(None, None)?;
+            let mut diff =
+                repo.diff_index_to_workdir(None, Some(DiffOptions::new().update_index(false)))?;
             detect_diff_renames(&config, &mut diff)?;
             apply_stats(&mut unstaged, &diff_stats(&repo, &diff, None)?);
         }
