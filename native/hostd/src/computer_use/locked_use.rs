@@ -1606,7 +1606,8 @@ mod tests {
         end_error: Mutex<Option<ComputerUseDriverError>>,
         status_calls: AtomicUsize,
         begin_gate: Mutex<Option<BeginGate>>,
-        end_delay: Mutex<Option<Duration>>,
+        /// Holds the next end until the sender is dropped.
+        end_gate: Mutex<Option<mpsc::Receiver<()>>>,
     }
 
     impl FakeDriver {
@@ -1622,7 +1623,7 @@ mod tests {
                 end_error: Mutex::new(None),
                 status_calls: AtomicUsize::new(0),
                 begin_gate: Mutex::new(None),
-                end_delay: Mutex::new(None),
+                end_gate: Mutex::new(None),
             }
         }
 
@@ -1743,8 +1744,9 @@ mod tests {
                 .lock()
                 .expect("end_calls")
                 .push(input.clone());
-            if let Some(delay) = *self.end_delay.lock().expect("end_delay") {
-                thread::sleep(delay);
+            let gate = self.end_gate.lock().expect("end_gate").take();
+            if let Some(gate) = gate {
+                let _ = gate.recv_timeout(Duration::from_secs(30));
             }
             if let Some(err) = self.end_error.lock().expect("end_error").take() {
                 return Err(err);
@@ -2162,7 +2164,8 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if h.coordinator.owner_thread_id().is_none() {
+            // The owner is released before the helper call is recorded.
+            if !h.driver.end_calls.lock().expect("end_calls").is_empty() {
                 break;
             }
             thread::sleep(Duration::from_millis(10));
@@ -2237,7 +2240,8 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let state_dir = temp.path().join("computer-use");
         let driver = Arc::new(FakeDriver::new());
-        *driver.end_delay.lock().expect("end_delay") = Some(Duration::from_millis(250));
+        let (release_end, end_gate) = mpsc::channel();
+        *driver.end_gate.lock().expect("end_gate") = Some(end_gate);
         let probe = Arc::new(FakeProbe::new_installed());
         let coordinator = LockedUseCoordinator::new_for_test_with_shutdown_timeout(
             Arc::clone(&driver) as Arc<dyn ComputerUseDriver>,
@@ -2255,9 +2259,9 @@ mod tests {
         coordinator.set_session_enabled("t1", true);
         assert_eq!(coordinator.prepare("t1", "click"), None);
 
-        let started = Instant::now();
+        // The helper cannot finish its end before shutdown gives up on it.
         coordinator.shutdown();
-        assert!(started.elapsed() < Duration::from_millis(200));
+        drop::<mpsc::Sender<()>>(release_end);
 
         let text = fs::read_to_string(state_dir.join(LOCKED_USE_AUDIT_FILE_NAME)).expect("audit");
         let last: Value =

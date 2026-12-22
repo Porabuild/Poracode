@@ -5083,6 +5083,7 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         .join("../../resources/execd")
         .join(target)
         .join(name);
+    let log = dir.path().join("hostd.log");
     let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
     command
         .args(["--serve", "--root"])
@@ -5101,7 +5102,7 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         .env_remove("PORACODE_EXECD_BIN")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(std::fs::File::create(&log).expect("host log"));
     if packaged.is_file() {
         command.arg("--execd").arg(&packaged);
     }
@@ -5125,7 +5126,11 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         let _ = TcpStream::connect(address);
     }
     let relay_result = relay.join();
-    assert!(registered.is_ok(), "hostd did not register");
+    assert!(
+        registered.is_ok(),
+        "hostd did not register: {}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
     relay_result.expect("relay thread");
     assert!(
         status.is_some_and(|s| !s.success()),
