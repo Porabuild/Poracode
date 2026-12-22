@@ -815,7 +815,7 @@ impl GitWorkspaceService {
                 } = location
                 {
                     return run_command_bounded(
-                        "wsl.exe",
+                        super::binary_exec::hidden_command("wsl.exe"),
                         &[
                             "-d".to_owned(),
                             distro.clone(),
@@ -839,7 +839,7 @@ impl GitWorkspaceService {
         let cwd = Path::new(location.posix_path());
         let dir = if cwd.is_dir() { cwd } else { Path::new(".") };
         run_command_bounded(
-            "gh",
+            super::binary_exec::hidden_command("gh"),
             &["--version".to_owned()],
             dir,
             &[],
@@ -894,7 +894,7 @@ impl GitWorkspaceService {
                     name.clone(),
                 ];
                 let (status, _, stderr) = run_command_bounded(
-                    "gh",
+                    super::binary_exec::hidden_command("gh"),
                     &args,
                     Path::new(&parent.fs_path()),
                     &[],
