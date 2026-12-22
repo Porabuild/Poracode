@@ -24,6 +24,7 @@ use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::managed_push;
 use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
+use crate::thread_notifications::attention_status;
 
 const VAPID_FILE_NAME: &str = "web-push-vapid.json";
 const VAPID_FORMAT_VERSION: u64 = 1;
@@ -414,15 +415,6 @@ fn hash_len_prefixed(hasher: &mut Sha256, value: &str) {
     hasher.update(b";");
 }
 
-fn thread_attention_status<'a>(status: &'a str, attention: Option<&'a str>) -> &'a str {
-    match (status, attention) {
-        ("error" | "inactive" | "launching", _) => status,
-        ("needs_approval", _) | (_, Some("needs_approval")) => "needs_approval",
-        ("needs_reply", _) | (_, Some("needs_reply")) => "needs_reply",
-        _ => status,
-    }
-}
-
 fn alert_category(status: &str) -> Option<&'static str> {
     match status {
         "finished" => Some("done"),
@@ -624,7 +616,7 @@ impl PushCoordinator {
         }
         let raw_status = event.get("status").and_then(Value::as_str).unwrap_or("");
         let raw_attention = event.get("attention").and_then(Value::as_str);
-        let effective = thread_attention_status(raw_status, raw_attention);
+        let effective = attention_status(raw_status, raw_attention);
 
         let changed = {
             let mut prev_map = self

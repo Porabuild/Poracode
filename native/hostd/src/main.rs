@@ -2951,6 +2951,11 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         standalone_push_id,
     )
     .spawn();
+    let thread_notifications = poracode_hostd::thread_notifications::ThreadNotifications::spawn(
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+    )?;
     // Consumers may tail the log as soon as stdout announces readiness.
     host_log.write(&format!(
         "ready {http_scheme}://{addr} ownerGeneration={} schemaVersion={}",
@@ -2987,6 +2992,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(attachment) = relay_attachment.as_mut() {
         attachment.shutdown();
     }
+    drop(thread_notifications);
     let drained = shutdown_services(&mut supervisor, Some(&mut push_coordinator));
     fence.release();
     // The owner lease is released last: after the fence, no new owner can
@@ -3952,6 +3958,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         push_desktop_id,
     )
     .spawn();
+    let thread_notifications = poracode_hostd::thread_notifications::ThreadNotifications::spawn(
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+    )?;
     let result = if options.desktop_fd3 {
         #[cfg(unix)]
         {
@@ -4006,6 +4017,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     };
 
     request_shutdown();
+    drop(thread_notifications);
     remote_access.shutdown();
     let _ = poracode_hostd::desktop_ipc::protocol::DesktopIpcRequestHandler::handle_dispose(
         router.as_ref(),

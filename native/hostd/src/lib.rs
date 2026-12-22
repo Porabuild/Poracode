@@ -77,6 +77,7 @@ pub mod sqlite_ops;
 pub mod standalone_ssh;
 pub mod static_web;
 pub mod supervisor_bridge;
+pub mod thread_notifications;
 pub mod upgrade_backup;
 pub mod usage_http;
 #[cfg(windows)]
