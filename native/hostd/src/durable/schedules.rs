@@ -19,6 +19,15 @@ pub(super) struct ScheduleLoopState {
     pub(super) unsaved: Vec<ScheduleSettlement>,
 }
 
+/// What one attempt to run a schedule did.
+#[derive(Debug, PartialEq)]
+pub(super) enum Attempt {
+    Launched,
+    /// The run is recorded as failed.
+    Failed,
+    Skipped,
+}
+
 /// The final state of one scheduled run and what its schedule shows for it.
 #[derive(Clone, Debug)]
 pub(super) struct ScheduleSettlement {
@@ -32,24 +41,6 @@ pub(super) struct ScheduleSettlement {
 }
 
 impl DurableServices {
-    /// Immediately trigger a scheduled task by id (backing `runScheduleNow`).
-    pub fn run_schedule_now(&self, schedule_id: &str) -> Result<Value, String> {
-        let _tick = lock_unpoisoned(&self.schedule_tick);
-        let task = self
-            .db
-            .schedule(schedule_id)?
-            .ok_or_else(|| format!("Schedule not found: {schedule_id}"))?;
-        let now_ms_val = now_ms();
-        let now_iso = format_iso_ms(now_ms_val);
-        let launched =
-            self.execute_schedule_attempt(&task, schedule_id, &now_iso, &now_iso, false)?;
-        let refreshed = self.db.schedule(schedule_id).ok().flatten().unwrap_or(task);
-        Ok(json!({
-            "schedule": refreshed,
-            "launched": launched,
-        }))
-    }
-
     /// Cancel an in-flight scheduled task run and interrupt its thread if active.
     pub fn cancel_schedule_run(&self, run_id: &str) -> Result<bool, String> {
         let trimmed = run_id.trim();
@@ -103,16 +94,7 @@ impl DurableServices {
             }
         }
 
-        if !thread_id.is_empty()
-            && (self.native_supervisor.is_some() || self.supervisor_bridge.is_some())
-        {
-            let _ = crate::native_supervisor::dispatch_native_or_bridge(
-                self.native_supervisor.as_deref(),
-                self.supervisor_bridge.as_deref(),
-                "interruptThread",
-                json!({ "threadId": thread_id }),
-            );
-        }
+        self.interrupt_schedule_thread(&thread_id);
 
         self.settle_schedule_run(ScheduleSettlement {
             schedule_update: (!schedule_id.is_empty()).then(|| {
@@ -134,6 +116,22 @@ impl DurableServices {
             run_update: cancelled,
         });
         Ok(true)
+    }
+
+    pub(super) fn interrupt_schedule_thread(&self, thread_id: &str) {
+        if thread_id.is_empty()
+            || (self.native_supervisor.is_none() && self.supervisor_bridge.is_none())
+        {
+            return;
+        }
+        if let Err(error) = crate::native_supervisor::dispatch_native_or_bridge(
+            self.native_supervisor.as_deref(),
+            self.supervisor_bridge.as_deref(),
+            "interruptThread",
+            json!({ "threadId": thread_id }),
+        ) {
+            eprintln!("poracode-hostd: could not interrupt scheduled run thread: {error}");
+        }
     }
 
     /// Observe runtime thread completion events and transition any matching
@@ -297,9 +295,9 @@ impl DurableServices {
             }
             match self.execute_schedule_attempt(task, schedule_id, next_run_at, &now_iso_str, true)
             {
-                Ok(true) => stats.launched += 1,
-                Ok(false) => stats.skipped += 1,
-                Err(_) => stats.failed += 1,
+                Ok(Attempt::Launched) => stats.launched += 1,
+                Ok(Attempt::Skipped) => stats.skipped += 1,
+                Ok(Attempt::Failed) | Err(_) => stats.failed += 1,
             }
         }
         Ok(stats)
@@ -312,7 +310,7 @@ impl DurableServices {
         scheduled_for: &str,
         started_at: &str,
         scheduled: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<Attempt, String> {
         let mut admission_params = json!({ "task": task });
         if scheduled {
             admission_params["scheduledFor"] = json!(scheduled_for);
@@ -322,7 +320,7 @@ impl DurableServices {
             .execute_op("admit_schedule_execution", &admission_params)
             .map_err(|e| e.message)?;
         if admission.as_str() != Some("accepted") {
-            return Ok(false);
+            return Ok(Attempt::Skipped);
         }
         let recurrence = match Recurrence::parse(&task["recurrence"]) {
             Ok(recurrence) => recurrence,
@@ -336,7 +334,7 @@ impl DurableServices {
         // Older hosts left a fired one-time schedule due; never run it again.
         if scheduled && recurrence.has_fired(last_run_ms.map(signed_ms)) {
             self.disable_schedule(task, schedule_id, None)?;
-            return Ok(false);
+            return Ok(Attempt::Skipped);
         }
         let run_id = Uuid::new_v4().to_string();
         let thread_id = task
@@ -345,6 +343,8 @@ impl DurableServices {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        let iteration = task["iterationCount"].as_i64().unwrap_or(0) + 1;
 
         // Step 1: Enforce durable run record BEFORE launching via supervisor.
         let insert_res = self.db.execute_op(
@@ -355,9 +355,9 @@ impl DurableServices {
                     "scheduleId": schedule_id,
                     "threadId": thread_id,
                     "scheduledFor": scheduled_for,
-                    "trigger": "scheduled",
+                    "trigger": if scheduled { "scheduled" } else { "manual" },
                     "attempt": 1,
-                    "iteration": task.get("iterationCount").and_then(Value::as_i64).unwrap_or(0) + 1,
+                    "iteration": iteration,
                     "startedAt": started_at,
                     "status": "running",
                     "result": {
@@ -376,17 +376,22 @@ impl DurableServices {
         // invalidate the edit guard and leave this occurrence due.
         let advanced_ms = now_ms();
         let advanced_at = format_iso_ms(advanced_ms);
-        let enabled = task["enabled"].as_bool().unwrap_or(false);
-        let next = if scheduled {
-            recurrence.advance(scheduled_ms, signed_ms(advanced_ms))
-        } else {
-            recurrence.next_after(signed_ms(advanced_ms))
-        };
-        let (next, next_error) = match next {
-            Ok(next) => (next.filter(|_| enabled), None),
-            Err(error) => (None, Some(error)),
-        };
-        let (still_enabled, next_run_at) = next_run_value(next);
+        // A manual run leaves the next scheduled run where it is.
+        let mut enabled = task["enabled"].clone();
+        let mut next_run_at = task["nextRunAt"].clone();
+        let mut next_error = None;
+        if scheduled {
+            let next = match recurrence.advance(scheduled_ms, signed_ms(advanced_ms)) {
+                Ok(next) => next,
+                Err(error) => {
+                    next_error = Some(error);
+                    None
+                }
+            };
+            let (has_next, next) = next_run_value(next);
+            enabled = json!(has_next);
+            next_run_at = next;
+        }
         let advance = self.db.execute_op(
             "patch_schedule_runtime",
             &json!({
@@ -398,9 +403,12 @@ impl DurableServices {
                 },
                 "patch": {
                     "lastRunAt": started_at,
+                    "lastCompletedAt": null,
                     "lastStatus": "running",
+                    "lastResult": null,
                     "lastError": next_error,
-                    "enabled": still_enabled,
+                    "iterationCount": iteration,
+                    "enabled": enabled,
                     "nextRunAt": next_run_at,
                     "updatedAt": advanced_at,
                 }
@@ -429,7 +437,7 @@ impl DurableServices {
             }));
             return match advance {
                 Err(err) => Err(err.message),
-                _ => Ok(false),
+                _ => Ok(Attempt::Skipped),
             };
         }
 
@@ -529,7 +537,7 @@ impl DurableServices {
                         "id": schedule_id,
                         "expected": {
                             "nextRunAt": next_run_at,
-                            "enabled": still_enabled,
+                            "enabled": enabled,
                             "updatedAt": advanced_at,
                         },
                         "patch": {
@@ -541,10 +549,10 @@ impl DurableServices {
                 });
             }
         }
-        match launch_result {
-            Ok(_) => Ok(true),
-            Err(err) => Err(err),
-        }
+        Ok(match launch_result {
+            Ok(_) => Attempt::Launched,
+            Err(_) => Attempt::Failed,
+        })
     }
 
     /// Stop a schedule that must not run again, unless it was edited meanwhile.
@@ -786,9 +794,13 @@ pub(super) fn extract_thread_completion(event: &Value) -> Option<(String, bool, 
 
 /// `enabled` and `nextRunAt` for a schedule computed from `now`. A schedule with
 /// nothing left to run is disabled.
-pub(crate) fn resolve_enablement(task: &Value, now_ms_val: u64) -> Result<(bool, Value), String> {
-    let recurrence = Recurrence::parse(&task["recurrence"])?;
-    if !task.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+pub(super) fn resolve_enablement(
+    recurrence: &Value,
+    enabled: bool,
+    now_ms_val: u64,
+) -> Result<(bool, Value), String> {
+    let recurrence = Recurrence::parse(recurrence)?;
+    if !enabled {
         return Ok((false, Value::Null));
     }
     Ok(next_run_value(

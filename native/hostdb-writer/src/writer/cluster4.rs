@@ -34,6 +34,7 @@ pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<V
         "transition_schedule_retry" => Some(runs::retry(conn, params)),
         "delete_schedule_runs" => Some(op_delete_runs(conn, params)),
         "interrupt_schedule_runs" => Some(op_interrupt_runs(conn, params)),
+        "normalize_schedule_ids" => Some(op_normalize_schedule_ids(conn)),
         "upsert_pr_watch_reviewed" => Some(reviewed_watch(conn, params)),
         "upsert_pr_watch" => Some(op_upsert_pr_watch(conn, params)),
         "delete_pr_watch" => Some(op_delete_pr_watch(conn, params)),
@@ -162,6 +163,30 @@ fn op_upsert_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
         ],
     )
     .map_err(sql_failed)?;
+    Ok(Value::Null)
+}
+
+/// Early native hosts created `sched_<uuid>` ids, which clients refuse. Keep
+/// the uuid, moving the run history with it.
+fn op_normalize_schedule_ids(conn: &Connection) -> OpResult<Value> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")
+        .map_err(sql_failed)?;
+    for (table, column) in [
+        ("scheduled_tasks", "id"),
+        ("scheduled_task_runs", "schedule_id"),
+    ] {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET {column} = substr({column}, 7) \
+                 WHERE {column} GLOB 'sched_????????-????-????-????-????????????'"
+            ),
+            [],
+        )
+        .map_err(sql_failed)?;
+    }
+    tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }
 

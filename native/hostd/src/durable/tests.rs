@@ -3,8 +3,13 @@
 use super::*;
 use crate::ownership::OwnerLease;
 
-pub(super) fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
+pub(crate) fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
     test_services_with_options(dir, false)
+}
+
+/// The services' database and bus, for tests of the surfaces that command them.
+pub(crate) fn shared_state(svc: &DurableServices) -> (Arc<EmbeddedDb>, Arc<EventBus>) {
+    (Arc::clone(&svc.db), Arc::clone(&svc.events))
 }
 
 #[test]

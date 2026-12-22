@@ -121,6 +121,13 @@ beside the file named earlier in the same row.
 
 ### Persisted state
 
+Scheduled task ids are bare UUIDs, as the client schemas require. Early native
+hosts stored `sched_<uuid>`; `normalize_schedule_ids` strips the prefix from
+`scheduled_tasks.id` and `scheduled_task_runs.schedule_id` when the host starts
+its background services. It is idempotent and needs no schema version bump. A
+one-time schedule whose `lastRunAt` is at or after its `runAt` has already fired
+and is disabled instead of launched.
+
 Native terminal font selection uses the device-local UserDefaults string slot
 `poracode.terminal-font.v1` (`TerminalFontPreference.swift`). Empty or absent names
 retain the system monospaced default. Missing or malformed names fall back

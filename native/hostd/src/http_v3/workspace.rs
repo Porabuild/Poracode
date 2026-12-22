@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
+use crate::durable::ScheduleError;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
 use crate::project_commands::{ProjectCommands, publish_projects_changed};
 
@@ -1703,13 +1704,13 @@ fn handle_schedules_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     }
 }
 
-/// Set `enabled` and `nextRunAt` from the task's recurrence.
-fn apply_schedule_enablement(task: &mut Map<String, Value>, now: u64) -> Result<(), V3Response> {
-    let (enabled, next) = crate::durable::resolve_enablement(&Value::Object(task.clone()), now)
-        .map_err(|msg| V3Response::error(400, "invalid_schedule", &msg))?;
-    task.insert("enabled".to_owned(), json!(enabled));
-    task.insert("nextRunAt".to_owned(), next);
-    Ok(())
+fn schedule_error(error: ScheduleError) -> V3Response {
+    let (status, code) = match error {
+        ScheduleError::Invalid(_) => (400, "invalid_schedule"),
+        ScheduleError::NotFound => (404, "schedule_not_found"),
+        ScheduleError::Failed(_) => (500, "schedule_failed"),
+    };
+    V3Response::error(status, code, &error.to_string())
 }
 
 fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1717,190 +1718,47 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
         Ok(d) => d,
         Err(resp) => return resp,
     };
+    let Some(durable) = ctx.durable else {
+        return V3Response::error(
+            500,
+            "schedules_not_configured",
+            "The host schedule service is not configured.",
+        );
+    };
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let Some(kind) = body.get("kind").and_then(Value::as_str) else {
-        return V3Response::error(
-            400,
-            "invalid_schedule",
-            "Schedule command kind is required.",
-        );
+    let id = || {
+        body.get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| ScheduleError::Invalid("Schedule id is required.".to_owned()))
     };
-    match kind {
-        "delete" => {
-            let Some(id) = body.get("id").and_then(Value::as_str) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            if let Err(msg) = db.delete_schedule(id, ctx.events) {
-                return V3Response::error(400, "invalid_schedule", &msg);
-            }
-            match db.schedules() {
-                Ok(val) => V3Response::json(200, val),
-                Err(_) => {
-                    V3Response::error(500, "database_error", "The host database read failed.")
-                }
-            }
-        }
-        "create" => {
-            let Some(task) = body.get("task").and_then(Value::as_object) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule task is required.");
-            };
-            let mut task_obj = task.clone();
-            let has_id = task_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            if !has_id {
-                task_obj.insert("id".to_owned(), json!(uuid::Uuid::new_v4().to_string()));
-            }
-            let now = now_ms();
-            let now_iso_str = format_iso_ms(now);
-            if task_obj.get("createdAt").is_none_or(Value::is_null) {
-                task_obj.insert("createdAt".to_owned(), json!(now_iso_str));
-            }
-            if task_obj.get("updatedAt").is_none_or(Value::is_null) {
-                task_obj.insert("updatedAt".to_owned(), json!(now_iso_str));
-            }
-            if task_obj.get("lastStatus").is_none_or(Value::is_null) {
-                task_obj.insert("lastStatus".to_owned(), json!("never"));
-            }
-            if task_obj.get("nextRunAt").is_none_or(Value::is_null)
-                && let Err(resp) = apply_schedule_enablement(&mut task_obj, now)
-            {
-                return resp;
-            }
-            let task_val = Value::Object(task_obj);
-            let stored = match db.upsert_schedule(&task_val, ctx.events) {
-                Ok(s) => s,
-                Err(msg) => return V3Response::error(400, "invalid_schedule", &msg),
-            };
-            let list = db
-                .schedules()
-                .unwrap_or_else(|_| json!({ "schedules": [] }));
-            let schedules = list.get("schedules").cloned().unwrap_or_else(|| json!([]));
-            V3Response::json(200, json!({ "schedule": stored, "schedules": schedules }))
-        }
-        "update" => {
-            let Some(task) = body.get("task").and_then(Value::as_object) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule task is required.");
-            };
-            let mut task_obj = task.clone();
-            let id = task_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    body.get("id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .map(str::to_owned);
-            let Some(id) = id else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            task_obj.insert("id".to_owned(), json!(id));
-
-            let existing = db.schedules().ok().and_then(|val| {
-                val.get("schedules")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| {
-                        arr.iter()
-                            .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                            .cloned()
-                    })
-            });
-
-            let now = now_ms();
-            let now_iso_str = format_iso_ms(now);
-            if task_obj.get("createdAt").is_none_or(Value::is_null) {
-                let created_at = existing
-                    .as_ref()
-                    .and_then(|e| e.get("createdAt"))
-                    .filter(|v| !v.is_null())
-                    .cloned()
-                    .unwrap_or_else(|| json!(now_iso_str));
-                task_obj.insert("createdAt".to_owned(), created_at);
-            }
-            task_obj.insert("updatedAt".to_owned(), json!(now_iso_str));
-
-            if task_obj.get("lastStatus").is_none_or(Value::is_null) {
-                let last_status = existing
-                    .as_ref()
-                    .and_then(|e| e.get("lastStatus"))
-                    .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-                    .cloned()
-                    .unwrap_or_else(|| json!("never"));
-                task_obj.insert("lastStatus".to_owned(), last_status);
-            }
-            for field in [
-                "lastRunAt",
-                "lastCompletedAt",
-                "lastResult",
-                "lastError",
-                "iterationCount",
-            ] {
-                if !task_obj.contains_key(field)
-                    && let Some(val) = existing.as_ref().and_then(|e| e.get(field))
-                {
-                    task_obj.insert(field.to_owned(), val.clone());
-                }
-            }
-            if task_obj.get("nextRunAt").is_none_or(Value::is_null) {
-                let enabled = task_obj
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let kept = existing
-                    .as_ref()
-                    .and_then(|e| e.get("nextRunAt"))
-                    .filter(|v| enabled && !v.is_null())
-                    .cloned();
-                if let Some(next) = kept {
-                    task_obj.insert("nextRunAt".to_owned(), next);
-                } else if let Err(resp) = apply_schedule_enablement(&mut task_obj, now) {
-                    return resp;
-                }
-            }
-            let task_val = Value::Object(task_obj);
-            let stored = match db.upsert_schedule(&task_val, ctx.events) {
-                Ok(s) => s,
-                Err(msg) => return V3Response::error(400, "invalid_schedule", &msg),
-            };
-            let list = db
-                .schedules()
-                .unwrap_or_else(|_| json!({ "schedules": [] }));
-            let schedules = list.get("schedules").cloned().unwrap_or_else(|| json!([]));
-            V3Response::json(200, json!({ "schedule": stored, "schedules": schedules }))
-        }
-        "run-now" | "runNow" => {
-            let Some(id) = body.get("id").and_then(Value::as_str) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            let now = format_iso_ms(now_ms());
-            let advanced = db.execute_op(
-                "patch_schedule_runtime",
-                &json!({ "id": id, "patch": { "nextRunAt": now, "updatedAt": now } }),
-            );
-            if advanced.is_ok() {
-                ctx.events
-                    .publish(json!({"type":"schedule-updated","scheduleId":id}));
-            }
-            if let Some(durable) = ctx.durable {
-                let _ = durable.tick_schedules_once(now_ms());
-            }
-            match db.schedules() {
-                Ok(val) => V3Response::json(200, val),
-                Err(_) => {
-                    V3Response::error(500, "database_error", "The host database read failed.")
-                }
-            }
-        }
-        _ => V3Response::error(400, "invalid_schedule", "Unknown schedule command kind."),
+    let outcome = match body.get("kind").and_then(Value::as_str) {
+        Some("create") => durable.create_schedule(&body["task"]).map(Some),
+        Some("update") => id()
+            .and_then(|id| durable.update_schedule(id, &body["task"]))
+            .map(Some),
+        Some("delete") => id()
+            .and_then(|id| durable.delete_schedule(id))
+            .map(|()| None),
+        Some("run") => id().and_then(|id| durable.run_schedule_now(id)).map(Some),
+        _ => Err(ScheduleError::Invalid(
+            "Unknown schedule command kind.".to_owned(),
+        )),
+    };
+    let schedule = match outcome {
+        Ok(schedule) => schedule,
+        Err(error) => return schedule_error(error),
+    };
+    let Ok(mut response) = db.schedules() else {
+        return V3Response::error(500, "database_error", "The host database read failed.");
+    };
+    if let Some(schedule) = schedule {
+        response["schedule"] = schedule;
     }
+    V3Response::json(200, response)
 }
 
 fn handle_schedule_runs_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {

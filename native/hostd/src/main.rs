@@ -2075,6 +2075,7 @@ fn build_app_controls(
     events: &Arc<EventBus>,
     settings: &Arc<SettingsAuthority>,
     app_version: &str,
+    durable: &Arc<DurableServices>,
 ) -> Arc<poracode_hostd::app_controls::AppControlsMcpServer> {
     let token = format!(
         "{}{}",
@@ -2090,7 +2091,8 @@ fn build_app_controls(
             Arc::clone(settings),
             None,
         )
-        .with_native_supervisor(Arc::clone(native)),
+        .with_native_supervisor(Arc::clone(native))
+        .with_durable(durable),
     )
 }
 
@@ -2641,12 +2643,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         build_identity.layout_kind = kind.clone();
     }
 
-    if let Some(native) = &native_supervisor {
-        let app_controls =
-            build_app_controls(native, &db, &events, &settings, &build_identity.version);
-        native.set_app_controls(app_controls);
-    }
-
+    let app_controls_version = build_identity.version.clone();
     let mut durable_builder = DurableServices::new(
         DurableConfig {
             base_dir: root.clone(),
@@ -2683,6 +2680,16 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let durable = Arc::new(durable_builder);
     state = state.with_durable(Arc::clone(&durable));
+    if let Some(native) = &native_supervisor {
+        native.set_app_controls(build_app_controls(
+            native,
+            &db,
+            &events,
+            &settings,
+            &app_controls_version,
+            &durable,
+        ));
+    }
     let has_supervisor_bridge = supervisor_attachment.is_some();
     let shutdown_services =
         |supervisor: &mut HelperSupervisor,
@@ -3765,14 +3772,21 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
         None => None,
     };
-    let app_controls =
-        build_app_controls(&native_supervisor, &db, &events, &settings, &app_version);
+    let app_controls = build_app_controls(
+        &native_supervisor,
+        &db,
+        &events,
+        &settings,
+        &app_version,
+        &durable,
+    );
     native_supervisor.set_app_controls(build_app_controls(
         &native_supervisor,
         &db,
         &events,
         &settings,
         &app_version,
+        &durable,
     ));
     let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
     let (hook_secret, _) = resolve_hook_secret(

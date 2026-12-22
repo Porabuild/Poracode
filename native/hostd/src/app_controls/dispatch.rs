@@ -152,6 +152,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.project_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.schedule_tool(name, args, identity) {
+            return result;
+        }
         match name {
             // Settings tools (enforcing allow_privacy_write = false)
             "get_settings" => {
@@ -331,27 +334,7 @@ impl AppControlsMcpServer {
             "steer_thread" => self.call_supervisor("setPendingSteer", args.clone()),
             "thread_goal" => self.call_supervisor("controlThreadGoal", args.clone()),
             "reopen_thread" => self.call_supervisor("ensureThreadRunning", args.clone()),
-            // Schedules & PR watches
-            "list_schedules" => self.db.schedules(),
-            "create_schedule" | "update_schedule" => {
-                let task = args.get("task").unwrap_or(args);
-                self.db.upsert_schedule(task, &self.events)
-            }
-            "delete_schedule" => {
-                let id = req_str(args, "id")?;
-                let deleted = self.db.delete_schedule(id, &self.events)?;
-                Ok(json!({ "ok": true, "deleted": deleted }))
-            }
-            "list_schedule_runs" => {
-                let id = req_str(args, "id")?;
-                self.db
-                    .execute_op("read_schedule_runs", &json!({ "id": id }))
-                    .map_err(|e| e.message)
-            }
-            "list_schedule_run_inbox" => self
-                .db
-                .execute_op("read_schedule_inbox", args)
-                .map_err(|e| e.message),
+            // PR watches
             "pr_watch" => match args.get("action").and_then(Value::as_str) {
                 Some("list") | None => self.db.pr_watches(),
                 Some("upsert") => {

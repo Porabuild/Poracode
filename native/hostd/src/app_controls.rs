@@ -29,6 +29,7 @@ use crate::events::EventBus;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
 mod projects;
+mod schedules;
 
 mod access;
 mod catalog;
@@ -60,6 +61,7 @@ pub struct AppControlsMcpServer {
     settings: SettingsAuthority,
     native_supervisor: Option<Weak<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
+    durable: Option<Weak<crate::durable::DurableServices>>,
     tools: Vec<ToolSpec>,
     tools_by_name: HashMap<&'static str, usize>,
     stop: Arc<AtomicBool>,
@@ -108,6 +110,7 @@ impl AppControlsMcpServer {
             settings,
             native_supervisor: None,
             supervisor_bridge,
+            durable: None,
             tools,
             tools_by_name,
             stop: Arc::new(AtomicBool::new(false)),
@@ -117,6 +120,12 @@ impl AppControlsMcpServer {
             scopes,
             session_start: Mutex::new(()),
         }
+    }
+
+    /// Attach the host schedule service the schedule tools command.
+    pub fn with_durable(mut self, durable: &Arc<crate::durable::DurableServices>) -> Self {
+        self.durable = Some(Arc::downgrade(durable));
+        self
     }
 
     /// Attach the embedded native Rust supervisor (Phase 6a).

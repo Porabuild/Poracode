@@ -114,13 +114,18 @@ fn a_recurrence_that_cannot_be_read_stops_the_schedule_without_launching() {
 #[test]
 fn enablement_disables_a_schedule_with_nothing_left_to_run() {
     let now = parse_iso_ms("2026-01-01T00:00:00.000Z").expect("now");
-    let past = json!({"enabled":true,"recurrence":{"kind":"once","runAt":"2025-01-01T00:00:00Z"}});
-    assert_eq!(resolve_enablement(&past, now), Ok((false, Value::Null)));
-    let off = json!({"enabled":false,"recurrence":{"kind":"interval","every":5,"unit":"minutes"}});
-    assert_eq!(resolve_enablement(&off, now), Ok((false, Value::Null)));
-    let on = json!({"enabled":true,"recurrence":{"kind":"interval","every":5,"unit":"minutes"}});
+    let past = json!({"kind":"once","runAt":"2025-01-01T00:00:00Z"});
     assert_eq!(
-        resolve_enablement(&on, now),
+        resolve_enablement(&past, true, now),
+        Ok((false, Value::Null))
+    );
+    let every = json!({"kind":"interval","every":5,"unit":"minutes"});
+    assert_eq!(
+        resolve_enablement(&every, false, now),
+        Ok((false, Value::Null))
+    );
+    assert_eq!(
+        resolve_enablement(&every, true, now),
         Ok((true, json!("2026-01-01T00:05:00.000Z")))
     );
 }

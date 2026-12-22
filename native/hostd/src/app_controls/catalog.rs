@@ -314,54 +314,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
         ),
         tool(
-            "list_schedules",
-            "schedules",
-            "List scheduled tasks.",
-            true,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "create_schedule",
-            "schedules",
-            "Create a scheduled task.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "update_schedule",
-            "schedules",
-            "Update a scheduled task.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "delete_schedule",
-            "schedules",
-            "Delete a scheduled task.",
-            false,
-            false,
-            json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
-        ),
-        tool(
-            "list_schedule_runs",
-            "schedules",
-            "List runs for a schedule.",
-            true,
-            false,
-            json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
-        ),
-        tool(
-            "list_schedule_run_inbox",
-            "schedules",
-            "List schedule run inbox items.",
-            true,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
             "pr_watch",
             "schedules",
             "List, upsert, or delete PR watches.",
@@ -395,5 +347,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         ),
     ];
     tools.extend(projects::specs());
+    tools.extend(schedules::specs());
     tools
 }

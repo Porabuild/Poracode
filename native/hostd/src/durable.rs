@@ -40,13 +40,16 @@ mod git_state;
 mod memory_capture;
 mod pr_watch;
 mod recurrence;
+mod schedule_input;
+mod schedule_service;
 mod schedules;
+pub(crate) use schedule_service::ScheduleError;
 
 pub use control::*;
 pub use git_state::*;
 use memory_capture::*;
 use pr_watch::*;
-pub(crate) use schedules::*;
+use schedules::*;
 
 /// B4 bound: maximum runtime item rows inspected in a single memory capture pass.
 pub const MEMORY_CAPTURE_MAX_ROWS_PER_PASS: u32 = 500;
@@ -409,6 +412,9 @@ impl DurableServices {
         if !workers.is_empty() {
             return Ok(());
         }
+        self.db
+            .execute_op("normalize_schedule_ids", &json!({}))
+            .map_err(|e| e.message)?;
         workers.push(spawn_schedule_observer(Arc::clone(self))?);
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
         workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
@@ -532,4 +538,4 @@ fn parse_iso_ms(raw: &str) -> Option<u64> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

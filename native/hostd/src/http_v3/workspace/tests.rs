@@ -212,9 +212,9 @@ fn project_commands_reorder_via_catalog_intent_and_read_local_file() {
 #[test]
 fn schedules_command_create_without_id_update_and_delete() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let (durable, _lease) = crate::durable::tests::test_services(tmp.path());
+    let (db, events) = crate::durable::tests::shared_state(&durable);
     let auth = AuthStore::open(&tmp.path().join("auth.json"));
-    let events = EventBus::new();
 
     let (pairing, _, _) = auth
         .mint_pairing_with_options(
@@ -255,7 +255,7 @@ fn schedules_command_create_without_id_update_and_delete() {
         provider_dispatcher: None,
         settings: None,
         base_dir: None,
-        durable: None,
+        durable: Some(&durable),
         uploads: None,
         local_images: None,
         image_store: None,
@@ -358,7 +358,34 @@ fn schedules_command_create_without_id_update_and_delete() {
     assert_eq!(updated_json["schedule"]["createdAt"], created_at);
     assert_eq!(updated_json["schedule"]["lastStatus"], "never");
 
-    // 3. Delete schedule
+    // 3. Run it now: the reply carries the schedule and its next run is kept.
+    let command = |body: Value| {
+        let body = serde_json::to_vec(&body).expect("command body");
+        dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/schedules/command",
+                query: &[],
+                headers: &headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched command")
+    };
+    let run = command(json!({ "kind": "run", "id": created_id }));
+    assert_eq!(run.status, 200);
+    let run: Value = serde_json::from_slice(&run.body).expect("run json");
+    assert_eq!(run["schedule"]["id"], created_id);
+    assert_eq!(run["schedule"]["nextRunAt"], Value::Null);
+    assert_eq!(run["schedule"]["iterationCount"], 1);
+    assert_eq!(run["schedules"].as_array().map(Vec::len), Some(1));
+    let missing = command(json!({ "kind": "run", "id": uuid::Uuid::new_v4().to_string() }));
+    assert_eq!(missing.status, 404);
+    let invalid = command(json!({ "kind": "create", "task": { "name": "no prompt" } }));
+    assert_eq!(invalid.status, 400);
+
+    // 4. Delete schedule
     let delete_body = serde_json::to_vec(&json!({
         "kind": "delete",
         "id": created_id
