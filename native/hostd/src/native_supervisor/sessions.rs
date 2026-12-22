@@ -301,6 +301,8 @@ struct LiveThreadSession {
     last_completed_event_turn_id: Option<String>,
     pending_steer: Option<PendingSteerSlot>,
     interrupting: Option<stop::PendingInterrupt>,
+    /// The turn the user stopped, until the provider reports that it ended.
+    stopped_turn_id: Option<String>,
     structured_handle: Option<Arc<dyn ProviderSessionHandle>>,
     terminal: Option<TerminalRuntimeState>,
     pending_requests: BTreeMap<String, PendingServerRequest>,

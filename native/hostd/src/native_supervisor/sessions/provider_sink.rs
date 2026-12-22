@@ -122,10 +122,14 @@ impl ProviderEventSink for SessionProviderSink {
                 }
                 "turn.completed" => {
                     confirmed_stop = session.interrupting.take().is_some();
-                    if event
-                        .get("turnId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| session.active_turn_id.as_deref() != Some(id))
+                    let turn_id = event.get("turnId").and_then(Value::as_str);
+                    // Stop has already settled this turn, but clients still
+                    // need its end: output that arrived since reopened it.
+                    let stopped = turn_id.is_some()
+                        && session.active_turn_id.is_none()
+                        && session.stopped_turn_id.as_deref() == turn_id;
+                    if !stopped
+                        && turn_id.is_some_and(|id| session.active_turn_id.as_deref() != Some(id))
                     {
                         if confirmed_stop {
                             drop(guard);
@@ -145,6 +149,10 @@ impl ProviderEventSink for SessionProviderSink {
                         session.last_completed_event_turn_id = Some(tid.to_owned());
                     }
                     session.active_turn_id = None;
+                    if stopped {
+                        session.stopped_turn_id = None;
+                        thread_state_event = Some(session.thread_state_event(false));
+                    }
                     if matches!(
                         session.status,
                         ThreadStatus::Working
