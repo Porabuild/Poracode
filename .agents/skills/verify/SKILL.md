@@ -118,7 +118,11 @@ Add only the lightweight local checks that match the change (heavy cross-OS and 
 
 ## CI map
 
-The PR and merge-queue workflows use `scripts/ci-change-scope.mjs`. With the required All-Green Merge Queue on `master`, PRs run affected checks and the merge group tests the combined tree before landing. Every `master` push runs the complete Linux suite for nightly publication.
+The PR and merge-queue workflows use `scripts/ci-change-scope.mjs`. With the required All-Green Merge Queue on `master`, CI runs in two tiers:
+
+- **Draft PRs**: skip heavy CI lanes (`Format` + `actionlint` + gate validation only) until marked ready for review (`ready_for_review` automatically triggers the PR preflight).
+- **Ready PR preflight**: fast Linux-only Rust matrices, layer-scoped Vitest shards (`renderer` / `node` / `all`) with read-only Vitest `.vitest-cache` restoration, Chromium `browser_layout` only when renderer/shared/UI-config files change, and `Native wire and real-host foundation` only when `tests/native-e2e/`, `protocol/remote/v3/`, or native-e2e scripts change.
+- **Merge queue (`merge_group`) & `master` pushes**: run the full combined-tree verification before landing — all 6 Vitest shards (`all`), full 3-OS (Linux/Windows/macOS) Rust matrices, Chromium `browser_layout`, canonical `build:web`, perf suites, `Native wire and real-host foundation`, Android/iOS builds, and server package qualification. Every `master` push also refreshes the read-only caches (Bun, Rust, Vitest `.vitest-cache`) and runs the complete Linux suite for nightly publication.
 
 - Typecheck: `bun run typecheck` (Bun, all available cores; `bun run typecheck:tsc` is available for compiler comparison).
 - Lint: `bun run lint`, `bun run architecture:check`, smoke-harness and release/qualification script tests, and the native-e2e `managedAppSession` and `operationMap` locks.

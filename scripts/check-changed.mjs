@@ -841,6 +841,11 @@ export async function executePlan(root, plan, bunBin) {
     const code = await runStep(`node --test (${plan.nodeTests.length} file(s))`, () => {
       const env = { ...process.env };
       delete env.NODE_TEST_CONTEXT;
+      // Strip package-runner lifecycle vars so tests invoking `bun` / `lint-staged`
+      // inside isolated fixtures behave identically under `bun run check:changed`.
+      for (const key of Object.keys(env)) {
+        if (/^npm_(?:lifecycle|package|execpath)/iu.test(key)) delete env[key];
+      }
       return runCommand(process.execPath, ["--test", ...plan.nodeTests.map(safePath)], {
         cwd: root,
         env,

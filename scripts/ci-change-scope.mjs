@@ -33,6 +33,20 @@ const NATIVE_IRRELEVANT_PATH =
   /^(?:branding\/|chrome-extension\/|src\/renderer\/|src\/main\/|website\/|tui\/|native\/locked-computer-use\/|public\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vercel\.json$|\.vercelignore$|vitest\.browser\.config\.ts$)/u;
 const NATIVE_ANDROID_SHARED_PATH =
   /^(?:protocol\/remote\/v3\/|package\.json$|tests\/native-e2e\/harness\/|scripts\/(?:generate-android-themes|generate-native-custom-themes|native-e2e\.mjs$|ci-android-)|\.github\/workflows\/native-ci\.yml$)/u;
+// On merge-queue preflight PRs, `package.json`-only changes (for example adding
+// an npm script) defer Android Compose build/lint to the merge queue while real
+// Android, protocol, theme-generator, and harness changes keep instant PR feedback.
+const NATIVE_ANDROID_PREFLIGHT_PATH =
+  /^(?:android\/|protocol\/remote\/v3\/|tests\/native-e2e\/harness\/|scripts\/(?:generate-android-themes|generate-native-custom-themes|native-e2e\.mjs$|ci-android-)|\.github\/workflows\/native-ci\.yml$)/u;
+// Surfaces that directly own or configure the native wire/real-host foundation
+// suite. On merge-queue preflight PRs, broader host/supervisor/script changes
+// defer the 7+ minute foundation run to the merge queue.
+const NATIVE_FOUNDATION_DIRECT_PATH =
+  /^(?:tests\/native-e2e\/|scripts\/native-(?:foundation|e2e)|protocol\/remote\/v3\/|\.github\/workflows\/native-ci\.yml$)/u;
+// Renderer, shared UI, build/style config, and browser-test workflow surfaces
+// that can affect Chromium layout tests on preflight PRs.
+const BROWSER_LAYOUT_PATH =
+  /^(?:src\/(?:renderer|shared)\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vitest\.browser\.config\.ts$|package\.json$|bun\.lock$|\.github\/workflows\/(?:ci|browser-layout)\.yml$)/u;
 const NATIVE_IOS_SHARED_PATH =
   /^(?:protocol\/remote\/v3\/|public\/notification\.mp3$|scripts\/generate-native-custom-themes|\.github\/workflows\/native-ci\.yml$)/u;
 
@@ -146,6 +160,7 @@ function writeOutputs(scope) {
     [
       `core=${scope.core}`,
       `web_build=${scope.core && !scope.preflight}`,
+      `browser_layout=${scope.browserLayout}`,
       `website=${scope.website}`,
       `preflight=${scope.preflight}`,
       `tui=${scope.tui}`,
@@ -173,6 +188,37 @@ function writeOutputs(scope) {
       "",
     ].join("\n"),
   );
+}
+
+function draftScope() {
+  return {
+    core: false,
+    browserLayout: false,
+    website: false,
+    preflight: true,
+    tui: false,
+    testPerf: false,
+    testProjects: "all",
+    rustHelper: false,
+    mcpRelay: false,
+    gitHelper: false,
+    hostServices: false,
+    rustQuality: false,
+    rustHelperRunners: ["ubuntu-latest"],
+    mcpRelayRunners: ["ubuntu-latest"],
+    gitHelperRunners: ["ubuntu-latest"],
+    hostServicesRunners: ["ubuntu-latest"],
+    nativeContract: false,
+    nativeAndroid: false,
+    nativeAndroidRuntime: false,
+    nativeIos: false,
+    nativeIosCompile: false,
+    nativeIosAppTests: false,
+    nativeShared: false,
+    nativeFull: false,
+    nativeIosUi: false,
+    nativeServerInstall: false,
+  };
 }
 
 function readEventPaths() {
@@ -204,7 +250,11 @@ function readEventPaths() {
   return changedPaths(diff.stdout.split("\0"));
 }
 
-function helperRunners(changed, crateDirectories) {
+function helperRunners(changed, crateDirectories, preflight = false) {
+  // With the All-Green Merge Queue on master, PR preflight runs fast Linux-only
+  // Rust verification; Windows and macOS Rust matrices run in merge_group and on
+  // master pushes (as well as unqueued PRs when preflight is false).
+  if (preflight) return ["ubuntu-latest"];
   const crates = Array.isArray(crateDirectories) ? crateDirectories : [crateDirectories];
   // The host integration tests use the Linux-built binary. Rust source and CI changes
   // also need the native compiler and crate tests on Windows and macOS.
@@ -253,12 +303,24 @@ function affectsServerInstall(path) {
   return SERVER_INSTALL_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path);
 }
 
-function nativeJobs(changed, scope, full, qualification, { preMerge = false } = {}) {
+function nativeJobs(
+  changed,
+  scope,
+  full,
+  qualification,
+  { preMerge = false, preflight = false } = {},
+) {
   const serverMatcher = preMerge ? affectsServerPackaging : affectsServerInstall;
+  const deferToQueue = preflight && Boolean(changed);
   return {
-    nativeShared: scope.nativeShared,
+    nativeShared:
+      scope.nativeShared &&
+      (!deferToQueue || changed.some((path) => NATIVE_FOUNDATION_DIRECT_PATH.test(path))),
     nativeContract: scope.nativeContract,
-    nativeAndroid: qualification !== "ios" && scope.nativeAndroid,
+    nativeAndroid:
+      qualification !== "ios" &&
+      scope.nativeAndroid &&
+      (!deferToQueue || changed.some((path) => NATIVE_ANDROID_PREFLIGHT_PATH.test(path))),
     nativeIos: scope.nativeIos && qualification !== "android",
     nativeServerInstall:
       full &&
@@ -267,20 +329,28 @@ function nativeJobs(changed, scope, full, qualification, { preMerge = false } = 
   };
 }
 
-function runnerMatrices(changed) {
+function runnerMatrices(changed, preflight = false) {
   return {
-    rustHelperRunners: helperRunners(changed, [
-      "computer-use-helper",
-      "execd",
-      "locked-computer-use",
-      "pty-job-owner",
-      "server-service-launcher",
-      "wslfs",
-      "wslexec",
-    ]),
-    mcpRelayRunners: helperRunners(changed, "mcp-relay"),
-    gitHelperRunners: helperRunners(changed, "git-helper"),
-    hostServicesRunners: helperRunners(changed, ["hostdb-writer", "hostd", "usage-scanner"]),
+    rustHelperRunners: helperRunners(
+      changed,
+      [
+        "computer-use-helper",
+        "execd",
+        "locked-computer-use",
+        "pty-job-owner",
+        "server-service-launcher",
+        "wslfs",
+        "wslexec",
+      ],
+      preflight,
+    ),
+    mcpRelayRunners: helperRunners(changed, "mcp-relay", preflight),
+    gitHelperRunners: helperRunners(changed, "git-helper", preflight),
+    hostServicesRunners: helperRunners(
+      changed,
+      ["hostdb-writer", "hostd", "usage-scanner"],
+      preflight,
+    ),
   };
 }
 
@@ -291,15 +361,26 @@ function checkScope(changed, preflight) {
   if (quick && scope.core) {
     const sources = changed.filter((path) => !isDocumentation(path));
     const renderer = sources.every((path) => path.startsWith("src/renderer/"));
-    const host = sources.every((path) =>
-      /^src\/(?:main|host|backend|server|supervisor)\//u.test(path),
+    // Host/backend/supervisor, non-hostd Rust crates, workflows, and non-vite
+    // scripts do not feed renderer JSDOM tests or TUI, so preflight scopes
+    // Vitest shards to `node` and defers renderer/TUI checks to the merge queue.
+    const nodeOnly = sources.every(
+      (path) =>
+        !JS_TOOLCHAIN_PATH.test(path) &&
+        (/^(?:src\/(?:main|host|backend|server|supervisor)\/|native\/(?!hostd\/|hostdb-writer\/)|\.github\/)/u.test(
+          path,
+        ) ||
+          (path.startsWith("scripts/") && !path.includes("vite"))),
     );
     scope.core = !sources.every((path) => /^(?:android|ios|tui|website)\//u.test(path));
     scope.tui =
-      sources.some((path) => path.startsWith("tui/")) || (scope.core && !renderer && !host);
+      sources.some((path) => path.startsWith("tui/")) || (scope.core && !renderer && !nodeOnly);
     scope.testPerf = false;
-    scope.testProjects = renderer ? "renderer" : host ? "node" : "all";
+    scope.testProjects = renderer ? "renderer" : nodeOnly ? "node" : "all";
   }
+  const browserLayout = quick
+    ? scope.core && changed.some((path) => BROWSER_LAYOUT_PATH.test(path))
+    : scope.core;
   const rustQuality =
     !changed ||
     changed.some((path) =>
@@ -307,7 +388,7 @@ function checkScope(changed, preflight) {
         path,
       ),
     );
-  return { ...scope, website, preflight: quick, rustQuality };
+  return { ...scope, browserLayout, website, preflight: quick, rustQuality };
 }
 
 export function pullRequestScope(paths, preflight = false) {
@@ -315,8 +396,11 @@ export function pullRequestScope(paths, preflight = false) {
   const scope = checkScope(changed, preflight);
   return {
     ...scope,
-    ...nativeJobs(changed, scope, !scope.preflight, "", { preMerge: true }),
-    ...runnerMatrices(changed),
+    ...nativeJobs(changed, scope, !scope.preflight, "", {
+      preMerge: true,
+      preflight: scope.preflight,
+    }),
+    ...runnerMatrices(changed, scope.preflight),
   };
 }
 
@@ -334,6 +418,20 @@ async function main() {
   // Reusable workflows inherit the caller's event, including mobile release tag pushes.
   const explicitQualification =
     Boolean(qualification) || event === "workflow_dispatch" || event === "workflow_call";
+  const workflow = process.env.CI_WORKFLOW;
+  if (event === "pull_request" && process.env.CI_PR_DRAFT === "true") {
+    if (workflow && !explicitQualification) {
+      const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
+      appendFileSync(process.env.GITHUB_OUTPUT, `tree=${tree}\n`);
+    }
+    const note = "Draft PR: heavy CI lanes are skipped until the PR is marked ready for review.";
+    console.log(note);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, note + "\n");
+    }
+    writeOutputs(draftScope());
+    return;
+  }
   const changed =
     !explicitQualification && (branchPush || event === "pull_request" || mergeGroup)
       ? readEventPaths()
@@ -355,7 +453,10 @@ async function main() {
     (event === "pull_request" && !preflight) ||
     (branchPush && ref === "refs/heads/master");
   const preMerge = event === "pull_request" || mergeGroup;
-  const native = nativeJobs(changed, scope, nativeFull, qualification, { preMerge });
+  const native = nativeJobs(changed, scope, nativeFull, qualification, {
+    preMerge,
+    preflight: scope.preflight,
+  });
   // Compute device coverage before reusing PR build results. Neither the
   // Android emulators nor the iOS simulator can be satisfied by a PR.
   // Host/peer changes (ANDROID_PEER_PATH) exercise the real host inside the
@@ -368,8 +469,7 @@ async function main() {
   const nativeAndroidRuntime = runDevices && androidPeerAffected;
   const nativeIosAppTests = runDevices && native.nativeIos;
   const nativeIosCompile = !runDevices && native.nativeIos;
-  const workflow = process.env.CI_WORKFLOW;
-  const runners = runnerMatrices(changed);
+  const runners = runnerMatrices(changed, scope.preflight);
   if (workflow && !explicitQualification) {
     const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
     appendFileSync(process.env.GITHUB_OUTPUT, `tree=${tree}\n`);
@@ -419,7 +519,13 @@ async function main() {
     ...scope,
     // PWA publication consumes the core gate on this exact commit. Keep its Linux proof
     // complete while selecting native clients and cross-platform helpers from the push diff.
-    ...(branchPush && { core: true, tui: true, testPerf: true, testProjects: "all" }),
+    ...(branchPush && {
+      core: true,
+      browserLayout: true,
+      tui: true,
+      testPerf: true,
+      testProjects: "all",
+    }),
     ...runners,
     ...native,
     nativeFull,

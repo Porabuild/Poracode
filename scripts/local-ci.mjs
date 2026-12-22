@@ -29,6 +29,7 @@ export function plan(paths, hosted = [], platform = process.platform) {
   const flags = {
     core: scope.core,
     web_build: scope.core,
+    browser_layout: scope.browserLayout,
     website: scope.website,
     tui: scope.tui,
     test_perf: scope.testPerf,
@@ -55,7 +56,7 @@ export function plan(paths, hosted = [], platform = process.platform) {
   };
   const jobs = [];
   for (const workflow of workflows) {
-    if (workflow === "browser-layout" && !scope.core) continue;
+    if (workflow === "browser-layout" && !scope.browserLayout) continue;
     const doc = parse(readFileSync(`.github/workflows/${workflow}.yml`, "utf8"));
     const patterns = doc.on.pull_request?.paths;
     if (

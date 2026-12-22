@@ -9,6 +9,7 @@ on:
         default: full
   pull_request:
     branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
     branches: [master]
@@ -62,6 +63,7 @@ jobs:
           CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD_SHA: ${{ github.sha }}
           CI_WORKFLOW: native-ci
+          CI_PR_DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
           GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.token || '' }}
           CI_QUALIFICATION: ${{ inputs.qualification }}
         run: node scripts/ci-change-scope.mjs
