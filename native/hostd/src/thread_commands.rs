@@ -31,8 +31,6 @@ pub struct ThreadCommands<'a> {
     pub events: &'a EventBus,
     pub supervisor: &'a SupervisorCall<'a>,
     pub run_script: &'a WorktreeScript<'a>,
-    /// Whether a pull request from one of these threads is known and unmerged.
-    pub unmerged_pr: &'a dyn Fn(&[&str]) -> bool,
 }
 
 impl ThreadCommands<'_> {

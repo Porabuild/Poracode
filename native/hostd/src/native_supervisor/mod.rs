@@ -116,7 +116,7 @@ pub struct NativeSupervisor {
     terminal: Arc<TerminalAndCoreService>,
     subagent_runs: Arc<subagent_runs::SubagentRuns>,
     git_workspace: Arc<GitWorkspaceService>,
-    forges: ForgeService,
+    forges: Arc<ForgeService>,
     mcp: Arc<McpService>,
     app_controls: Mutex<Option<Arc<crate::app_controls::AppControlsMcpServer>>>,
     skills_plugins: Arc<SkillsPluginsService>,
@@ -249,7 +249,7 @@ impl NativeSupervisor {
         if let Some(auth) = &settings {
             terminal = terminal.with_settings(Arc::clone(auth));
         }
-        let forges = ForgeService::new(base_dir.clone(), Arc::clone(&events));
+        let forges = Arc::new(ForgeService::new(base_dir.clone(), Arc::clone(&events)));
         let mut mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {
             mcp = mcp.with_settings(Arc::clone(auth));
@@ -484,6 +484,12 @@ impl NativeSupervisor {
         }
         if self.git_workspace.handles_method(method) {
             return Some(self.git_workspace.dispatch(method, payload));
+        }
+        if method == "forgeGetPrForBranch"
+            && let Some(limit) = payload["withinMs"].as_u64()
+        {
+            let limit = std::time::Duration::from_millis(limit);
+            return Some(self.forges.get_pr_for_branch_within(payload, limit));
         }
         if self.forges.handles_method(method) {
             return Some(self.forges.dispatch(method, payload));

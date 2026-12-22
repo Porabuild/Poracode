@@ -86,6 +86,26 @@ impl ForgeService {
         Ok(latest.map(|s| s["pr"].clone()).unwrap_or(Value::Null))
     }
 
+    /// [`Self::get_pr_for_branch`] for a caller that cannot wait for a slow
+    /// source host. The lookup ends by its own tool timeouts.
+    pub(in crate::native_supervisor) fn get_pr_for_branch_within(
+        self: &Arc<Self>,
+        params: &Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        let (send, receive) = std::sync::mpsc::channel();
+        let (service, params) = (Arc::clone(self), params.clone());
+        std::thread::Builder::new()
+            .name("pr-lookup".to_owned())
+            .spawn(move || {
+                let _ = send.send(service.get_pr_for_branch(&params));
+            })
+            .map_err(|error| error.to_string())?;
+        receive
+            .recv_timeout(limit)
+            .map_err(|_| "The source host did not answer in time.".to_owned())?
+    }
+
     pub(super) fn list_prs(&self, params: &Value) -> Result<Value, String> {
         let Some(repo) = self.resolve_repo(params)? else {
             return Ok(json!({ "prs": {} }));

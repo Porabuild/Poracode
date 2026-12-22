@@ -1009,3 +1009,19 @@ fn only_an_unusable_login_blocks_polling() {
     second.unwrap_err();
     assert_eq!(calls, 2);
 }
+
+#[test]
+fn a_slow_source_host_does_not_hold_up_a_bounded_lookup() {
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let blocked = Mutex::new(blocked);
+    let (service, _runtime, _dir) = fake(move |_, invocation| {
+        let _ = blocked.lock().unwrap().recv();
+        github_git(invocation)
+    });
+    let params = json!({ "projectLocation": wsl_project(), "branch": "feature" });
+    let error = Arc::new(service)
+        .get_pr_for_branch_within(&params, Duration::from_millis(20))
+        .unwrap_err();
+    assert!(error.contains("in time"), "{error}");
+    drop(release);
+}

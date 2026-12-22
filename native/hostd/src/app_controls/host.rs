@@ -80,22 +80,11 @@ impl AppControlsMcpServer {
             Some(native) => native.terminal().run_script(location, script),
             None => Err("Supervisor is not available.".to_owned()),
         };
-        let unmerged_pr = |ids: &[&str]| {
-            self.durable
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .map(|durable| durable.git_summaries_for(ids))
-                .and_then(|summaries| summaries.as_object().cloned())
-                .into_iter()
-                .flat_map(|summaries| summaries.into_values())
-                .any(|summary| !summary["pr"].is_null() && summary["pr"]["state"] != "merged")
-        };
         run(&ThreadCommands {
             db: &self.db,
             events: &self.events,
             supervisor: &supervisor,
             run_script: &run_script,
-            unmerged_pr: &unmerged_pr,
         })
         .map_err(|error| error.message)
     }

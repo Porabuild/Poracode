@@ -74,7 +74,6 @@ impl DurableServices {
             events: &self.events,
             supervisor: &supervisor,
             run_script: &|_, _| Ok(()),
-            unmerged_pr: &|_| false,
         };
         // Refuses experiment candidates.
         if let Err(error) = commands.edit(thread_id, json!({ "kind": "set-done", "done": true })) {

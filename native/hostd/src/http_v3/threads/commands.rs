@@ -247,19 +247,11 @@ pub(super) fn with_thread_commands<T>(
         Some(native) => native.terminal().run_script(location, script),
         None => Err("Supervisor is not available.".to_owned()),
     };
-    let unmerged_pr = |ids: &[&str]| {
-        ctx.supplemental_git_summaries(ids)
-            .as_object()
-            .into_iter()
-            .flat_map(serde_json::Map::values)
-            .any(|summary| !summary["pr"].is_null() && summary["pr"]["state"] != "merged")
-    };
     run(&ThreadCommands {
         db,
         events: ctx.events,
         supervisor: &supervisor,
         run_script: &run_script,
-        unmerged_pr: &unmerged_pr,
     })
 }
 
