@@ -250,11 +250,18 @@ Usage:
   {HELPER_NAME} uninstall [--yes] [--json] [--bin-dir <dir>] [--prefix <dir>]
   {HELPER_NAME} upgrade (--from <tarball> | --resume [--from <tarball>] [--confirm] | --abandon-journal --confirm) [--prefix <dir>] [--json]
 
+Commands run by the bundled server CLI. They need Node.js:
+  {HELPER_NAME}                        Open the terminal UI.
+  {HELPER_NAME} -p <prompt> | run ...  Run one task.
+  {HELPER_NAME} auth | clients | mcp | plugins | projects | providers | sessions ...
+  {HELPER_NAME} configure | init-tls | pairings ...
+
 Environment:
   PORACODE_BASE_DIR        Profile namespace owned as <dir>.host-v1.
   PORACODE_HOSTD_BIN       Explicit poracode-hostd binary.
   PORACODE_RELAY_BIN       Explicit poracode-relay binary.
   PORACODE_<HELPER>_BIN    Explicit binary for each helper doctor probes.
+  PORACODE_NODE_PATH       Node.js executable for the server CLI commands.
 "
     )
 }

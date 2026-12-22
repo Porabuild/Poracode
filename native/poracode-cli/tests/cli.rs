@@ -255,6 +255,80 @@ fn unknown_and_empty_commands_exit_two() {
 }
 
 #[test]
+fn commands_the_binary_lacks_run_in_the_bundled_server_cli() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let release = dir.path().join("release");
+    let binary = release.join("bin").join(if cfg!(windows) {
+        "poracode.exe"
+    } else {
+        "poracode"
+    });
+    let entry = release.join("lib").join("server.cjs");
+    for file in [&binary, &entry] {
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("create release");
+    }
+    copy_cli(&binary);
+    std::fs::write(&entry, "").expect("write entry");
+    std::fs::write(
+        release.join("package.json"),
+        r#"{"version":"9.8.7","engines":{"node":">=26.13.0"}}"#,
+    )
+    .expect("write manifest");
+    let fake_node = |version: &str| {
+        #[cfg(windows)]
+        {
+            let node = dir.path().join(format!("node-{version}.cmd"));
+            std::fs::write(
+                &node,
+                format!(
+                    "@if \"%~1\"==\"--version\" (echo v{version}& exit /b 0)\r\n\
+                     @echo %PORACODE_APP_VERSION% %~nx1 %2 %3\r\n@exit /b 7\r\n"
+                ),
+            )
+            .expect("write node");
+            node
+        }
+        #[cfg(unix)]
+        {
+            let node = dir.path().join(format!("node-{version}"));
+            write_executable(
+                &node,
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v{version}; exit 0; fi\n\
+                     echo \"$PORACODE_APP_VERSION $(basename \"$1\") $2 $3\"\nexit 7\n"
+                ),
+            );
+            node
+        }
+    };
+    let run_release = |node: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(&binary);
+        for name in HELPER_ENV {
+            command.env_remove(name);
+        }
+        output_command(command.args(args).env("PORACODE_NODE_PATH", node)).expect("run release")
+    };
+
+    let node = fake_node("26.13.0");
+    let output = run_release(&node, &["run", "hello"]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "9.8.7 server.cjs run hello");
+
+    // Installation commands never reach it, even with refused options.
+    let output = run_release(&node, &["up", "--bogus"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+
+    let output = run_release(&fake_node("22.1.0"), &["run", "hello"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("needs Node.js 26.13.0 or newer"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn status_reports_stopped_root_with_fencing_epoch() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join(".host-fencing-epoch"), "4\n").expect("epoch fixture");
@@ -1002,16 +1076,17 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
     assert_eq!(stdout(&stop_out).trim(), "stopped");
 }
 
-/// Installs the CLI at `to`, ready to run. Another process writes it: a file
-/// this one has open for writing leaks into children that other tests start at
-/// that moment, and the system then refuses to run it ("Text file busy").
-#[cfg(unix)]
-fn copy_cli(to: &Path) {
-    let copied = Command::new("cp")
-        .arg(env!("CARGO_BIN_EXE_poracode-cli"))
-        .arg(to)
-        .status();
-    assert!(copied.expect("run cp").success(), "copy cli binary");
+/// Installs the CLI at `to`, ready to run. On Unix another process writes it: a
+/// file this one has open for writing leaks into children that other tests start
+/// at that moment, and the system then refuses to run it ("Text file busy").
+fn copy_cli(to: &std::path::Path) {
+    let cli = env!("CARGO_BIN_EXE_poracode-cli");
+    if cfg!(unix) {
+        let copied = Command::new("cp").arg(cli).arg(to).status();
+        assert!(copied.expect("run cp").success(), "copy cli binary");
+    } else {
+        std::fs::copy(cli, to).expect("copy cli binary");
+    }
 }
 
 #[cfg(unix)]
