@@ -176,6 +176,15 @@ impl AppControlsMcpServer {
         if let Some(result) = self.git_text_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.file_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.terminal_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.workspace_tool(name, args) {
+            return result;
+        }
         if let Some(result) = self.project_tool(name, args, identity) {
             return result;
         }

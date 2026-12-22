@@ -182,6 +182,9 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(git_remote::specs());
     tools.extend(worktrees::specs());
     tools.extend(git_text::specs());
+    tools.extend(files::specs());
+    tools.extend(terminals::specs());
+    tools.extend(workspaces::specs());
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());

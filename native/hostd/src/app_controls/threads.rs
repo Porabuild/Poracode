@@ -618,7 +618,7 @@ pub(super) fn page_bounds(args: &Value, count: usize) -> (usize, usize) {
 }
 
 /// Mirrors `matchesWorkspaceTerminal` for the host's own shells.
-fn same_checkout(terminal: &Value, location: &Value, worktree_path: &Value) -> bool {
+pub(super) fn same_checkout(terminal: &Value, location: &Value, worktree_path: &Value) -> bool {
     let left = &terminal["projectLocation"];
     let windows = location["kind"] == "windows";
     let key = |value: &Value| value.as_str().map(|path| worktree_key(path, windows));

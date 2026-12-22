@@ -40,6 +40,7 @@ mod thread_launch;
 mod thread_lifecycle;
 mod thread_runtime;
 mod threads;
+mod workspaces;
 mod worktrees;
 
 mod access;
@@ -49,7 +50,9 @@ mod catalog_order;
 mod checkout;
 mod dispatch;
 mod hooks;
+mod files;
 mod settings;
+mod terminals;
 mod transport;
 
 pub use access::*;
