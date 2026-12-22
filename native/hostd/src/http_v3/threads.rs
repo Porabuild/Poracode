@@ -25,6 +25,7 @@ mod runtime_gap;
 mod start;
 
 use commands::*;
+pub(crate) use history::decode_completed_turn_cursor;
 use history::*;
 use runtime_gap::*;
 pub(crate) use start::*;

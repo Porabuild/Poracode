@@ -152,6 +152,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.thread_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.thread_runtime_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.project_tool(name, args, identity) {
             return result;
         }
@@ -244,47 +247,7 @@ impl AppControlsMcpServer {
                 }
             }
             // Threads
-            "read_thread" | "read_thread_history" => {
-                let id = req_str(args, "threadId")?;
-                if id.starts_with("xhost-thread-read:v2.") && !self.db.thread_exists(id) {
-                    if identity
-                        .disabled_tools
-                        .iter()
-                        .any(|tool| tool == "read_thread")
-                    {
-                        return Err("Tool disabled: read_thread".into());
-                    }
-                    let target = identity
-                        .thread_id
-                        .as_deref()
-                        .ok_or("Cross-host reads require a receiving thread.")?;
-                    return self.events.relay.read(&self.db, target, args);
-                }
-                if let Some(native) = self.native_supervisor.as_ref().and_then(Weak::upgrade) {
-                    native.flush_runtime_events(id);
-                }
-                let read_notice = || {
-                    let (gap, notice) = self.db.read_runtime_gap_and_notice(id)?;
-                    if gap.is_some() {
-                        return Err("Thread has an unacknowledged runtime history gap; acknowledge the gap before reading.".to_owned());
-                    }
-                    Ok(notice)
-                };
-                read_notice()?;
-                let mut history = self
-                    .db
-                    .thread_history(id)?
-                    .ok_or_else(|| "Thread not found.".to_owned())?;
-                let notice = read_notice()?;
-                if let Some(notice) = notice {
-                    history["runtimeNotice"] = notice;
-                }
-                Ok(history)
-            }
             "create_thread" => self.call_supervisor("startThread", args.clone()),
-            "steer_thread" => self.call_supervisor("setPendingSteer", args.clone()),
-            "thread_goal" => self.call_supervisor("controlThreadGoal", args.clone()),
-            "reopen_thread" => self.call_supervisor("ensureThreadRunning", args.clone()),
             // PR watches
             "pr_watch" => match args.get("action").and_then(Value::as_str) {
                 Some("list") | None => self.db.pr_watches(),

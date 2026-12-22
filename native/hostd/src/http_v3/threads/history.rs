@@ -61,7 +61,7 @@ pub(super) fn encode_completed_turn_cursor(idx: i64) -> String {
     )
 }
 
-pub(super) fn decode_completed_turn_cursor(raw: &str) -> Option<i64> {
+pub(crate) fn decode_completed_turn_cursor(raw: &str) -> Option<i64> {
     if raw.len() > 4096 {
         return None;
     }

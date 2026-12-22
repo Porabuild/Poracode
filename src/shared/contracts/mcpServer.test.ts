@@ -44,7 +44,7 @@ const CROSSAGENT_TOOL_NAMES = [
   "cancel",
 ] as const;
 
-const rustAppControlsSource = ["catalog", "threads", "projects", "memory"]
+const rustAppControlsSource = ["catalog", "threads", "thread_runtime", "projects", "memory"]
   .map((name) => readFileSync(`native/hostd/src/app_controls/${name}.rs`, "utf8"))
   .join("\n");
 const rustAdvertisedAppControlsTools = [

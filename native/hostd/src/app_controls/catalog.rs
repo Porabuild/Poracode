@@ -213,38 +213,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
         ),
         tool(
-            "read_thread_history",
-            "threads",
-            "Read thread history.",
-            true,
-            false,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "steer_thread",
-            "threads",
-            "Set pending steer input on a thread.",
-            false,
-            false,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "thread_goal",
-            "threads",
-            "Set or clear a thread goal.",
-            false,
-            false,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "reopen_thread",
-            "threads",
-            "Ensure a thread runtime is running.",
-            false,
-            false,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
             "pr_watch",
             "schedules",
             "List, upsert, or delete PR watches.",
@@ -254,6 +222,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         ),
     ];
     tools.extend(threads::specs());
+    tools.extend(thread_runtime::specs());
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::thread_commands::ThreadCommands;
+use crate::thread_commands::{ThreadCommands, worktree_key};
 
 impl AppControlsMcpServer {
     pub(super) fn read_op(&self, name: &str, input: Value) -> Result<Value, String> {
@@ -29,6 +29,36 @@ impl AppControlsMcpServer {
         crate::experiment_guard::check_procedure(&self.db, method, &payload)
             .map_err(|error| error.message)?;
         self.call_supervisor(method, payload)
+    }
+
+    pub(super) fn worktrees(&self, location: &Value) -> Result<Vec<Value>, String> {
+        let listed =
+            self.call_supervisor("gitListWorktrees", json!({ "projectLocation": location }))?;
+        match listed["worktrees"].as_array() {
+            Some(worktrees) => Ok(worktrees.clone()),
+            None => Err("Git worktrees could not be listed.".to_owned()),
+        }
+    }
+
+    pub(super) fn registered_worktree(
+        &self,
+        location: &Value,
+        path: &str,
+    ) -> Result<Value, String> {
+        let windows = location["kind"] == "windows";
+        let key = worktree_key(path, windows);
+        self.worktrees(location)?
+            .into_iter()
+            .find(|tree| {
+                tree["path"]
+                    .as_str()
+                    .is_some_and(|path| worktree_key(path, windows) == key)
+            })
+            .ok_or_else(|| {
+                format!(
+                    "No worktree found at {path}. Call list_worktrees to see the project's worktrees."
+                )
+            })
     }
 
     /// The thread rules the remote API uses: experiment ownership, agents stopped
