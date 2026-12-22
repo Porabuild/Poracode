@@ -451,11 +451,20 @@ impl GitWorkspaceService {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
 
         let meta = self.read_checkpoint_for_item(&location, thread_id, checkpoint_item_id)?;
-        exec_git(&location, &["clean", "-fd"])?;
         // A checkpoint of a project inside a larger repository covers only the
         // project folder, so nothing outside it may be put back.
         let prefix = exec_git(&location, &["rev-parse", "--show-prefix"])?;
-        if !prefix.trim().is_empty() {
+        let subfolder = !prefix.trim().is_empty();
+        // `restore` refuses a conflicted path that the checkpoint lacks.
+        if subfolder
+            && !exec_git(&location, &["ls-files", "--unmerged", "--", "."])?
+                .trim()
+                .is_empty()
+        {
+            exec_git(&location, &["reset", "--quiet", "--", "."])?;
+        }
+        exec_git(&location, &["clean", "-fd"])?;
+        if subfolder {
             let saved = exec_git(
                 &location,
                 &["ls-tree", "--name-only", &meta.ref_name, "--", "."],

@@ -697,6 +697,33 @@ fn restoring_a_subfolder_project_leaves_the_rest_of_the_repository_alone() {
     assert_eq!(read("app/src/removed.txt"), "one\n");
     assert!(!repo.join("app/src/added.txt").exists());
 
+    // A merge that stopped on files the checkpoint does not have.
+    git(&["reset", "-q", "--hard"]);
+    let branch = git(&["branch", "--show-current"]);
+    git(&["switch", "-qc", "theirs"]);
+    for side in ["theirs", "ours"] {
+        if side == "ours" {
+            git(&["switch", "-q", branch.trim()]);
+        }
+        fs::write(repo.join("app/both.txt"), side).unwrap();
+        fs::write(repo.join("both.txt"), side).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", side]);
+    }
+    let merge = Command::new("git")
+        .current_dir(&repo)
+        .args(["merge", "-q", "theirs"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "both sides added the files");
+    let outside = git(&["ls-files", "--unmerged", "both.txt"]);
+    run("restoreFileCheckpoint", "before");
+    assert!(!repo.join("app/both.txt").exists());
+    assert_eq!(read("app/src/kept.txt"), "one\n");
+    assert_eq!(git(&["ls-files", "--unmerged"]), outside);
+    git(&["merge", "--abort"]);
+    fs::write(repo.join("README.md"), "unsaved work\n").unwrap();
+
     // A checkpoint taken while the project folder had no files.
     fs::remove_dir_all(repo.join("app/src")).unwrap();
     run("createFileCheckpoint", "empty");

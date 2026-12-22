@@ -266,18 +266,20 @@ struct Entry {
 const WORKTREES: &str = "worktrees";
 
 /// The target of a relative link that stays inside the profile. Any other link
-/// could make the copy refer to something it does not own.
+/// could make the copy refer to something it does not own. `..` may only come
+/// first, since a folder named before it could itself be a link.
 #[cfg(unix)]
 fn contained_link(path: &Path, relative: &Path) -> Option<String> {
     use std::path::Component;
     let target = fs::read_link(path).ok()?;
     let mut depth = relative.components().count().checked_sub(1)?;
+    let mut named = false;
     for part in target.components() {
         match part {
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => depth = depth.checked_sub(1)?,
+            Component::Normal(_) => named = true,
+            Component::ParentDir if !named => depth = depth.checked_sub(1)?,
             Component::CurDir => {}
-            Component::RootDir | Component::Prefix(_) => return None,
+            _ => return None,
         }
     }
     target
@@ -855,10 +857,14 @@ mod tests {
         symlink("../../runtime/npm.js", &link).unwrap();
         assert!(verify(&dest).is_err());
 
-        symlink("../../../outside", root.join("runtime/bin/escape")).unwrap();
-        let refused = dir.path().join("refused");
-        assert!(capture(&root, &refused).is_err());
-        assert!(!refused.exists());
+        symlink("../..", root.join("runtime/bin/up")).unwrap();
+        for escape in ["../../../outside", "up/..", "/etc"] {
+            symlink(escape, root.join("runtime/bin/escape")).unwrap();
+            let refused = dir.path().join("refused");
+            assert!(capture(&root, &refused).is_err(), "{escape}");
+            assert!(!refused.exists());
+            fs::remove_file(root.join("runtime/bin/escape")).unwrap();
+        }
     }
 
     #[cfg(unix)]

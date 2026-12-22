@@ -216,7 +216,9 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) initial_model: Option<String>,
     pub(super) initial_effort: Option<String>,
     pub(super) applied_model: Mutex<Option<(String, String, Option<String>)>>,
-    /// The agent that runs the next turn (`plan`, `build`, or the user's own).
+    /// The agent the session had when it opened, which may be the user's own.
+    pub(super) session_agent: Option<String>,
+    /// The agent that runs the next turn.
     pub(super) applied_agent: Mutex<Option<String>>,
     pub(super) mcp: Mutex<opencode_mcp::OpenCodeMcp>,
     pub(super) pipe_writer: ExecdPipeWriter,
@@ -266,19 +268,19 @@ impl OpenCodeSessionHandle {
     /// Runs the next turn with the agent the thread's mode asks for.
     fn sync_agent(&self, config: &Value) -> Result<(), String> {
         let mut applied = lock_unpoisoned(&self.applied_agent);
-        let agent = opencode_agent(config, applied.as_deref()).to_owned();
-        if applied.as_deref() != Some(agent.as_str()) {
+        let agent = opencode_agent(config, self.session_agent.as_deref());
+        if applied.as_deref() != Some(agent) {
             self.client
-                .switch_agent(&self.opencode_session_id, &agent)
+                .switch_agent(&self.opencode_session_id, agent)
                 .map_err(|err| err.to_string())?;
-            *applied = Some(agent);
+            *applied = Some(agent.to_owned());
         }
         Ok(())
     }
 }
 
-/// The agent for a thread's mode. A session keeps the plan agent after its
-/// thread left plan mode, and the user's own agent otherwise.
+/// The agent for a thread's mode, given the one its session had. Outside plan
+/// mode that is the user's own agent, or `build` for a session left in `plan`.
 pub(super) fn opencode_agent<'a>(config: &Value, current: Option<&'a str>) -> &'a str {
     match current {
         _ if config["mode"] == "plan" => "plan",
@@ -1208,7 +1210,8 @@ pub(super) fn open_opencode_session(
         initial_model: config.model.clone(),
         initial_effort: config.reasoning_effort.clone(),
         applied_model: Mutex::new(None),
-        applied_agent: Mutex::new(session_agent),
+        applied_agent: Mutex::new(session_agent.clone()),
+        session_agent,
         mcp: Mutex::new(mcp),
         pipe_writer: writer,
         active_turn_id,

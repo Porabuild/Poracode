@@ -78,6 +78,10 @@ impl Api {
                     ("POST", "/api/session") => {
                         ("200 OK", json!({"data":{"id":"ses_new"}}).to_string())
                     }
+                    ("GET", "/api/session/ses_custom") => (
+                        "200 OK",
+                        json!({"data":{"id":"ses_custom", "agent":"reviewer"}}).to_string(),
+                    ),
                     ("GET", "/api/session/ses_old") => (
                         "200 OK",
                         json!({"data":{"id":"ses_old", "agent":"plan"}}).to_string(),
@@ -268,47 +272,80 @@ fn a_chat_takes_the_permission_and_plan_mode_of_each_turn() {
     impl ProviderEventSink for Sink {
         fn on_runtime_event(&self, _event: Value) {}
     }
-    let (api, port) = Api::serve(None);
+    // A session keeps an agent of the user's own outside plan mode.
+    for (resume, session, own) in [
+        (None, "ses_new", "build"),
+        (Some("ses_custom"), "ses_custom", "reviewer"),
+    ] {
+        let (api, port) = Api::serve(None);
+        let cli = fake_opencode(port);
+        let h = Harness::new(Vec::new());
+        let executor = ProviderExecutor::new(
+            Arc::clone(h.backend.execd()),
+            Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+            Arc::new(ProviderRuntimeDispatcher::from_manifests(Vec::new()).expect("dispatcher")),
+        );
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut config = ProviderSessionConfig::new("opencode", "chat", &cwd);
+        config.command_override = Some(cli.path.to_string_lossy().into_owned());
+        config.approval_mode = Some("on-request".to_owned());
+        config.resume_session_id = resume.map(str::to_owned);
+        let handle = executor.open_session(config, Arc::new(Sink)).expect("open");
+        let hang_up = HangUp(api.clone());
+        let path = format!("/api/session/{session}");
+        let effect = || api.sent("PATCH", &path)["permissions"][0]["effect"].clone();
+        let agent = || api.sent("POST", &format!("{path}/agent"))["agent"].clone();
+        assert_eq!(
+            effect(),
+            "ask",
+            "set before the first turn, without servers"
+        );
+
+        for (turn, mode, approval, rule, runs) in [
+            ("one", "plan", "on-request", "ask", "plan"),
+            ("two", "agent", "yolo", "allow", own),
+            ("three", "plan", "on-request", "ask", "plan"),
+        ] {
+            let config = json!({ "mode": mode, "approvalPolicy": approval });
+            handle
+                .start_mcp_turn(turn, "go", &config, &[], &[], None)
+                .expect(turn);
+            assert_eq!((effect(), agent()), (json!(rule), json!(runs)), "{turn}");
+            // Set before the prompt is sent, not after.
+            let requests = lock_unpoisoned(&api.requests);
+            let last = |end: &str| {
+                requests
+                    .iter()
+                    .rposition(|(_, path, _)| path.ends_with(end))
+            };
+            assert!(last("/agent") < last("/prompt"), "{turn}: {requests:?}");
+        }
+        drop(hang_up);
+        let _ = handle.close();
+    }
+}
+
+#[test]
+fn a_thread_closed_while_its_session_is_set_up_never_opens() {
+    let (_api, port) = Api::serve(None);
     let cli = fake_opencode(port);
     let h = Harness::new(Vec::new());
-    let executor = ProviderExecutor::new(
-        Arc::clone(h.backend.execd()),
-        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
-        Arc::new(ProviderRuntimeDispatcher::from_manifests(Vec::new()).expect("dispatcher")),
-    );
-    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-    let mut config = ProviderSessionConfig::new("opencode", "chat", &cwd);
-    config.command_override = Some(cli.path.to_string_lossy().into_owned());
-    config.approval_mode = Some("on-request".to_owned());
-    let handle = executor.open_session(config, Arc::new(Sink)).expect("open");
-    let hang_up = HangUp(api.clone());
-    let effect = || api.sent("PATCH", "/api/session/ses_new")["permissions"][0]["effect"].clone();
-    let agent = || api.sent("POST", "/api/session/ses_new/agent")["agent"].clone();
-    assert_eq!(
-        effect(),
-        "ask",
-        "set before the first turn, without servers"
-    );
-
-    for (turn, mode, approval, rule, runs) in [
-        ("one", "plan", "on-request", "ask", "plan"),
-        ("two", "agent", "yolo", "allow", "build"),
-        ("three", "plan", "on-request", "ask", "plan"),
-    ] {
-        let config = json!({ "mode": mode, "approvalPolicy": approval });
-        handle
-            .start_mcp_turn(turn, "go", &config, &[], &[], None)
-            .expect(turn);
-        assert_eq!((effect(), agent()), (json!(rule), json!(runs)), "{turn}");
-        // Set before the prompt is sent, not after.
-        let requests = lock_unpoisoned(&api.requests);
-        let last = |end: &str| {
-            requests
-                .iter()
-                .rposition(|(_, path, _)| path.ends_with(end))
-        };
-        assert!(last("/agent") < last("/prompt"), "{turn}: {requests:?}");
+    lock_unpoisoned(&h.service.inner.state)
+        .pending_starts
+        .insert("closing".to_owned(), String::new());
+    let thread = json!({"threadId":"closing"});
+    h.service.close_thread(&thread).expect("close");
+    launch(&h, &cli, "closing", json!({}), None).expect_err("closed");
+    assert_eq!(cli.args().lines().count(), 1, "{}", cli.args());
+    {
+        let mut state = lock_unpoisoned(&h.service.inner.state);
+        assert!(state.companions.is_empty() && !state.sessions.contains_key("closing"));
+        state.pending_starts.clear();
     }
-    drop(hang_up);
-    let _ = handle.close();
+    // Its server stops too.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while h.service.close_thread_confirmed(&thread).expect("close")["confirmed"] != true {
+        assert!(std::time::Instant::now() < deadline, "server still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

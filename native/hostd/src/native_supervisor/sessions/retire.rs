@@ -57,8 +57,18 @@ impl ThreadSessionService {
         }
     }
 
+    /// A launch that has not opened its terminal yet has nothing to retire, so
+    /// it has to stop itself.
+    fn stop_pending_start(&self, thread_id: &str) {
+        let mut state = lock_unpoisoned(&self.inner.state);
+        if state.pending_starts.contains_key(thread_id) {
+            state.stopped_starts.insert(thread_id.to_owned());
+        }
+    }
+
     pub(super) fn close_thread(&self, payload: &Value) -> Result<(), String> {
         let thread_id = req_str(payload, "threadId")?;
+        self.stop_pending_start(thread_id);
         let _ = self.retire_thread_runtime(thread_id)?;
         Ok(())
     }
@@ -79,6 +89,7 @@ impl ThreadSessionService {
                 return Ok(json!({ "confirmed": false }));
             }
         }
+        self.stop_pending_start(thread_id);
         let confirmed = self.retire_thread_runtime(thread_id)? && {
             let state = lock_unpoisoned(&self.inner.state);
             !state.pending_starts.contains_key(thread_id) && !state.sessions.contains_key(thread_id)

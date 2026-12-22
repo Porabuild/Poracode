@@ -1351,6 +1351,12 @@ impl ThreadSessionService {
 
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
+            // Setting a session up takes seconds. Dropping it stops its service.
+            if guard.stopped_starts.remove(&thread_id) {
+                drop(guard);
+                let _ = self.inner.sessions_registry.remove(&thread_id, generation);
+                return Err("Thread was stopped before its terminal opened.".to_owned());
+            }
             guard.retained_terminals.remove(&thread_id);
             guard.sessions.insert(thread_id.clone(), record);
             if let Some(prepared) = prepared {
