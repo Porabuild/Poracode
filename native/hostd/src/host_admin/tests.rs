@@ -816,19 +816,15 @@ fn catalog_sources_are_validated_before_the_supervisor() {
         12,
         json!({
             "action": "catalogs-add",
-            "source": { "type": "http", "url": "http://insecure.example.com" }
+            "source": { "type": "git", "url": "http://insecure.example.com" }
         }),
     );
     assert!(err.contains("HTTPS"));
 
-    let err = exec_err(
-        &fix.service,
-        12,
-        json!({
-            "action": "catalogs-add",
-            "source": { "type": "local", "path": "/tmp/cat" }
-        }),
-    );
+    let add = |path: &str| json!({ "action": "catalogs-add", "source": { "type": "local", "path": path } });
+    assert!(exec_err(&fix.service, 12, add("catalog")).contains("absolute host path"));
+    let root = fix.service.config.base_dir.join("catalog");
+    let err = exec_err(&fix.service, 12, add(root.to_str().expect("utf8")));
     assert!(err.contains("Supervisor runtime is unavailable"));
 }
 

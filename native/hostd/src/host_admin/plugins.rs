@@ -297,7 +297,8 @@ pub(super) fn native_catalog_result(
             "name":plugin["name"], "version":plugin["manifest"]["version"],
             "hostSupported":platforms.is_null() || platforms.as_array().is_some_and(|values|
                 values.iter().any(|value| value.as_str() == Some(platform))),
-            "defaultEnabled":plugin["poracode"]["defaultEnabled"],
+            // The manifest schema enables a plugin that does not say.
+            "defaultEnabled":plugin["poracode"]["defaultEnabled"].as_bool().unwrap_or(true),
             "skills":skills, "mcpServers":servers, "diagnostics":diagnostics,
         });
     }
@@ -379,7 +380,7 @@ pub(super) fn summarize_plugin_inventory(
             || stored
                 .and_then(|state| state.get("enabled"))
                 .and_then(Value::as_bool)
-                .unwrap_or(built_in && extension["defaultEnabled"] == true);
+                .unwrap_or(built_in && extension["defaultEnabled"] != false);
         let platform = match std::env::consts::OS {
             "windows" => "win32",
             "macos" => "darwin",
@@ -420,10 +421,12 @@ pub(super) fn validate_catalog_source(source: &Map<String, Value>) -> Result<(),
     let kind = req_nonempty_str(source, "type", 32)?;
     match kind {
         "local" => {
-            let _ = req_nonempty_str(source, "path", 4096)?;
+            if !Path::new(req_nonempty_str(source, "path", 4096)?).is_absolute() {
+                return Err("A local catalog requires an absolute host path.".to_owned());
+            }
             Ok(())
         }
-        "git" | "http" | "registry" => {
+        "git" => {
             let url = req_nonempty_str(source, "url", 4096)?;
             if !url.starts_with("https://")
                 || url.contains('?')
