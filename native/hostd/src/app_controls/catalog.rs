@@ -100,46 +100,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             }),
         ),
         tool(
-            "git_status",
-            "git",
-            "Read git status for a project or worktree.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "git_diff",
-            "git",
-            "Read git diff for a project or worktree.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "git_stage",
-            "git",
-            "Stage paths in git.",
-            false,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "git_commit",
-            "git",
-            "Create a git commit.",
-            false,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "git_sync",
-            "git",
-            "Sync git branch with upstream.",
-            false,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
             "gh_list_prs",
             "reviews",
             "List pull requests.",
@@ -218,6 +178,10 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(thread_launch::specs());
     tools.extend(thread_lifecycle::specs());
     tools.extend(catalog_order::specs());
+    tools.extend(git::specs());
+    tools.extend(git_remote::specs());
+    tools.extend(worktrees::specs());
+    tools.extend(git_text::specs());
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());

@@ -28,6 +28,9 @@ use crate::db::{EmbeddedDb, ProjectNotesSave, find_forbidden_setting_key};
 use crate::events::EventBus;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
+mod git;
+mod git_remote;
+mod git_text;
 mod host;
 mod memory;
 mod projects;
@@ -37,11 +40,13 @@ mod thread_launch;
 mod thread_lifecycle;
 mod thread_runtime;
 mod threads;
+mod worktrees;
 
 mod access;
 mod args;
 mod catalog;
 mod catalog_order;
+mod checkout;
 mod dispatch;
 mod hooks;
 mod settings;

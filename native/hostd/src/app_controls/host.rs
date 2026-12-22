@@ -145,6 +145,30 @@ pub(super) fn truncate(text: &str, max: usize) -> (&str, bool) {
 }
 
 /// A JSON schema object that refuses unknown arguments.
+/// A page of `text` counted in UTF-16 units, as the Node tools counted it. A
+/// page never ends inside a surrogate pair.
+pub(super) fn page_text(text: &str, offset: u64, max_chars: u64) -> Value {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(units.len());
+    let max = usize::try_from(max_chars).unwrap_or(usize::MAX);
+    let mut end = start.saturating_add(max).min(units.len());
+    if end < units.len() && end > start + 1 && (0xd800..0xdc00).contains(&units[end - 1]) {
+        end -= 1;
+    }
+    let mut page = json!({ "content": String::from_utf16_lossy(&units[start..end]) });
+    if offset > 0 {
+        page["offset"] = json!(offset);
+    }
+    if end < units.len() {
+        page["truncated"] = json!(true);
+        page["nextOffset"] = json!(end);
+        page["note"] = json!("Use nextOffset for the next page.");
+    }
+    page
+}
+
 pub(super) fn object(required: &[&str], properties: Value) -> Value {
     json!({
         "type": "object",

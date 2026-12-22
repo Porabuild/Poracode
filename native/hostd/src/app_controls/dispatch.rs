@@ -164,6 +164,18 @@ impl AppControlsMcpServer {
         if let Some(result) = self.catalog_order_tool(name, args) {
             return result;
         }
+        if let Some(result) = self.git_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.git_remote_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.worktree_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.git_text_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.project_tool(name, args, identity) {
             return result;
         }
@@ -277,11 +289,6 @@ impl AppControlsMcpServer {
                 Some(other) => Err(format!("Unsupported pr_watch action: {other}")),
             },
             // Supervisor-routed tools (terminals, git, github, reviews, files, devices, etc.)
-            "git_status" => self.call_supervisor("getGitStatus", args.clone()),
-            "git_diff" => self.call_supervisor("getGitDiff", args.clone()),
-            "git_stage" => self.call_supervisor("gitStage", args.clone()),
-            "git_commit" => self.call_supervisor("gitCommit", args.clone()),
-            "git_sync" => self.call_supervisor("gitSync", args.clone()),
             "gh_list_prs" => self.call_supervisor("ghListPrs", args.clone()),
             "gh_get_pr" => self.call_supervisor("ghGetPrDetails", args.clone()),
             other => self.call_supervisor(other, args.clone()),

@@ -130,7 +130,9 @@ impl AppControlsMcpServer {
             request["worktreeOmitRepoDir"] = json!(omit_repo_dir);
         }
         let patterns = &project["scripts"]["worktreeCopyPatterns"];
-        if patterns.as_array().is_some_and(|list| !list.is_empty()) {
+        if request.get("copyIgnoredPatterns").is_none()
+            && patterns.as_array().is_some_and(|list| !list.is_empty())
+        {
             request["copyIgnoredPatterns"] = patterns.clone();
         }
         self.call_supervisor("gitAddWorktree", request)
