@@ -14,6 +14,10 @@ use super::{
 use crate::native_supervisor::agent_cli::AgentTarget;
 use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
 
+/// Agent settings that hold a sealed secret (`sensitiveAgentSettingKeys`).
+pub(crate) const SENSITIVE_AGENT_SETTINGS: [(&str, &str); 2] =
+    [("grok", "sdkApiKey"), ("grok-sdk", "sdkApiKey")];
+
 /// Lists the upstream accounts a provider has signed in, after signing out
 /// `remove` if given. Providers change their own stores; the host edits no
 /// sign-in file.

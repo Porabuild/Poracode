@@ -98,6 +98,26 @@ void test("audits shared Rust code without its tests and provider files", () => 
   }
 });
 
+void test("tells the paging field from the provider of the same name", () => {
+  const root = fixture({
+    "src/renderer/components/providers/cursor/index.ts": "",
+    "native/hostd/src/page.rs": [
+      `let page = json!({ "cursor": 1 });`,
+      `let a = page["cursor"].as_u64();`,
+      `let b = page.get("cursor");`,
+      `let c = opt_str(args, "cursor");`,
+      `let d = kind == "cursor";`,
+      `let e = matches!(kind, "alpha" | "cursor");`,
+    ].join("\n"),
+    "native/hostd/src/page_tests.rs": `const X: &str = "alpha";`,
+  });
+  try {
+    assert.deepEqual(countProviderLiterals(root), { "native/hostd/src/page.rs": 3 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 void test("fails on new or increased literals and reports shrinking debt", () => {
   assert.deepEqual(compareToBaseline({ a: 2, b: 1 }, { a: 2 }).regressions, [
     { file: "b", count: 1, allowed: 0 },

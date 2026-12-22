@@ -487,7 +487,8 @@ impl EmbeddedServiceSupport {
 }
 
 fn is_sensitive_agent_setting(owner_kind: &str, key: &str) -> bool {
-    crate::settings_authority::SENSITIVE_AGENT_SETTINGS.contains(&(owner_kind, key))
+    crate::native_supervisor::providers::account_support::SENSITIVE_AGENT_SETTINGS
+        .contains(&(owner_kind, key))
 }
 
 fn retag_crossagent_selection_usage(

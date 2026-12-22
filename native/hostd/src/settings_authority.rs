@@ -115,10 +115,6 @@ pub const OWNER_MANAGED_FIELDS: [&str; 5] = [
     "crossagentRoutingOverrides",
 ];
 
-/// Agent settings that hold a sealed secret (`sensitiveAgentSettingKeys`).
-pub(crate) const SENSITIVE_AGENT_SETTINGS: [(&str, &str); 2] =
-    [("grok", "sdkApiKey"), ("grok-sdk", "sdkApiKey")];
-
 const RESERVED_ENTRY_KEYS: [&str; 3] = ["__proto__", "prototype", "constructor"];
 const MAX_CROSSAGENT_TAGS: usize = 5;
 const RENAME_RETRIES: usize = 5;
@@ -1808,7 +1804,9 @@ fn keep_managed_settings(saved: &Map<String, Value>, incoming: &mut Map<String, 
 
 /// Keep the stored secrets of the `agentSettings` in one scope.
 fn keep_agent_secrets(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
-    for (agent, key) in SENSITIVE_AGENT_SETTINGS {
+    for (agent, key) in
+        crate::native_supervisor::providers::account_support::SENSITIVE_AGENT_SETTINGS
+    {
         let stored = saved
             .get("agentSettings")
             .and_then(|agents| agents[agent].get(key));

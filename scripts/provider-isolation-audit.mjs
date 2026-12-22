@@ -5,8 +5,8 @@
  * Counts string literals that are exactly a provider id (`"codex"`, `'qwen'`)
  * in shared runtime, UI and host code, TypeScript and Rust, i.e. everything
  * outside the provider folders. A Rust file named after a provider
- * (`codex.rs`, `codex_client.rs`) also belongs to it. Existing uses are recorded in `provider-isolation-baseline.json`;
- * the audit fails when a file gains uses or a new file starts using them, and
+ * (`codex.rs`, `codex_client.rs`) also belongs to it. Existing uses are recorded
+ * in `provider-isolation-baseline.json`; the audit fails when a file gains uses or a new file starts using them, and
  * reports files whose debt shrank so the baseline can be lowered with
  * `--update`. Provider ids are the lowercase provider plugin folders under
  * `src/renderer/components/providers/` (excluding shared subdirectories),
@@ -33,10 +33,12 @@ const PROVIDER_TERRITORY = [
 const SHARED_AGENT_SUBTREES = ["src/supervisor/agents/base/"];
 const SOURCE_FILE = /\.(?:ts|tsx|mts|mjs|rs)$/u;
 const EXCLUDED_FILE =
-  /(?:\.test\.|\.d\.ts$|\/tests?\.rs$|\/(?:__fixtures__|fixtures|generated|tests|benches)\/)/u;
+  /(?:\.test\.|\.d\.ts$|[/_]tests?\.rs$|\/(?:__fixtures__|fixtures|generated|tests|benches)\/)/u;
 const EXCLUDED_DIRECTORY = /\/(?:target|node_modules)$/u;
 /** An inline Rust test module. rustfmt puts the closing brace at the same indent. */
 const RUST_TEST_MODULE = /^( *)#\[cfg\(test\)\]\n(?:\1#.*\n)*\1mod \w+ \{\n[\s\S]*?^\1\}$/gmu;
+/** `"cursor"` as the name of a paging field, not the provider. */
+const RUST_PAGING_FIELD = /"cursor"(?=:)|\["cursor"\]|(?:\.get\(|_str\(\w+, )"cursor"\)/gu;
 
 function isProviderTerritory(path) {
   const normalized = `${path}/`;
@@ -91,7 +93,10 @@ export function countProviderLiterals(root, ids = providerIds(root)) {
       if (ownRustFile.test(file)) continue;
       let source = readFileSync(join(root, file), "utf8");
       if (file.endsWith(".rs")) {
-        source = source.replaceAll("\r\n", "\n").replace(RUST_TEST_MODULE, "");
+        source = source
+          .replaceAll("\r\n", "\n")
+          .replace(RUST_TEST_MODULE, "")
+          .replace(RUST_PAGING_FIELD, "");
       }
       const matches = source.match(literal);
       if (matches) counts[file.split(sep).join("/")] = matches.length;
