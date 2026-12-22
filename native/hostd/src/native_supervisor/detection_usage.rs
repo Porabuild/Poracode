@@ -33,6 +33,7 @@ use super::usage::UsageService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 
+mod accounts;
 mod update_run;
 use update_run::UpdateTarget;
 
@@ -92,9 +93,6 @@ pub struct AgentDetectionSpec {
     pub version_args: &'static [&'static str],
     pub auth_env_vars: &'static [&'static str],
     pub auth_files: &'static [&'static str],
-    /// Whether saved credentials can be listed and removed one by one. That is
-    /// only safe where each entry of `auth_files` is one credential.
-    pub manages_credentials: bool,
     pub config_files: &'static [&'static str],
     pub login_command: Option<&'static str>,
     pub base_spawn_env: &'static [(&'static str, &'static str)],
@@ -140,7 +138,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["claude"],
         version_args: &["--version"],
         auth_env_vars: &["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
-        manages_credentials: false,
         auth_files: &[".claude/.credentials.json", ".claude.json"],
         config_files: &[".claude/settings.json"],
         login_command: Some("claude auth login"),
@@ -202,7 +199,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["codex"],
         version_args: &["--version"],
         auth_env_vars: &["OPENAI_API_KEY", "CODEX_API_KEY"],
-        manages_credentials: false,
         auth_files: &[".codex/auth.json"],
         config_files: &[".codex/config.toml"],
         login_command: Some("codex login"),
@@ -257,7 +253,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["gemini"],
         version_args: &["--version"],
         auth_env_vars: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        manages_credentials: false,
         auth_files: &[
             ".gemini/oauth_creds.json",
             ".gemini/google_accounts.json",
@@ -308,7 +303,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["copilot"],
         version_args: &["--version"],
         auth_env_vars: &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
-        manages_credentials: false,
         auth_files: &[],
         config_files: &[".copilot/config.json"],
         login_command: Some("copilot login"),
@@ -358,7 +352,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             "BAILIAN_CODING_PLAN_API_KEY",
             "QWEN_API_KEY",
         ],
-        manages_credentials: false,
         auth_files: &[],
         config_files: &[".qwen/settings.json"],
         login_command: Some("qwen -i /auth"),
@@ -401,7 +394,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["qodercli"],
         version_args: &["--version"],
         auth_env_vars: &["QODER_PERSONAL_ACCESS_TOKEN"],
-        manages_credentials: false,
         auth_files: &[".qoder/.auth/user"],
         config_files: &[".qoder/settings.json"],
         login_command: Some("qodercli login"),
@@ -444,7 +436,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["grok"],
         version_args: &["--version"],
         auth_env_vars: &["GROK_API_KEY", "XAI_API_KEY"],
-        manages_credentials: false,
         auth_files: &[".grok/auth.json"],
         config_files: &[".grok/config.toml"],
         login_command: Some("grok login"),
@@ -490,7 +481,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["kimi"],
         version_args: &["--version"],
         auth_env_vars: &["KIMI_API_KEY", "MOONSHOT_API_KEY"],
-        manages_credentials: false,
         auth_files: &[
             ".kimi-code/credentials/kimi-code.json",
             ".kimi/credentials/kimi-code.json",
@@ -551,7 +541,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["muse"],
         version_args: &["--version"],
         auth_env_vars: &["META_API_KEY", "MUSE_API_KEY"],
-        manages_credentials: false,
         auth_files: &[
             ".config/muse/auth.json",
             ".muse/credentials.json",
@@ -610,7 +599,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["agy"],
         version_args: &["--version"],
         auth_env_vars: &["AGY_API_KEY"],
-        manages_credentials: false,
         auth_files: &[
             ".gemini/antigravity-cli",
             ".gemini/antigravity/auth.json",
@@ -659,7 +647,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["command-code"],
         version_args: &["--version"],
         auth_env_vars: &["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY"],
-        manages_credentials: false,
         auth_files: &[".commandcode/auth.json", ".commandcode/credentials.json"],
         config_files: &[".commandcode/config.json"],
         login_command: Some("command-code login"),
@@ -702,7 +689,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["opencode"],
         version_args: &["--version"],
         auth_env_vars: &["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENCODE_API_KEY"],
-        manages_credentials: true,
         auth_files: &[".local/share/opencode/auth.json"],
         config_files: &[".config/opencode/opencode.json"],
         login_command: Some("opencode auth login"),
@@ -767,7 +753,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             "GROQ_API_KEY",
             "MISTRAL_API_KEY",
         ],
-        manages_credentials: false,
         auth_files: &[".pi/agent/auth.json"],
         config_files: &[".pi/agent/settings.json"],
         login_command: Some("pi"),
@@ -817,7 +802,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["droid"],
         version_args: &["--version"],
         auth_env_vars: &["FACTORY_API_KEY"],
-        manages_credentials: false,
         auth_files: &[".factory/auth.json"],
         config_files: &[".factory/settings.json"],
         login_command: Some("droid login"),
@@ -860,7 +844,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["devin"],
         version_args: &["--version"],
         auth_env_vars: &["WINDSURF_API_KEY", "DEVIN_API_KEY"],
-        manages_credentials: false,
         auth_files: &[".local/share/devin/credentials.toml", ".devin/auth.json"],
         config_files: &[".devin/config.json"],
         login_command: Some("devin auth login"),
@@ -915,7 +898,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["dsh"],
         version_args: &["--version"],
         auth_env_vars: &["DEEPSEEK_API_KEY"],
-        manages_credentials: false,
         auth_files: &[
             ".dsh/.credentials.yaml",
             ".dsh/.env",
@@ -966,7 +948,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["fx"],
         version_args: &["--version"],
         auth_env_vars: &["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
-        manages_credentials: true,
         auth_files: &[],
         config_files: &[".fx/config.json"],
         login_command: Some("fx login"),
@@ -2576,45 +2557,6 @@ impl DetectionUsageService {
             other => return Err(format!("Unsupported manageAgentPlugins action: {other}")),
         }
         Ok(json!({ "packages": packages }))
-    }
-
-    fn manage_agent_credentials(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let spec = find_detection_spec(agent_kind)
-            .filter(|spec| spec.manages_credentials)
-            .ok_or_else(|| "This provider does not support credential management.".to_owned())?;
-        let Some(home) = user_home_dir() else {
-            return Ok(json!({ "providers": [] }));
-        };
-        let mut providers: Vec<Value> = Vec::new();
-        for rel in spec.auth_files {
-            let p = home.join(rel);
-            if let Ok(text) = fs::read_to_string(&p)
-                && let Ok(mut doc) = serde_json::from_str::<Value>(&text)
-                && let Some(obj) = doc.as_object_mut()
-            {
-                if action == "remove"
-                    && let Some(cred_id) = params["credentialId"].as_str()
-                    && obj.remove(cred_id).is_some()
-                    && let Ok(encoded) = serde_json::to_string_pretty(&Value::Object(obj.clone()))
-                {
-                    let _ = fs::write(&p, encoded);
-                }
-                for k in obj.keys() {
-                    providers.push(json!({
-                        "id": k,
-                        "label": k,
-                        "detail": "Configured credential",
-                    }));
-                }
-            }
-        }
-        Ok(json!({ "providers": providers }))
     }
 
     fn manage_model_providers(&self, params: &Value) -> Result<Value, String> {

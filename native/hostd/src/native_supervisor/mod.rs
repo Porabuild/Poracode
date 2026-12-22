@@ -16,6 +16,7 @@
 //!   `RuntimeEventBuffer`, `HookCoordinator`, `ProviderRuntimeDispatcher`)
 
 pub mod acp_registry;
+pub(crate) mod agent_cli;
 pub mod binary_exec;
 mod browser_mcp;
 mod claude_mcp;

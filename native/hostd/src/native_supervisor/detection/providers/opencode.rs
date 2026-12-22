@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::binary::{
-    build_probe_command, parse_semver_triplet, read_binary_version_bounded,
+    InteractiveProbe, build_probe_command, parse_semver_triplet, read_binary_version_bounded,
     resolve_binary_with_search, run_command_with_timeout, spawn_interactive_probe, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
@@ -350,10 +350,100 @@ pub fn available_opencode_catalog(
     (caps, auth_state, provider_metadata)
 }
 
-fn spawn_opencode_v2_probe(
+/// The V2 HTTP API of a running `opencode serve`.
+pub(crate) struct OpenCodeApi {
+    base: String,
+    authorization: String,
+    location: String,
+    agent: ureq::Agent,
+}
+
+impl OpenCodeApi {
+    /// `base` must be a loopback address: the password travels with every call.
+    pub(crate) fn new(base: &str, password: &str) -> Option<Self> {
+        if !is_loopback_base_url(base) {
+            return None;
+        }
+        let home = user_home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .to_string_lossy()
+            .into_owned();
+        Some(Self {
+            base: base.to_owned(),
+            authorization: format!("Basic {}", STANDARD.encode(format!("opencode:{password}"))),
+            location: form_urlencoded::Serializer::new(String::new())
+                .append_pair("location[directory]", &home)
+                .finish(),
+            agent: ureq::Agent::config_builder()
+                .proxy(None)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(10)))
+                .build()
+                .into(),
+        })
+    }
+
+    pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
+        let url = format!("{}{path}?{}", self.base, self.location);
+        let response = self
+            .agent
+            .get(&url)
+            .header("Authorization", &self.authorization)
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(format!("OpenCode answered with status {status}."));
+        }
+        let mut raw = Vec::new();
+        response
+            .into_body()
+            .as_reader()
+            .take(8 * 1024 * 1024)
+            .read_to_end(&mut raw)
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        serde_json::from_slice(&raw).map_err(|_| "OpenCode sent an unreadable answer.".to_owned())
+    }
+
+    pub(crate) fn delete(&self, path: &str) -> Result<(), String> {
+        let response = self
+            .agent
+            .delete(format!("{}{path}", self.base))
+            .header("Authorization", &self.authorization)
+            .call()
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        match response.status().as_u16() {
+            200 | 204 => Ok(()),
+            status => Err(format!("OpenCode answered with status {status}.")),
+        }
+    }
+
+    /// Models and integrations come from plugins, which load after the server
+    /// starts listening.
+    pub(crate) fn await_activation(&self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !self
+            .get("/api/plugin")
+            .is_ok_and(|plugins| plugins["data"].as_array().is_some_and(|a| !a.is_empty()))
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// An `opencode serve` of this host's own, stopped when dropped.
+pub(crate) struct OpenCodeServer {
+    pub(crate) api: OpenCodeApi,
+    _process: InteractiveProbe<String>,
+}
+
+pub(crate) fn start_opencode_server(
     bin: &Path,
     env: &BTreeMap<String, String>,
-) -> Option<(ProbedCapabilities, Option<String>, Option<Value>)> {
+) -> Option<OpenCodeServer> {
     let mut cmd = build_probe_command(
         bin,
         &["serve", "--hostname=127.0.0.1", "--port=0", "--print-logs"],
@@ -406,60 +496,19 @@ fn spawn_opencode_v2_probe(
     let (Some(base), Some(pw)) = (base_url, password) else {
         return None;
     };
-    if !is_loopback_base_url(&base) {
-        return None;
-    }
+    Some(OpenCodeServer {
+        api: OpenCodeApi::new(&base, &pw)?,
+        _process: probe,
+    })
+}
 
-    let auth_header = format!("Basic {}", STANDARD.encode(format!("opencode:{pw}")));
-    let home = user_home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .to_string_lossy()
-        .into_owned();
-    let encoded_loc: String = form_urlencoded::Serializer::new(String::new())
-        .append_pair("location[directory]", &home)
-        .finish();
-
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .into();
-
-    let get_json = |path: &str| -> Option<Value> {
-        let url = format!("{base}{path}?{encoded_loc}");
-        let resp = agent
-            .get(&url)
-            .header("Authorization", &auth_header)
-            .header("Accept", "application/json")
-            .call()
-            .ok()?;
-        if resp.status().as_u16() != 200 {
-            return None;
-        }
-        let mut raw = Vec::new();
-        resp.into_body()
-            .as_reader()
-            .take(8 * 1024 * 1024)
-            .read_to_end(&mut raw)
-            .ok()?;
-        serde_json::from_slice(&raw).ok()
-    };
-
-    let activation_deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(plugins_val) = get_json("/api/plugin")
-            && plugins_val["data"]
-                .as_array()
-                .is_some_and(|a| !a.is_empty())
-        {
-            break;
-        }
-        if Instant::now() >= activation_deadline {
-            break;
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
+fn spawn_opencode_v2_probe(
+    bin: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<(ProbedCapabilities, Option<String>, Option<Value>)> {
+    let server = start_opencode_server(bin, env)?;
+    server.api.await_activation();
+    let get_json = |path: &str| server.api.get(path).ok();
 
     let models_val = get_json("/api/model");
     let providers_val = get_json("/api/provider");
@@ -467,7 +516,7 @@ fn spawn_opencode_v2_probe(
     let default_model_val = get_json("/api/model/default");
     let agents_val = get_json("/api/agent");
 
-    drop(probe);
+    drop(server);
 
     let models_raw = models_val
         .as_ref()

@@ -1,3 +1,4 @@
+use super::super::providers::account_support::credential_support;
 use super::*;
 
 #[test]
@@ -1527,6 +1528,12 @@ fn credential_management_is_limited_to_providers_with_keyed_stores() {
         );
     }
     for kind in ["opencode", "fx"] {
-        assert!(find_detection_spec(kind).is_some_and(|spec| spec.manages_credentials));
+        assert!(credential_support(kind).is_some());
     }
+    // Profiles keep their own accounts, so they do not inherit this.
+    assert!(credential_support("opencode:work").is_none());
+    let error = service
+        .manage_agent_credentials(&json!({ "agentKind": "opencode", "action": "remove" }))
+        .expect_err("removal needs a credential");
+    assert_eq!(error, "A credential is required.");
 }

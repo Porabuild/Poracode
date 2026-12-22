@@ -1763,7 +1763,7 @@ pub fn probe_commandcode(
 
 // ── 5. fx ───────────────────────────────────────────────────────────────────
 
-const FX_BACKENDS: &[(&str, &str, &str)] = &[
+pub(crate) const FX_BACKENDS: &[(&str, &str, &str)] = &[
     ("vercel-ai-gateway", "vercel", "Vercel AI Gateway"),
     ("codex", "codex", "Codex"),
     ("grok", "grok", "Grok"),
@@ -1795,7 +1795,7 @@ fn parse_fx_models_json(stdout: &str) -> Option<Vec<Value>> {
     mval["models"].as_array().cloned()
 }
 
-fn parse_fx_connected_providers(stdout: &str) -> Option<Vec<Value>> {
+pub(crate) fn parse_fx_connected_providers(stdout: &str) -> Option<Vec<Value>> {
     let st = serde_json::from_str::<Value>(stdout).ok()?;
     if st["kind"].as_str() != Some("status") {
         return None;
