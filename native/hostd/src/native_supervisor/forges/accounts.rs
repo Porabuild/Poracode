@@ -5,6 +5,12 @@ use std::time::Instant;
 
 use super::*;
 
+const ACCOUNT_UNAVAILABLE: &str = "Couldn't access the GitHub account";
+
+pub(super) fn is_account_unavailable(error: &str) -> bool {
+    error.starts_with(ACCOUNT_UNAVAILABLE)
+}
+
 const ACCOUNT_TTL: Duration = Duration::from_secs(10);
 pub(super) const ACCOUNT_MISMATCH: &str =
     "The source credential belongs to a different account. Select the correct account and retry.";
@@ -76,11 +82,8 @@ impl ForgeService {
         if let Some(token) = self.accounts.get(&key) {
             return Ok(token_env(&host, &token));
         }
-        let unavailable = || {
-            format!(
-                "Couldn't access the GitHub account \"{login}\". Run \"gh auth login\" and try again."
-            )
-        };
+        let unavailable =
+            || format!("{ACCOUNT_UNAVAILABLE} \"{login}\". Run \"gh auth login\" and try again.");
         // First the login `gh` stored, then one the environment provides.
         let token = [true, false]
             .into_iter()

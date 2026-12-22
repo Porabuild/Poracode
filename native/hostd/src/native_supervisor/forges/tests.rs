@@ -846,3 +846,28 @@ fn viewed_marks_from_earlier_releases_are_read_and_kept() {
         .unwrap_err();
     assert_eq!(fs::read_to_string(&stored).unwrap(), r#"{"version":2}"#);
 }
+
+#[test]
+fn only_an_unusable_login_blocks_polling() {
+    let poll = on_host(json!({}));
+    let run = |stderr: &'static str| {
+        let (service, runtime, _dir) = fake(move |_, invocation| {
+            if invocation.args.first().is_some_and(|arg| arg == "pr") {
+                return fail(1, stderr);
+            }
+            two_accounts(invocation)
+        });
+        let first = service.dispatch("ghPollPullRequests", &poll);
+        let second = service.dispatch("ghPollPullRequests", &poll);
+        (first, second, pr_calls(&runtime).len())
+    };
+    let (first, second, calls) = run("To get started with GitHub CLI, please run: gh auth login");
+    assert_eq!(first.unwrap()["problem"]["kind"], "authentication");
+    assert_eq!(second.unwrap()["status"], "blocked");
+    assert_eq!(calls, 1);
+
+    let (first, second, calls) = run("HTTP 502: Bad Gateway");
+    first.unwrap_err();
+    second.unwrap_err();
+    assert_eq!(calls, 2);
+}

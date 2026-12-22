@@ -188,12 +188,15 @@ struct PollingProblemEntry {
     retry_at_ms: u128,
 }
 
+type PollFlight = Arc<std::sync::OnceLock<Result<Value, String>>>;
+
 pub struct ForgeService {
     base_dir: PathBuf,
     events: Arc<EventBus>,
     http_agent: ureq::Agent,
     pub(super) runtime: Arc<dyn ForgeRuntime>,
     accounts: AccountCache,
+    poll_flights: Mutex<HashMap<String, PollFlight>>,
     wsl_http_helpers: Option<[String; 2]>,
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
     pub(super) azure_patch_flights: super::forges_bitbucket_azure::AzurePatchFlights,
@@ -229,6 +232,7 @@ impl ForgeService {
             http_agent,
             runtime: Arc::new(SystemRuntime::default()),
             accounts: AccountCache::default(),
+            poll_flights: Mutex::default(),
             wsl_http_helpers: http::forge_http_helpers(),
             polling_problems: Mutex::new(HashMap::new()),
             azure_patch_flights: Default::default(),

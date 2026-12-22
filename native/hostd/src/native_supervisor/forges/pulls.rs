@@ -127,69 +127,88 @@ impl ForgeService {
         Ok(Value::Object(obj))
     }
 
+    /// Callers that ask for the same thing while a poll runs share its answer.
     pub(super) fn poll_pull_requests(&self, params: &Value) -> Result<Value, String> {
         let scope = project_location_key(params.get("projectLocation").unwrap_or(&Value::Null));
+        let key = format!("{scope}\0{}\0{}", params["branch"], params["state"]);
+        let flight = Arc::clone(
+            self.poll_flights
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(key.clone())
+                .or_default(),
+        );
+        let result = flight
+            .get_or_init(|| self.poll_once(&scope, params))
+            .clone();
+        let mut flights = self.poll_flights.lock().unwrap_or_else(|p| p.into_inner());
+        if flights
+            .get(&key)
+            .is_some_and(|current| Arc::ptr_eq(current, &flight))
+        {
+            flights.remove(&key);
+        }
+        result
+    }
+
+    fn poll_once(&self, scope: &str, params: &Value) -> Result<Value, String> {
         let retry = params["retry"].as_bool().unwrap_or(false);
-        let now = now_ms();
         if !retry
             && let Ok(guard) = self.polling_problems.lock()
-            && let Some(entry) = guard.get(&scope)
-            && now < entry.retry_at_ms
+            && let Some(entry) = guard.get(scope)
+            && now_ms() < entry.retry_at_ms
         {
             return Ok(json!({ "status": "blocked", "problem": entry.problem }));
         }
-
-        let state = params["state"].as_str().unwrap_or("all");
-        let branch = params["branch"].as_str();
-        let repo_opt = match self.resolve_repo(params) {
-            Ok(r) => r,
-            Err(e) => {
-                return Ok(self.record_poll_problem(&scope, params, &e));
-            }
-        };
-        let Some(repo) = repo_opt else {
-            return Ok(json!({
-                "status": "ready",
-                "prs": {},
-                "pullRequests": [],
-            }));
-        };
-
-        match self.fetch_pr_summaries(&repo, state, branch) {
-            Ok(pull_requests) => {
+        match self.read_poll(params) {
+            Ok(ready) => {
                 if let Ok(mut guard) = self.polling_problems.lock() {
-                    guard.remove(&scope);
+                    guard.remove(scope);
                 }
-                let mut prs: Map<String, Value> = Map::new();
-                for item in &pull_requests {
-                    let head = item["headBranch"].as_str().unwrap_or_default().to_owned();
-                    if head.is_empty() {
-                        continue;
-                    }
-                    let num = item["pr"]["number"].as_u64().unwrap_or(0);
-                    let replace = prs
-                        .get(&head)
-                        .and_then(|existing| existing["number"].as_u64())
-                        .is_none_or(|prev| num > prev);
-                    if replace {
-                        prs.insert(head, item["pr"].clone());
-                    }
-                }
-                self.events.publish(json!({
-                    "type": "remote-forge-activity",
-                    "repository": repo.repository,
-                }));
-                let mut obj = Map::new();
-                obj.insert("status".into(), json!("ready"));
-                obj.insert("prs".into(), Value::Object(prs));
-                obj.insert("pullRequests".into(), Value::Array(pull_requests));
-                if let Some(acc) = &repo.account {
-                    obj.insert("viewerLogin".into(), json!(acc.login));
-                }
-                Ok(Value::Object(obj))
+                Ok(ready)
             }
-            Err(err) => Ok(self.record_poll_problem(&scope, params, &err)),
+            // Only a login or a `gh` that cannot be used will fail every poll alike.
+            Err(error) if is_gh_unavailable(&error) || is_account_unavailable(&error) => {
+                Ok(self.record_poll_problem(scope, params, &error))
+            }
+            Err(error) => Err(error),
         }
+    }
+
+    fn read_poll(&self, params: &Value) -> Result<Value, String> {
+        let Some(repo) = self.resolve_repo(params)? else {
+            return Ok(json!({ "status": "ready", "prs": {}, "pullRequests": [] }));
+        };
+        let state = params["state"].as_str().unwrap_or("all");
+        let pull_requests = self.fetch_pr_summaries(&repo, state, params["branch"].as_str())?;
+        let mut prs: Map<String, Value> = Map::new();
+        for item in &pull_requests {
+            let head = item["headBranch"].as_str().unwrap_or_default().to_owned();
+            if head.is_empty() {
+                continue;
+            }
+            let num = item["pr"]["number"].as_u64().unwrap_or(0);
+            let replace = prs
+                .get(&head)
+                .and_then(|existing| existing["number"].as_u64())
+                .is_none_or(|prev| num > prev);
+            if replace {
+                prs.insert(head, item["pr"].clone());
+            }
+        }
+        self.events.publish(json!({
+            "type": "remote-forge-activity",
+            "repository": repo.repository,
+        }));
+        let mut result = json!({
+            "status": "ready",
+            "prs": prs,
+            "pullRequests": pull_requests,
+        });
+        if let Some(account) = &repo.account {
+            result["viewerLogin"] = json!(account.login);
+        }
+        Ok(result)
     }
 
     pub(super) fn record_poll_problem(&self, scope: &str, params: &Value, err: &str) -> Value {
