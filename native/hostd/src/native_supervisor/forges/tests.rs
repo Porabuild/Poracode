@@ -219,11 +219,14 @@ fn forge_get_repository_on_temp_git_repo() {
         .expect("git remote add");
     assert!(add_remote.status.success());
 
-    // A closed port stands in for the host, so no real login is asked about.
+    // A listener that hangs up stands in for the host, so no real login is asked about.
+    let host = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = host.local_addr().expect("address");
+    std::thread::spawn(move || host.incoming().for_each(drop));
     let svc = ForgeService::new_with_api_override(
         dir.path().to_path_buf(),
         Arc::new(EventBus::new()),
-        "http://127.0.0.1:9".to_owned(),
+        format!("http://{address}"),
         "Bearer test".to_owned(),
     );
     assert!(svc.handles_method("forgeGetRepository"));
