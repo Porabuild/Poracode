@@ -131,7 +131,7 @@ mod wsl {
         ]
         .map(str::to_owned);
         let (status, stdout, _) = run_command_bounded(
-            "wsl.exe",
+            crate::native_supervisor::binary_exec::hidden_command("wsl.exe"),
             &args,
             Path::new("."),
             &[],

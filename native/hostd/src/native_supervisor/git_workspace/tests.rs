@@ -2446,6 +2446,30 @@ fn merge_to_source_and_entry_mutations_and_browse() {
 
 #[cfg(windows)]
 #[test]
+fn only_worktree_checkout_overrides_inherited_git_priority() {
+    use super::super::binary_exec::CREATE_NO_WINDOW;
+    use windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS;
+
+    let flags = |args: &[&str]| git_creation_flags(classify_git_process(args));
+    assert_eq!(
+        flags(&[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            "feature",
+            "path",
+            "main"
+        ]),
+        CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS.0
+    );
+    assert_eq!(flags(&["worktree", "list"]), CREATE_NO_WINDOW);
+    assert_eq!(flags(&["status", "--porcelain"]), CREATE_NO_WINDOW);
+    assert_eq!(flags(&["fetch", "origin"]), CREATE_NO_WINDOW);
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_git_wait_reports_exit_and_reaps_timed_out_child() {
     let mut quick = Command::new("cmd.exe")
         .args(["/d", "/c", "exit 7"])
@@ -2470,7 +2494,7 @@ fn run_command_bounded_kills_descendant_process_group_on_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let started = Instant::now();
     let err = run_command_bounded(
-        "sh",
+        super::super::binary_exec::hidden_command("sh"),
         &["-c".to_owned(), "sleep 10 & wait".to_owned()],
         dir.path(),
         &[],
