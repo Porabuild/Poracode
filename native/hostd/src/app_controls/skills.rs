@@ -4,18 +4,17 @@
 #[cfg(test)]
 mod tests;
 
-use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
 use super::arg_values::opt_str;
 use super::plugins::merged_overrides;
+use super::projects::thread_project;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
+use crate::native_supervisor::skills_plugins::read_bounded;
 
-const MAX_READ_SKILL_BYTES: u64 = 1024 * 1024;
 const MARKETPLACES: [&str; 2] = ["skills-sh", "skills-directory"];
 const SORTS: [&str; 4] = ["rank", "stars", "recent", "votes"];
 const SCOPES: [&str; 2] = ["global", "project"];
@@ -119,17 +118,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 
 /// The folder of a listed skill holds its SKILL.md; never buffer an oversized one.
 fn read_skill_file(folder: &str, id: &str) -> Result<String, String> {
-    let file = fs::File::open(Path::new(folder).join("SKILL.md"))
-        .map_err(|error| format!("Cannot read skill {id}: {error}"))?;
-    let mut content = Vec::new();
-    file.take(MAX_READ_SKILL_BYTES + 1)
-        .read_to_end(&mut content)
-        .map_err(|error| format!("Cannot read skill {id}: {error}"))?;
-    if content.len() as u64 > MAX_READ_SKILL_BYTES {
-        return Err(format!(
-            "Skill is too large to read through app controls: {id}"
-        ));
-    }
+    let content = read_bounded(&Path::new(folder).join("SKILL.md"))
+        .map_err(|error| format!("Cannot read skill {id}: {error}"))?
+        .ok_or_else(|| format!("Skill is too large to read through app controls: {id}"))?;
     Ok(String::from_utf8_lossy(&content).into_owned())
 }
 
@@ -229,7 +220,7 @@ impl AppControlsMcpServer {
         let project_id = opt_str(args, "projectId")?;
         let mut payload = self.skill_location(project_id)?;
         let thread = self.caller_thread(identity)?;
-        let target = project_id.or_else(|| thread.as_ref()?["projectId"].as_str());
+        let target = project_id.or_else(|| thread_project(thread.as_ref()?));
         let project = target.and_then(|id| self.require_project(id).ok());
         let overrides = merged_overrides(project.as_ref(), thread.as_ref());
         if !overrides.is_empty() {

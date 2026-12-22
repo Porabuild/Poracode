@@ -100,7 +100,7 @@ pub fn to_wsl_unc_path(distro: &str, linux_path: &str) -> Result<String, String>
 }
 
 /// [`to_wsl_unc_path`] for the distro and path of an accepted project location.
-pub(super) fn location_unc_path(distro: &str, linux_path: &str) -> String {
+pub(crate) fn location_unc_path(distro: &str, linux_path: &str) -> String {
     let normalized = linux_path.trim_start_matches('/').replace('/', "\\");
     format!(r"\\wsl.localhost\{distro}\{normalized}")
 }

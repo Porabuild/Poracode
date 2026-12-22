@@ -2,14 +2,15 @@
 //! invocation text, and the skill itself when the provider would not load it.
 //! The stored message keeps the invocation alone.
 
-use std::fs;
-use std::io::Read;
-
 use serde_json::{Value, json};
 
 use super::super::providers::skill_support::{Invocation, SkillSupport, skill_support};
+#[cfg(test)]
+use super::MAX_SKILL_FILE_BYTES;
 use super::roots::Environment;
-use super::{MAX_SKILL_FILE_BYTES, SKILL_FILE_NAME, SkillsPluginsService, frontmatter_value};
+use super::{SKILL_FILE_NAME, SkillsPluginsService, frontmatter_value, read_bounded};
+#[cfg(test)]
+use std::fs;
 
 const MAX_SKILL_CHARS: usize = 24_000;
 const MAX_TOTAL_CHARS: usize = 64_000;
@@ -207,13 +208,7 @@ fn read_skill(environment: &Environment, path: &str) -> Option<String> {
     if file.file_name()? != SKILL_FILE_NAME || !file.is_absolute() {
         return None;
     }
-    let mut text = String::new();
-    fs::File::open(file)
-        .ok()?
-        .take(MAX_SKILL_FILE_BYTES + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    (text.len() as u64 <= MAX_SKILL_FILE_BYTES).then_some(text)
+    String::from_utf8(read_bounded(&file).ok()??).ok()
 }
 
 #[cfg(test)]

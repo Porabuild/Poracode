@@ -33,7 +33,7 @@ mod roots;
 
 use roots::{Environment, LocatedRoot, canonical};
 
-const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
 const PLUGIN_CATALOG_STORE_VERSION: u32 = 3;
 const PLUGIN_ACCOUNT_STORE_VERSION: u32 = 1;
 const RECEIPT_FILE: &str = ".poracode-install.json";
@@ -1525,47 +1525,64 @@ fn is_provider_copy(folder: &Path, root: &LocatedRoot, managed: &[PathBuf]) -> b
             .is_some_and(|parent| managed.iter().any(|root| root == parent))
 }
 
-/// One frontmatter scalar of a SKILL.md, unquoted.
-fn frontmatter_value(path: &Path, key: &str) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(&text).lines();
-    if lines.next()?.trim() != "---" {
-        return None;
+/// The start of a file, up to one byte past the size limit.
+fn read_head(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_SKILL_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Reads a SKILL.md or manifest without buffering one over the size limit, for
+/// which it is `None`.
+pub(crate) fn read_bounded(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let bytes = read_head(path)?;
+    Ok((bytes.len() as u64 <= MAX_SKILL_FILE_BYTES).then_some(bytes))
+}
+
+/// The text frontmatter is read from. The head of an oversized SKILL.md still
+/// names and describes the skill.
+fn read_frontmatter_text(path: &Path) -> Option<String> {
+    let mut bytes = read_head(path).ok()?;
+    if bytes.len() as u64 > MAX_SKILL_FILE_BYTES
+        && let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        // The limit cut the last character in two.
+        bytes.truncate(error.valid_up_to());
     }
+    String::from_utf8(bytes).ok()
+}
+
+/// The frontmatter scalars of a SKILL.md, unquoted.
+fn frontmatter(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
+    let opened = lines.next().is_some_and(|line| line.trim() == "---");
     lines
-        .take_while(|line| !matches!(line.trim(), "---" | "..."))
+        .take_while(move |line| opened && !matches!(line.trim(), "---" | "..."))
         .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.trim() == key)
-        .map(|(_, value)| value.trim().trim_matches(['"', '\'']).to_owned())
+        .map(|(key, value)| (key.trim(), value.trim().trim_matches(['"', '\''])))
+}
+
+fn frontmatter_value(path: &Path, key: &str) -> Option<String> {
+    let text = read_frontmatter_text(path)?;
+    frontmatter(&text)
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| value.to_owned())
 }
 
 fn read_skill_frontmatter(path: &Path, fallback_name: &str) -> (String, String) {
-    let Ok(text) = fs::read_to_string(path) else {
-        return (fallback_name.to_owned(), String::new());
-    };
-    let mut name = None;
-    let mut desc = None;
-    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(&text).lines();
-    if lines.next().is_some_and(|l| l.trim() == "---") {
-        for line in lines {
-            let trimmed = line.trim();
-            if trimmed == "---" || trimmed == "..." {
-                break;
-            }
-            if let Some((k, v)) = trimmed.split_once(':') {
-                let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
-                match k.trim() {
-                    "name" if !val.is_empty() => name = Some(val),
-                    "description" => desc = Some(val),
-                    _ => {}
-                }
-            }
+    let text = read_frontmatter_text(path).unwrap_or_default();
+    let (mut name, mut description) = (fallback_name, "");
+    for (key, value) in frontmatter(&text) {
+        match key {
+            "name" if !value.is_empty() => name = value,
+            "description" => description = value,
+            _ => {}
         }
     }
-    (
-        name.unwrap_or_else(|| fallback_name.to_owned()),
-        desc.unwrap_or_default(),
-    )
+    (name.to_owned(), description.to_owned())
 }
 
 fn validate_skill_file(
@@ -1626,16 +1643,7 @@ fn read_plugin_json(root: &Path, relative: &str) -> Option<Value> {
     if !path.starts_with(root) || !path.is_file() {
         return None;
     }
-    let mut text = String::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_SKILL_FILE_BYTES + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    if text.len() as u64 > MAX_SKILL_FILE_BYTES {
-        return None;
-    }
-    serde_json::from_str(&text).ok()
+    serde_json::from_slice(&read_bounded(&path).ok()??).ok()
 }
 
 fn collect_trusted_plugin_mcp(
@@ -2126,17 +2134,11 @@ fn load_catalog_source(
     if !manifest_file.starts_with(&canonical_root) {
         return Err("Catalog manifest escapes its source.".to_owned());
     }
-    let mut text = String::new();
-    fs::File::open(&manifest_file)
+    let bytes = read_bounded(&manifest_file)
         .map_err(|e| format!("Failed reading marketplace.json: {e}"))?
-        .take(MAX_SKILL_FILE_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("Failed reading marketplace.json: {e}"))?;
-    if text.len() as u64 > MAX_SKILL_FILE_BYTES {
-        return Err("Catalog manifest exceeds the size limit.".to_owned());
-    }
+        .ok_or("Catalog manifest exceeds the size limit.")?;
     let parsed: Value =
-        serde_json::from_str(&text).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
     let name = parsed["name"].as_str().unwrap_or(&default_name).to_owned();
     let entries: Vec<Value> = parsed["plugins"]
         .as_array()

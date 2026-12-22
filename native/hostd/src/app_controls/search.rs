@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::AppControlsMcpServer;
 use super::arg_values::opt_str;
+use crate::worktree_location::directory_key;
 
 const FILE_RESULTS: usize = 50;
 
@@ -84,11 +85,7 @@ impl AppControlsMcpServer {
                 .flatten()
                 .filter_map(|project| {
                     let location = &project["location"];
-                    let key = if location["kind"] == "wsl" {
-                        "linuxPath"
-                    } else {
-                        "path"
-                    };
+                    let key = directory_key(location);
                     let name = project["name"].as_str().unwrap_or("");
                     let path = location[key].as_str().unwrap_or("");
                     (matches(name) || matches(path))

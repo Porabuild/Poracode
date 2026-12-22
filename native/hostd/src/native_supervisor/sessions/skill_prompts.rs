@@ -7,15 +7,12 @@ use serde_json::{Value, json};
 
 use super::launch_profile::AgentInstanceLaunch;
 use super::{ThreadSessionInner, ThreadSessionService, lock_unpoisoned, parse_env_map};
+use crate::worktree_location::directory_key;
 
 /// The project folder the thread's agent runs in: its worktree when it has one.
 pub(super) fn skill_location(payload: &Value, cwd: &str) -> Value {
     let mut location = payload["projectLocation"].clone();
-    let key = if location["kind"] == "wsl" {
-        "linuxPath"
-    } else {
-        "path"
-    };
+    let key = directory_key(&location);
     if location[key] != cwd
         && let Some(fields) = location.as_object_mut()
     {

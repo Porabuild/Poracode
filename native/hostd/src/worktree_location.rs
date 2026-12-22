@@ -2,6 +2,17 @@
 
 use serde_json::{Value, json};
 
+use crate::native_supervisor::wsl::location_unc_path;
+
+/// The field of a project location that holds its directory.
+pub(crate) fn directory_key(location: &Value) -> &'static str {
+    if location["kind"] == "wsl" {
+        "linuxPath"
+    } else {
+        "path"
+    }
+}
+
 /// The worktree a thread runs in, or the project root when it has none.
 /// Mirrors `resolveProjectLocation` in `src/shared/worktree.ts`.
 pub(crate) fn thread_location(project: &Value, thread: &Value) -> Value {
@@ -13,10 +24,7 @@ pub(crate) fn thread_location(project: &Value, thread: &Value) -> Value {
         let distro = project["distro"].as_str().unwrap_or_default();
         location["distro"] = json!(distro);
         location["linuxPath"] = json!(path);
-        location["uncPath"] = json!(format!(
-            "\\\\wsl.localhost\\{distro}\\{}",
-            path.trim_start_matches('/').replace('/', "\\")
-        ));
+        location["uncPath"] = json!(location_unc_path(distro, path));
     } else {
         location["path"] = json!(path);
     }

@@ -401,6 +401,13 @@ impl AppControlsMcpServer {
     }
 }
 
+/// The project a thread belongs to; the Home project counts as none.
+pub(super) fn thread_project(thread: &Value) -> Option<&str> {
+    thread["projectId"]
+        .as_str()
+        .filter(|id| *id != HOME_PROJECT_ID)
+}
+
 fn require_directory(path: &str) -> Result<(), String> {
     if Path::new(path).is_dir() {
         return Ok(());

@@ -1,7 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::fs;
+
 use super::*;
 use crate::app_controls::tests::test_mcp_with_supervisor;
+use crate::native_supervisor::skills_plugins::MAX_SKILL_FILE_BYTES;
 
 fn call(mcp: &AppControlsMcpServer, name: &str, args: Value) -> Result<Value, String> {
     mcp.dispatch_tool(name, &args, &McpThreadIdentity::default())
@@ -41,7 +44,7 @@ fn a_skill_is_imported_read_disabled_and_removed() {
     let folder = path.as_str().unwrap();
     fs::write(
         Path::new(folder).join("SKILL.md"),
-        format!("{body}{}", "x".repeat(MAX_READ_SKILL_BYTES as usize)),
+        format!("{body}{}", "x".repeat(MAX_SKILL_FILE_BYTES as usize)),
     )
     .unwrap();
     assert!(call(&mcp, "read_skill", json!({ "skillId": id })).is_err());

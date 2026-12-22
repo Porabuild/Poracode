@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 pub(super) use self::oauth::OauthWaits;
 use super::arg_values::opt_str;
+use super::projects::thread_project;
 use super::{
     AppControlsMcpServer, McpThreadIdentity, ToolSpec, contains_mcp_redaction, redact_mcp_server,
     req_str, restore_redacted_mcp_transport, tool,
@@ -221,13 +222,9 @@ impl AppControlsMcpServer {
     }
 
     fn calling_project(&self, identity: &McpThreadIdentity) -> Result<Option<Scope>, String> {
-        let Some(thread) = self.caller_thread(identity)? else {
-            return Ok(None);
-        };
-        match thread["projectId"].as_str() {
-            Some(id) if id != HOME_PROJECT_ID => Ok(self.project_scope(id).ok()),
-            _ => Ok(None),
-        }
+        let thread = self.caller_thread(identity)?;
+        let id = thread.as_ref().and_then(thread_project);
+        Ok(id.and_then(|id| self.project_scope(id).ok()))
     }
 
     fn required_project(&self, identity: &McpThreadIdentity) -> Result<Scope, String> {

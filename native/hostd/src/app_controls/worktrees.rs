@@ -7,6 +7,7 @@ use super::host::{arg, object, text};
 use super::*;
 use crate::db::HOME_PROJECT_ID;
 use crate::thread_commands::worktree_key;
+use crate::worktree_location::directory_key;
 
 impl AppControlsMcpServer {
     pub(super) fn worktree_tool(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
@@ -168,11 +169,7 @@ impl AppControlsMcpServer {
     fn open_threads_in(&self, location: &Value, path: &str) -> Result<Vec<String>, String> {
         let windows = location["kind"] == "windows";
         let folder = |location: &Value| {
-            let key = if location["kind"] == "wsl" {
-                "linuxPath"
-            } else {
-                "path"
-            };
+            let key = directory_key(location);
             (
                 location["kind"].clone(),
                 location["distro"].clone(),
@@ -296,11 +293,7 @@ fn resolve_path(location: &Value, path: &str) -> String {
     if absolute {
         return path.to_owned();
     }
-    let key = if location["kind"] == "wsl" {
-        "linuxPath"
-    } else {
-        "path"
-    };
+    let key = directory_key(location);
     let separator = if windows { '\\' } else { '/' };
     let mut parts: Vec<&str> = arg(location, key)
         .trim_end_matches(['/', '\\'])

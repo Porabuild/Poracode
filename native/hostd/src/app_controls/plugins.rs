@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use self::state::Plugin;
 pub(super) use self::state::merged_overrides;
 use super::arg_values::opt_str;
+use super::projects::thread_project;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
 use crate::native_supervisor::skills_plugins::is_valid_plugin_name;
@@ -100,13 +101,9 @@ impl AppControlsMcpServer {
                 self.require_project(id).map(Some)
             };
         }
-        let Some(thread) = self.caller_thread(identity)? else {
-            return Ok(None);
-        };
-        match thread["projectId"].as_str() {
-            Some(id) if id != HOME_PROJECT_ID => Ok(self.require_project(id).ok()),
-            _ => Ok(None),
-        }
+        let thread = self.caller_thread(identity)?;
+        let id = thread.as_ref().and_then(thread_project);
+        Ok(id.and_then(|id| self.require_project(id).ok()))
     }
 
     fn loaded_plugins(&self, project: Option<&Value>) -> Result<Vec<Value>, String> {

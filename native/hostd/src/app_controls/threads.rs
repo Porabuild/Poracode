@@ -8,6 +8,7 @@ use super::thread_launch::launch_segments;
 use super::*;
 use crate::db::HOME_PROJECT_ID;
 use crate::thread_commands::worktree_key;
+use crate::worktree_location::directory_key;
 
 /// Default and longest `wait_for_thread`, matching `appControlsMcpTiming.ts`.
 const WAIT_DEFAULT_SECONDS: u64 = 600;
@@ -621,14 +622,7 @@ pub(super) fn same_checkout(terminal: &Value, location: &Value, worktree_path: &
     let left = &terminal["projectLocation"];
     let windows = location["kind"] == "windows";
     let key = |value: &Value| value.as_str().map(|path| worktree_key(path, windows));
-    let path = |location: &Value| {
-        let field = if location["kind"] == "wsl" {
-            "linuxPath"
-        } else {
-            "path"
-        };
-        key(&location[field])
-    };
+    let path = |location: &Value| key(&location[directory_key(location)]);
     let lower = |value: &Value| value.as_str().map(str::to_lowercase);
     left["kind"] == location["kind"]
         && left["remoteServerId"] == location["remoteServerId"]
