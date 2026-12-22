@@ -12,7 +12,7 @@ impl ForgeService {
             return Err("Labels are not supported for bitbucket".to_owned());
         }
         if repo.forge != ForgeKind::GitHub {
-            return Ok(json!({ "labels": [], "truncated": false }));
+            return Err(unsupported(&repo));
         }
         let out = self.run_gh(
             &repo,
@@ -96,7 +96,7 @@ impl ForgeService {
             return Err("Labels are not supported for bitbucket".to_owned());
         }
         if repo.forge != ForgeKind::GitHub {
-            return Ok(Value::Null);
+            return Err(unsupported(&repo));
         }
         let num_str = pr_number.to_string();
         let mut args: Vec<String> = vec!["pr".into(), "edit".into(), num_str];
@@ -123,7 +123,7 @@ impl ForgeService {
             );
         }
         if repo.forge != ForgeKind::GitHub {
-            return Ok(json!({ "reviewers": [], "truncated": false }));
+            return Err(unsupported(&repo));
         }
         let query = params["query"]
             .as_str()
@@ -190,7 +190,7 @@ impl ForgeService {
             return Ok(Value::Null);
         }
         if repo.forge != ForgeKind::GitHub {
-            return Ok(Value::Null);
+            return Err(unsupported(&repo));
         }
         let num_str = pr_number.to_string();
         let mut args: Vec<String> = vec!["pr".into(), "edit".into(), num_str];
@@ -223,9 +223,31 @@ impl ForgeService {
                 self, &repo, pr_number, commit,
             );
         }
-        if repo.forge != ForgeKind::GitHub {
-            return Err("Commit diff is only implemented for GitHub".to_owned());
-        }
+        require_capability(&repo, "commitDiffs")?;
+        // Only commits the review lists: another SHA could reach history it never showed.
+        let number = params["prNumber"]
+            .as_u64()
+            .ok_or_else(|| "prNumber is required".to_owned())?
+            .to_string();
+        let listed = self.run_gh(
+            &repo,
+            &[
+                "pr",
+                "view",
+                &number,
+                "--json",
+                "commits",
+                "--jq",
+                ".commits[].oid",
+            ],
+        )?;
+        let wanted = commit.to_ascii_lowercase();
+        let mut matches = listed
+            .lines()
+            .filter(|oid| oid.to_ascii_lowercase().starts_with(&wanted));
+        let (Some(commit), None) = (matches.next(), matches.next()) else {
+            return Err("This commit is not part of the pull request.".to_owned());
+        };
         let diff = self.run_gh(
             &repo,
             &[
@@ -299,7 +321,23 @@ impl ForgeService {
             );
         }
         if repo.forge != ForgeKind::GitHub {
-            return self.api_submit_pr_review(&repo, pr_number, decision, body);
+            return Err(unsupported(&repo));
+        }
+        let number = pr_number.to_string();
+        let head = self.run_gh(
+            &repo,
+            &[
+                "pr",
+                "view",
+                &number,
+                "--json",
+                "headRefOid",
+                "--jq",
+                ".headRefOid",
+            ],
+        )?;
+        if !head.trim().eq_ignore_ascii_case(expected_head) {
+            return Err("The pull request changed after these line comments were drafted. Refresh and check them before submitting.".to_owned());
         }
         let event = match decision {
             "approve" => "APPROVE",

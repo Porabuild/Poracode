@@ -144,3 +144,23 @@ pub(super) fn unsupported(repo: &ResolvedRepo) -> String {
         repo.forge.as_str()
     )
 }
+
+/// Refuse what the repository's host cannot do, before anything is sent.
+pub(super) fn require_capability(repo: &ResolvedRepo, name: &str) -> Result<(), String> {
+    if repo.capabilities[name] == true {
+        Ok(())
+    } else {
+        Err(unsupported(repo))
+    }
+}
+
+pub(super) fn capability_lists(repo: &ResolvedRepo, name: &str, value: &str) -> Result<(), String> {
+    let listed = repo.capabilities[name]
+        .as_array()
+        .is_some_and(|values| values.iter().any(|entry| entry == value));
+    if listed {
+        Ok(())
+    } else {
+        Err(unsupported(repo))
+    }
+}

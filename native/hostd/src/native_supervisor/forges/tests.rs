@@ -684,3 +684,127 @@ fn descriptions_go_through_stdin_and_auto_merge_guards_the_head() {
             .any(|pair| pair == ["--search", "is:unmerged"])
     );
 }
+
+/// A GitLab checkout in WSL, whose requests are answered by the distro helper.
+fn gitlab(invocation: &Invocation) -> Result<ToolOutput, RunError> {
+    match invocation.program.as_str() {
+        "git" if invocation.args[0] == "remote" => ok(concat!(
+            "origin\thttps://gitlab.com/acme/app.git (fetch)\n",
+            "origin\thttps://gitlab.com/acme/app.git (push)\n",
+        )),
+        "git" => fail(1, ""),
+        "/bin/sh" => ok(&json!({
+            "ok": true,
+            "status": 200,
+            "headers": {},
+            "bodyBase64": base64::engine::general_purpose::STANDARD.encode(r#"{"username":"me"}"#),
+        })
+        .to_string()),
+        _ => ok("stored-token"),
+    }
+}
+
+fn sent(runtime: &FakeRuntime) -> Vec<Value> {
+    let calls = runtime.calls.lock().unwrap();
+    calls
+        .iter()
+        .filter(|(_, call)| call.program == "/bin/sh")
+        .map(|(_, call)| serde_json::from_slice(&call.input).unwrap())
+        .collect()
+}
+
+#[test]
+fn what_a_host_cannot_do_is_refused_and_not_reported_as_done() {
+    let (service, runtime, _dir) = fake(|_, invocation| gitlab(invocation));
+    for (method, payload) in [
+        (
+            "forgeSetPrLabels",
+            json!({ "prNumber": 2, "add": ["bug"], "remove": [] }),
+        ),
+        (
+            "forgeRequestPrReviewers",
+            json!({ "prNumber": 2, "add": [{ "id": "a" }], "remove": [] }),
+        ),
+        (
+            "forgeSetPrReaction",
+            json!({ "prNumber": 2, "content": "+1", "reacted": true }),
+        ),
+        ("forgeConvertPrToDraft", json!({ "prNumber": 2 })),
+        ("forgeGetPrReviewComments", json!({ "prNumber": 2 })),
+        ("forgeGetPrDiff", json!({ "prNumber": 2 })),
+        (
+            "forgeMergePr",
+            json!({ "prNumber": 2, "method": "merge", "admin": true }),
+        ),
+        ("forgeMergePr", json!({ "prNumber": 2, "method": "rebase" })),
+        (
+            "forgeMergePrAtHead",
+            json!({ "prNumber": 2, "method": "merge" }),
+        ),
+        (
+            "forgeSubmitPrReview",
+            json!({ "prNumber": 2, "decision": "request-changes", "body": "no" }),
+        ),
+    ] {
+        service
+            .dispatch(method, &on_host(payload))
+            .expect_err(method);
+    }
+    assert!(
+        sent(&runtime)
+            .iter()
+            .all(|request| request["method"] == "GET")
+    );
+}
+
+#[test]
+fn a_guarded_merge_names_the_reviewed_head() {
+    let (service, runtime, _dir) = fake(|_, invocation| gitlab(invocation));
+    service
+        .dispatch(
+            "forgeMergePrAtHead",
+            &on_host(json!({ "prNumber": 2, "method": "squash", "expectedHeadSha": "abc123" })),
+        )
+        .unwrap();
+    let merge = sent(&runtime).pop().unwrap();
+    assert_eq!(merge["method"], "PUT");
+    assert!(merge["body"].to_string().contains("abc123"), "{merge}");
+}
+
+#[test]
+fn review_drafts_and_commit_diffs_stay_within_the_reviewed_pull_request() {
+    let (service, runtime, _dir) = fake(|_, invocation| {
+        match invocation
+            .args
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()[..]
+        {
+            ["pr", "view", _, "--json", "headRefOid", ..] => ok("bbbbbbb\n"),
+            ["pr", "view", _, "--json", "commits", ..] => ok("aaaaaaaaaa\nbbbbbbbbbb\n"),
+            _ => two_accounts(invocation),
+        }
+    });
+    let stale = service
+        .dispatch(
+            "forgeSubmitPrReviewDraft",
+            &on_host(json!({
+                "prNumber": 7,
+                "decision": "comment",
+                "body": "x",
+                "expectedHeadSha": "aaaaaaa",
+                "comments": [],
+            })),
+        )
+        .unwrap_err();
+    assert!(stale.contains("changed"), "{stale}");
+    service
+        .dispatch(
+            "forgeGetPrCommitDiff",
+            &on_host(json!({ "prNumber": 7, "commit": "ccccccc" })),
+        )
+        .unwrap_err();
+    let calls = runtime.calls.lock().unwrap();
+    let posted = |arg: &String| arg.ends_with("/reviews") || arg.contains("/commits/");
+    assert!(!calls.iter().any(|(_, call)| call.args.iter().any(posted)));
+}

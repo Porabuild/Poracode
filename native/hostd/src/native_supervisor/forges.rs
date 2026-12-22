@@ -193,6 +193,7 @@ pub struct ForgeService {
     http_agent: ureq::Agent,
     pub(super) runtime: Arc<dyn ForgeRuntime>,
     accounts: AccountCache,
+    wsl_http_helpers: Option<[String; 2]>,
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
     pub(super) azure_patch_flights: super::forges_bitbucket_azure::AzurePatchFlights,
     viewed_files_lock: Mutex<()>,
@@ -227,6 +228,7 @@ impl ForgeService {
             http_agent,
             runtime: Arc::new(SystemRuntime::default()),
             accounts: AccountCache::default(),
+            wsl_http_helpers: http::forge_http_helpers(),
             polling_problems: Mutex::new(HashMap::new()),
             azure_patch_flights: Default::default(),
             viewed_files_lock: Mutex::new(()),
@@ -259,6 +261,7 @@ impl ForgeService {
     ) -> Self {
         let mut svc = Self::new(base_dir, events);
         svc.runtime = runtime;
+        svc.wsl_http_helpers = Some(["x64".to_owned(), "arm64".to_owned()]);
         svc
     }
 
@@ -297,6 +300,11 @@ impl ForgeService {
             "ghRerunWorkflowRun" => self.gh_rerun_workflow_run(params),
             "ghCancelWorkflowRun" => self.gh_cancel_workflow_run(params),
             "ghDeleteWorkflowRun" => self.gh_delete_workflow_run(params),
+            "ghMergePrAtHead" | "forgeMergePrAtHead"
+                if !params["expectedHeadSha"].is_string() =>
+            {
+                Err("The pull request head changed or is unavailable. Refresh and review it before merging.".to_owned())
+            }
             "ghMergePr" | "ghMergePrAtHead" | "forgeMergePr" | "forgeMergePrAtHead" => {
                 self.merge_pr(params)
             }

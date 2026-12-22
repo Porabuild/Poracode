@@ -207,16 +207,20 @@ impl ForgeService {
                     "{root}/projects/{}/merge_requests/{pr_number}/merge",
                     url_encode(&repo.repository)
                 );
-                self.http_json(
-                    repo,
-                    "PUT",
-                    &url,
-                    Some(&json!({ "squash": method == "squash" })),
-                )?;
+                let mut body = json!({ "squash": method == "squash" });
+                // The host refuses the merge when the head is another commit.
+                if let Some(sha) = expected_head {
+                    body["sha"] = json!(sha);
+                }
+                self.http_json(repo, "PUT", &url, Some(&body))?;
             }
             ForgeKind::Gitea | ForgeKind::Forgejo => {
                 let url = format!("{root}/repos/{}/pulls/{pr_number}/merge", repo.repository);
-                self.http_json(repo, "POST", &url, Some(&json!({ "Do": method })))?;
+                let mut body = json!({ "Do": method });
+                if let Some(sha) = expected_head {
+                    body["head_commit_id"] = json!(sha);
+                }
+                self.http_json(repo, "POST", &url, Some(&body))?;
             }
             _ => return Err("Merge not implemented for this forge".to_owned()),
         }
@@ -244,13 +248,16 @@ impl ForgeService {
                 let body = match state {
                     "closed" => json!({ "state_event": "close" }),
                     "open" => json!({ "state_event": "reopen" }),
-                    _ => json!({}),
+                    _ => return Err(unsupported(repo)),
                 };
                 self.http_json(repo, "PUT", &url, Some(&body))?;
             }
             ForgeKind::Gitea | ForgeKind::Forgejo => {
                 let url = format!("{root}/repos/{}/pulls/{pr_number}", repo.repository);
-                let g_state = if state == "closed" { "closed" } else { "open" };
+                let g_state = match state {
+                    "closed" | "open" => state,
+                    _ => return Err(unsupported(repo)),
+                };
                 self.http_json(repo, "PATCH", &url, Some(&json!({ "state": g_state })))?;
             }
             _ => return Err("PR state change not implemented for this forge".to_owned()),
@@ -317,7 +324,7 @@ impl ForgeService {
                 .unwrap_or_default();
             return Ok(json!({ "files": files }));
         }
-        Ok(json!({ "files": [] }))
+        Err(unsupported(repo))
     }
 
     pub(super) fn api_get_pr_diff(
@@ -336,7 +343,7 @@ impl ForgeService {
                 let url = format!("{root}/repos/{}/pulls/{pr_number}.diff", repo.repository);
                 self.http_text(repo, &url)?
             }
-            _ => String::new(),
+            _ => return Err(unsupported(repo)),
         };
         Ok(json!({ "diff": diff }))
     }
@@ -402,7 +409,7 @@ impl ForgeService {
                 self, repo, pr_number,
             );
         }
-        Ok(json!({ "comments": [], "threads": [] }))
+        Err(unsupported(repo))
     }
 
     pub(super) fn api_post_pr_comment(
@@ -448,17 +455,32 @@ impl ForgeService {
                 self, repo, pr_number, decision, body,
             );
         }
-        if repo.forge == ForgeKind::GitLab && decision == "approve" {
-            let root = self.api_root(repo);
-            let url = format!(
-                "{root}/projects/{}/merge_requests/{pr_number}/approve",
-                url_encode(&repo.repository)
-            );
-            self.http_json(repo, "POST", &url, None)?;
-            return Ok(Value::Null);
-        }
-        if !body.trim().is_empty() {
-            let _ = self.api_post_pr_comment(repo, pr_number, body)?;
+        let root = self.api_root(repo);
+        match repo.forge {
+            ForgeKind::Gitea | ForgeKind::Forgejo => {
+                let url = format!("{root}/repos/{}/pulls/{pr_number}/reviews", repo.repository);
+                let event = match decision {
+                    "approve" => "APPROVED",
+                    "request-changes" => "REQUEST_CHANGES",
+                    _ => "COMMENT",
+                };
+                self.http_json(
+                    repo,
+                    "POST",
+                    &url,
+                    Some(&json!({ "event": event, "body": body })),
+                )?;
+            }
+            ForgeKind::GitLab if decision == "approve" => {
+                let url = format!(
+                    "{root}/projects/{}/merge_requests/{pr_number}/approve",
+                    url_encode(&repo.repository)
+                );
+                self.http_json(repo, "POST", &url, None)?;
+            }
+            _ => {
+                self.api_post_pr_comment(repo, pr_number, body)?;
+            }
         }
         Ok(Value::Null)
     }

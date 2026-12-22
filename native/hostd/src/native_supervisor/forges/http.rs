@@ -112,7 +112,9 @@ impl ForgeService {
         place: &Place,
         request: &HttpRequest,
     ) -> Result<(u16, Vec<u8>), String> {
-        let helpers = forge_http_helpers()
+        let helpers = self
+            .wsl_http_helpers
+            .clone()
             .ok_or_else(|| "The WSL source host helper is not installed.".to_owned())?;
         let mut invocation = Invocation::new("/bin/sh", &["-c", WSL_HTTP_START, "sh"]);
         invocation.args.extend(helpers);
@@ -154,7 +156,7 @@ esac
 exec "$(wslpath -a -u "$helper")" --forge-http-stdio"#;
 
 /// The Linux helpers for x64 and arm64, as Windows paths.
-fn forge_http_helpers() -> Option<[String; 2]> {
+pub(super) fn forge_http_helpers() -> Option<[String; 2]> {
     let base = env::var_os("PORACODE_WSL_HELPERS_DIR")
         .map(PathBuf::from)
         .or_else(|| {

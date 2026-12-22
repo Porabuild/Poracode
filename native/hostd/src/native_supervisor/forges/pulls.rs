@@ -15,6 +15,9 @@ impl ForgeService {
         let body = params["body"].as_str().unwrap_or("");
         let is_draft = params["isDraft"].as_bool().unwrap_or(false);
 
+        if is_draft {
+            require_capability(&repo, "draft")?;
+        }
         if repo.forge != ForgeKind::GitHub {
             return self.api_create_pr(&repo, branch, base_branch, title, body, is_draft);
         }
@@ -280,6 +283,13 @@ impl ForgeService {
         let expected_head = params["expectedHeadSha"].as_str();
 
         if repo.forge != ForgeKind::GitHub {
+            if admin {
+                return Err(unsupported(&repo));
+            }
+            capability_lists(&repo, "mergeMethods", method)?;
+            if expected_head.is_some() {
+                require_capability(&repo, "expectedHeadMerge")?;
+            }
             return self.api_merge_pr(&repo, pr_number, method, expected_head, admin);
         }
 
@@ -306,6 +316,11 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        match target_state {
+            "open" => require_capability(&repo, "reopen")?,
+            "ready" | "draft" => require_capability(&repo, "draft")?,
+            _ => {}
+        }
         if repo.forge != ForgeKind::GitHub {
             return self.api_set_pr_state(&repo, pr_number, target_state);
         }
@@ -335,6 +350,14 @@ impl ForgeService {
             .ok_or_else(|| "prNumber is required".to_owned())?;
         let rebase = params["rebase"].as_bool().unwrap_or(false);
         if repo.forge != ForgeKind::GitHub {
+            require_capability(
+                &repo,
+                if rebase {
+                    "rebaseBranch"
+                } else {
+                    "updateBranch"
+                },
+            )?;
             return self.api_update_pr_branch(&repo, pr_number, rebase);
         }
         let num_str = pr_number.to_string();
@@ -481,6 +504,7 @@ impl ForgeService {
             return Err("Review body is required for comment or request-changes".to_owned());
         }
         if repo.forge != ForgeKind::GitHub {
+            capability_lists(&repo, "reviewDecisions", decision)?;
             return self.api_submit_pr_review(&repo, pr_number, decision, body);
         }
         let num_str = pr_number.to_string();
