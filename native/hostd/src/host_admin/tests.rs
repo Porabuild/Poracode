@@ -1068,8 +1068,11 @@ fn oauth_server_url() -> String {
         for mut stream in listener.incoming().flatten() {
             let mut request = Vec::new();
             let mut chunk = [0; 1024];
-            // The registration body is JSON and ends the request.
-            while !request.ends_with(b"\r\n\r\n") && !request.ends_with(b"}") {
+            // The registration has a JSON body, which can arrive after its headers.
+            // Closing the connection before reading it would reset it.
+            while !request.ends_with(b"}")
+                && (request.starts_with(b"POST ") || !request.ends_with(b"\r\n\r\n"))
+            {
                 match stream.read(&mut chunk) {
                     Ok(read) if read > 0 => request.extend_from_slice(&chunk[..read]),
                     _ => break,
