@@ -37,6 +37,7 @@ mod metadata;
 mod pulls;
 mod remote;
 mod rest;
+mod review_diff;
 mod review_store;
 mod runtime;
 #[cfg(test)]

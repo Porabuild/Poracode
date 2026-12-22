@@ -12,15 +12,6 @@ pub(super) fn project_location_key(loc: &Value) -> String {
     }
 }
 
-pub(super) fn viewed_files_key(repo: &ResolvedRepo, pr_number: u64) -> String {
-    format!(
-        "{}|{}|{}|{pr_number}",
-        repo.forge.as_str(),
-        repo.host,
-        repo.repository
-    )
-}
-
 pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     let candidate = Path::new(name);
     if candidate.is_absolute() && candidate.is_file() {

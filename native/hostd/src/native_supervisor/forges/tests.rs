@@ -808,3 +808,41 @@ fn review_drafts_and_commit_diffs_stay_within_the_reviewed_pull_request() {
     let posted = |arg: &String| arg.ends_with("/reviews") || arg.contains("/commits/");
     assert!(!calls.iter().any(|(_, call)| call.args.iter().any(posted)));
 }
+
+#[test]
+fn viewed_marks_from_earlier_releases_are_read_and_kept() {
+    let (service, _runtime, dir) = fake(|_, invocation| gitlab(invocation));
+    let stored = dir.path().join("review-viewed-files.json");
+    let key = r#"["gitlab","https://gitlab.com","me","acme/app",2]"#;
+    fs::write(
+        &stored,
+        json!({ "version": 1, "reviews": { key: [["a.rs", "ready:1:0:3:00000000"]], "other": [["b", "c"]] } })
+            .to_string(),
+    )
+    .unwrap();
+
+    let read = service
+        .dispatch("forgeGetPrViewedFiles", &on_host(json!({ "prNumber": 2 })))
+        .unwrap();
+    assert_eq!(read["files"][0]["path"], "a.rs");
+    service
+        .dispatch(
+            "forgeSetPrFileViewed",
+            &on_host(json!({ "prNumber": 2, "path": "d.rs", "fingerprint": "pending:1:1" })),
+        )
+        .unwrap();
+    let written: Value = serde_json::from_slice(&fs::read(&stored).unwrap()).unwrap();
+    assert_eq!(written["version"], 1);
+    assert_eq!(written["reviews"][key][1], json!(["d.rs", "pending:1:1"]));
+    assert_eq!(written["reviews"]["other"], json!([["b", "c"]]));
+
+    // A newer document is never written over.
+    fs::write(&stored, r#"{"version":2}"#).unwrap();
+    service
+        .dispatch(
+            "forgeSetPrFileViewed",
+            &on_host(json!({ "prNumber": 2, "path": "d.rs", "fingerprint": null })),
+        )
+        .unwrap_err();
+    assert_eq!(fs::read_to_string(&stored).unwrap(), r#"{"version":2}"#);
+}
