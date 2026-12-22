@@ -4,8 +4,8 @@
 
 use serde_json::{Value, json};
 
+use super::arg_values::page;
 use super::host::{arg, object};
-use super::threads::page_bounds;
 use super::*;
 
 const PAGE: u64 = 30;
@@ -93,32 +93,17 @@ impl AppControlsMcpServer {
                 .cmp(arg(left, "updatedAt"))
                 .then_with(|| arg(left, "id").cmp(arg(right, "id")))
         });
-        let mut page = args.clone();
-        if page.get("limit").is_none() {
-            page["limit"] = json!(PAGE);
-        }
-        let (start, end) = page_bounds(&page, matches.len());
-        let rows: Vec<Value> = matches[start..end]
-            .iter()
-            .map(|record| {
-                json!({
-                    "id": record["id"],
-                    "projectId": record["projectId"],
-                    "title": record["title"],
-                    "status": record["status"],
-                    "candidateCount": record["candidates"].as_array().map_or(0, Vec::len),
-                    "winnerThreadId": record["winnerThreadId"],
-                })
+        let mut answer = page(args, "experiments", &matches, Some(PAGE), |record| {
+            json!({
+                "id": record["id"],
+                "projectId": record["projectId"],
+                "title": record["title"],
+                "status": record["status"],
+                "candidateCount": record["candidates"].as_array().map_or(0, Vec::len),
+                "winnerThreadId": record["winnerThreadId"],
             })
-            .collect();
-        let mut answer = json!({
-            "revision": revision,
-            "count": matches.len(),
-            "experiments": rows,
         });
-        if end < matches.len() {
-            answer["nextOffset"] = json!(end);
-        }
+        answer["revision"] = json!(revision);
         Ok(answer)
     }
 

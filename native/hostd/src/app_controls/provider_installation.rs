@@ -93,17 +93,19 @@ impl AppControlsMcpServer {
                 only(args, &["action", "query", "offset", "limit"])?;
                 let query = opt_str(args, "query")?.map(|query| query.trim().to_lowercase());
                 let registry = self.call_supervisor("listAcpRegistry", json!({}))?;
-                registry_page(args, &registry, query.as_deref())
+                Ok(registry_page(args, &registry, query.as_deref()))
             }
             "installed" => {
                 only(args, &["action", "offset", "limit"])?;
                 let installed = self.installed_registry_agents()?;
-                page(
+                let installed: Vec<Value> = installed.into_values().collect();
+                Ok(page(
                     args,
                     "installed",
-                    installed.into_values().collect(),
-                    DEFAULT_LIMIT,
-                )
+                    &installed,
+                    Some(DEFAULT_LIMIT),
+                    Value::clone,
+                ))
             }
             action @ ("install" | "update_registry") => {
                 only(args, &["action", "agentId", "target"])?;
@@ -191,7 +193,7 @@ fn agent_env(value: &Value, key: &str) -> Result<Value, String> {
     }
 }
 
-fn registry_page(args: &Value, registry: &Value, query: Option<&str>) -> Result<Value, String> {
+fn registry_page(args: &Value, registry: &Value, query: Option<&str>) -> Value {
     let matches = |agent: &Value| {
         query.is_none_or(|query| {
             ["id", "name", "description"].iter().any(|field| {
@@ -214,7 +216,7 @@ fn registry_page(args: &Value, registry: &Value, query: Option<&str>) -> Result<
             Value::Object(fields)
         })
         .collect();
-    let mut reply = page(args, "agents", agents, DEFAULT_LIMIT)?;
+    let mut reply = page(args, "agents", &agents, Some(DEFAULT_LIMIT), Value::clone);
     reply["version"] = registry["version"].clone();
-    Ok(reply)
+    reply
 }

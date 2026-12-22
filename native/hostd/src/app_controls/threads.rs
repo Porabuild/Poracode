@@ -2,6 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::arg_values::page;
 use super::host::{arg, object, refuse_self, text, truncate};
 use super::thread_launch::launch_segments;
 use super::*;
@@ -125,7 +126,6 @@ impl AppControlsMcpServer {
                     .is_none_or(|wanted| status(thread) == wanted)
             })
             .collect();
-        let (start, end) = page_bounds(args, matches.len());
         let projects: HashMap<String, Value> = match self.read_op("read_projects", json!({}))? {
             Value::Array(projects) => projects
                 .into_iter()
@@ -133,18 +133,10 @@ impl AppControlsMcpServer {
                 .collect(),
             _ => HashMap::new(),
         };
-        let page: Vec<Value> = matches[start..end]
-            .iter()
-            .map(|thread| {
-                let project = projects.get(arg(thread, "projectId"));
-                thread_view(thread, project.unwrap_or(&Value::Null), &snapshots)
-            })
-            .collect();
-        let mut result = json!({ "count": matches.len(), "threads": page });
-        if end < matches.len() {
-            result["nextOffset"] = json!(end);
-        }
-        Ok(result)
+        Ok(page(args, "threads", &matches, None, |thread| {
+            let project = projects.get(arg(thread, "projectId"));
+            thread_view(thread, project.unwrap_or(&Value::Null), &snapshots)
+        }))
     }
 
     pub(super) fn require_caller(&self, identity: &McpThreadIdentity) -> Result<Value, String> {
@@ -622,18 +614,6 @@ impl AppControlsMcpServer {
         }
         Ok(result)
     }
-}
-
-/// `offset` and `limit` of a list tool, as indexes into `count` rows.
-pub(super) fn page_bounds(args: &Value, count: usize) -> (usize, usize) {
-    let number = |key: &str| {
-        args[key]
-            .as_u64()
-            .and_then(|value| usize::try_from(value).ok())
-    };
-    let start = number("offset").unwrap_or(0).min(count);
-    let end = number("limit").map_or(count, |limit| start.saturating_add(limit).min(count));
-    (start, end)
 }
 
 /// Mirrors `matchesWorkspaceTerminal` for the host's own shells.

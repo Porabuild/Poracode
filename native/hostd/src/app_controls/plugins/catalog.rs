@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::{MAX_QUERY, Plugin, plugin_name};
-use crate::app_controls::arg_values::opt_str;
+use crate::app_controls::arg_values::{opt_str, page_bounds};
 use crate::app_controls::{AppControlsMcpServer, ToolSpec, req_str, tool};
 
 const DEFAULT_LIMIT: u64 = 40;
@@ -188,8 +188,6 @@ impl AppControlsMcpServer {
         {
             return Err(format!("query must be 1 to {MAX_QUERY} characters."));
         }
-        let offset = args["offset"].as_u64().unwrap_or(0);
-        let limit = args["limit"].as_u64().unwrap_or(DEFAULT_LIMIT);
         let result = self.plugin_catalog(json!({ "action": "list" }))?;
         let catalogs: Vec<&Value> = list(&result, "catalogs")
             .filter(|catalog| catalog_id.is_none_or(|id| catalog["id"] == id))
@@ -231,10 +229,7 @@ impl AppControlsMcpServer {
             }
         }
         let total = matches.len();
-        let start = usize::try_from(offset).unwrap_or(total).min(total);
-        let end = start
-            .saturating_add(usize::try_from(limit).unwrap_or(total))
-            .min(total);
+        let (start, end) = page_bounds(args, total, Some(DEFAULT_LIMIT));
         let mut view = summary(&result, catalogs.iter().copied());
         view["unrefreshedCatalogIds"] = catalogs
             .iter()

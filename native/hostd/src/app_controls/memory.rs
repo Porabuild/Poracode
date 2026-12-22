@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::arg_values::page;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
 use crate::host_memory::{self, MemorySettings};
@@ -221,7 +222,7 @@ impl AppControlsMcpServer {
                 })
                 .collect()
         };
-        page(args, "list", rows)
+        Ok(memory_page(args, "list", &rows))
     }
 
     fn save_memory(&self, entry: &Value, caller: &Caller) -> Result<Value, String> {
@@ -303,7 +304,7 @@ impl AppControlsMcpServer {
                 row.as_object_mut().map(|row| row.remove("body"));
             }
         }
-        page(args, "suggestions", rows)
+        Ok(memory_page(args, "suggestions", &rows))
     }
 
     fn decide_memory_suggestion(&self, args: &Value, caller: &Caller) -> Result<Value, String> {
@@ -338,27 +339,10 @@ fn pick(entry: &Value, keys: &[&str]) -> Value {
         .into()
 }
 
-fn page(args: &Value, action: &str, rows: Vec<Value>) -> Result<Value, String> {
-    let number = |key: &str, default: u64| match &args[key] {
-        Value::Null => Ok(default),
-        value => value
-            .as_u64()
-            .ok_or_else(|| format!("{key} must be a non-negative integer.")),
-    };
-    let offset = number("offset", 0)?;
-    let limit = number("limit", PAGE_SIZE)?;
-    if !(1..=MAX_PAGE).contains(&limit) {
-        return Err(format!("limit must be between 1 and {MAX_PAGE}."));
-    }
-    let count = rows.len();
-    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(count);
-    let end = usize::try_from(limit).map_or(count, |limit| start.saturating_add(limit).min(count));
-    let entries: Vec<Value> = rows.into_iter().take(end).skip(start).collect();
-    let mut result = json!({ "action": action, "entries": entries, "count": count });
-    if end < count {
-        result["nextOffset"] = json!(end);
-    }
-    Ok(result)
+fn memory_page(args: &Value, action: &str, rows: &[Value]) -> Value {
+    let mut reply = page(args, "entries", rows, Some(PAGE_SIZE), Value::clone);
+    reply["action"] = json!(action);
+    reply
 }
 
 pub(super) fn specs() -> Vec<ToolSpec> {

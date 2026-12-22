@@ -101,7 +101,7 @@ fn registry_search_returns_public_fields_only() {
         { "id": "one", "name": "One", "description": "Edits code", "distribution": { "env": {} } },
         { "id": "two", "name": "Two", "description": "Reads logs" },
     ] });
-    let reply = registry_page(&json!({}), &registry, Some("code")).unwrap();
+    let reply = registry_page(&json!({}), &registry, Some("code"));
     assert_eq!(reply["version"], "1");
     assert_eq!(reply["count"], 1);
     assert_eq!(

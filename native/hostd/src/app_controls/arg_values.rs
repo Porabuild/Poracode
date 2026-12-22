@@ -17,24 +17,34 @@ pub(super) fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String>
     opt_str(args, key)?.ok_or_else(|| format!("{key} is required"))
 }
 
-/// One page of `rows` under `key`, chosen by the `offset` and `limit` arguments.
-pub(super) fn page(
+/// `offset` and `limit` as a range of `count` rows. Without a limit or a default
+/// the range runs to the last row.
+pub(super) fn page_bounds(
+    args: &Value,
+    count: usize,
+    default_limit: Option<u64>,
+) -> (usize, usize) {
+    let index = |value: u64| usize::try_from(value).unwrap_or(usize::MAX);
+    let start = args["offset"].as_u64().map_or(0, index).min(count);
+    let limit = args["limit"].as_u64().or(default_limit);
+    let end = limit.map_or(count, |limit| start.saturating_add(index(limit)).min(count));
+    (start, end)
+}
+
+/// One page of `rows` under `key`, with the `count` of all of them and
+/// `nextOffset` while more remain.
+pub(super) fn page<T>(
     args: &Value,
     key: &str,
-    rows: Vec<Value>,
-    default_limit: u64,
-) -> Result<Value, String> {
-    let offset = args["offset"].as_u64().unwrap_or(0);
-    let limit = args["limit"].as_u64().unwrap_or(default_limit);
-    let count = rows.len();
-    let offset = usize::try_from(offset).unwrap_or(usize::MAX);
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let end = offset.saturating_add(limit);
-    let rows: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
-    let mut reply = json!({ "count": count });
-    reply[key] = json!(rows);
-    if end < count {
+    rows: &[T],
+    default_limit: Option<u64>,
+    view: impl FnMut(&T) -> Value,
+) -> Value {
+    let (start, end) = page_bounds(args, rows.len(), default_limit);
+    let mut reply = json!({ "count": rows.len() });
+    reply[key] = rows[start..end].iter().map(view).collect();
+    if end < rows.len() {
         reply["nextOffset"] = json!(end);
     }
-    Ok(reply)
+    reply
 }

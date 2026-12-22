@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use super::arg_values::page;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
 use crate::project_commands::{ProjectCommandError, ProjectCommands, publish_projects_changed};
@@ -47,35 +48,11 @@ impl AppControlsMcpServer {
     }
 
     fn list_projects(&self, args: &Value) -> Result<Value, String> {
-        let number = |key: &str| match &args[key] {
-            Value::Null => Ok(None),
-            value => value
-                .as_u64()
-                .map(Some)
-                .ok_or_else(|| format!("{key} must be a non-negative integer.")),
-        };
-        let offset = number("offset")?.unwrap_or(0);
-        let limit = number("limit")?;
-        if limit.is_some_and(|limit| !(1..=MAX_PAGE).contains(&limit)) {
-            return Err(format!("limit must be between 1 and {MAX_PAGE}."));
-        }
         let projects = rows(self.db.execute_op("read_projects", &json!({})))?;
         let threads = array(self.db.threads(None)?)?;
-        let start = usize::try_from(offset)
-            .unwrap_or(usize::MAX)
-            .min(projects.len());
-        let end = limit
-            .and_then(|limit| usize::try_from(limit).ok())
-            .map_or(projects.len(), |limit| (start + limit).min(projects.len()));
-        let page: Vec<Value> = projects[start..end]
-            .iter()
-            .map(|project| project_view(project, &threads))
-            .collect();
-        let mut result = json!({ "projects": page, "count": projects.len() });
-        if end < projects.len() {
-            result["nextOffset"] = json!(end);
-        }
-        Ok(result)
+        Ok(page(args, "projects", &projects, None, |project| {
+            project_view(project, &threads)
+        }))
     }
 
     fn get_project(&self, args: &Value) -> Result<Value, String> {

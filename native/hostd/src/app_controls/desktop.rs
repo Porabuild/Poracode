@@ -156,9 +156,10 @@ impl AppControlsMcpServer {
             .ok_or("The desktop did not return a port snapshot.")?
             .iter()
             .filter(|row| port.is_none_or(|port| row["port"] == port))
-            .cloned()
-            .collect();
-        page(args, "ports", rows, DEFAULT_LIMIT)
+            .collect::<Vec<_>>();
+        Ok(page(args, "ports", &rows, Some(DEFAULT_LIMIT), |row| {
+            Value::clone(row)
+        }))
     }
 
     fn open_local_port(&self, args: &Value) -> Result<Value, String> {

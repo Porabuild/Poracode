@@ -2,9 +2,9 @@
 
 use serde_json::{Value, json};
 
+use super::arg_values::page;
 use super::checkout::Checkout;
 use super::host::{arg, object, page_text, text};
-use super::threads::page_bounds;
 use super::*;
 
 const READ_MAX_CHARS: u64 = 100_000;
@@ -38,16 +38,9 @@ impl AppControlsMcpServer {
             checkout.request(json!({ "directoryPath": arg(args, "directoryPath") })),
         )?;
         let entries = result["entries"].as_array().map_or(&[][..], Vec::as_slice);
-        let (start, end) = page_bounds(args, entries.len());
-        let mut answer = json!({
-            "projectId": checkout.project_id,
-            "directoryPath": result["directoryPath"],
-            "count": entries.len(),
-            "entries": entries[start..end].iter().map(entry).collect::<Vec<_>>(),
-        });
-        if end < entries.len() {
-            answer["nextOffset"] = json!(end);
-        }
+        let mut answer = page(args, "entries", entries, None, entry);
+        answer["projectId"] = json!(checkout.project_id);
+        answer["directoryPath"] = result["directoryPath"].clone();
         Ok(answer)
     }
 
