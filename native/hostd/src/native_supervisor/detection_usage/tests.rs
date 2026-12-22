@@ -1510,3 +1510,23 @@ fn normalize_cached_wsl_status_migrates_legacy_key_and_removes_it() {
     assert_eq!(norm_null["envDistro"], json!("Debian"));
     assert!(norm_null.get("wslDistro").is_none());
 }
+
+/// Removing a top-level key of a login file signs that provider out, so only
+/// providers whose entries are separate credentials may be listed or edited.
+#[test]
+fn credential_management_is_limited_to_providers_with_keyed_stores() {
+    let (_dir, service) = test_service();
+    for kind in ["claude", "codex", "grok"] {
+        // `list` never writes, so a regression here cannot touch a real login.
+        let error = service
+            .manage_agent_credentials(&json!({ "agentKind": kind, "action": "list" }))
+            .expect_err("login files are not credential lists");
+        assert_eq!(
+            error,
+            "This provider does not support credential management."
+        );
+    }
+    for kind in ["opencode", "fx"] {
+        assert!(find_detection_spec(kind).is_some_and(|spec| spec.manages_credentials));
+    }
+}
