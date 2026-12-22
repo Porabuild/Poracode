@@ -111,6 +111,8 @@ impl ThreadCommands<'_> {
         path: &str,
         thread_ids: &[String],
     ) -> Outcome<()> {
+        // Held until the rows are gone, so a stopped thread cannot start again.
+        let _removing = self.db.removals().remove_threads(thread_ids);
         for id in thread_ids {
             self.stop_thread(id)?;
         }

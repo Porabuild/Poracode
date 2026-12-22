@@ -474,11 +474,15 @@ impl NativeSupervisor {
         if self.terminal.handles_method(method) {
             return Some(self.terminal.dispatch(method, payload));
         }
-        if method == "createExperimentWorktrees"
-            && let Err(error) = crate::experiment_guard::check_preparation(&self.db, payload)
-        {
-            return Some(Err(error.message));
-        }
+        // Held until the worktrees exist, so a project removal takes them too.
+        let _preparing = if method == "createExperimentWorktrees" {
+            match crate::experiment_guard::check_preparation(&self.db, payload) {
+                Ok(claim) => Some(claim),
+                Err(error) => return Some(Err(error.message)),
+            }
+        } else {
+            None
+        };
         if method == "cloneRepo" {
             return Some(self.git_workspace.clone_repo(payload, Some(&self.forges)));
         }

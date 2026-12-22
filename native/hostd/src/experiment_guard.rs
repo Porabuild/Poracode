@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::command::{CommandError, Outcome};
 use crate::db::EmbeddedDb;
 use crate::http_v3::workspace::normalize_posix_path;
+use crate::removals::Claim;
 use crate::worktree_location::thread_location;
 
 #[cfg(test)]
@@ -165,13 +166,25 @@ pub fn check_procedure(db: &EmbeddedDb, procedure: &str, payload: &Value) -> Out
 }
 
 /// Refuses to create worktrees for an experiment that was removed while its
-/// request was on the way. Nothing would ever clean those worktrees up.
-pub fn check_preparation(db: &EmbeddedDb, payload: &Value) -> Outcome<()> {
+/// request was on the way. Nothing would ever clean those worktrees up. The
+/// claim holds off the project's removal while they are created.
+pub(crate) fn check_preparation<'a>(db: &'a EmbeddedDb, payload: &Value) -> Outcome<Claim<'a>> {
+    let project = preparation_owner(db, payload)?;
+    let Some(claim) = db.removals().prepare_in_project(&project) else {
+        return Err(preparation_refused());
+    };
+    // A removal that ended before the claim took the experiment with it.
+    preparation_owner(db, payload)?;
+    Ok(claim)
+}
+
+/// The project of the one experiment that asks for these worktrees.
+fn preparation_owner(db: &EmbeddedDb, payload: &Value) -> Outcome<String> {
     let (authority, records) = authority(db, json!({ "checkouts": true }))?;
     let requested = payload["candidates"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
-    let owners = records.iter().filter(|record| {
+    let mut owners = records.iter().filter(|record| {
         let has_project = authority["projects"]
             .as_array()
             .into_iter()
@@ -187,14 +200,21 @@ pub fn check_preparation(db: &EmbeddedDb, payload: &Value) -> Outcome<()> {
                 })
             })
     });
-    if !requested.is_empty() && owners.count() == 1 {
-        return Ok(());
+    match (owners.next(), owners.next()) {
+        (Some(owner), None) if !requested.is_empty() => owner["projectId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(preparation_refused),
+        _ => Err(preparation_refused()),
     }
-    Err(CommandError::new(
+}
+
+fn preparation_refused() -> CommandError {
+    CommandError::new(
         409,
         "experiment_changed",
         "The experiment was removed or changed before its worktrees were created.",
-    ))
+    )
 }
 
 struct Checkout {

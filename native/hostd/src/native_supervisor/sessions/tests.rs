@@ -132,6 +132,34 @@ fn app_controls_grants_are_scoped_to_their_session_lifetime() {
 }
 
 #[test]
+fn nothing_starts_in_a_thread_or_project_being_removed() {
+    let h = Harness::new(vec![]);
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("project");
+    h.db.upsert_thread(
+        &json!({"id":"stored", "projectId":"p", "title":"Thread", "agentKind":"codex", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("thread");
+    let start = |thread: &str| {
+        h.service
+            .dispatch("startThread", &gui_start_payload(thread, "codex", "hello"))
+    };
+    let removing = h.db.removals().remove_threads(&["t".to_owned()]);
+    assert!(start("t").unwrap_err().contains("being removed"));
+    drop(removing);
+    let removing = h.db.removals().remove_project("p");
+    assert!(start("stored").unwrap_err().contains("being removed"));
+    let mut fresh = gui_start_payload("new", "codex", "hello");
+    fresh["projectId"] = json!("p");
+    assert!(h.service.dispatch("startThread", &fresh).is_err());
+    assert!(h.backend.opened_configs().is_empty());
+    drop(removing);
+    start("stored").expect("start once the removal ended");
+}
+
+#[test]
 fn claude_profile_reaches_only_its_own_sidecar_session() {
     let h = Harness::new(vec![]);
     let home = h._dir.path().join("claude account");

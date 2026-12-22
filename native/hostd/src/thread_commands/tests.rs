@@ -625,3 +625,25 @@ fn a_failed_switch_does_not_undo_a_newer_change() {
         .unwrap_err();
     assert_eq!(host.row("a")["agentKind"], "third");
 }
+
+#[test]
+fn a_thread_cannot_start_while_its_worktree_is_removed() {
+    let host = Host::new();
+    host.in_tree("a", "tree", "feature");
+    host.tree("tree", "feature", false);
+    let path = host.path("tree");
+    let refused = || host.db.removals().refused_start("a", Some("p")).is_some();
+    let during = Cell::new(false);
+    let reply = |method: &str, _: &Value| {
+        if method == "gitRemoveWorktree" {
+            during.set(refused());
+        }
+        None
+    };
+    host.run_with(reply, |c| {
+        c.delete_worktree_group("p", &path, &owned(&["a"]))
+    })
+    .unwrap();
+    assert!(during.get());
+    assert!(!refused(), "released when the command ends");
+}

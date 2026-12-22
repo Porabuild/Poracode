@@ -110,6 +110,26 @@ impl ThreadSessionService {
             .map_err(ThreadCommandError::into_message)
     }
 
+    /// Refuses a start in a thread or project that is being removed.
+    fn refuse_removed(&self, thread_id: &str, payload: &Value) -> Result<(), String> {
+        let stored;
+        let project = match payload["projectId"].as_str() {
+            Some(id) => Some(id),
+            None => {
+                stored = self
+                    .inner
+                    .db
+                    .execute_op("read_thread", &json!({ "id": thread_id }))
+                    .map_err(|error| error.message)?;
+                stored["projectId"].as_str()
+            }
+        };
+        match self.inner.db.removals().refused_start(thread_id, project) {
+            Some((_, message)) => Err(message.to_owned()),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn admit_agent_start(
         &self,
         thread_id: &str,
@@ -269,6 +289,9 @@ impl ThreadSessionService {
 
         // Validate the launch before retiring the incumbent session.
         let (_admission, settings) = self.admit_agent_start(&thread_id, &cwd)?;
+        // Checked once admitted: a removal registers first, then waits for
+        // admitted starts before it closes the thread.
+        self.refuse_removed(&thread_id, payload)?;
         let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
         let instance = if let Some(id) = instance_id
             && (presentation_mode == PresentationMode::Gui || matches!(driver, "codex" | "claude"))

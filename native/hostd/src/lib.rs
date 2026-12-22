@@ -71,6 +71,7 @@ pub mod relay_client;
 mod remote_audit;
 pub mod remote_http_bridge;
 pub mod remote_profile;
+mod removals;
 pub mod runtime_download;
 pub mod scrollback;
 mod secret_keyring;

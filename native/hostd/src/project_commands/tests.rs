@@ -478,3 +478,28 @@ fn locations_and_default_names_follow_the_host_platform() {
     assert_eq!(target_path("C:\\", "n", &parent), "C:\\n");
     assert_eq!(target_path("/", "n", &derive_location("/", false)), "/n");
 }
+
+#[test]
+fn worktrees_are_not_prepared_for_a_project_being_removed() {
+    let host = Host::new();
+    host.seed(json!({}), 0);
+    seed_experiment(&host);
+    let requested = json!({ "candidates": [
+        { "threadId": "a", "ownerToken": "token-a", "branch": "a" },
+    ]});
+    let prepare = || crate::experiment_guard::check_preparation(&host.db, &requested).is_ok();
+    assert!(prepare());
+    let during = std::cell::Cell::new(false);
+    host.run_with(
+        json!({ "kind": "remove", "projectId": "p" }),
+        |method, _| {
+            if method == "removeExperimentWorktrees" {
+                during.set(prepare());
+            }
+            Ok(json!({ "confirmed": true, "candidates": [] }))
+        },
+    )
+    .0
+    .unwrap();
+    assert!(!during.get());
+}

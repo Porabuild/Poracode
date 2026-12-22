@@ -348,6 +348,7 @@ pub struct EmbeddedDb {
     runtime: Mutex<RuntimeEvidence>,
     profile: Mutex<poracode_hostdb_writer::reader::profile::Rollups>,
     unsaved_settlements: crate::command_receipts::UnsavedSettlements,
+    removals: crate::removals::Removals,
     // Attached once the settings file is open; until then the database copy is read.
     settings: std::sync::OnceLock<Arc<SettingsAuthority>>,
 }
@@ -367,8 +368,13 @@ impl EmbeddedDb {
             runtime: Mutex::default(),
             profile: Mutex::default(),
             unsaved_settlements: Default::default(),
+            removals: Default::default(),
             settings: Default::default(),
         })
+    }
+
+    pub(crate) fn removals(&self) -> &crate::removals::Removals {
+        &self.removals
     }
 
     pub(crate) fn unsaved_settlements(&self) -> &crate::command_receipts::UnsavedSettlements {
