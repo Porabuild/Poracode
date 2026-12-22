@@ -174,11 +174,14 @@ pub fn create(request: &CheckpointRequest<'_>) -> Result<CheckpointOutcome, Stri
     let changes: Vec<(Delta, PathBuf)> = {
         let mut options = DiffOptions::new();
         options
+            .update_index(false)
             .include_untracked(true)
             .recurse_untracked_dirs(true)
             .include_ignored(false);
         if let Some(ref pathspec) = relative_root_pathspec {
-            options.pathspec(pathspec);
+            options
+                .pathspec(pathspec)
+                .map_err(|err| error(format!("set checkpoint pathspec: {err}")))?;
         }
         let diff = repo
             .diff_index_to_workdir(Some(&index), Some(&mut options))

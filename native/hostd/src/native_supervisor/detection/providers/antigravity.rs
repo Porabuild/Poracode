@@ -4,10 +4,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::native_supervisor::detection::binary::{parse_semver_triplet, user_home_dir};
+use crate::native_supervisor::detection::binary::{
+    parse_semver_triplet, run_command_with_timeout, user_home_dir,
+};
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, base_cap_json, capitalize_word, make_model_option,
     strip_ansi,
@@ -16,6 +19,8 @@ use crate::native_supervisor::detection::capabilities::{
 const DEFAULT_EFFORT_SLUGS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
 const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION: (u32, u32, u32) = (1, 5, 4);
+// Verified with 1.6.2. Older CLIs may treat an unknown command as a prompt.
+const LOGIN_STATUS_MIN_VERSION: (u32, u32, u32) = (1, 6, 2);
 
 // Verified against the noninteractive `agy models` output of 1.5.32.
 // ACP has its own selection IDs and must retain its separate catalog.
@@ -705,7 +710,13 @@ pub fn probe_antigravity(
         .and_then(|env| env.get("AGY_API_KEY").cloned())
         .or_else(|| std::env::var("AGY_API_KEY").ok())
         .is_some_and(|key| !key.trim().is_empty());
-    probe_with_auth_context(bin, version, has_api_key, user_home_dir().as_deref())
+    probe_with_auth_context(
+        bin,
+        version,
+        has_api_key,
+        user_home_dir().as_deref(),
+        instance_env,
+    )
 }
 
 fn probe_with_auth_context(
@@ -713,9 +724,32 @@ fn probe_with_auth_context(
     version: Option<&str>,
     has_api_key: bool,
     home: Option<&Path>,
+    instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
+    let supports_login = version
+        .and_then(parse_semver_triplet)
+        .is_some_and(|v| v >= LOGIN_STATUS_MIN_VERSION);
+    let login_command = if supports_login { "agy login" } else { "agy" };
     let auth_state_cli = if has_api_key {
         Some("authenticated".to_owned())
+    } else if let Some(exe) = bin.filter(|_| supports_login) {
+        let mut env = instance_env.cloned().unwrap_or_default();
+        env.insert("AGY_DISABLE_AUTO_UPDATE".into(), "1".into());
+        let result = run_command_with_timeout(
+            exe,
+            &["login", "--status"],
+            &env,
+            home,
+            Duration::from_secs(4),
+        );
+        Some(
+            match result.status_code {
+                Some(0) => "authenticated",
+                Some(1) => "missing",
+                _ => "unknown",
+            }
+            .to_owned(),
+        )
     } else {
         home.map(|home| {
             if [".gemini/antigravity/auth.json", ".agy/auth.json"]
@@ -753,7 +787,7 @@ fn probe_with_auth_context(
         ..ProbedCapabilities::default()
     };
 
-    // These are known model selections. Discovery must never start agy or ACP.
+    // Use known model selections without starting an interactive CLI or ACP session.
     let effort_slugs: Vec<String> = DEFAULT_EFFORT_SLUGS
         .iter()
         .map(|s| (*s).to_owned())
@@ -961,7 +995,7 @@ fn probe_with_auth_context(
             "installed": bin.is_some(),
             "authState": cli_auth,
             "authUsesProviderLogin": true,
-            "loginCommand": "agy",
+            "loginCommand": login_command,
             "capabilities": cli_cap_obj,
         }),
     );
@@ -971,7 +1005,7 @@ fn probe_with_auth_context(
             "installed": true,
             "authState": cli_auth,
             "authUsesProviderLogin": true,
-            "loginCommand": "agy",
+            "loginCommand": login_command,
             "capabilities": gui_cap_obj,
         });
         runtime_variants.insert("acp".into(), acp_var);
@@ -985,12 +1019,12 @@ fn probe_with_auth_context(
 
     ProviderStatusOverlay {
         auth_state: auth_state_cli,
-        login_command: Some("agy".to_owned()),
+        login_command: Some(login_command.to_owned()),
         auth_methods: Some(vec![json!({
             "type": "terminal",
             "id": "antigravity-login",
             "name": "Antigravity login",
-            "args": [],
+            "args": if supports_login { vec!["login"] } else { vec![] },
         })]),
         update: Some(json!({
             "builtIn": { "binary": "agy", "args": ["update"] },
@@ -1028,6 +1062,46 @@ mod tests {
     }
 
     #[test]
+    fn login_status_drives_both_presentations_and_uses_a_finite_login_command() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir
+            .path()
+            .join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+        #[cfg(windows)]
+        std::fs::write(&binary, "@echo off\r\nif not \"%*\"==\"login --status\" exit /b 9\r\nexit /b %LOGIN_RESULT%\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &binary,
+                "#!/bin/sh\n[ \"$*\" = 'login --status' ] || exit 9\nexit \"$LOGIN_RESULT\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        for (code, expected) in [("0", "authenticated"), ("1", "missing"), ("2", "unknown")] {
+            let env = BTreeMap::from([("LOGIN_RESULT".to_owned(), code.to_owned())]);
+            let status = probe_with_auth_context(
+                Some(&binary),
+                Some("1.6.2"),
+                false,
+                Some(dir.path()),
+                Some(&env),
+            );
+            assert_eq!(status.auth_state.as_deref(), Some(expected));
+            assert_eq!(status.login_command.as_deref(), Some("agy login"));
+            assert_eq!(status.auth_methods.unwrap()[0]["args"], json!(["login"]));
+            let variants = status.runtime_variants.unwrap();
+            let presentations = status.presentation_auth_states.unwrap();
+            for (id, mode) in [("cli", "terminal"), ("acp", "gui")] {
+                assert_eq!(variants[id]["authState"], expected);
+                assert_eq!(variants[id]["loginCommand"], "agy login");
+                assert_eq!(presentations[mode], expected);
+            }
+        }
+    }
+
+    #[test]
     fn passive_detection_never_invokes_the_cli() {
         let dir = tempfile::tempdir().expect("tempdir");
         let binary = dir
@@ -1042,9 +1116,10 @@ mod tests {
             "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\n",
         );
         let probe = |version| {
-            probe_with_auth_context(Some(&binary), Some(version), false, Some(dir.path()))
+            probe_with_auth_context(Some(&binary), Some(version), false, Some(dir.path()), None)
         };
         let clean = probe("1.5.4");
+        assert_eq!(clean.login_command.as_deref(), Some("agy"));
         assert_eq!(
             clean.runtime_variants.as_ref().expect("variants")["acp"]["authState"],
             "missing"

@@ -48,9 +48,7 @@ class Android37MultihostInstrumentedTest {
 
     @After
     fun cleanUp() {
-        launchedActivity?.let { activity ->
-            instrumentation.runOnMainSync { activity.finish() }
-        }
+        launchedActivity?.let(instrumentation::finishAndAwaitDestroyed)
         launchedActivity = null
     }
 

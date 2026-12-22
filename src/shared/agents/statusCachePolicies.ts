@@ -4,7 +4,7 @@ export const acpGenericStatusCachePolicy = { kind: "acp-generic", minimumVersion
 
 export const antigravityStatusCachePolicy = {
   kind: "antigravity",
-  minimumVersion: 94,
+  minimumVersion: 95,
   retiredKinds: [LEGACY_ANTIGRAVITY_ACP_KIND],
 } as const;
 
@@ -14,7 +14,7 @@ export const codexStatusCachePolicy = { kind: "codex", minimumVersion: 94 };
 
 export const commandCodeStatusCachePolicy = { kind: "commandcode", minimumVersion: 94 };
 
-export const copilotStatusCachePolicy = { kind: "copilot", minimumVersion: 93 };
+export const copilotStatusCachePolicy = { kind: "copilot", minimumVersion: 95 };
 
 export const deepSeekStatusCachePolicy = { kind: "deepseek", minimumVersion: 93 };
 
