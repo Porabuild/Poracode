@@ -49,6 +49,7 @@ if ! grep -Fxq 'package:android' <<<"$packages" || grep -Fxq 'package:com.poraco
   echo "::error::Expected a fresh emulator without a Poracode installation." >&2
   exit 1
 fi
+bash ../scripts/ci-android-system-dialogs.sh
 adb install app/build/outputs/apk/debug/app-debug.apk
 adb shell dumpsys package com.poracode.mobile | grep -F 'minSdk=34'
 adb shell dumpsys package com.poracode.mobile | grep -F 'targetSdk=37'
