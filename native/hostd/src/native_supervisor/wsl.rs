@@ -96,8 +96,29 @@ pub fn to_wsl_unc_path(distro: &str, linux_path: &str) -> Result<String, String>
     if linux_path.contains('\0') {
         return Err("Linux path must not contain NUL bytes".to_owned());
     }
+    Ok(location_unc_path(distro, linux_path))
+}
+
+/// [`to_wsl_unc_path`] for the distro and path of an accepted project location.
+pub(crate) fn location_unc_path(distro: &str, linux_path: &str) -> String {
     let normalized = linux_path.trim_start_matches('/').replace('/', "\\");
-    Ok(format!(r"\\wsl.localhost\{distro}\{normalized}"))
+    format!(r"\\wsl.localhost\{distro}\{normalized}")
+}
+
+/// The `wsl.exe` arguments that run `command` inside `distro`, without a shell
+/// in between, starting in `cwd` when one is given.
+pub(super) fn exec_args(
+    distro: &str,
+    cwd: Option<&str>,
+    command: impl IntoIterator<Item = impl Into<String>>,
+) -> Vec<String> {
+    let mut args = vec!["-d".to_owned(), distro.to_owned()];
+    if let Some(cwd) = cwd {
+        args.extend(["--cd".to_owned(), cwd.to_owned()]);
+    }
+    args.push("--exec".to_owned());
+    args.extend(command.into_iter().map(Into::into));
+    args
 }
 
 /// Parse a `\\wsl.localhost\<distro>\<rest>` or `\\wsl$\<distro>\<rest>` UNC path.
@@ -687,121 +708,15 @@ pub struct WslCommandSpec {
     pub args: Vec<String>,
 }
 
+/// Picks the account's login shell, so a launch sees the same `PATH` as a
+/// terminal opened in the distribution.
+pub(super) const WSL_LOGIN_SHELL: &str = "shell=$(getent passwd \"$(id -u)\" | cut -d: -f7); \
+     [ -x \"$shell\" ] || shell=/bin/bash";
+
 pub(super) const WSL_PROVIDER_PATH: &str = r#"PATH="$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.pnpm:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.fnm/aliases/default/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin"
 for d in "$HOME/.nvm/versions/node/"*/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done
 export PATH
 "#;
-
-/// Build a direct, pipe-safe Codex launch in the selected WSL distribution.
-/// Profile homes and locale settings may cross into the distro. Host credentials
-/// and MCP grants are never forwarded.
-pub fn build_codex_wsl_launch(
-    distro: &str,
-    cwd: &str,
-    command: &str,
-    args: &[String],
-    env: &BTreeMap<String, String>,
-) -> Result<WslCommandSpec, String> {
-    let distro = validate_distro_name(distro)?;
-    if !cwd.starts_with('/')
-        || cwd.chars().any(|ch| ch.is_control())
-        || cwd.split('/').any(|part| part == "..")
-    {
-        return Err("WSL working directory must be an absolute Linux path".to_owned());
-    }
-    if command.is_empty()
-        || command.starts_with('-')
-        || command
-            .chars()
-            .any(|ch| ch.is_control() || matches!(ch, '\\' | '=' | ':'))
-        || command.split('/').any(|part| part == "..")
-        || (!command.starts_with('/')
-            && !command
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-')))
-        || [".exe", ".cmd", ".bat"]
-            .iter()
-            .any(|suffix| command.to_ascii_lowercase().ends_with(suffix))
-        || command == "/mnt"
-        || command.starts_with("/mnt/")
-        || (command.starts_with('/')
-            && command
-                .split('/')
-                .skip(1)
-                .any(|part| matches!(part, "" | ".")))
-    {
-        return Err("Codex command must be a Linux executable path or name".to_owned());
-    }
-    if args.iter().any(|arg| arg.contains('\0')) {
-        return Err("Codex arguments must not contain NUL bytes".to_owned());
-    }
-    let mut launch_args = vec![
-        "-d".to_owned(),
-        distro.to_owned(),
-        "--cd".to_owned(),
-        cwd.to_owned(),
-        "--exec".to_owned(),
-        "/usr/bin/env".to_owned(),
-        "--".to_owned(),
-    ];
-    if let Some(home) = env.get("CODEX_HOME") {
-        let mounted_drive = home
-            .strip_prefix("/mnt/")
-            .and_then(|rest| rest.split('/').next())
-            .is_some_and(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic());
-        if !home.starts_with('/')
-            || home == "/"
-            || home
-                .chars()
-                .any(|ch| ch.is_control() || matches!(ch, '\\' | ':'))
-            || home
-                .split('/')
-                .skip(1)
-                .any(|part| matches!(part, "" | "." | ".."))
-            || mounted_drive
-        {
-            return Err(
-                "Codex profile home must be an absolute distro-native Linux path".to_owned(),
-            );
-        }
-        launch_args.push(format!("CODEX_HOME={home}"));
-        for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
-            launch_args.push(format!("{key}="));
-        }
-        if env.contains_key("CODEX_OAUTH_TOKEN") {
-            launch_args.push("CODEX_OAUTH_TOKEN=".to_owned());
-        }
-    }
-    for key in ["LANG", "LC_ALL", "TERM"] {
-        if let Some(value) = env.get(key) {
-            if value.len() > 128
-                || !value
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '@'))
-            {
-                return Err("Invalid WSL locale or terminal setting".to_owned());
-            }
-            launch_args.push(format!("{key}={value}"));
-        }
-    }
-    let script = format!(
-        "{WSL_PROVIDER_PATH}{}",
-        r#"case "$1" in /*) d=${1%/*}; [ -n "$d" ] || d=/; PATH="$d:$PATH"; export PATH ;; esac
-exec "$@""#
-    );
-    launch_args.extend([
-        "/bin/sh".to_owned(),
-        "-c".to_owned(),
-        script,
-        "poracode-codex".to_owned(),
-        command.to_owned(),
-    ]);
-    launch_args.extend_from_slice(args);
-    Ok(WslCommandSpec {
-        program: "wsl.exe".to_owned(),
-        args: launch_args,
-    })
-}
 
 fn resolve_staged_helper_linux_path(
     staged_path: &str,
@@ -1606,125 +1521,6 @@ nameserver 192.168.50.1
         assert_eq!(none.kind, "none");
         assert_eq!(none.ip, None);
         assert!(none.candidates.is_empty());
-    }
-
-    #[test]
-    fn codex_wsl_launch_keeps_credentials_and_shell_syntax_out_of_arguments() {
-        let env = BTreeMap::from([
-            ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
-            ("OPENAI_API_KEY".to_owned(), "private-key".to_owned()),
-            (
-                "PORACODE_BROWSER_TOKEN".to_owned(),
-                "private-grant".to_owned(),
-            ),
-            ("WSLENV".to_owned(), "OPENAI_API_KEY".to_owned()),
-        ]);
-        let args = vec![
-            "-c".to_owned(),
-            "features.goals=true".to_owned(),
-            "app-server".to_owned(),
-        ];
-        let spec = build_codex_wsl_launch(
-            "Ubuntu 24.04",
-            "/home/me/a b",
-            "/home/me/bin/codex",
-            &args,
-            &env,
-        )
-        .expect("build WSL launch");
-        assert_eq!(spec.program, "wsl.exe");
-        assert_eq!(
-            &spec.args[..10],
-            [
-                "-d",
-                "Ubuntu 24.04",
-                "--cd",
-                "/home/me/a b",
-                "--exec",
-                "/usr/bin/env",
-                "--",
-                "LANG=en_US.UTF-8",
-                "/bin/sh",
-                "-c",
-            ]
-        );
-        assert!(spec.args[10].starts_with(WSL_PROVIDER_PATH));
-        assert_eq!(
-            &spec.args[11..],
-            [
-                "poracode-codex",
-                "/home/me/bin/codex",
-                "-c",
-                "features.goals=true",
-                "app-server"
-            ]
-        );
-        let literal = vec!["$(touch /tmp/nope)".to_owned(), "a'b".to_owned()];
-        let spec = build_codex_wsl_launch("Ubuntu", "/tmp", "codex", &literal, &BTreeMap::new())
-            .expect("build literal arguments");
-        assert_eq!(&spec.args[12..], literal);
-        assert!(spec.args[9].ends_with("exec \"$@\""));
-    }
-
-    #[test]
-    fn codex_wsl_profile_home_is_native_and_credentials_are_shadowed() {
-        let env = BTreeMap::from([
-            ("CODEX_HOME".to_owned(), "/home/me/.codex work".to_owned()),
-            ("OPENAI_API_KEY".to_owned(), "private-key".to_owned()),
-            ("CODEX_OAUTH_TOKEN".to_owned(), "private-token".to_owned()),
-        ]);
-        let spec = build_codex_wsl_launch("Ubuntu", "/tmp", "codex", &[], &env)
-            .expect("build profile launch");
-        assert_eq!(
-            &spec.args[7..12],
-            [
-                "CODEX_HOME=/home/me/.codex work",
-                "OPENAI_API_KEY=",
-                "CODEX_API_KEY=",
-                "CODEX_ACCESS_TOKEN=",
-                "CODEX_OAUTH_TOKEN=",
-            ]
-        );
-        assert_eq!(spec.args.last().map(String::as_str), Some("codex"));
-        for home in [
-            "",
-            "~/profile",
-            "C:\\Users\\me\\profile",
-            "/mnt/c/profile",
-            "/mnt/C/profile",
-            "/mnt//c/profile",
-            "//server/share",
-            "/home/../profile",
-            "/home/me/\0profile",
-        ] {
-            let env = BTreeMap::from([("CODEX_HOME".to_owned(), home.to_owned())]);
-            assert!(build_codex_wsl_launch("Ubuntu", "/tmp", "codex", &[], &env).is_err());
-        }
-    }
-
-    #[test]
-    fn codex_wsl_launch_rejects_non_linux_paths_and_invalid_values() {
-        let env = BTreeMap::new();
-        for command in [
-            r"C:\\Users\\me\\codex.exe",
-            "/mnt/c/bin/codex",
-            "codex.exe",
-            "../codex",
-            "-flag",
-            "A=B",
-        ] {
-            assert!(build_codex_wsl_launch("Ubuntu", "/tmp", command, &[], &env).is_err());
-        }
-        for cwd in ["relative", "/home/../tmp", "C:/tmp", "/tmp\0bad"] {
-            assert!(build_codex_wsl_launch("Ubuntu", cwd, "codex", &[], &env).is_err());
-        }
-        assert!(build_codex_wsl_launch("../bad", "/tmp", "codex", &[], &env).is_err());
-        assert!(
-            build_codex_wsl_launch("Ubuntu", "/tmp", "codex", &["bad\0arg".to_owned()], &env)
-                .is_err()
-        );
-        let invalid = BTreeMap::from([("LANG".to_owned(), "en_US;echo bad".to_owned())]);
-        assert!(build_codex_wsl_launch("Ubuntu", "/tmp", "codex", &[], &invalid).is_err());
     }
 
     #[test]

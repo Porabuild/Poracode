@@ -1,3 +1,6 @@
+use super::plugins::{
+    catalog_install_state, native_catalog_result, plugin_enable_state, summarize_plugin_inventory,
+};
 use super::*;
 use crate::auth::AuthStore;
 use tempfile::TempDir;
@@ -152,14 +155,14 @@ fn mcp_http_configuration_validates_url_and_headers_before_sealing() {
     for transport_type in ["http", "sse"] {
         let valid =
             server(json!({"type":transport_type, "url":"http://127.0.0.1:1234/mcp", "headers":{}}));
-        assert!(fix.service.validate_and_seal_mcp_server(&valid).is_ok());
+        assert!(seal_mcp(&fix.service, &valid).is_ok());
         for url in [
             "file:///tmp/mcp",
             "https://user:pass@example.com/mcp",
             "https://example.com/mcp#fragment",
         ] {
             let invalid = server(json!({"type":transport_type, "url":url}));
-            assert!(fix.service.validate_and_seal_mcp_server(&invalid).is_err());
+            assert!(seal_mcp(&fix.service, &invalid).is_err());
         }
         for headers in [
             json!({"Authorization":"one", "authorization":"two"}),
@@ -171,33 +174,9 @@ fn mcp_http_configuration_validates_url_and_headers_before_sealing() {
             let invalid = server(
                 json!({"type":transport_type, "url":"https://example.com/mcp", "headers":headers}),
             );
-            assert!(fix.service.validate_and_seal_mcp_server(&invalid).is_err());
+            assert!(seal_mcp(&fix.service, &invalid).is_err());
         }
     }
-}
-
-#[test]
-fn run_watch_drop_unsubscribes_and_joins() {
-    let events = Arc::new(EventBus::new());
-    let (subscription, receiver) = events.subscribe();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::new(AtomicBool::new(false));
-    let worker_stopped = Arc::clone(&stopped);
-    let worker = thread::spawn(move || {
-        let _ = receiver.recv();
-        worker_stopped.store(true, Ordering::Release);
-    });
-    let watch = RunWatch {
-        events: Arc::clone(&events),
-        subscription,
-        stop: Arc::clone(&stop),
-        worker: Some(worker),
-    };
-    assert_eq!(events.subscriber_count(), 1);
-    drop(watch);
-    assert_eq!(events.subscriber_count(), 0);
-    assert!(stop.load(Ordering::Acquire));
-    assert!(stopped.load(Ordering::Acquire));
 }
 
 #[test]
@@ -286,6 +265,11 @@ struct TestFixture {
     db: Arc<EmbeddedDb>,
 }
 
+fn seal_mcp(service: &HostAdminService, server: &Map<String, Value>) -> Result<Value, String> {
+    let command = Map::from_iter([("server".to_owned(), Value::Object(server.clone()))]);
+    service.submitted_mcp_server(&command)
+}
+
 fn ok_guard() -> Result<(), String> {
     Ok(())
 }
@@ -358,15 +342,12 @@ fn commands_against_a_running_desktop_use_its_key_and_create_no_other() {
     let server = json!({"id": "docs", "name": "docs", "transport": {
         "type": "http", "url": "https://docs.test/mcp", "headers": {"X-Key": "secret"}}});
     let server = server.as_object().expect("server");
-    assert!(fix.service.validate_and_seal_mcp_server(server).is_err());
+    assert!(seal_mcp(&fix.service, server).is_err());
 
     keyring
         .set_key_base64(&STANDARD.encode([7u8; 32]))
         .expect("desktop key");
-    let sealed = fix
-        .service
-        .validate_and_seal_mcp_server(server)
-        .expect("seal");
+    let sealed = seal_mcp(&fix.service, server).expect("seal");
     let value = sealed["transport"]["headers"]["X-Key"]
         .as_str()
         .expect("header");
@@ -553,6 +534,15 @@ fn projects_and_sessions_and_export_lifecycle() {
         json!({ "action": "sessions-export-start", "threadId": thread_id }),
     );
     let export_id = exp["exportId"].as_str().expect("eid").to_owned();
+    let second = exec_err(
+        &fix.service,
+        13,
+        json!({ "action": "sessions-export-start", "threadId": thread_id }),
+    );
+    assert!(
+        second.contains("Another session export is active"),
+        "{second}"
+    );
     let mut offset = 0u64;
     let mut raw_bytes = Vec::new();
     let final_sha = loop {
@@ -577,6 +567,26 @@ fn projects_and_sessions_and_export_lifecycle() {
     };
     assert_eq!(final_sha.len(), 64);
     assert!(!raw_bytes.is_empty());
+
+    let cancel = |export_id: &str| json!({ "action": "sessions-export-cancel", "threadId": thread_id, "exportId": export_id });
+    // Cancelling a finished export again succeeds; an unknown one does not.
+    assert_eq!(
+        exec_ok(&fix.service, 13, cancel(&export_id))["closed"],
+        true
+    );
+    assert!(exec_err(&fix.service, 13, cancel(&Uuid::new_v4().to_string())).contains("unknown"));
+    let next = exec_ok(
+        &fix.service,
+        13,
+        json!({ "action": "sessions-export-start", "threadId": thread_id }),
+    );
+    let skipped = exec_err(
+        &fix.service,
+        13,
+        json!({ "action": "sessions-export-read", "threadId": thread_id,
+            "exportId": next["exportId"], "offset": 5 }),
+    );
+    assert!(skipped.contains("offset mismatch"), "{skipped}");
 }
 
 #[test]
@@ -584,7 +594,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
     let fix = make_fixture();
     // Profile drivers & check-add & add & prepare & configure-checked & unset & remove
     let drivers = exec_ok(&fix.service, 5, json!({ "action": "providers-drivers" }));
-    assert_eq!(drivers["drivers"].as_array().expect("d").len(), 3);
+    assert_eq!(drivers["drivers"].as_array().expect("d").len(), 6);
 
     let check = exec_ok(
         &fix.service,
@@ -655,7 +665,8 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
         17,
         json!({ "action": "providers-inventory", "refresh": false }),
     );
-    assert_eq!(inv["scope"], json!("provider-inventory"));
+    assert_eq!(inv["observation"]["state"], json!("missing"));
+    assert_eq!(inv["configurationScope"], json!("host"));
     assert_eq!(inv["profiles"].as_array().expect("p").len(), 1);
 
     let _ = exec_ok(
@@ -676,7 +687,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
                 "id": "my-acp",
                 "displayName": "My ACP",
                 "definition": { "binary": "/usr/local/bin/my-acp", "cwd": "project", "authMode": "none" },
-                "environment": { "TOKEN": "abc" }
+                "environment": { "TOKEN": "fixture-token" }
             }
         }),
     );
@@ -688,21 +699,53 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
             "command": { "version": 1, "action": "inspect", "id": "my-acp" }
         }),
     );
-    let c_rev = c_insp["revision"].as_str().expect("crev").to_owned();
-    let _ = exec_ok(
+    let c_rev = c_insp["agent"]["revision"]
+        .as_str()
+        .expect("crev")
+        .to_owned();
+    assert_eq!(c_insp["scope"], "custom-native-acp");
+    assert_eq!(c_insp["agent"]["kind"], "acp-generic:my-acp");
+    assert_eq!(c_insp["agent"]["environmentNames"], json!(["TOKEN"]));
+    assert!(!c_insp.to_string().contains("fixture-token"), "{c_insp}");
+    let saved = fix.service.read_settings_map().expect("settings");
+    let instance = &saved["agentInstances"]["my-acp"];
+    assert_eq!(instance["driver"], "acp-generic");
+    assert_eq!(
+        instance["config"]["environmentCommands"]["native"],
+        json!({ "binary": "/usr/local/bin/my-acp" })
+    );
+    assert_ne!(instance["environment"]["TOKEN"]["value"], "fixture-token");
+    let configured = exec_ok(
         &fix.service,
         16,
         json!({
             "action": "custom-providers",
-            "command": { "version": 1, "action": "remove", "id": "my-acp", "expectedRevision": c_rev }
+            "command": { "version": 1, "action": "configure", "id": "my-acp",
+                "expectedRevision": c_rev, "enabled": false, "environment": { "TOKEN": "" } }
         }),
     );
+    assert_eq!(configured["agent"]["enabled"], false);
+    assert_eq!(configured["agent"]["environmentNames"], json!([]));
+    let remove = |revision: &str| {
+        json!({
+            "action": "custom-providers",
+            "command": { "version": 1, "action": "remove", "id": "my-acp",
+                "expectedRevision": revision }
+        })
+    };
+    assert!(exec_err(&fix.service, 16, remove(&c_rev)).contains("registration changed"));
+    let removed = exec_ok(
+        &fix.service,
+        16,
+        remove(configured["agent"]["revision"].as_str().expect("rev")),
+    );
+    assert_eq!(removed["removed"], true);
 
     // MCP CRUD
     let chk = exec_ok(
         &fix.service,
         9,
-        json!({ "action": "mcp-check-add", "serverId": "srv-1", "name": "Demo MCP" }),
+        json!({ "action": "mcp-check-add", "serverId": "srv-1", "name": "demo-mcp" }),
     );
     assert_eq!(chk["checked"], json!(true));
     let _ = exec_ok(
@@ -712,7 +755,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
             "action": "mcp-add",
             "server": {
                 "id": "srv-1",
-                "name": "Demo MCP",
+                "name": "demo-mcp",
                 "enabled": true,
                 "timeoutMs": 5000,
                 "disabledTools": [],
@@ -734,7 +777,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
             "expectedServerRevision": m_rev,
             "server": {
                 "id": "srv-1",
-                "name": "Demo MCP v2",
+                "name": "demo-mcp-v2",
                 "enabled": true,
                 "timeoutMs": 6000,
                 "disabledTools": [],
@@ -766,82 +809,23 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
 }
 
 #[test]
-fn catalog_source_validation_and_controlled_runs_flow() {
+fn catalog_sources_are_validated_before_the_supervisor() {
     let fix = make_fixture();
     let err = exec_err(
         &fix.service,
         12,
         json!({
             "action": "catalogs-add",
-            "source": { "type": "http", "url": "http://insecure.example.com" }
+            "source": { "type": "git", "url": "http://insecure.example.com" }
         }),
     );
     assert!(err.contains("HTTPS"));
 
-    let err = exec_err(
-        &fix.service,
-        12,
-        json!({
-            "action": "catalogs-add",
-            "source": { "type": "local", "path": "/tmp/cat" }
-        }),
-    );
+    let add = |path: &str| json!({ "action": "catalogs-add", "source": { "type": "local", "path": path } });
+    assert!(exec_err(&fix.service, 12, add("catalog")).contains("absolute host path"));
+    let root = fix.service.config.base_dir.join("catalog");
+    let err = exec_err(&fix.service, 12, add(root.to_str().expect("utf8")));
     assert!(err.contains("Supervisor runtime is unavailable"));
-
-    // Controlled runs options + directory prepare + interactive + tool events + cancel
-    let proj_dir = TempDir::new().expect("run dir");
-    let dir_opts = exec_ok(
-        &fix.service,
-        20,
-        json!({
-            "action": "run-directory-options",
-            "directory": proj_dir.path().to_str().expect("utf8"),
-            "agentKind": "codex"
-        }),
-    );
-    assert_eq!(dir_opts["created"], json!(true));
-    let project_id = dir_opts["project"]["id"].as_str().expect("pid").to_owned();
-
-    let tool_prep = exec_ok(
-        &fix.service,
-        24,
-        json!({
-            "action": "run-tool-events-prepare",
-            "command": {
-                "action": "run-interactive-prepare",
-                "command": {
-                    "action": "run-prepare",
-                    "projectId": project_id,
-                    "agentKind": "codex",
-                    "model": "gpt-5",
-                    "prompt": "Explain tests"
-                }
-            }
-        }),
-    );
-    assert_eq!(tool_prep["formatVersion"], json!(2));
-    let run_id = tool_prep["runId"].as_str().expect("rid").to_owned();
-
-    let read1 = exec_ok(
-        &fix.service,
-        15,
-        json!({ "action": "run-read", "runId": run_id, "cursor": 0 }),
-    );
-    assert_eq!(read1["finished"], json!(false));
-
-    let cancelled = exec_ok(
-        &fix.service,
-        15,
-        json!({ "action": "run-cancel", "runId": run_id }),
-    );
-    assert_eq!(cancelled["retired"], json!(true));
-
-    let read2 = exec_ok(
-        &fix.service,
-        15,
-        json!({ "action": "run-read", "runId": run_id, "cursor": 0 }),
-    );
-    assert_eq!(read2["finished"], json!(true));
 }
 
 #[test]
@@ -926,5 +910,254 @@ fn mcp_oauth_and_plugin_account_dispatch_matches_native_supervisor_methods() {
     assert_eq!(
         service.retire_thread_runtime("nonexistent-thread"),
         Ok(true)
+    );
+}
+
+#[test]
+fn profile_removal_drops_the_settings_keyed_by_its_agent_kinds() {
+    let fix = make_fixture();
+    for id in ["work", "keep"] {
+        let added = exec_ok(
+            &fix.service,
+            1,
+            json!({
+                "action": "providers-add",
+                "profile": { "id": id, "driver": "cursor", "displayName": id }
+            }),
+        );
+        assert_eq!(added, json!({ "profileId": id, "saved": true }));
+    }
+    let settings = fix.service.require_settings().expect("settings");
+    let snapshot = settings.read_full().expect("snapshot");
+    assert_eq!(
+        snapshot.settings["agentInstances"]["work"]["driver"],
+        "grok"
+    );
+    let patch = json!({
+        "disabledAgents": ["cursor:work", "grok:keep"],
+        "hiddenModels": { "grok:work-sdk": ["a"], "grok:keep-sdk": ["b"] },
+        "providerOrder": ["grok:work", "claude"],
+    });
+    fix.service
+        .patch_settings(
+            patch.as_object().cloned().expect("patch"),
+            snapshot.sequence,
+        )
+        .expect("saved");
+
+    let removed = exec_ok(
+        &fix.service,
+        2,
+        json!({ "action": "providers-remove", "instanceId": "work" }),
+    );
+    assert_eq!(removed, json!({ "removed": "work" }));
+    let after = settings.read_full().expect("snapshot").settings;
+    assert_eq!(after["disabledAgents"], json!(["grok:keep"]));
+    assert_eq!(after["hiddenModels"], json!({ "grok:keep-sdk": ["b"] }));
+    assert_eq!(after["providerOrder"], json!(["claude"]));
+    assert!(after["agentInstances"].get("work").is_none());
+}
+
+#[test]
+fn provider_summaries_omit_absent_fields_instead_of_sending_null() {
+    let summary = super::providers::admin_provider_summary(&json!({
+        "kind": "codex",
+        "label": "Codex",
+        "installed": true,
+        "version": null,
+        "authState": "authenticated",
+        "secret": "not an admin field",
+        "runtimeVariants": { "acp": {} },
+    }));
+    assert_eq!(
+        summary,
+        json!({
+            "kind": "codex",
+            "label": "Codex",
+            "installed": true,
+            "authState": "authenticated",
+            "runtimes": ["acp"],
+        })
+    );
+}
+
+#[test]
+fn a_current_status_cache_file_is_read_without_discovery() {
+    use crate::native_supervisor::detection::status_cache::{
+        STATUS_CACHE_VERSION, status_cache_path_for,
+    };
+    let fix = make_fixture();
+    let path = status_cache_path_for(fix._dir.path());
+    std::fs::create_dir_all(path.parent().expect("cache dir")).expect("cache dir");
+    let env = if cfg!(windows) { "windows" } else { "posix" };
+    let cache = json!({
+        "version": STATUS_CACHE_VERSION,
+        "windows": [{
+            "kind": "codex", "label": "Codex", "installed": true,
+            "authState": "authenticated", "envKind": env,
+        }],
+        "wsl": [],
+    });
+    std::fs::write(&path, cache.to_string()).expect("cache file");
+
+    let inventory = exec_ok(
+        &fix.service,
+        17,
+        json!({ "action": "providers-inventory", "refresh": false }),
+    );
+    assert_eq!(
+        inventory["observation"],
+        json!({ "source": "saved-cache", "state": "available", "version": STATUS_CACHE_VERSION })
+    );
+    assert_eq!(inventory["providers"][0]["kind"], "codex");
+}
+
+fn native_supervisor_fixture() -> TestFixture {
+    let mut fix = make_fixture();
+    let base_dir = fix._dir.path().to_path_buf();
+    let events = Arc::new(EventBus::new());
+    let native = crate::native_supervisor::NativeSupervisor::new_direct(
+        base_dir.clone(),
+        Arc::clone(&fix.db),
+        Arc::clone(&events),
+        Arc::new(crate::scrollback::TerminalScrollbackPersistence::new(
+            Arc::clone(&fix.db),
+            crate::scrollback::TerminalScrollbackOptions::default(),
+        )),
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    fix.service = fix.service.with_native_supervisor(Arc::new(native));
+    fix
+}
+
+#[test]
+fn mcp_definitions_apply_schema_defaults_and_refuse_private_fields() {
+    let fix = make_fixture();
+    let add = |server: Value| json!({ "action": "mcp-add", "server": server });
+    let server = json!({ "id": "a", "name": "docs",
+        "transport": { "type": "stdio", "command": "docs-mcp" } });
+    exec_ok(&fix.service, 7, add(server.clone()));
+    let saved = fix.service.read_settings_map().expect("settings")["mcpServers"][0].clone();
+    assert_eq!(saved["description"], "");
+    assert_eq!(saved["enabled"], true);
+    assert_eq!(saved["timeoutMs"], 30_000);
+    assert_eq!(saved["transport"]["args"], json!([]));
+    assert_eq!(saved["transport"]["env"], json!({}));
+
+    assert!(exec_err(&fix.service, 7, add(server)).contains("already uses this ID"));
+    let same_name = json!({ "id": "b", "name": "DOCS",
+        "transport": { "type": "stdio", "command": "docs-mcp" } });
+    assert!(exec_err(&fix.service, 7, add(same_name)).contains("already uses this name"));
+    let redacted = json!({ "id": "c", "name": "masked", "transport": {
+        "type": "stdio", "command": "x", "env": { "KEY": "\u{ab}redacted\u{bb}" } } });
+    assert!(exec_err(&fix.service, 7, add(redacted)).contains("redaction markers"));
+    let private = json!({ "id": "d", "name": "private", "credentialRef": "x",
+        "transport": { "type": "stdio", "command": "x" } });
+    assert!(exec_err(&fix.service, 7, add(private)).contains("Unsupported MCP definition"));
+    let reserved = json!({ "id": "e", "name": "poracode",
+        "transport": { "type": "stdio", "command": "x" } });
+    assert!(exec_err(&fix.service, 7, add(reserved)).contains("Invalid MCP server name"));
+}
+
+/// An MCP server without sign-in metadata that registers any client.
+fn oauth_server_url() -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind MCP server");
+    let address = listener.local_addr().expect("address");
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            // The registration has a JSON body, which can arrive after its headers.
+            // Closing the connection before reading it would reset it.
+            while !request.ends_with(b"}")
+                && (request.starts_with(b"POST ") || !request.ends_with(b"\r\n\r\n"))
+            {
+                match stream.read(&mut chunk) {
+                    Ok(read) if read > 0 => request.extend_from_slice(&chunk[..read]),
+                    _ => break,
+                }
+            }
+            let (status, body) = if request.starts_with(b"POST ") {
+                ("201 Created", r#"{"client_id":"client"}"#)
+            } else {
+                ("404 Not Found", "")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{address}/mcp")
+}
+
+fn save_oauth_server(fix: &TestFixture) -> String {
+    exec_ok(
+        &fix.service,
+        7,
+        json!({ "action": "mcp-add", "server": { "id": "srv", "name": "oauth",
+            "transport": { "type": "http", "url": oauth_server_url() } } }),
+    );
+    exec_ok(
+        &fix.service,
+        10,
+        json!({ "action": "mcp-auth-status", "serverId": "srv" }),
+    )["serverRevision"]
+        .as_str()
+        .expect("revision")
+        .to_owned()
+}
+
+#[test]
+fn mcp_login_is_cancelled_when_the_caller_disconnects_or_cancels() {
+    let fix = native_supervisor_fixture();
+    let revision = save_oauth_server(&fix);
+    let command = |action: &str, operation: &str| {
+        json!({ "action": action, "operationId": operation, "serverId": "srv",
+            "expectedServerRevision": revision })
+    };
+
+    let gone = "11111111-1111-4111-8111-111111111111";
+    let started = exec_ok(&fix.service, 11, command("mcp-auth-start", gone));
+    assert_eq!(started["authorization"]["status"], "redirect", "{started}");
+    assert_eq!(
+        started["target"],
+        json!({ "scope": "saved-user", "serverId": "srv" })
+    );
+    let began = Instant::now();
+    let disconnects = || {
+        if began.elapsed() > Duration::from_millis(300) {
+            return Err("The caller disconnected.".to_owned());
+        }
+        Ok(())
+    };
+    let reply = fix.service.execute_request(
+        &json!({ "adminVersion": 11, "command": command("mcp-auth-wait", gone) }),
+        &disconnects,
+    );
+    let text = reply.map_or_else(|error| error, |reply| reply.to_string());
+    assert!(text.contains("The caller disconnected."), "{text}");
+    assert!(!text.contains("retirement was not confirmed"), "{text}");
+    assert!(began.elapsed() < Duration::from_secs(20));
+
+    let cancelled = "22222222-2222-4222-8222-222222222222";
+    exec_ok(&fix.service, 11, command("mcp-auth-start", cancelled));
+    let service = &fix.service;
+    let waited = thread::scope(|scope| {
+        let waiter = scope.spawn(|| exec_ok(service, 11, command("mcp-auth-wait", cancelled)));
+        thread::sleep(Duration::from_millis(300));
+        let receipt = exec_ok(
+            service,
+            11,
+            json!({ "action": "integration-auth-cancel", "operationId": cancelled }),
+        );
+        assert_eq!(receipt["cancelled"], true);
+        waiter.join().expect("waiter")
+    });
+    assert_eq!(
+        waited["authorization"],
+        json!({ "status": "error", "message": "Sign-in was canceled." })
     );
 }

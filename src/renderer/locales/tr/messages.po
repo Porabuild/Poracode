@@ -3611,6 +3611,8 @@ msgstr "Seçilen cihazdan canlı giriş seviyesini kontrol edin."
 msgid "Check the supported languages before downloading."
 msgstr "İndirmeden önce desteklenen dilleri kontrol edin."
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Checked"
 msgstr "İşaretli"
@@ -11795,10 +11797,12 @@ msgstr "Model yüzeyi"
 msgid "Model usage"
 msgstr "Model kullanımı"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/buildItems.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/primaryModelRows.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "Modeller"
 
@@ -14161,6 +14165,8 @@ msgstr "Bu konuşmanın geçmişinin bir kısmı sunucuda kayboldu ve gösterile
 msgid "Partial"
 msgstr "Kısmi"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Partially checked"
 msgstr "Kısmen işaretli"
@@ -19457,7 +19463,7 @@ msgstr "Destek:"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 msgid "Supports Fast mode"
 msgstr "Hızlı modu destekler"
 
@@ -22087,6 +22093,8 @@ msgstr "Kullanılamayan proje"
 msgid "Unavailable provider"
 msgstr "Kullanılamayan sağlayıcı"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Unchecked"
 msgstr "İşaretlenmemiş"

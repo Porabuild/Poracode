@@ -80,7 +80,7 @@ impl AppControlsMcpServer {
     }
 
     fn create_schedule(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
-        let mut input = known_fields(args, &[])?;
+        let mut input = args.as_object().cloned().unwrap_or_default();
         input.entry("enabled").or_insert(json!(true));
         let source = self.caller_thread(identity)?.unwrap_or(Value::Null);
         if !input.contains_key("agentKind") && source["agentKind"].is_string() {
@@ -118,7 +118,8 @@ impl AppControlsMcpServer {
 
     fn update_schedule(&self, args: &Value) -> Result<Value, String> {
         let id = req_str(args, "id")?;
-        let patch = known_fields(args, &["id"])?;
+        let mut patch = args.as_object().cloned().unwrap_or_default();
+        patch.remove("id");
         let current = self.require_schedule(id)?;
         let mut input: Map<String, Value> = INPUT_FIELDS
             .iter()
@@ -155,13 +156,6 @@ impl AppControlsMcpServer {
     fn schedule_inbox(&self, args: &Value) -> Result<Value, String> {
         let mut query = args.as_object().cloned().unwrap_or_default();
         query.entry("filter").or_insert(json!("unread"));
-        if query
-            .get("search")
-            .and_then(Value::as_str)
-            .is_some_and(|search| search.chars().count() > 200)
-        {
-            return Err("search must be at most 200 characters.".to_owned());
-        }
         self.db
             .execute_op("read_schedule_inbox", &query.into())
             .map_err(|e| e.message)
@@ -189,22 +183,6 @@ impl AppControlsMcpServer {
         let cancelled = self.schedule_service()?.cancel_schedule_run(id)?;
         Ok(json!({ "id": id, "cancelled": cancelled }))
     }
-}
-
-/// The schedule fields in `args`; anything else is a mistake worth reporting.
-fn known_fields(args: &Value, also: &[&str]) -> Result<Map<String, Value>, String> {
-    let object = args
-        .as_object()
-        .ok_or_else(|| "Schedule fields are required.".to_owned())?;
-    let mut fields = Map::new();
-    for (key, value) in object {
-        if INPUT_FIELDS.contains(&key.as_str()) {
-            fields.insert(key.clone(), value.clone());
-        } else if !also.contains(&key.as_str()) {
-            return Err(format!("Unknown schedule field: {key}"));
-        }
-    }
-    Ok(fields)
 }
 
 pub(super) fn specs() -> Vec<ToolSpec> {

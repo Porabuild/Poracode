@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use super::arg_values::page;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
 use crate::project_commands::{ProjectCommandError, ProjectCommands, publish_projects_changed};
@@ -47,35 +48,11 @@ impl AppControlsMcpServer {
     }
 
     fn list_projects(&self, args: &Value) -> Result<Value, String> {
-        let number = |key: &str| match &args[key] {
-            Value::Null => Ok(None),
-            value => value
-                .as_u64()
-                .map(Some)
-                .ok_or_else(|| format!("{key} must be a non-negative integer.")),
-        };
-        let offset = number("offset")?.unwrap_or(0);
-        let limit = number("limit")?;
-        if limit.is_some_and(|limit| !(1..=MAX_PAGE).contains(&limit)) {
-            return Err(format!("limit must be between 1 and {MAX_PAGE}."));
-        }
         let projects = rows(self.db.execute_op("read_projects", &json!({})))?;
         let threads = array(self.db.threads(None)?)?;
-        let start = usize::try_from(offset)
-            .unwrap_or(usize::MAX)
-            .min(projects.len());
-        let end = limit
-            .and_then(|limit| usize::try_from(limit).ok())
-            .map_or(projects.len(), |limit| (start + limit).min(projects.len()));
-        let page: Vec<Value> = projects[start..end]
-            .iter()
-            .map(|project| project_view(project, &threads))
-            .collect();
-        let mut result = json!({ "projects": page, "count": projects.len() });
-        if end < projects.len() {
-            result["nextOffset"] = json!(end);
-        }
-        Ok(result)
+        Ok(page(args, "projects", &projects, None, |project| {
+            project_view(project, &threads)
+        }))
     }
 
     fn get_project(&self, args: &Value) -> Result<Value, String> {
@@ -84,6 +61,15 @@ impl AppControlsMcpServer {
         let threads = array(self.db.threads(Some(id))?)?;
         let mut view = project_view(&project, &threads);
         view["createdAt"] = project["createdAt"].clone();
+        // What `set_project_draft_config` replaces; `importedFrom` stays private.
+        let mut draft = project["lastDraftConfig"].clone();
+        if let Some(draft) = draft.as_object_mut() {
+            draft.remove("importedFrom");
+        }
+        view["lastDraftConfig"] = draft;
+        if truthy(&project["disabled"]) {
+            view["disabled"] = json!(true);
+        }
         view["settings"] = PREFERENCES
             .iter()
             .filter(|key| !project[**key].is_null())
@@ -313,7 +299,7 @@ impl AppControlsMcpServer {
         }))
     }
 
-    fn with_project_commands<T>(
+    pub(super) fn with_project_commands<T>(
         &self,
         run: impl FnOnce(&ProjectCommands<'_>) -> Result<T, ProjectCommandError>,
     ) -> Result<T, String> {
@@ -362,7 +348,7 @@ impl AppControlsMcpServer {
         Ok((!thread.is_null()).then_some(thread))
     }
 
-    fn workspaces(&self) -> Result<Vec<Value>, String> {
+    pub(super) fn workspaces(&self) -> Result<Vec<Value>, String> {
         let settings = self.settings.read_redacted().map_err(|e| e.to_string())?;
         Ok(settings["workspaces"]
             .as_array()
@@ -371,7 +357,7 @@ impl AppControlsMcpServer {
     }
 
     /// Resolves an id, or a name that only one workspace has.
-    fn require_workspace(&self, requested: &str) -> Result<String, String> {
+    pub(super) fn require_workspace(&self, requested: &str) -> Result<String, String> {
         let workspaces = self.workspaces()?;
         let id = |workspace: &Value| workspace["id"].as_str().map(str::to_owned);
         if let Some(found) = workspaces.iter().find(|item| item["id"] == requested) {
@@ -399,7 +385,10 @@ impl AppControlsMcpServer {
 
     /// The workspace the calling thread lives in, while it still exists. Home
     /// threads carry their own; project threads use their project's.
-    fn caller_workspace(&self, identity: &McpThreadIdentity) -> Result<Option<String>, String> {
+    pub(super) fn caller_workspace(
+        &self,
+        identity: &McpThreadIdentity,
+    ) -> Result<Option<String>, String> {
         let Some(thread) = self.caller_thread(identity)? else {
             return Ok(None);
         };
@@ -410,6 +399,13 @@ impl AppControlsMcpServer {
         let known = self.workspaces()?.iter().any(|item| item["id"] == raw);
         Ok(raw.as_str().filter(|_| known).map(str::to_owned))
     }
+}
+
+/// The project a thread belongs to; the Home project counts as none.
+pub(super) fn thread_project(thread: &Value) -> Option<&str> {
+    thread["projectId"]
+        .as_str()
+        .filter(|id| *id != HOME_PROJECT_ID)
 }
 
 fn require_directory(path: &str) -> Result<(), String> {

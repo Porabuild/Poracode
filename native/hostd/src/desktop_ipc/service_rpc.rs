@@ -13,8 +13,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use crate::agent_profiles;
 use crate::auth::AuthStore;
 use crate::db::{EmbeddedDb, SettingsUpdateError};
 use crate::events::EventBus;
@@ -149,6 +150,9 @@ pub trait DesktopHostContext: Send + Sync {
             .map(|_| crate::computer_use::extract_locked_use_flags(&settings)))
     }
     fn set_shared_settings(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
+    fn current_settings_sequence(&self) -> Option<u64> {
+        None
+    }
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
     fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError>;
     fn set_agent_secret_setting(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
@@ -486,32 +490,8 @@ impl EmbeddedServiceSupport {
 }
 
 fn is_sensitive_agent_setting(owner_kind: &str, key: &str) -> bool {
-    matches!(owner_kind, "grok" | "grok-sdk") && key == "sdkApiKey"
-}
-
-fn canonical_profile_driver(driver: &str) -> &str {
-    if driver == "cursor" { "grok" } else { driver }
-}
-
-fn is_supported_profile_driver(driver: &str) -> bool {
-    matches!(
-        driver,
-        "claude" | "codex" | "opencode" | "grok" | "cursor" | "gemini" | "devin"
-    )
-}
-
-fn profile_credential_env_var(driver: &str) -> Option<&'static str> {
-    match canonical_profile_driver(driver) {
-        "grok" => Some("CURSOR_API_KEY"),
-        _ => None,
-    }
-}
-
-fn is_driver_credential_key(driver: &str, name: &str) -> bool {
-    match canonical_profile_driver(driver) {
-        "grok" => matches!(name, "CURSOR_API_KEY" | "GROK_BUILD_API_KEY"),
-        _ => false,
-    }
+    crate::native_supervisor::providers::account_support::SENSITIVE_AGENT_SETTINGS
+        .contains(&(owner_kind, key))
 }
 
 fn retag_crossagent_selection_usage(
@@ -883,82 +863,20 @@ impl HostdServiceContext {
             .map_err(ServiceRpcError::Failed)
     }
 
-    fn seal_profile_environment(
+    /// Runs a command on the shared profile write path. The renderer returns
+    /// the sealed value of a secret it did not change.
+    fn profile_command(
         &self,
-        driver: &str,
-        submitted: &Map<String, Value>,
-        stored_env: Option<&Map<String, Value>>,
-    ) -> Result<Map<String, Value>, ServiceRpcError> {
-        let canonical_driver = canonical_profile_driver(driver);
-        let cred_var = profile_credential_env_var(canonical_driver);
-        let mut next_env = Map::new();
-        for (raw_name, raw_val) in submitted {
-            let trimmed_name = raw_name.trim();
-            if trimmed_name.is_empty() {
-                continue;
-            }
-            let (raw_value, explicit_sensitive) = match raw_val {
-                Value::Object(obj) => {
-                    let v = obj.get("value").and_then(Value::as_str).ok_or_else(|| {
-                        ServiceRpcError::InvalidPayload(format!(
-                            "Invalid environment variable value for '{trimmed_name}'"
-                        ))
-                    })?;
-                    let sens = obj.get("sensitive").and_then(Value::as_bool);
-                    (v, sens)
-                }
-                _ => {
-                    return Err(ServiceRpcError::InvalidPayload(format!(
-                        "Environment entry '{trimmed_name}' must be an object"
-                    )));
-                }
-            };
-            let canonical_name = if let Some(expected_cred) = cred_var {
-                if !is_driver_credential_key(canonical_driver, trimmed_name) {
-                    return Err(ServiceRpcError::Failed(format!(
-                        "{canonical_driver} profiles only support {expected_cred}."
-                    )));
-                }
-                expected_cred
-            } else {
-                trimmed_name
-            };
-            if raw_value.is_empty() {
-                continue;
-            }
-            let is_cred = cred_var.is_some();
-            if crate::managed_secret::is_redacted_secret(raw_value) {
-                let stored_val = stored_env
-                    .and_then(|env| {
-                        env.get(canonical_name)
-                            .or_else(|| env.get(trimmed_name))
-                            .and_then(|entry| entry.get("value"))
-                            .and_then(Value::as_str)
-                    })
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        ServiceRpcError::Failed(format!(
-                            "Cannot preserve secret \"{canonical_name}\" because no saved value exists."
-                        ))
-                    })?;
-                next_env.insert(
-                    canonical_name.to_owned(),
-                    json!({ "value": stored_val, "sensitive": true }),
-                );
-                continue;
-            }
-            let sensitive = explicit_sensitive == Some(true) || is_cred;
-            if sensitive {
-                let sealed = self.seal_secret(raw_value)?;
-                next_env.insert(
-                    canonical_name.to_owned(),
-                    json!({ "value": sealed, "sensitive": true }),
-                );
-            } else {
-                next_env.insert(canonical_name.to_owned(), json!({ "value": raw_value }));
-            }
-        }
-        Ok(next_env)
+        command: &agent_profiles::commands::ProfileCommand,
+    ) -> Result<Value, ServiceRpcError> {
+        let keyring = crate::secret_keyring::SecretKeyring::for_root(&self.support.base_dir);
+        let secrets = agent_profiles::commands::Secrets {
+            accepts_sealed: true,
+            seal: &|value| keyring.seal(value),
+        };
+        agent_profiles::commands::run(&self.settings, &self.support.events, command, &secrets)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| ServiceRpcError::Failed(error.message))
     }
 
     /// Attach the desktop Remote Access controller for live listener/Tailscale/mDNS lifecycle.
@@ -1111,7 +1029,7 @@ impl HostdServiceContext {
 impl DesktopHostContext for HostdServiceContext {
     fn get_shared_settings(&self) -> Result<Value, ServiceRpcError> {
         let snapshot = self.settings.read_full().map_err(Self::map_settings_err)?;
-        Ok(Value::Object(snapshot.settings))
+        Ok(Value::Object(snapshot.with_managed_defaults().settings))
     }
 
     fn get_locked_use_flags(&self) -> Result<Option<(bool, bool)>, ServiceRpcError> {
@@ -1134,6 +1052,10 @@ impl DesktopHostContext for HostdServiceContext {
             .map_err(Self::map_settings_err)?;
         committed.publish_to(&self.support.events);
         Ok(committed.settings)
+    }
+
+    fn current_settings_sequence(&self) -> Option<u64> {
+        Some(self.settings.sequence())
     }
 
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
@@ -1196,7 +1118,11 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError> {
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
+        let snap = self
+            .settings
+            .read_full()
+            .map_err(Self::map_settings_err)?
+            .with_managed_defaults();
         let contents = self.settings.persisted_contents();
         Ok(json!({
             "authorityId": snap.authority_id,
@@ -1401,113 +1327,23 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn set_profile_environment(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let instance_id = require_str(payload, "instanceId")?;
-        let env_obj = payload
+        let environment = payload
             .get("environment")
             .and_then(Value::as_object)
             .ok_or_else(|| {
                 ServiceRpcError::InvalidPayload("payload.environment must be an object".into())
             })?;
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
-        let Some(existing) = snap
-            .settings
-            .get("agentInstances")
-            .and_then(Value::as_object)
-            .and_then(|m| m.get(instance_id))
-            .and_then(Value::as_object)
-        else {
-            return Err(ServiceRpcError::Failed(format!(
-                "Agent profile not found: {instance_id}"
-            )));
-        };
-        let driver = existing
-            .get("driver")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ServiceRpcError::Failed("Agent profile missing driver.".into()))?;
-        if !is_supported_profile_driver(driver) {
-            return Err(ServiceRpcError::Failed(
-                "Agent instance does not support profile environments.".into(),
-            ));
-        }
-        let stored_env = existing.get("environment").and_then(Value::as_object);
-        let sealed_env = self.seal_profile_environment(driver, env_obj, stored_env)?;
-        let mut next_instance = existing.clone();
-        if sealed_env.is_empty() {
-            next_instance.remove("environment");
-        } else {
-            next_instance.insert("environment".to_owned(), Value::Object(sealed_env));
-        }
-        let result_value = Value::Object(next_instance);
-        let subject = crate::settings_authority::SettingsSubject::Entry {
-            field: "agentInstances".to_owned(),
-            key: instance_id.to_owned(),
-        };
-        let committed = self
-            .settings
-            .update_subject(subject, Some(result_value.clone()), None, false)
-            .map_err(Self::map_settings_err)?;
-        committed.publish_to(&self.support.events);
-        Ok(result_value)
+        self.profile_command(&agent_profiles::commands::ProfileCommand::SetEnvironment {
+            instance_id: require_str(payload, "instanceId")?.to_owned(),
+            environment: environment.clone(),
+        })
     }
 
     fn create_profile(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let id = require_str(payload, "id")?;
-        let driver = require_str(payload, "driver")?;
-        let display_name = payload
-            .get("displayName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ServiceRpcError::InvalidPayload("Agent profiles require a name.".into())
-            })?;
-        if !is_supported_profile_driver(driver) {
-            return Err(ServiceRpcError::Failed(format!(
-                "Driver does not support profiles: {driver}"
-            )));
-        }
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
-        if snap
-            .settings
-            .get("agentInstances")
-            .and_then(Value::as_object)
-            .is_some_and(|m| m.contains_key(id))
-        {
-            return Err(ServiceRpcError::Failed(format!(
-                "Agent profile already exists: {id}"
-            )));
-        }
-        let canonical_driver = canonical_profile_driver(driver);
-        let mut instance = Map::new();
-        instance.insert("id".to_owned(), Value::String(id.to_owned()));
-        instance.insert(
-            "driver".to_owned(),
-            Value::String(canonical_driver.to_owned()),
-        );
-        instance.insert(
-            "displayName".to_owned(),
-            Value::String(display_name.to_owned()),
-        );
-        if let Some(config) = payload.get("config").filter(|v| !v.is_null()) {
-            instance.insert("config".to_owned(), config.clone());
-        }
-        if let Some(env_obj) = payload.get("environment").and_then(Value::as_object) {
-            let sealed_env = self.seal_profile_environment(canonical_driver, env_obj, None)?;
-            if !sealed_env.is_empty() {
-                instance.insert("environment".to_owned(), Value::Object(sealed_env));
-            }
-        }
-        let result_value = Value::Object(instance);
-        let subject = crate::settings_authority::SettingsSubject::Entry {
-            field: "agentInstances".to_owned(),
-            key: id.to_owned(),
-        };
-        let committed = self
-            .settings
-            .update_subject(subject, Some(result_value.clone()), None, false)
-            .map_err(Self::map_settings_err)?;
-        committed.publish_to(&self.support.events);
-        Ok(result_value)
+        let payload = serde_json::from_value(payload.clone()).map_err(|error| {
+            ServiceRpcError::InvalidPayload(format!("Invalid profile payload: {error}"))
+        })?;
+        self.profile_command(&agent_profiles::commands::ProfileCommand::Create { payload })
     }
 
     fn get_remote_access_pairing(&self) -> Result<Value, ServiceRpcError> {
@@ -1720,14 +1556,13 @@ impl DesktopHostContext for HostdServiceContext {
     fn upsert_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
         self.support
             .db
-            .upsert_pr_watch(input, &self.support.events)
+            .save_pr_watch(input, None, &self.support.events)
             .map_err(ServiceRpcError::Failed)
     }
 
     fn upsert_forge_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
-        self.support
-            .db
-            .upsert_pr_watch(input, &self.support.events)
+        self.durable
+            .save_forge_pr_watch(input)
             .map_err(ServiceRpcError::Failed)
     }
 

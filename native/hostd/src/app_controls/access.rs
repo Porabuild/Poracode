@@ -258,6 +258,24 @@ impl AppControlsMcpServer {
         .map(CrossagentSessionAccess)
     }
 
+    /// The loopback address of the listener, started on first use.
+    pub(super) fn loopback_addr(self: &Arc<Self>) -> Result<SocketAddr, String> {
+        let _start = self.session_start.lock().unwrap_or_else(|p| p.into_inner());
+        if self.stop.load(Ordering::SeqCst) {
+            return Err("App-controls session access is unavailable.".into());
+        }
+        self.listening_loopback_addr()
+    }
+
+    /// Callers hold `session_start`.
+    fn listening_loopback_addr(self: &Arc<Self>) -> Result<SocketAddr, String> {
+        match self.listen_addr() {
+            Some(addr) if addr.ip() == Ipv4Addr::LOCALHOST => Ok(addr),
+            Some(_) => Err("App-controls session listener must be loopback.".into()),
+            None => self.start("127.0.0.1"),
+        }
+    }
+
     pub(super) fn scoped_access(
         self: &Arc<Self>,
         thread_id: &str,
@@ -273,11 +291,7 @@ impl AppControlsMcpServer {
         if self.stop.load(Ordering::SeqCst) {
             return Err("App-controls session access is unavailable.".into());
         }
-        let addr = match self.listen_addr() {
-            Some(addr) if addr.ip() == Ipv4Addr::LOCALHOST => addr,
-            Some(_) => return Err("App-controls session listener must be loopback.".into()),
-            None => self.start("127.0.0.1")?,
-        };
+        let addr = self.listening_loopback_addr()?;
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|_| "Cannot create app-controls session token")?;
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();

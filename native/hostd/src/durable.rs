@@ -44,6 +44,8 @@ mod recurrence;
 mod schedule_completion;
 mod schedule_input;
 mod schedule_launch;
+#[cfg(test)]
+pub(crate) use schedule_launch::tests::launching;
 mod schedule_permissions;
 mod schedule_policy;
 mod schedule_recovery;
@@ -52,6 +54,7 @@ mod schedule_settlement;
 mod schedule_timers;
 mod schedule_turn;
 mod schedules;
+pub(crate) use schedule_permissions::{agent_status, unrestricted_from};
 pub(crate) use schedule_service::ScheduleError;
 
 pub use control::*;
@@ -98,7 +101,7 @@ const CONTROL_RECEIPT_WINDOW_MS: u64 = 60_000;
 
 const SCHEDULE_RETRY_MS: u64 = 15_000;
 const MAX_UNSAVED_SCHEDULE_RUNS: usize = 256;
-const PR_WATCH_TICK_INTERVAL: Duration = Duration::from_secs(30);
+const PR_WATCH_TICK_INTERVAL: Duration = Duration::from_secs(60);
 const MEMORY_TICK_INTERVAL: Duration = Duration::from_secs(20);
 const DEFAULT_MEMORY_SETTLE_MS: i64 = 60_000;
 const MEMORY_RETRY_BACKOFF_MS: u64 = 10 * 60_000;
@@ -216,6 +219,7 @@ pub struct DurableServices {
     /// Held while a run's state changes; taken after `schedule_tick`.
     schedule_settle: Mutex<()>,
     schedule_observer_subscription: Mutex<Option<String>>,
+    pr_watch_state: Mutex<PrWatchState>,
     shutdown: Arc<ShutdownSignal>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     control: Mutex<Option<HostControlServer>>,
@@ -262,6 +266,7 @@ impl DurableServices {
             schedule_tick: Mutex::new(()),
             schedule_settle: Mutex::new(()),
             schedule_observer_subscription: Mutex::new(None),
+            pr_watch_state: Mutex::new(PrWatchState::default()),
             shutdown: Arc::new(ShutdownSignal::new()),
             workers: Mutex::new(Vec::new()),
             control: Mutex::new(None),
@@ -363,6 +368,13 @@ impl DurableServices {
         }
         if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
             admin.set_http_endpoint(http_base_url);
+        }
+    }
+
+    /// Point administered pairing links at the desktop's HTTP listener.
+    pub fn set_pairing_endpoints(&self, advertised: String, local: String) {
+        if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
+            admin.set_pairing_endpoints(advertised, local);
         }
     }
 

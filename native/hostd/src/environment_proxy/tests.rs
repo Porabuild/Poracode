@@ -23,7 +23,7 @@ impl MockUpstream {
                 if stop_flag.load(Ordering::Acquire) {
                     break;
                 }
-                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut reader = BufReader::new(stream.try_clone_private().expect("clone"));
                 let mut req_line = String::new();
                 let _ = reader.read_line(&mut req_line);
                 let mut headers = HashMap::new();
@@ -538,7 +538,7 @@ fn forward_ws_filters_credentials_and_closes_on_revocation() {
     let (upstream_done_tx, upstream_done_rx) = std::sync::mpsc::channel();
     let upstream_task = thread::spawn(move || {
         let (mut socket, _) = upstream.accept().unwrap();
-        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut reader = BufReader::new(socket.try_clone_private().unwrap());
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         assert_eq!(line, "GET /hmr?x=1 HTTP/1.1\r\n");

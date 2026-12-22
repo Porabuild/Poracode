@@ -87,6 +87,7 @@ struct ModelVisibilityCatalog: Equatable {
   }
 
   static func state(_ rows: [ModelVisibilityRow], hidden: [String: Set<String>]) -> ModelVisibilityCheckState {
+    guard !rows.isEmpty else { return .none }
     let states = rows.map { state($0, hidden: hidden) }
     if states.allSatisfy({ $0 == .all }) { return .all }
     return states.allSatisfy({ $0 == .none }) ? .none : .some

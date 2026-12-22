@@ -1,3 +1,4 @@
+import type { RuntimeEvent } from "@/shared/contracts";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -369,18 +370,23 @@ describe("createProductionSidecarDriver", () => {
       sessionId: "s",
       turnId: "steer",
       prompt: "pivot",
+      segments: [{ kind: "attachment", path: "/work/shot.png" }],
       config: { model: "other", effort: "high" },
     });
-    expect(steerTurn).toHaveBeenCalledWith("pivot", { model: "other", effort: "high" }, undefined, {
-      userMessageItemId: "steer",
-    });
+    expect(steerTurn).toHaveBeenCalledWith(
+      "pivot",
+      { model: "other", effort: "high" },
+      [{ kind: "attachment", path: "/work/shot.png" }],
+      { userMessageItemId: "steer" },
+    );
     await submit("two");
-    expect(fake.startTurn).toHaveBeenNthCalledWith(1, "hello", {
-      model: "new",
-      mode: "plan",
-      fast: true,
-    });
-    expect(fake.startTurn).toHaveBeenNthCalledWith(2, "hello", { model: "launch" });
+    expect(fake.startTurn).toHaveBeenNthCalledWith(
+      1,
+      "hello",
+      { model: "new", mode: "plan", fast: true },
+      undefined,
+    );
+    expect(fake.startTurn).toHaveBeenNthCalledWith(2, "hello", { model: "launch" }, undefined);
     await driver.shutdown?.();
   });
 
@@ -536,30 +542,36 @@ describe("createProductionSidecarDriver", () => {
   it.each([true, false])("streams one tool result (denied=%s)", async (denied) => {
     const claudeFake = makeFakeHandle();
     const cursorFake = makeFakeHandle();
+    const emitted: RuntimeEvent[] = [];
     claudeFake.startTurn.mockImplementation(async () => {
-      const listener = claudeFake.getListener();
-      listener?.onRuntimeEvent?.({
+      const listener = {
+        onRuntimeEvent: (event: RuntimeEvent) => {
+          emitted.push(event);
+          claudeFake.getListener()?.onRuntimeEvent?.(event);
+        },
+      };
+      listener.onRuntimeEvent({
         type: "item.started",
         threadId: "t-claude",
         itemId: "tool-1",
         itemType: "tool_call",
         payload: { name: "Read", args: { path: "README.md" }, status: "running" },
       });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "content.delta",
         threadId: "t-claude",
         itemId: "msg-1",
         stream: "assistant_text",
         delta: "hello ",
       });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "content.delta",
         threadId: "t-claude",
         itemId: "reason-1",
         stream: "reasoning_text",
         delta: "thinking",
       });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "usage.spent",
         threadId: "t-claude",
         usage: {
@@ -571,13 +583,13 @@ describe("createProductionSidecarDriver", () => {
         },
       });
       if (denied)
-        listener?.onRuntimeEvent?.({
+        listener.onRuntimeEvent({
           type: "item.updated",
           threadId: "t-claude",
           itemId: "tool-1",
           payload: { status: "error", result: { text: "User declined tool execution" } },
         });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "item.completed",
         threadId: "t-claude",
         itemId: "tool-1",
@@ -585,7 +597,7 @@ describe("createProductionSidecarDriver", () => {
           ? {}
           : { payload: { name: "Read", status: "success", result: { text: "contents" } } }),
       });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "turn.completed",
         threadId: "t-claude",
         turnId: "turn-1",
@@ -661,59 +673,14 @@ describe("createProductionSidecarDriver", () => {
       prompt: "inspect readme",
     });
 
-    expect(await harness.nextEvent()).toEqual({
-      type: "tool_call",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      toolCallId: "tool-1",
-      name: "Read",
-      status: "running",
-      input: { path: "README.md" },
-    });
-    expect(await harness.nextEvent()).toEqual({
-      type: "text_delta",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      delta: "hello ",
-    });
-    expect(await harness.nextEvent()).toEqual({
-      type: "runtime_event",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      event: {
-        type: "content.delta",
-        threadId: "t-claude",
-        itemId: "reason-1",
-        stream: "reasoning_text",
-        delta: "thinking",
-      },
-    });
-    expect(await harness.nextEvent()).toEqual({
-      type: "runtime_event",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      event: {
-        type: "usage.spent",
-        threadId: "t-claude",
-        usage: {
-          counterKind: "per-call",
-          counter: 12,
-          scopeId: "scope",
-          epoch: 0,
-          sampleId: "sample",
-        },
-      },
-    });
-    expect(await harness.nextEvent()).toEqual({
-      type: "tool_call",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      toolCallId: "tool-1",
-      name: "Read",
-      status: denied ? "failed" : "completed",
-      input: { path: "README.md" },
-      result: { text: denied ? "User declined tool execution" : "contents" },
-    });
+    // Every canonical event arrives as the provider reported it.
+    for (let index = 0; index < (denied ? 7 : 6); index += 1) {
+      expect(await harness.nextEvent()).toEqual({
+        type: "runtime_event",
+        sessionId: "sess-claude",
+        event: emitted[index],
+      });
+    }
     expect(await harness.nextEvent()).toEqual({
       type: "turn_completed",
       sessionId: "sess-claude",
@@ -890,10 +857,14 @@ describe("createProductionSidecarDriver", () => {
       presentation: "notice",
     });
     expect(await harness.nextEvent()).toEqual({
-      type: "session_warning",
+      type: "runtime_event",
       sessionId: "s-notice",
-      message: "Claude could not save its session transcript.",
-      presentation: "notice",
+      event: {
+        type: "warning",
+        threadId: "t-notice",
+        message: "Claude could not save its session transcript.",
+        presentation: "notice",
+      },
     });
     harness.close();
     await harness.loop;
@@ -961,11 +932,15 @@ describe("createProductionSidecarDriver", () => {
       payload: { summary: "Name?", details: { question: "Name?" } },
     });
     expect(await harness.nextEvent()).toEqual({
-      type: "request_opened",
+      type: "runtime_event",
       sessionId: "s-ctrl",
-      requestId: "req-9",
-      method: "tool_user_input",
-      params: { summary: "Name?", details: { question: "Name?" } },
+      event: {
+        type: "request.opened",
+        threadId: "t-ctrl",
+        requestId: "req-9",
+        requestType: "tool_user_input",
+        payload: { summary: "Name?", details: { question: "Name?" } },
+      },
     });
 
     harness.send({
@@ -986,13 +961,18 @@ describe("createProductionSidecarDriver", () => {
     listener?.onRuntimeEvent?.({
       type: "request.resolved",
       threadId: "t-ctrl",
-      requestId: "req-9" as never,
-      method: "item/tool/requestUserInput",
-    } as never);
-    expect(await harness.nextEvent()).toEqual({
-      type: "request_resolved",
-      sessionId: "s-ctrl",
       requestId: "req-9",
+      outcome: "accepted",
+    });
+    expect(await harness.nextEvent()).toEqual({
+      type: "runtime_event",
+      sessionId: "s-ctrl",
+      event: {
+        type: "request.resolved",
+        threadId: "t-ctrl",
+        requestId: "req-9",
+        outcome: "accepted",
+      },
     });
 
     harness.send({
@@ -1364,7 +1344,7 @@ describe("createProductionSidecarDriver", () => {
     expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "first" });
     harness.send({ type: "send_prompt", sessionId: "s", turnId: "second", prompt: "second" });
     await vi.waitFor(() =>
-      expect(fake.startTurn).toHaveBeenCalledWith("second", { model: "auto" }),
+      expect(fake.startTurn).toHaveBeenCalledWith("second", { model: "auto" }, undefined),
     );
     pending.reject(new Error("late update failure"));
     await new Promise<void>((resolve) => setTimeout(resolve, 0));

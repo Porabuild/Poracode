@@ -728,7 +728,8 @@ fn file_media_ticket_range_renew_release_lifecycle() {
 #[test]
 fn void_remote_procedures_omit_result_field_on_wire() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let skills_root = tmp.path().join("home").join(".claude").join("skills");
+    // A managed folder under the supervisor's test home, `<base>/home`.
+    let skills_root = tmp.path().join("home/home/.agents/skills");
     let skill_dir = skills_root.join("sample-skill");
     std::fs::create_dir_all(&skill_dir).expect("mkdir skill");
     std::fs::write(

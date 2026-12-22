@@ -10,6 +10,7 @@
 //! `src/backend/nativeThreadActivity.ts`), emits `supervisor-reset` on crash or
 //! restart, and performs a bounded `clean_shutdown()` on `dispose`.
 
+use crate::socket::PrivateClone as _;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -1376,7 +1377,7 @@ enum PeerStream {
 impl PeerStream {
     fn try_clone(&self) -> io::Result<Self> {
         match self {
-            Self::Tcp(s) => s.try_clone().map(Self::Tcp),
+            Self::Tcp(s) => s.try_clone_private().map(Self::Tcp),
             #[cfg(unix)]
             Self::Unix(s) => s.try_clone().map(Self::Unix),
         }
@@ -1953,7 +1954,7 @@ mod tests {
                             if stream.write_all(&frame).is_err() || stream.flush().is_err() {
                                 continue;
                             }
-                            *lock_unpoisoned(&event_clone) = stream.try_clone().ok();
+                            *lock_unpoisoned(&event_clone) = stream.try_clone_private().ok();
                             while !flag.load(Ordering::SeqCst) {
                                 while let Some(Frame::Json(payload)) = decoder.next().ok().flatten()
                                 {

@@ -68,6 +68,56 @@ void test("audits shared base runtime subtree under src/supervisor/agents", () =
   }
 });
 
+void test("audits shared Rust code without its tests and provider files", () => {
+  const root = fixture({
+    "native/hostd/src/launch.rs": [
+      `fn a(id: &str) -> bool { id == "alpha" }`,
+      "#[cfg(test)]",
+      "#[allow(clippy::unwrap_used)]",
+      "mod tests {",
+      "    fn b() {",
+      `        assert!(super::a("beta"));`,
+      "    }",
+      "}",
+      `const LAST: &str = "beta";`,
+      "",
+    ].join("\n"),
+    "native/hostd/src/launch/tests.rs": `const X: &str = "alpha";`,
+    "native/hostd/src/native_supervisor/providers/common.rs": `const X: &str = "alpha";`,
+    "native/crates/supervisor/src/alpha_client.rs": `const X: &str = "alpha";`,
+    "native/crates/supervisor/src/alphabet.rs": `const X: &str = "alpha";`,
+    "native/target/debug/out.rs": `const X: &str = "alpha";`,
+  });
+  try {
+    assert.deepEqual(countProviderLiterals(root), {
+      "native/crates/supervisor/src/alphabet.rs": 1,
+      "native/hostd/src/launch.rs": 2,
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("tells the paging field from the provider of the same name", () => {
+  const root = fixture({
+    "src/renderer/components/providers/cursor/index.ts": "",
+    "native/hostd/src/page.rs": [
+      `let page = json!({ "cursor": 1 });`,
+      `let a = page["cursor"].as_u64();`,
+      `let b = page.get("cursor");`,
+      `let c = opt_str(args, "cursor");`,
+      `let d = kind == "cursor";`,
+      `let e = matches!(kind, "alpha" | "cursor");`,
+    ].join("\n"),
+    "native/hostd/src/page_tests.rs": `const X: &str = "alpha";`,
+  });
+  try {
+    assert.deepEqual(countProviderLiterals(root), { "native/hostd/src/page.rs": 3 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 void test("fails on new or increased literals and reports shrinking debt", () => {
   assert.deepEqual(compareToBaseline({ a: 2, b: 1 }, { a: 2 }).regressions, [
     { file: "b", count: 1, allowed: 0 },

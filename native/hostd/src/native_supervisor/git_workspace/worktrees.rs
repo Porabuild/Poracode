@@ -531,11 +531,8 @@ impl GitWorkspaceService {
         }
         directory_identity(&root)?;
         let record = root.join(format!("{}.json", Uuid::new_v4()));
-        let tmp = record.with_extension("tmp");
-        let bytes = serde_json::to_vec(&(path, original)).map_err(|err| err.to_string())?;
-        fs::write(&tmp, bytes)
-            .and_then(|()| fs::rename(&tmp, &record))
-            .map_err(|err| err.to_string())?;
+        let text = serde_json::to_string(&(path, original)).map_err(|err| err.to_string())?;
+        crate::private_file::replace(&record, &text).map_err(|err| err.to_string())?;
         self.wake_removal_worker()
     }
 
@@ -1143,14 +1140,7 @@ pub(super) fn ensure_worktree_parent_exists(
             if let ProjectLocation::Wsl { distro, .. } = location {
                 let _ = run_command_bounded(
                     super::super::binary_exec::hidden_command("wsl.exe"),
-                    &[
-                        "-d".to_owned(),
-                        distro.clone(),
-                        "--exec".to_owned(),
-                        "mkdir".to_owned(),
-                        "-p".to_owned(),
-                        parent_str,
-                    ],
+                    &super::super::wsl::exec_args(distro, None, ["mkdir", "-p", &parent_str]),
                     Path::new("."),
                     &[],
                     None,

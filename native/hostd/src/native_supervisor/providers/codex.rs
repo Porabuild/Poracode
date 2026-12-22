@@ -756,6 +756,7 @@ pub(super) fn map_codex_notification(
         CodexNotification::Error {
             thread_id,
             message,
+            error,
             will_retry,
             ..
         } => {
@@ -765,7 +766,7 @@ pub(super) fn map_codex_notification(
                         json!({"type":"warning", "threadId":mapper.thread_id, "message":message}),
                     );
                 } else {
-                    mapper.emit_error(sink, message);
+                    emit_codex_error(mapper, sink, message, error);
                 }
             }
         }
@@ -985,62 +986,93 @@ pub(super) fn map_codex_notification(
     }
 }
 
-pub(crate) struct CodexWslCommand {
-    pub(crate) distro: String,
-    pub(crate) program: String,
-    pub(crate) args: Vec<String>,
-    pub(crate) host_cwd: String,
-    pub(crate) host_env: BTreeMap<String, String>,
-    pub(crate) linux_cwd: String,
+/// Why a turn failed, shown before the turn ends.
+pub(super) fn emit_codex_turn_error(
+    mapper: &CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    turn: &poracode_supervisor::codex_client::CodexTurn,
+) {
+    if turn.status == "failed"
+        && let Some(message) = &turn.error
+    {
+        emit_codex_error(mapper, sink, message, &turn.raw["error"]);
+    }
 }
 
-pub(crate) fn codex_wsl_command(
-    location: &Value,
-    config: &Value,
-    cwd: &str,
-    command: &str,
-    args: &[String],
+fn emit_codex_error(
+    mapper: &CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    message: &str,
+    error: &Value,
+) {
+    if is_codex_auth_error(&error["codexErrorInfo"]) {
+        mapper.emit_auth_error(sink, message);
+    } else {
+        mapper.emit_error(sink, message);
+    }
+}
+
+/// Read from the structured error, never from its text.
+fn is_codex_auth_error(info: &Value) -> bool {
+    info == "unauthorized"
+        || [
+            "httpConnectionFailed",
+            "responseStreamConnectionFailed",
+            "responseStreamDisconnected",
+            "responseTooManyFailedAttempts",
+        ]
+        .iter()
+        .any(|kind| info[*kind]["httpStatusCode"] == 401)
+}
+
+/// What a Codex launch may take into a distribution: a profile home native to
+/// it, locale settings, and blanks that keep a profile off the account's own
+/// credentials. Host credentials never cross.
+pub(crate) fn codex_wsl_env(
     env: &BTreeMap<String, String>,
-) -> Result<Option<CodexWslCommand>, String> {
-    let execution = &config["executionEnvironment"];
-    let mut selected: Option<&str> = None;
-    for source in [location, execution] {
-        if source["kind"] == "wsl" {
-            let distro = super::super::wsl::validate_distro_name(
-                source["distro"].as_str().unwrap_or_default(),
-            )?;
-            if selected.is_some_and(|prior| !prior.eq_ignore_ascii_case(distro)) {
-                return Err("Codex project and execution distributions disagree".into());
-            }
-            selected = Some(distro);
+) -> Result<BTreeMap<String, String>, String> {
+    let mut carried = BTreeMap::new();
+    if let Some(home) = env.get("CODEX_HOME") {
+        let mounted_drive = home
+            .strip_prefix("/mnt/")
+            .and_then(|rest| rest.split('/').next())
+            .is_some_and(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic());
+        if !home.starts_with('/')
+            || home == "/"
+            || home
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '\\' | ':'))
+            || home
+                .split('/')
+                .skip(1)
+                .any(|part| matches!(part, "" | "." | ".."))
+            || mounted_drive
+        {
+            return Err(
+                "Codex profile home must be an absolute distro-native Linux path".to_owned(),
+            );
+        }
+        carried.insert("CODEX_HOME".to_owned(), home.clone());
+        for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
+            carried.insert(key.to_owned(), String::new());
+        }
+        if env.contains_key("CODEX_OAUTH_TOKEN") {
+            carried.insert("CODEX_OAUTH_TOKEN".to_owned(), String::new());
         }
     }
-    let Some(distro) = selected else {
-        return Ok(None);
-    };
-    let linux_cwd = if let Some((owner, path)) = super::super::wsl::parse_wsl_unc_path(cwd) {
-        if !owner.eq_ignore_ascii_case(distro) {
-            return Err("Codex working directory belongs to another distribution".into());
+    for key in ["LANG", "LC_ALL", "TERM"] {
+        if let Some(value) = env.get(key) {
+            if value.len() > 128
+                || !value
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '@'))
+            {
+                return Err("Invalid WSL locale or terminal setting".to_owned());
+            }
+            carried.insert(key.to_owned(), value.clone());
         }
-        path
-    } else {
-        super::super::wsl::windows_path_to_wsl_mnt(cwd).unwrap_or_else(|| cwd.to_owned())
-    };
-    let spec = super::super::wsl::build_codex_wsl_launch(distro, &linux_cwd, command, args, env)?;
-    let system = super::super::binary_exec::wsl_system_directory()?;
-    let root = system
-        .parent()
-        .ok_or("Missing Windows system root")?
-        .to_string_lossy()
-        .into_owned();
-    Ok(Some(CodexWslCommand {
-        distro: distro.to_owned(),
-        program: system.join("wsl.exe").to_string_lossy().into_owned(),
-        args: spec.args,
-        host_cwd: system.to_string_lossy().into_owned(),
-        host_env: BTreeMap::from([("SystemRoot".into(), root.clone()), ("WINDIR".into(), root)]),
-        linux_cwd,
-    }))
+    }
+    Ok(carried)
 }
 
 pub(super) fn is_missing_codex_thread(
@@ -1133,10 +1165,7 @@ pub(super) fn open_codex_session(
     if restricted && (!config.mcp_servers.is_empty() || !config.user_mcp_servers.is_empty()) {
         return Err("Restricted Codex sessions cannot use MCP servers.".into());
     }
-    let sidecar_config = if restricted
-        || config.extra["projectLocation"]["kind"] == "wsl"
-        || config.extra["config"]["executionEnvironment"]["kind"] == "wsl"
-    {
+    let sidecar_config = if restricted || config.wsl.is_some() {
         None
     } else {
         codex_bundled_sidecars::overrides(
@@ -1146,37 +1175,27 @@ pub(super) fn open_codex_session(
         )
     };
     let mut launch_files = Vec::new();
-    let (pipe, cwd, mcp_servers) = if let Some(launch) = codex_wsl_command(
-        &config.extra["projectLocation"],
-        &config.extra["config"],
-        &config.cwd,
-        command,
-        &args,
-        &config.env,
-    )? {
+    let (pipe, mcp_servers) = if let Some(target) = &config.wsl {
         let mut users = config.user_mcp_servers.clone();
         let (mut staged, staged_env) = super::super::wsl_mcp::prepare(
-            &launch.distro,
+            &target.distro,
             &config.mcp_servers,
             &mut users,
             &mut launch_files,
             false,
-            &launch.linux_cwd,
+            &target.cwd,
         )?;
         let (user_mcp, user_env) = codex_user_mcp_config(&users)?;
         apply_codex_mcp(&mut staged, &user_mcp);
         if !staged_env.is_empty() || !user_env.is_empty() {
             return Err("Codex WSL cannot use desktop MCP environment grants.".into());
         }
-        let mut params = ExecdStartParams::new(
-            format!("codex:{}", config.thread_id),
-            launch.program,
-            launch.host_cwd,
-        );
-        params.mode = StartMode::Pipe;
-        params.args = launch.args;
-        params.env = launch.host_env;
-        (ExecdPipeIo::open(execd, params)?, launch.linux_cwd, staged)
+        let mut launch = config.clone();
+        launch.env = codex_wsl_env(&config.env)?;
+        (
+            spawn_pipe_for_config(execd, "codex", command, args, &launch, BTreeMap::new())?,
+            staged,
+        )
     } else {
         let (mut mcp_servers, mut mcp_env) =
             codex_builtin_mcp_config(&config.mcp_servers, None, &mut launch_files)?;
@@ -1185,10 +1204,10 @@ pub(super) fn open_codex_session(
         mcp_env.extend(user_env);
         (
             spawn_pipe_for_config(execd, "codex", command, args, config, mcp_env)?,
-            config.cwd.clone(),
             mcp_servers,
         )
     };
+    let cwd = config.cwd.clone();
     let (mut reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
     if restricted {
@@ -1439,11 +1458,7 @@ pub(super) fn open_codex_session(
                         match outcome {
                             Ok(outcome) => {
                                 *lock_unpoisoned(&worker_turn_slot) = None;
-                                if outcome.turn.status == "failed"
-                                    && let Some(err) = &outcome.turn.error
-                                {
-                                    mapper.emit_error(worker_sink.as_ref(), err);
-                                }
+                                emit_codex_turn_error(&mapper, worker_sink.as_ref(), &outcome.turn);
                                 let state = match outcome.turn.status.as_str() {
                                     "interrupted" => "interrupted",
                                     "cancelled" => "cancelled",
@@ -1512,6 +1527,7 @@ pub(super) fn open_codex_session(
                                 {
                                     *lock_unpoisoned(&worker_turn_slot) = None;
                                     autonomous_turn = None;
+                                    emit_codex_turn_error(&mapper, worker_sink.as_ref(), turn);
                                     let state = match turn.status.as_str() {
                                         "interrupted" => "interrupted",
                                         "cancelled" => "cancelled",

@@ -191,22 +191,16 @@ pub(super) fn exec_git_detailed(
         } => {
             #[cfg(windows)]
             {
-                let mut wsl_args = vec![
-                    "-d".to_owned(),
-                    distro.clone(),
-                    "--cd".to_owned(),
-                    linux_path.clone(),
-                    "--exec".to_owned(),
-                    // Windows does not pass variables on to Linux processes.
-                    "env".to_owned(),
-                ];
-                wsl_args.extend(
-                    env_pairs
-                        .iter()
-                        .map(|(key, value)| format!("{key}={value}")),
-                );
-                wsl_args.push("git".to_owned());
-                wsl_args.extend(full_args);
+                // Windows does not pass variables on to Linux processes.
+                let command = std::iter::once("env".to_owned())
+                    .chain(
+                        env_pairs
+                            .iter()
+                            .map(|(key, value)| format!("{key}={value}")),
+                    )
+                    .chain(["git".to_owned()])
+                    .chain(full_args);
+                let wsl_args = super::super::wsl::exec_args(distro, Some(linux_path), command);
                 run_command_bounded(
                     super::super::binary_exec::hidden_command("wsl.exe"),
                     &wsl_args,

@@ -30,7 +30,11 @@ impl ThreadSessionService {
                 .and_then(TerminalRuntimeState::input)
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?
         };
-        handle.write_input(data.as_bytes())
+        handle.write_input(data.as_bytes())?;
+        if data == "\u{1b}" || data.contains('\u{3}') {
+            self.inner.watch_terminal_interrupt(thread_id);
+        }
+        Ok(())
     }
 
     /// Resize a live thread PTY session.

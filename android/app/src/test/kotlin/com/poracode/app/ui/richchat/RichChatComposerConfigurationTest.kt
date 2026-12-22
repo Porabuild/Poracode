@@ -842,6 +842,46 @@ class RichChatComposerConfigurationTest {
         )
     }
 
+    @Test
+    fun zeroSelectorModelBoundFastUsesDisplayFastAndApplyFast() {
+        val agent = status(
+            """
+            {
+              "kind":"fixture","label":"Fixture","installed":true,"authState":"authenticated",
+              "capabilities":{
+                "models":[
+                  {"id":"variant-reg","label":"Variant Medium"},
+                  {"id":"variant-prio","label":"Variant Priority"}
+                ],
+                "modelFamilies":[
+                  {
+                    "model":"variant-reg","label":"Variant","selectors":[],
+                    "bindings":{"effort":"config","fast":"model"},
+                    "members":[
+                      {"model":"variant-reg","selections":{},"fast":false},
+                      {"model":"variant-prio","selections":{},"fast":true}
+                    ]
+                  }
+                ]
+              }
+            }
+            """,
+        )
+        val initial = ThreadConfig(model = "variant-reg", fast = false)
+        val catalog = RichChatComposerControlCatalog(agent, initial)
+        assertTrue(catalog.supportsFast("variant-reg"))
+        assertEquals(false, catalog.displayFast(initial))
+
+        val enabled = catalog.applyFast(initial, true)
+        assertEquals("variant-prio", enabled.model)
+        assertEquals(false, enabled.fast)
+        assertEquals(true, catalog.displayFast(enabled))
+
+        val disabled = catalog.applyFast(enabled, false)
+        assertEquals("variant-reg", disabled.model)
+        assertEquals(false, disabled.fast)
+    }
+
     private fun status(raw: String) = GitStateJsonAdapter.decodeAgentStatus(
         RemoteJson.parseToJsonElement(raw) as JsonObject,
     ) ?: error("fixture did not decode")

@@ -26,7 +26,9 @@ use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 
 const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+mod oauth_flow;
 mod oauth_store;
+use super::skills_plugins::accounts::CREDENTIAL_PREFIX;
 use crate::secret_keyring::SecretKeyring;
 use oauth_store::{OAuthStore, TokenEntry};
 
@@ -47,15 +49,28 @@ const HANDLED_METHODS: &[&str] = &[
     "applyNativeMcpSetup",
 ];
 
+/// What a started sign-in needs to finish.
+struct Grant {
+    discovery: oauth_flow::Discovery,
+    client: oauth_flow::Client,
+    client_information: String,
+    redirect_uri: String,
+    state: String,
+    code_verifier: String,
+}
+
+impl Grant {
+    fn callback(&self, url: &str) -> Option<Result<String, String>> {
+        oauth_flow::callback_result(url, &self.state, &self.discovery.expected_issuer())
+    }
+}
+
 struct ActiveOAuthFlow {
     flow_id: String,
     server_url: String,
     credential_key: String,
-    state: String,
-    code_verifier: String,
+    grant: Arc<Grant>,
     port: u16,
-    token_endpoint: Option<String>,
-    client_id: Option<String>,
     shutdown: Arc<AtomicBool>,
     callback_rx: Mutex<Option<mpsc::Receiver<Result<String, String>>>>,
     listener_thread: Mutex<Option<JoinHandle<()>>>,
@@ -555,8 +570,9 @@ impl McpService {
         let server = params
             .get("server")
             .ok_or_else(|| "server is required".to_owned())?;
-        let credential_key = params["credentialKey"].as_str().map(str::to_owned);
-        Ok(self.begin_oauth_for_credential(server, credential_key.as_deref()))
+        // Only the host names credential keys, so a request cannot reach a
+        // plugin account's tokens.
+        Ok(self.begin_oauth_for_credential(server, None))
     }
 
     pub fn begin_oauth_for_credential(
@@ -584,87 +600,56 @@ impl McpService {
         // Cancel any existing active flow for this credential key
         self.cancel_flow_for_key(&key);
 
-        let code_verifier = match generate_pkce_verifier() {
-            Ok(v) => v,
-            Err(e) => return json!({ "status": "error", "message": e }),
-        };
-        let code_challenge = pkce_s256_challenge(&code_verifier);
-        let state = Uuid::new_v4().to_string();
-        let flow_id = Uuid::new_v4().to_string();
+        match self.start_authorization(server_url, key) {
+            Ok(redirect) => redirect,
+            Err(message) => json!({ "status": "error", "message": message }),
+        }
+    }
 
-        let listener = match TcpListener::bind("127.0.0.1:0") {
-            Ok(l) => l,
-            Err(e) => {
-                return json!({
-                    "status": "error",
-                    "message": format!("Could not open loopback OAuth listener: {e}")
-                });
-            }
-        };
-        let port = match listener.local_addr() {
-            Ok(addr) => addr.port(),
-            Err(e) => {
-                return json!({
-                    "status": "error",
-                    "message": format!("Could not resolve loopback port: {e}")
-                });
-            }
-        };
-        let _ = listener.set_nonblocking(false);
-
+    fn start_authorization(&self, server_url: &str, key: String) -> Result<Value, String> {
+        let url = Url::parse(server_url).map_err(|_| "MCP server URL is invalid.".to_owned())?;
+        let discovery = oauth_flow::discover(&url)?;
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("Could not open loopback OAuth listener: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("Could not resolve loopback port: {e}"))?
+            .port();
         let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-        let (auth_endpoint, token_endpoint, client_id) = self.discover_oauth_endpoints(server_url);
-
-        let auth_base = auth_endpoint.unwrap_or_else(|| {
-            Url::parse(server_url)
-                .ok()
-                .map(|mut u| {
-                    u.set_path("/authorize");
-                    u.set_query(None);
-                    u.to_string()
-                })
-                .unwrap_or_else(|| format!("{server_url}/authorize"))
+        let (client, client_information) =
+            self.registered_client(&key, &discovery, &redirect_uri)?;
+        let code_verifier = generate_pkce_verifier()?;
+        let state = Uuid::new_v4().to_string();
+        let authorization_url = discovery.authorization_url(
+            &client,
+            &redirect_uri,
+            &pkce_s256_challenge(&code_verifier),
+            &state,
+        )?;
+        let grant = Arc::new(Grant {
+            discovery,
+            client,
+            client_information,
+            redirect_uri,
+            state,
+            code_verifier,
         });
 
-        let authorization_url = match Url::parse(&auth_base) {
-            Ok(mut url) => {
-                {
-                    let mut q = url.query_pairs_mut();
-                    q.append_pair("response_type", "code");
-                    q.append_pair("client_id", client_id.as_deref().unwrap_or("poracode"));
-                    q.append_pair("redirect_uri", &redirect_uri);
-                    q.append_pair("code_challenge", &code_challenge);
-                    q.append_pair("code_challenge_method", "S256");
-                    q.append_pair("state", &state);
-                }
-                url.to_string()
-            }
-            Err(_) => {
-                return json!({
-                    "status": "error",
-                    "message": "Invalid authorization endpoint URL."
-                });
-            }
-        };
-
+        let flow_id = Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::channel();
         let flow_shutdown = Arc::new(AtomicBool::new(false));
-        let expected_state = state.clone();
         let thread_shutdown = Arc::clone(&flow_shutdown);
-
+        let thread_grant = Arc::clone(&grant);
         let handle = thread::spawn(move || {
-            run_oauth_callback_listener(listener, expected_state, tx, thread_shutdown);
+            run_oauth_callback_listener(listener, &thread_grant, tx, thread_shutdown);
         });
 
         let flow = Arc::new(ActiveOAuthFlow {
             flow_id: flow_id.clone(),
             server_url: server_url.to_owned(),
             credential_key: key.clone(),
-            state,
-            code_verifier,
+            grant,
             port,
-            token_endpoint,
-            client_id,
             shutdown: flow_shutdown,
             callback_rx: Mutex::new(Some(rx)),
             listener_thread: Mutex::new(Some(handle)),
@@ -677,12 +662,55 @@ impl McpService {
             by_key.insert(key, flow_id.clone());
         }
 
-        json!({
+        Ok(json!({
             "status": "redirect",
             "flowId": flow_id,
             "authorizationUrl": authorization_url,
             "port": port,
-        })
+        }))
+    }
+
+    /// The client saved for this sign-in at this authorization server, or a new
+    /// registration, saved for the next attempt.
+    fn registered_client(
+        &self,
+        key: &str,
+        discovery: &oauth_flow::Discovery,
+        redirect_uri: &str,
+    ) -> Result<(oauth_flow::Client, String), String> {
+        let saved = {
+            let _lock = self
+                .oauth_store_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            self.read_oauth_store()
+                .client_information(key, &self.secrets)
+        };
+        let reusable = saved.filter(|information| {
+            information.is_object()
+                && information["issuer"]
+                    .as_str()
+                    .is_none_or(|issuer| oauth_flow::same_issuer(issuer, &discovery.issuer))
+        });
+        let registered = reusable.is_none();
+        let mut information = match reusable {
+            Some(information) => information,
+            None => discovery.register(redirect_uri)?,
+        };
+        information["issuer"] = json!(discovery.issuer);
+        let client = oauth_flow::Client::from_information(&information)
+            .ok_or_else(|| "The saved client registration is unusable.".to_owned())?;
+        let sealed = self.secrets.seal(&information.to_string())?;
+        if registered {
+            let _lock = self
+                .oauth_store_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut store = self.read_oauth_store();
+            store.set_client_information(key, sealed.clone());
+            self.write_oauth_store(&store)?;
+        }
+        Ok((client, sealed))
     }
 
     fn wait_mcp_server_oauth(&self, params: &Value) -> Result<Value, String> {
@@ -700,11 +728,17 @@ impl McpService {
         let code_result = if let Some(cb) = params.get("callback").filter(|v| !v.is_null()) {
             let cb_url = cb["url"].as_str().unwrap_or("");
             let cb_server = cb["serverUrl"].as_str().unwrap_or("");
-            if cb_server != flow.server_url {
-                Err("The callback does not match this sign-in flow.".to_owned())
-            } else {
-                parse_oauth_callback_url(cb_url, flow.port, &flow.state)
-            }
+            // A callback that is not this flow's leaves the flow waiting.
+            let Some(result) = (cb_server == flow.server_url && is_callback_url(cb_url, flow.port))
+                .then(|| flow.grant.callback(cb_url))
+                .flatten()
+            else {
+                return Ok(json!({
+                    "status": "error",
+                    "message": "The callback does not match this sign-in flow.",
+                }));
+            };
+            result
         } else {
             let rx = flow
                 .callback_rx
@@ -726,12 +760,8 @@ impl McpService {
         }
         self.remove_flow(&flow.flow_id, &flow.credential_key);
 
-        match code_result {
-            Ok(code) => {
-                let entry = self.exchange_oauth_code(&flow, &code)?;
-                self.save_oauth_entry(&flow.credential_key, entry)?;
-                Ok(json!({ "status": "authorized" }))
-            }
+        match code_result.and_then(|code| self.exchange_oauth_code(&flow, &code)) {
+            Ok(()) => Ok(json!({ "status": "authorized" })),
             Err(msg) => Ok(json!({ "status": "error", "message": msg })),
         }
     }
@@ -739,16 +769,43 @@ impl McpService {
     fn clear_mcp_server_oauth(&self, params: &Value) -> Result<Value, String> {
         let url = params["url"]
             .as_str()
+            .filter(|url| !url.starts_with(CREDENTIAL_PREFIX))
             .ok_or_else(|| "url is required".to_owned())?;
-        self.cancel_flow_for_key(url);
+        self.clear_credential(url)?;
+        Ok(Value::Null)
+    }
+
+    /// Cancel any sign-in for `key` and forget its tokens.
+    pub(super) fn clear_credential(&self, key: &str) -> Result<(), String> {
+        self.cancel_flow_for_key(key);
         let _lock = self
             .oauth_store_lock
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut store = self.read_oauth_store();
-        store.remove(url);
-        self.write_oauth_store(&store)?;
-        Ok(Value::Null)
+        store.remove(key);
+        self.write_oauth_store(&store)
+    }
+
+    /// `connected`, `expired` or `disconnected`, with the granted scopes.
+    pub(super) fn credential_status(&self, key: &str) -> (&'static str, Vec<String>) {
+        let _lock = self
+            .oauth_store_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let store = self.read_oauth_store();
+        let Some(entry) = store.get(key) else {
+            return ("disconnected", Vec::new());
+        };
+        let expired = entry.refresh_token.is_none()
+            && entry
+                .expires_at_ms
+                .is_some_and(|expires| expires <= now_ms());
+        let scopes = entry.scope.as_deref().unwrap_or_default();
+        (
+            if expired { "expired" } else { "connected" },
+            scopes.split_whitespace().map(str::to_owned).collect(),
+        )
     }
 
     fn get_mcp_oauth_status(&self, _params: &Value) -> Result<Value, String> {
@@ -761,8 +818,9 @@ impl McpService {
         let urls: Vec<String> = store
             .entries()
             .filter(|(k, entry)| {
-                !k.starts_with("plugin-account-v1:")
-                    && entry.expires_at_ms.is_none_or(|exp| exp > now)
+                !k.starts_with(CREDENTIAL_PREFIX)
+                    && (entry.expires_at_ms.is_none_or(|exp| exp > now)
+                        || entry.refresh_token.is_some())
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -908,25 +966,41 @@ impl McpService {
                 let target_in = params
                     .get("target")
                     .ok_or_else(|| "target is required".to_owned())?;
-                let active_op = self
-                    .auth_active
-                    .lock()
-                    .ok()
-                    .and_then(|mut m| m.remove(operation_id));
-                if let Some(op) = active_op {
-                    let completion = if let Some(fid) = op.flow_id {
+                // The operation stays listed while the callback is awaited, so
+                // a concurrent cancel can still reach its flow.
+                let active_op = self.auth_active.lock().ok().and_then(|m| {
+                    m.get(operation_id).map(|op| {
+                        (
+                            op.target.clone(),
+                            Arc::clone(&op.cancelled),
+                            op.flow_id.clone(),
+                        )
+                    })
+                });
+                if let Some((target, cancelled, flow_id)) = active_op {
+                    let mut completion = if let Some(fid) = flow_id {
                         self.wait_mcp_server_oauth(&json!({ "flowId": fid }))
                             .unwrap_or_else(|e| json!({ "status": "error", "message": e }))
                     } else {
                         json!({ "status": "error", "message": "Sign-in flow missing." })
                     };
+                    let cancelled = cancelled.load(Ordering::Acquire);
+                    if cancelled {
+                        completion = json!({
+                            "status": "error",
+                            "message": "Sign-in was canceled."
+                        });
+                    }
+                    if let Ok(mut active) = self.auth_active.lock() {
+                        active.remove(operation_id);
+                    }
                     if let Ok(mut done) = self.auth_completed.lock() {
                         done.insert(
                             operation_id.to_owned(),
                             AuthOpReceipt {
-                                target: op.target.clone(),
+                                target: target.clone(),
                                 authorization: completion.clone(),
-                                cancelled: op.cancelled.load(Ordering::Acquire),
+                                cancelled,
                             },
                         );
                     }
@@ -934,7 +1008,7 @@ impl McpService {
                         "version": 1,
                         "operationId": operation_id,
                         "action": "wait",
-                        "target": op.target,
+                        "target": target,
                         "authorization": completion,
                     }));
                 }
@@ -961,99 +1035,47 @@ impl McpService {
         }
     }
 
-    fn discover_oauth_endpoints(
-        &self,
-        server_url: &str,
-    ) -> (Option<String>, Option<String>, Option<String>) {
-        let Ok(base) = Url::parse(server_url) else {
-            return (None, None, None);
+    /// Trades the code for tokens and saves them. Nothing is saved otherwise.
+    fn exchange_oauth_code(&self, flow: &ActiveOAuthFlow, code: &str) -> Result<(), String> {
+        let grant = &flow.grant;
+        let tokens = match grant.discovery.exchange(
+            &grant.client,
+            code,
+            &grant.code_verifier,
+            &grant.redirect_uri,
+        ) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                if error.client_rejected {
+                    let _lock = self
+                        .oauth_store_lock
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    let mut store = self.read_oauth_store();
+                    store.remove(&flow.credential_key);
+                    self.write_oauth_store(&store)?;
+                }
+                return Err(error.message);
+            }
         };
-        let origin = format!("{}://{}", base.scheme(), base.host_str().unwrap_or(""));
-        let port_suffix = base.port().map_or_else(String::new, |p| format!(":{p}"));
-        let auth_meta_url = format!("{origin}{port_suffix}/.well-known/oauth-authorization-server");
-        if let Ok(resp) = self.http_agent.get(&auth_meta_url).call()
-            && resp.status().as_u16() == 200
-        {
-            let mut body = Vec::new();
-            if resp
-                .into_body()
-                .as_reader()
-                .take(256 * 1024)
-                .read_to_end(&mut body)
-                .is_ok()
-                && let Ok(meta) = serde_json::from_slice::<Value>(&body)
-            {
-                let auth_ep = meta["authorization_endpoint"].as_str().map(str::to_owned);
-                let token_ep = meta["token_endpoint"].as_str().map(str::to_owned);
-                let client_id = meta["client_id"].as_str().map(str::to_owned);
-                return (auth_ep, token_ep, client_id);
-            }
-        }
-        (None, None, None)
-    }
-
-    fn exchange_oauth_code(
-        &self,
-        flow: &ActiveOAuthFlow,
-        code: &str,
-    ) -> Result<TokenEntry, String> {
         let now = now_ms();
-        if let Some(token_ep) = &flow.token_endpoint {
-            let redirect_uri = format!("http://127.0.0.1:{}/callback", flow.port);
-            let form_body = form_urlencoded::Serializer::new(String::new())
-                .append_pair("grant_type", "authorization_code")
-                .append_pair("code", code)
-                .append_pair("redirect_uri", &redirect_uri)
-                .append_pair("code_verifier", &flow.code_verifier)
-                .append_pair("client_id", flow.client_id.as_deref().unwrap_or("poracode"))
-                .finish();
-            let req = ureq::http::Request::builder()
-                .method("POST")
-                .uri(token_ep.as_str())
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("Accept", "application/json")
-                .body(form_body.into_bytes())
-                .map_err(|e| e.to_string())?;
-            let resp = self
-                .http_agent
-                .run(req)
-                .map_err(|e| format!("Token exchange failed: {e}"))?;
-            let status = resp.status().as_u16();
-            let mut raw = Vec::new();
-            resp.into_body()
-                .as_reader()
-                .take(256 * 1024)
-                .read_to_end(&mut raw)
-                .map_err(|e| e.to_string())?;
-            if status >= 400 {
-                return Err(format!("Token exchange returned HTTP {status}"));
-            }
-            let payload: Value = serde_json::from_slice(&raw)
-                .map_err(|e| format!("Invalid token response JSON: {e}"))?;
-            let access_token = payload["access_token"]
-                .as_str()
-                .ok_or_else(|| "Token response missing access_token".to_owned())?
-                .to_owned();
-            let refresh_token = payload["refresh_token"].as_str().map(str::to_owned);
-            let expires_at_ms = payload["expires_in"]
-                .as_u64()
-                .map(|secs| now + u128::from(secs) * 1000);
-            return Ok(TokenEntry {
-                access_token,
-                refresh_token,
-                token_endpoint: flow.token_endpoint.clone(),
-                client_id: flow.client_id.clone(),
-                expires_at_ms,
-                saved_at_ms: now,
-                ..TokenEntry::default()
-            });
-        }
-        Ok(TokenEntry {
-            access_token: code.to_owned(),
-            client_id: flow.client_id.clone(),
+        let entry = TokenEntry {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            token_endpoint: Some(grant.discovery.token_endpoint()?.to_string()),
+            client_id: Some(grant.client.id.clone()),
+            client_secret: grant.client.secret.clone(),
+            client_auth_method: grant.client.auth_method.clone(),
+            client_information: Some(grant.client_information.clone()),
+            issuer: Some(grant.discovery.issuer.clone()),
+            resource: grant.discovery.resource.clone(),
+            scope: tokens.scope,
+            expires_at_ms: tokens
+                .expires_in
+                .map(|seconds| now.saturating_add(u128::from(seconds) * 1000)),
             saved_at_ms: now,
-            ..TokenEntry::default()
-        })
+        };
+        self.save_oauth_entry(&flow.credential_key, entry)
     }
 
     fn cancel_flow_for_key(&self, key: &str) {
@@ -1187,106 +1209,78 @@ impl McpService {
     }
 
     fn request_refreshed_token(&self, key: &str, entry: &TokenEntry) -> Option<TokenEntry> {
-        let resource = Url::parse(key).ok()?;
-        // Sign-ins saved by older releases name their issuer, not the endpoint.
-        let issuer = entry.issuer.as_deref().and_then(|url| Url::parse(url).ok());
-        let endpoint = match &entry.token_endpoint {
-            Some(endpoint) => endpoint.clone(),
-            None => {
-                self.discover_oauth_endpoints(entry.issuer.as_deref().unwrap_or(key))
-                    .1?
-            }
-        };
-        let endpoint = Url::parse(&endpoint).ok()?;
-        let loopback = match endpoint.host()? {
-            url::Host::Ipv4(ip) => ip.is_loopback(),
-            url::Host::Ipv6(ip) => ip.is_loopback(),
-            _ => false,
-        };
-        if (endpoint.origin() != resource.origin()
-            && issuer.is_none_or(|issuer| issuer.origin() != endpoint.origin()))
-            || !(endpoint.scheme() == "https" || (endpoint.scheme() == "http" && loopback))
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.fragment().is_some()
-            || !resource.username().is_empty()
-            || resource.password().is_some()
-        {
+        let server = Url::parse(key).ok()?;
+        if !server.username().is_empty() || server.password().is_some() {
             return None;
         }
         let refresh_token = entry
             .refresh_token
             .as_deref()
             .filter(|token| !token.is_empty())?;
-        let mut form = form_urlencoded::Serializer::new(String::new());
-        form.append_pair("grant_type", "refresh_token")
-            .append_pair("refresh_token", refresh_token)
-            .append_pair(
-                "client_id",
-                entry.client_id.as_deref().unwrap_or("poracode"),
-            );
-        if let Some(secret) = &entry.client_secret {
-            form.append_pair("client_secret", secret);
-        }
-        let form = form.finish();
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .tls_config(tls_config().ok()?)
-            .timeout_global(Some(Duration::from_secs(15)))
-            .build()
-            .into();
-        let request = ureq::http::Request::builder()
-            .method("POST")
-            .uri(endpoint.as_str())
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .header("Accept", "application/json")
-            .body(form.into_bytes())
-            .ok()?;
-        let response = agent.run(request).ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        response
-            .into_body()
-            .as_reader()
-            .take(256 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() > 256 * 1024 {
-            return None;
-        }
-        let payload: Value = serde_json::from_slice(&bytes).ok()?;
-        let expires_at_ms = match payload.get("expires_in") {
-            Some(value) => Some(now_ms().saturating_add(u128::from(value.as_u64()?) * 1000)),
-            None => None,
+        // Sign-ins saved by older releases name their issuer, not the endpoint.
+        let issuer = entry.issuer.as_deref().and_then(|url| Url::parse(url).ok());
+        let saved = entry
+            .token_endpoint
+            .as_deref()
+            .and_then(|url| Url::parse(url).ok());
+        let mut resource = entry.resource.clone();
+        let trusted = saved.as_ref().is_some_and(|endpoint| {
+            endpoint.origin() == server.origin()
+                || issuer
+                    .as_ref()
+                    .is_some_and(|issuer| issuer.origin() == endpoint.origin())
+        });
+        let endpoint = if trusted {
+            saved?
+        } else {
+            // Anything else must still be what the authorization server publishes.
+            let discovery = if matches!(server.scheme(), "http" | "https") {
+                oauth_flow::discover(&server).ok()?
+            } else {
+                oauth_flow::authorization_server(issuer.clone()?).ok()?
+            };
+            let same_server = entry
+                .issuer
+                .as_deref()
+                .is_none_or(|issuer| oauth_flow::same_issuer(issuer, &discovery.issuer));
+            let published = discovery.token_endpoint().ok()?;
+            if !same_server || saved.is_some_and(|saved| saved != published) {
+                return None;
+            }
+            resource = discovery.resource.clone();
+            published
         };
-        let token = payload["access_token"].as_str().filter(|token| {
-            !token.is_empty() && !token.bytes().any(|byte| byte.is_ascii_control())
-        })?;
-        if payload["token_type"]
-            .as_str()
-            .is_some_and(|kind| !kind.eq_ignore_ascii_case("bearer"))
-        {
+        if !oauth_flow::is_private_channel(&endpoint) {
             return None;
         }
+        let client = oauth_flow::Client {
+            // The first native builds signed in under a fixed id and saved none.
+            id: entry
+                .client_id
+                .clone()
+                .unwrap_or_else(|| "poracode".to_owned()),
+            secret: entry.client_secret.clone(),
+            auth_method: entry.client_auth_method.clone(),
+        };
+        let mut params = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+        ];
+        if let Some(resource) = &resource {
+            params.push(("resource", resource));
+        }
+        let tokens = oauth_flow::grant(&endpoint, &client, &[], &params).ok()?;
         let now = now_ms();
         Some(TokenEntry {
-            access_token: token.to_owned(),
-            refresh_token: payload["refresh_token"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .or_else(|| entry.refresh_token.clone()),
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token.or_else(|| entry.refresh_token.clone()),
             token_endpoint: Some(endpoint.to_string()),
-            expires_at_ms,
+            resource,
+            expires_at_ms: tokens
+                .expires_in
+                .map(|seconds| now.saturating_add(u128::from(seconds) * 1000)),
             saved_at_ms: now,
-            scope: payload["scope"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| entry.scope.clone()),
+            scope: tokens.scope.or_else(|| entry.scope.clone()),
             ..entry.clone()
         })
     }
@@ -1681,7 +1675,7 @@ impl McpService {
 
 fn run_oauth_callback_listener(
     listener: TcpListener,
-    expected_state: String,
+    grant: &Grant,
     tx: mpsc::Sender<Result<String, String>>,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -1707,8 +1701,8 @@ fn run_oauth_callback_listener(
             continue;
         }
         let full = format!("http://127.0.0.1{path_query}");
-        let result = parse_oauth_query(&full, &expected_state);
-        let (status_line, html) = if result.is_ok() {
+        let result = grant.callback(&full);
+        let (status_line, html) = if matches!(result, Some(Ok(_))) {
             (
                 "HTTP/1.1 200 OK",
                 "<!doctype html><html><body><p>Sign-in complete. You can close this window and return to Poracode.</p></body></html>",
@@ -1725,49 +1719,24 @@ fn run_oauth_callback_listener(
         );
         let _ = stream.write_all(http_resp.as_bytes());
         let _ = stream.flush();
+        // Some other request: keep waiting for this flow's redirect.
+        let Some(result) = result else {
+            continue;
+        };
         let _ = tx.send(result);
         break;
     }
 }
 
-fn parse_oauth_callback_url(
-    raw_url: &str,
-    expected_port: u16,
-    expected_state: &str,
-) -> Result<String, String> {
-    let url = Url::parse(raw_url).map_err(|_| "Invalid callback URL.".to_owned())?;
-    if url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || url.port() != Some(expected_port)
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err("The callback does not match this sign-in flow.".to_owned());
-    }
-    parse_oauth_query(raw_url, expected_state)
-}
-
-fn parse_oauth_query(raw_url: &str, expected_state: &str) -> Result<String, String> {
-    let url = Url::parse(raw_url).map_err(|_| "Invalid callback URL.".to_owned())?;
-    let mut code: Option<String> = None;
-    let mut state: Option<String> = None;
-    let mut err: Option<String> = None;
-    for (k, v) in url.query_pairs() {
-        match k.as_ref() {
-            "code" => code = Some(v.into_owned()),
-            "state" => state = Some(v.into_owned()),
-            "error_description" | "error" if err.is_none() => err = Some(v.into_owned()),
-            _ => {}
-        }
-    }
-    if state.as_deref() != Some(expected_state) {
-        return Err("OAuth state parameter mismatch.".to_owned());
-    }
-    if let Some(e) = err {
-        return Err(e);
-    }
-    code.filter(|c| !c.is_empty())
-        .ok_or_else(|| "Authorization code missing from callback.".to_owned())
+fn is_callback_url(raw_url: &str, expected_port: u16) -> bool {
+    Url::parse(raw_url).is_ok_and(|url| {
+        url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port() == Some(expected_port)
+            && url.path() == "/callback"
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }
 
 pub fn generate_pkce_verifier() -> Result<String, String> {
@@ -1783,7 +1752,7 @@ pub fn pkce_s256_challenge(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
 }
 
-fn mcp_relay_target_triple() -> &'static str {
+pub(super) fn mcp_relay_target_triple() -> &'static str {
     if cfg!(target_os = "macos") {
         "darwin-universal"
     } else if cfg!(target_os = "windows") {
@@ -2898,7 +2867,7 @@ fn make_group(
     })
 }
 
-fn strip_jsonc(input: &str) -> String {
+pub(crate) fn strip_jsonc(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;

@@ -7,6 +7,7 @@
 //! HTTP proxies (`serve-emu` / `serve-sim` / `stream.avcc`), and preview
 //! WebSocket tunnel dispatch.
 
+use crate::socket::PrivateClone as _;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::net::{IpAddr, TcpStream};
@@ -1881,7 +1882,7 @@ pub(crate) fn serve_preview_ws_proxy(
         parsed.path().to_owned()
     };
     let state = state_for(base_dir);
-    let Ok(socket) = client_stream.socket().try_clone() else {
+    let Ok(socket) = client_stream.socket().try_clone_private() else {
         return;
     };
     let socket = Arc::new(socket);

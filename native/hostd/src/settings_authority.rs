@@ -19,6 +19,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -261,6 +262,26 @@ pub struct SettingsSnapshot {
     pub counters: BTreeMap<String, u64>,
 }
 
+impl SettingsSnapshot {
+    /// Shows a managed setting that was never saved as empty, with the revision
+    /// its first edit has to name.
+    #[must_use]
+    pub(crate) fn with_managed_defaults(mut self) -> Self {
+        for field in managed_fields() {
+            if !self.settings.contains_key(field) {
+                self.settings
+                    .insert(field.to_owned(), managed_default(field));
+                let subject = SettingsSubject::Field {
+                    field: field.to_owned(),
+                };
+                self.revisions
+                    .insert(subject.id(), SETTINGS_MISSING_REVISION.to_owned());
+            }
+        }
+        self
+    }
+}
+
 /// Write policy enforced by [`SettingsAuthority`] mutations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingsWriteOptions {
@@ -434,6 +455,10 @@ struct AuthorityState {
     sequence: u64,
     document_version: u64,
     subject_counters: HashMap<String, u64>,
+    /// Subjects changed on disk by something else, not yet reported.
+    adopted_subjects: Vec<SettingsSubject>,
+    /// The settings before the first of those edits.
+    before_adoption: Option<Map<String, Value>>,
 }
 
 /// Listener callback invoked after a settings commit with the authority mutex released.
@@ -444,6 +469,7 @@ pub struct SettingsAuthority {
     authority_id: String,
     root: PathBuf,
     settings_path: PathBuf,
+    sequence: AtomicU64,
     state: Mutex<AuthorityState>,
     commit_listeners: Mutex<Vec<SettingsCommitListener>>,
 }
@@ -500,6 +526,7 @@ impl SettingsAuthority {
             authority_id: Uuid::new_v4().to_string(),
             root,
             settings_path,
+            sequence: AtomicU64::new(0),
             state: Mutex::new(AuthorityState {
                 raw,
                 settings,
@@ -507,6 +534,8 @@ impl SettingsAuthority {
                 sequence: 0,
                 document_version,
                 subject_counters: HashMap::new(),
+                adopted_subjects: Vec::new(),
+                before_adoption: None,
             }),
             commit_listeners: Mutex::new(Vec::new()),
         })
@@ -541,7 +570,7 @@ impl SettingsAuthority {
     }
 
     pub fn sequence(&self) -> u64 {
-        self.lock_state().sequence
+        self.sequence.load(Ordering::Acquire)
     }
 
     pub fn persisted_contents(&self) -> Option<String> {
@@ -644,7 +673,7 @@ impl SettingsAuthority {
             check_transaction_size(val)?;
         }
 
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         let current = build_subject_state(&state.settings, &state.subject_counters, &subject);
         if let Some(expected) = expected_revision
             && current.revision != expected
@@ -686,30 +715,44 @@ impl SettingsAuthority {
         Ok(committed)
     }
 
-    /// Replace the full settings view (preserving unknown disk fields and
-    /// enforcing optional optimistic `expected_sequence` and `privacy` protection).
+    /// Save the preferences of a window that sends every setting it holds
+    /// (preserving unknown disk fields and enforcing optional optimistic
+    /// `expected_sequence` and `privacy` protection). Settings that have an
+    /// editor or an owner of their own keep their saved value, because the
+    /// window's copy may be old.
     pub fn update_full(
         &self,
         incoming: Map<String, Value>,
         expected_sequence: Option<u64>,
         allow_privacy_write: bool,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
-        self.update_full_with_options(
+        self.write_full(
             incoming,
             expected_sequence,
             SettingsWriteOptions {
                 allow_privacy_write,
                 allow_owner_managed_write: true,
             },
+            true,
         )
     }
 
     /// Replace the full settings view with explicit [`SettingsWriteOptions`].
     pub fn update_full_with_options(
         &self,
+        incoming: Map<String, Value>,
+        expected_sequence: Option<u64>,
+        options: SettingsWriteOptions,
+    ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
+        self.write_full(incoming, expected_sequence, options, false)
+    }
+
+    fn write_full(
+        &self,
         mut incoming: Map<String, Value>,
         expected_sequence: Option<u64>,
         options: SettingsWriteOptions,
+        keep_managed: bool,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
         let encoded_len = serde_json::to_vec(&Value::Object(incoming.clone()))
             .map(|buf| buf.len())
@@ -722,7 +765,7 @@ impl SettingsAuthority {
         }
 
         incoming.remove(SETTINGS_DOCUMENT_VERSION_KEY);
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_sequence
             && state.sequence != expected
         {
@@ -737,6 +780,31 @@ impl SettingsAuthority {
                     state.sequence
                 ),
             });
+        }
+
+        // A caller that names no sequence may not have seen an edit made to the
+        // file. It keeps each edited setting it did not change itself.
+        if expected_sequence.is_none()
+            && let Some(seen) = &state.before_adoption
+        {
+            for subject in diff_top_level_fields(seen, &state.settings) {
+                let SettingsSubject::Field { field } = subject else {
+                    continue;
+                };
+                if seen.contains_key(&field)
+                    && !canonical_option_eq(incoming.get(&field), seen.get(&field))
+                {
+                    continue;
+                }
+                match state.settings.get(&field) {
+                    Some(edited) => incoming.insert(field, edited.clone()),
+                    None => incoming.remove(&field),
+                };
+            }
+        }
+
+        if keep_managed {
+            keep_managed_settings(&state.settings, &mut incoming);
         }
 
         // Enforce telemetry consent protection if `privacy` would be altered.
@@ -811,7 +879,7 @@ impl SettingsAuthority {
         expected_sequence: Option<u64>,
         options: SettingsWriteOptions,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_sequence
             && state.sequence != expected
         {
@@ -887,7 +955,7 @@ impl SettingsAuthority {
         let next_raw = parse_raw_settings_json(contents)?;
         let next_settings = decode_settings_update(&next_raw)?;
 
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_contents
             && state.persisted_contents.as_deref() != expected
         {
@@ -954,7 +1022,7 @@ impl SettingsAuthority {
         }
 
         let (result, commit_for_bus) = {
-            let mut state = self.lock_state();
+            let mut state = self.lock_state_for_write()?;
             let declared_subjects: Vec<SettingsSubject> =
                 parsed.edits.iter().map(|e| e.subject.clone()).collect();
             let mut conflict_revisions = build_snapshot(&self.authority_id, &state).revisions;
@@ -1056,6 +1124,51 @@ impl SettingsAuthority {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Locks the state and takes in an edit made to the file since the last
+    /// commit, by the user or a sync tool. The write then builds on that edit,
+    /// and its revision checks see it. A file that cannot be read as settings
+    /// stays as it is and fails the write.
+    fn lock_state_for_write(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, AuthorityState>, SettingsAuthorityError> {
+        let mut state = self.lock_state();
+        let contents = read_settings_file(&self.settings_path)?;
+        if contents == state.persisted_contents {
+            return Ok(state);
+        }
+        let Some(contents) = contents else {
+            // The next commit writes a deleted file again.
+            state.persisted_contents = None;
+            return Ok(state);
+        };
+        let raw = parse_raw_settings_json(&contents)?;
+        let settings = decode_settings_map(&raw)?;
+        let affected = collect_affected_subjects(
+            &diff_top_level_fields(&state.settings, &settings),
+            &collect_all_subjects(&state.settings)?,
+            &collect_all_subjects(&settings)?,
+        );
+        if !affected.is_empty() {
+            state.sequence += 1;
+            if state.before_adoption.is_none() {
+                state.before_adoption = Some(state.settings.clone());
+            }
+        }
+        for subject in affected {
+            if settings_subject_revision(&state.settings, &subject)
+                != settings_subject_revision(&settings, &subject)
+            {
+                *state.subject_counters.entry(subject.id()).or_insert(0) += 1;
+                state.adopted_subjects.push(subject);
+            }
+        }
+        state.document_version = settings_document_version_for(&settings);
+        state.raw = raw;
+        state.settings = settings;
+        state.persisted_contents = Some(contents);
+        Ok(state)
+    }
+
     fn commit_state(
         &self,
         state: &mut AuthorityState,
@@ -1094,6 +1207,12 @@ impl SettingsAuthority {
         changed_subjects: Vec<SettingsSubject>,
         affected_subjects: Vec<SettingsSubject>,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
+        // Checked here so that no writer can orphan a profile's account owner.
+        crate::agent_profiles::assert_dependencies(
+            &crate::agent_profiles::saved_instances(&state.settings),
+            &crate::agent_profiles::saved_instances(&next_settings),
+        )
+        .map_err(SettingsAuthorityError::invalid)?;
         let dir_sync_err = atomic_replace_settings_file(
             &self.root,
             &self.settings_path,
@@ -1115,9 +1234,15 @@ impl SettingsAuthority {
         let document_version = settings_document_version_for(&next_settings);
         state.sequence += 1;
         let sequence = state.sequence;
+        self.sequence.store(sequence, Ordering::Release);
 
         // Increment monotonic per-subject counters for subjects whose revision changed.
         let mut revisions = BTreeMap::new();
+        state.before_adoption = None;
+        for subject in std::mem::take(&mut state.adopted_subjects) {
+            let revision = settings_subject_revision(&next_settings, &subject);
+            revisions.insert(subject.id(), revision);
+        }
         for subject in &affected_subjects {
             let id = subject.id();
             let old_rev = settings_subject_revision(&state.settings, subject);
@@ -1620,6 +1745,95 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
         }
     }
     Ok(obj.clone())
+}
+
+fn managed_fields() -> impl Iterator<Item = &'static str> {
+    OWNER_MANAGED_FIELDS
+        .into_iter()
+        .chain(["mcpServers", "agentInstances"])
+}
+
+fn managed_default(field: &str) -> Value {
+    match field {
+        "acpRegistryInstalledAgents" | "agentHookSupport" | "agentInstances" => {
+            Value::Object(Map::new())
+        }
+        _ => Value::Array(Vec::new()),
+    }
+}
+
+/// Mirrors `mergeManagedSharedSettings`: `incoming` keeps every saved setting
+/// that preferences cannot change.
+fn keep_managed_settings(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
+    for field in managed_fields() {
+        let value = saved.get(field).cloned();
+        incoming.insert(
+            field.to_owned(),
+            value.unwrap_or_else(|| managed_default(field)),
+        );
+    }
+    keep_agent_secrets(saved, incoming);
+    let machines = |settings: &Map<String, Value>| -> Vec<String> {
+        settings
+            .get("machineSettings")
+            .and_then(Value::as_object)
+            .map(|machines| machines.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let mut names = machines(saved);
+    names.extend(machines(incoming));
+    let none = Map::new();
+    for name in names {
+        let stored = saved
+            .get("machineSettings")
+            .and_then(|machines| machines[&name].as_object())
+            .unwrap_or(&none);
+        let mut entry = incoming
+            .get("machineSettings")
+            .and_then(|machines| machines[&name].as_object())
+            .cloned();
+        let known = entry.is_some();
+        let settings = entry.get_or_insert_default();
+        keep_agent_secrets(stored, settings);
+        if (known || !settings.is_empty())
+            && let Some(machines) = incoming
+                .entry("machineSettings")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+        {
+            machines.insert(name, Value::Object(entry.unwrap_or_default()));
+        }
+    }
+}
+
+/// Keep the stored secrets of the `agentSettings` in one scope.
+fn keep_agent_secrets(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
+    for (agent, key) in
+        crate::native_supervisor::providers::account_support::SENSITIVE_AGENT_SETTINGS
+    {
+        let stored = saved
+            .get("agentSettings")
+            .and_then(|agents| agents[agent].get(key));
+        if let Some(stored) = stored {
+            let agents = incoming
+                .entry("agentSettings")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(agents) = agents.as_object_mut()
+                && let Some(values) = agents
+                    .entry(agent)
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+            {
+                values.insert(key.to_owned(), stored.clone());
+            }
+        } else if let Some(values) = incoming
+            .get_mut("agentSettings")
+            .and_then(|agents| agents.get_mut(agent))
+            .and_then(Value::as_object_mut)
+        {
+            values.remove(key);
+        }
+    }
 }
 
 fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), SettingsAuthorityError> {

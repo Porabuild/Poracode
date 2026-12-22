@@ -149,13 +149,94 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
+        // Both come before the check: review tools fill in the caller's
+        // project first and then check the result themselves, and a paired
+        // host's thread takes the relay's arguments, not this schema's.
+        if let Some(result) = self.review_tool(name, args, identity) {
+            return result;
+        }
+        if name == "read_thread_history"
+            && let Some(result) = self.cross_host_read(args, identity)
+        {
+            return result;
+        }
+        self.check_args(name, args)?;
+        if let Some(result) = self.thread_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.thread_runtime_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.thread_launch_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.thread_lifecycle_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.catalog_order_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.git_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.git_remote_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.worktree_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.git_text_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.file_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.terminal_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.workspace_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.experiment_tool(name, args) {
+            return result;
+        }
         if let Some(result) = self.project_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.mcp_server_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.plugin_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.skill_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.agent_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.provider_auth_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.provider_settings_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.provider_profile_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.provider_installation_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.desktop_tool(name, args) {
             return result;
         }
         if let Some(result) = self.schedule_tool(name, args, identity) {
             return result;
         }
         if let Some(result) = self.memory_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.pr_watch_tool(name, args) {
             return result;
         }
         match name {
@@ -166,7 +247,7 @@ impl AppControlsMcpServer {
                     let value = redacted
                         .get(section)
                         .cloned()
-                        .ok_or_else(|| format!("Unknown settings section: {section}"))?;
+                        .ok_or_else(|| unknown_section(section, &redacted))?;
                     Ok(json!({ "section": section, "value": value }))
                 } else {
                     Ok(json!({ "settings": redacted }))
@@ -197,12 +278,7 @@ impl AppControlsMcpServer {
                 Ok(json!({ "updated": true, "appliedKeys": keys }))
             }
             // App info & usage & search
-            "get_app_info" => Ok(json!({
-                "appVersion": self.app_version,
-                "helperVersion": crate::HELPER_VERSION,
-                "platform": crate::platform_name(),
-                "arch": crate::arch_name(),
-            })),
+            "get_app_info" => self.app_info(),
             "get_usage" => {
                 let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(0);
                 let today_index = args.get("todayIndex").and_then(Value::as_i64).unwrap_or(0);
@@ -241,122 +317,6 @@ impl AppControlsMcpServer {
                 }
             }
             // Threads
-            "get_current_thread" => {
-                let id = identity
-                    .thread_id
-                    .as_deref()
-                    .ok_or_else(|| "No calling thread identity on MCP session.".to_owned())?;
-                self.db
-                    .execute_op("read_thread", &json!({ "id": id }))
-                    .map_err(|e| e.message)
-            }
-            "list_threads" => {
-                let project_id = args.get("projectId").and_then(Value::as_str);
-                let threads = self.db.threads(project_id)?;
-                Ok(json!({ "threads": threads }))
-            }
-            "get_thread" => {
-                let id = req_str(args, "threadId")?;
-                let thread = self
-                    .db
-                    .execute_op("read_thread", &json!({ "id": id }))
-                    .map_err(|e| e.message)?;
-                if thread.is_null() {
-                    return Err("Thread not found.".to_owned());
-                }
-                Ok(thread)
-            }
-            "read_thread" | "read_thread_history" => {
-                let id = req_str(args, "threadId")?;
-                if id.starts_with("xhost-thread-read:v2.") && !self.db.thread_exists(id) {
-                    if identity
-                        .disabled_tools
-                        .iter()
-                        .any(|tool| tool == "read_thread")
-                    {
-                        return Err("Tool disabled: read_thread".into());
-                    }
-                    let target = identity
-                        .thread_id
-                        .as_deref()
-                        .ok_or("Cross-host reads require a receiving thread.")?;
-                    return self.events.relay.read(&self.db, target, args);
-                }
-                if let Some(native) = self.native_supervisor.as_ref().and_then(Weak::upgrade) {
-                    native.flush_runtime_events(id);
-                }
-                let read_notice = || {
-                    let (gap, notice) = self.db.read_runtime_gap_and_notice(id)?;
-                    if gap.is_some() {
-                        return Err("Thread has an unacknowledged runtime history gap; acknowledge the gap before reading.".to_owned());
-                    }
-                    Ok(notice)
-                };
-                read_notice()?;
-                let mut history = self
-                    .db
-                    .thread_history(id)?
-                    .ok_or_else(|| "Thread not found.".to_owned())?;
-                let notice = read_notice()?;
-                if let Some(notice) = notice {
-                    history["runtimeNotice"] = notice;
-                }
-                Ok(history)
-            }
-            "update_thread" => {
-                let id = req_str(args, "threadId")?;
-                let mut patch = args.clone();
-                if let Some(obj) = patch.as_object_mut()
-                    && let Some(rename) = obj.remove("rename")
-                {
-                    obj.insert("title".to_owned(), rename);
-                }
-                self.db
-                    .update_thread_metadata(id, &patch, &self.events)?
-                    .ok_or_else(|| "Thread not found.".to_owned())
-            }
-            "create_thread" => self.call_supervisor("startThread", args.clone()),
-            "send_to_thread" => self.call_supervisor("sendThreadInput", args.clone()),
-            "stop_thread" => {
-                let id = req_str(args, "threadId")?;
-                if identity.thread_id.as_deref() == Some(id) {
-                    return Err("You cannot stop your own thread.".to_owned());
-                }
-                self.call_supervisor("interruptThread", args.clone())
-            }
-            "steer_thread" => self.call_supervisor("setPendingSteer", args.clone()),
-            "thread_goal" => self.call_supervisor("controlThreadGoal", args.clone()),
-            "reopen_thread" => self.call_supervisor("ensureThreadRunning", args.clone()),
-            // PR watches
-            "pr_watch" => match args.get("action").and_then(Value::as_str) {
-                Some("list") | None => self.db.pr_watches(),
-                Some("upsert") => {
-                    let watch = args.get("watch").unwrap_or(args);
-                    self.db.upsert_pr_watch(watch, &self.events)
-                }
-                Some("delete") => {
-                    let project_id = req_str(args, "projectId")?;
-                    let pr_number = args
-                        .get("prNumber")
-                        .and_then(Value::as_i64)
-                        .ok_or_else(|| "prNumber is required".to_owned())?;
-                    let deleted = self
-                        .db
-                        .delete_pr_watch(project_id, pr_number, &self.events)?;
-                    Ok(json!({ "ok": true, "deleted": deleted }))
-                }
-                Some(other) => Err(format!("Unsupported pr_watch action: {other}")),
-            },
-            // Supervisor-routed tools (terminals, git, github, reviews, files, devices, etc.)
-            "list_terminals" => self.call_supervisor("listTerminals", args.clone()),
-            "read_terminal" => self.call_supervisor("readTerminalScrollback", args.clone()),
-            "git_status" => self.call_supervisor("getGitStatus", args.clone()),
-            "git_diff" => self.call_supervisor("getGitDiff", args.clone()),
-            "git_stage" => self.call_supervisor("gitStage", args.clone()),
-            "git_commit" => self.call_supervisor("gitCommit", args.clone()),
-            "git_sync" => self.call_supervisor("gitSync", args.clone()),
-            "gh_list_prs" => self.call_supervisor("ghListPrs", args.clone()),
-            "gh_get_pr" => self.call_supervisor("ghGetPrDetails", args.clone()),
             other => self.call_supervisor(other, args.clone()),
         }
     }
@@ -364,6 +324,10 @@ impl AppControlsMcpServer {
     pub(super) fn call_supervisor(&self, method: &str, payload: Value) -> Result<Value, String> {
         if crate::http_v3::has_untrusted_launch_overrides(method, &payload) {
             return Err("Process launch overrides are not allowed.".to_owned());
+        }
+        #[cfg(test)]
+        if let Some(fake) = &self.fake_supervisor {
+            return fake(method, payload);
         }
         let native = self.native_supervisor.as_ref().and_then(Weak::upgrade);
         if native.is_none() && self.supervisor_bridge.is_none() {
@@ -379,9 +343,16 @@ impl AppControlsMcpServer {
     }
 }
 
-pub(super) fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("{key} is required"))
+fn unknown_section(section: &str, settings: &Value) -> String {
+    let mut valid: Vec<&str> = settings
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.as_str())
+        .collect();
+    valid.sort_unstable();
+    format!(
+        "Unknown settings section: {section}. Valid sections: {}.",
+        valid.join(", ")
+    )
 }

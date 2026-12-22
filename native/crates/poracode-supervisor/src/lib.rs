@@ -52,8 +52,8 @@ pub use acp_client::PROTOCOL_VERSION as ACP_PROTOCOL_VERSION;
 pub use acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, AcpProcess,
     AgentCapabilities, AgentInfo, ClientInfo, ContentBlock, InitializeResponse, McpCapabilities,
-    McpServer, NoopHandler, PromptCapabilities, PromptResponse, RpcError, SessionCapabilities,
-    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    McpServer, NoopHandler, PromptCapabilities, PromptResponse, ResourceContents, RpcError,
+    SessionCapabilities, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 pub use acp_manifest::{AcpProviderManifest, ManifestError};
 pub use admission::{
@@ -126,7 +126,7 @@ pub use session_registry::{
 pub use sidecar::{
     DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_CONCURRENT_SESSIONS, SIDECAR_PROTOCOL_VERSION,
     SidecarEvent, SidecarLifecycle, SidecarLifecycleError, SidecarLifecycleState, SidecarPolicy,
-    SidecarRequest, SidecarToolCallStatus, SidecarWireError,
+    SidecarRequest, SidecarWireError,
 };
 pub use skills_scanner::{
     DiscoveredSkill, MAX_SKILL_FILE_BYTES, MAX_SKILL_SCAN_DEPTH, SKILL_FILE_NAME, scan_skills,

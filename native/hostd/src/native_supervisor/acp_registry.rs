@@ -2121,6 +2121,59 @@ fn installed_list_from_settings(settings: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Record that this host signed an instance in or out. ACP has no signed-in
+/// query, so status reads trust the last successful `authenticate`.
+pub(super) fn set_auth_acknowledged(
+    ctx: &AcpRegistryContext<'_>,
+    instance_id: &str,
+    distro: Option<&str>,
+    acknowledged: bool,
+) -> Result<(), String> {
+    commit_settings_with_retry(ctx, |latest| {
+        let mut instances = latest["agentInstances"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let Some(instance) = instances
+            .get_mut(instance_id)
+            .and_then(Value::as_object_mut)
+        else {
+            return Ok(json!({}));
+        };
+        let mut record = instance
+            .remove("authAcknowledged")
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+        match distro {
+            None if acknowledged => {
+                record.insert("native".to_owned(), Value::Bool(true));
+            }
+            None => {
+                record.remove("native");
+            }
+            Some(distro) => {
+                let mut wsl = record
+                    .remove("wsl")
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default();
+                if acknowledged {
+                    wsl.insert(distro.to_owned(), Value::Bool(true));
+                } else {
+                    wsl.remove(distro);
+                }
+                if !wsl.is_empty() {
+                    record.insert("wsl".to_owned(), Value::Object(wsl));
+                }
+            }
+        }
+        if !record.is_empty() {
+            instance.insert("authAcknowledged".to_owned(), Value::Object(record));
+        }
+        Ok(json!({ "agentInstances": instances }))
+    })?;
+    Ok(())
+}
+
 fn commit_settings_with_retry<F>(
     ctx: &AcpRegistryContext<'_>,
     mut build_patch: F,
@@ -2216,6 +2269,7 @@ fn run_wsl_command(distro: &str, exec_args: &[&str]) -> Result<String, String> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::socket::PrivateClone as _;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use flate2::Compression;
@@ -2250,7 +2304,7 @@ mod tests {
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
-                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut reader = BufReader::new(stream.try_clone_private().expect("clone"));
                     let mut req_line = String::new();
                     let _ = reader.read_line(&mut req_line);
                     loop {

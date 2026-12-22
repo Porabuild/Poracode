@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -53,6 +54,50 @@ void test("agent docs and skills have no broken local markdown links", () => {
     }
   }
   assert.deepEqual(broken, [], `Broken local markdown links:\n${broken.join("\n")}`);
+});
+
+// Named in current docs but absent from a checkout without being git-ignored.
+const ABSENT_PATHS = new Set([
+  // Built and downloaded by the release workflow.
+  "resources/tui/manifest.json",
+]);
+
+void test("agent docs and skills name only existing repository paths", () => {
+  const repoPath =
+    /^(?:src|native|scripts|tui|android|ios|tests|packaging|resources|website|protocol|docs|\.agents|\.github)\//u;
+  const missing = [];
+  for (const relPath of collectAgentMarkdownFiles()) {
+    const lines = readFileSync(join(REPO_ROOT, relPath), "utf8").split(/\r?\n/u);
+    // Finished plans keep the paths they had.
+    if (lines.slice(0, 8).some((line) => line.startsWith("> Historical record"))) continue;
+    let inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*```/u.test(lines[i])) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      for (const match of lines[i].matchAll(/`([^`\s]+)`/gu)) {
+        // Drop `:line`, `#L1` and `::item` suffixes.
+        const target = match[1].replace(/(?:::|[:#]L?\d).*$/u, "");
+        if (!repoPath.test(target) || /[*<>{}$…]|\.\.\./u.test(target)) continue;
+        if (ABSENT_PATHS.has(target) || existsSync(join(REPO_ROOT, target))) continue;
+        missing.push({ at: `${relPath}:${i + 1}`, target: target.replace(/\/$/u, "") });
+      }
+    }
+  }
+  // Build outputs are git-ignored, mostly by directory patterns.
+  const ignored = spawnSync("git", ["check-ignore", "--no-index", "--stdin"], {
+    cwd: REPO_ROOT,
+    input: missing.map(({ target }) => `${target}/\n`).join(""),
+    encoding: "utf8",
+  });
+  assert.ok(ignored.status === 0 || ignored.status === 1, ignored.stderr);
+  const outputs = new Set(ignored.stdout.split(/\r?\n/u));
+  const broken = missing
+    .filter(({ target }) => !outputs.has(`${target}/`))
+    .map(({ at, target }) => `${at} -> ${target}`);
+  assert.deepEqual(broken, [], `Missing repository paths:\n${broken.join("\n")}`);
 });
 
 void test("agent docs and skills reference only existing package scripts or workspace binaries", () => {

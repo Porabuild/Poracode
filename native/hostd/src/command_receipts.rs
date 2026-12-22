@@ -70,6 +70,18 @@ impl<'a> CommandReceipt<'a> {
         session: Option<&AuthenticatedSession>,
         payload: &Value,
     ) -> Result<Self, V3Response> {
+        let principal = session.map(|s| s.session_id.as_str());
+        Self::claim_as(target, route, principal, payload)
+    }
+
+    /// `claim` for a caller that is not a client session. A receipt is bound to
+    /// its request only when it has a principal.
+    pub(crate) fn claim_as(
+        target: Option<(&'a EmbeddedDb, &'a str)>,
+        route: &str,
+        principal: Option<&str>,
+        payload: &Value,
+    ) -> Result<Self, V3Response> {
         let receipt = Self {
             target,
             settled: Cell::new(false),
@@ -86,7 +98,7 @@ impl<'a> CommandReceipt<'a> {
             db.unsaved_settlements().push(unsaved);
             return Err(uncertain_response());
         }
-        let digest: String = Sha256::digest(payload.to_string().as_bytes())
+        let digest: String = Sha256::digest(canonical(payload).to_string().as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
@@ -96,7 +108,7 @@ impl<'a> CommandReceipt<'a> {
                 &json!({
                     "commandId": command_id,
                     "route": route,
-                    "principalId": session.map(|s| &s.session_id),
+                    "principalId": principal,
                     "requestDigest": digest,
                 }),
             )
@@ -206,6 +218,21 @@ fn uncertain_response() -> V3Response {
     )
 }
 
+/// The payload with sorted keys: a client may encode its retry in another order.
+fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => items.iter().map(canonical).collect(),
+        Value::Object(fields) => {
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort_unstable();
+            keys.into_iter()
+                .map(|key| (key.clone(), canonical(&fields[key])))
+                .collect()
+        }
+        _ => value.clone(),
+    }
+}
+
 fn report(command_id: &str, op: &str, error: &str) {
     eprintln!("poracode-hostd: could not record command {command_id} ({op}): {error}");
 }
@@ -241,6 +268,21 @@ mod tests {
     ) -> Result<CommandReceipt<'a>, (u16, Value)> {
         CommandReceipt::claim(Some((db, id)), "/api/test", None, body)
             .map_err(|resp| (resp.status, serde_json::from_slice(&resp.body).unwrap()))
+    }
+
+    #[test]
+    fn a_retry_may_encode_its_fields_in_another_order() {
+        let first: Value = serde_json::from_str(r#"{"b":[{"y":1,"x":2}],"a":3}"#).unwrap();
+        let second: Value = serde_json::from_str(r#"{"a":3,"b":[{"x":2,"y":1}]}"#).unwrap();
+        assert_ne!(first.to_string(), second.to_string());
+        assert_eq!(
+            canonical(&first).to_string(),
+            r#"{"a":3,"b":[{"x":2,"y":1}]}"#
+        );
+        assert_eq!(
+            canonical(&first).to_string(),
+            canonical(&second).to_string()
+        );
     }
 
     #[test]

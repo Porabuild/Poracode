@@ -1,4 +1,5 @@
 use super::*;
+use crate::socket::PrivateClone as _;
 
 #[test]
 fn failed_delivery_worker_closes_socket_and_unsubscribes() {
@@ -33,7 +34,8 @@ fn failed_delivery_worker_closes_socket_and_unsubscribes() {
         git_interests: None,
         terminal_watches: HashMap::new(),
         pending_v2_baselines: HashMap::new(),
-        watched_threads: Arc::new(Mutex::new(HashSet::new())),
+        watched_threads: Default::default(),
+        deliveries: Default::default(),
     });
     let bus = EventBus::new();
     let sub = bus.subscribe_v3_sink_and_plan(false, None, None, None, Arc::new(|_, _| {}));
@@ -90,7 +92,8 @@ fn loopback_outbound() -> (TcpStream, WsOutbound) {
         git_interests: None,
         terminal_watches: HashMap::new(),
         pending_v2_baselines: HashMap::new(),
-        watched_threads: Arc::new(Mutex::new(HashSet::new())),
+        watched_threads: Default::default(),
+        deliveries: Default::default(),
     };
     (client, out)
 }
@@ -173,7 +176,7 @@ fn terminal_watch_capacity_allows_replacement_and_release() {
         out.watched_threads
             .lock()
             .expect("watched")
-            .contains("overflow")
+            .contains_key("overflow")
     );
 }
 
@@ -185,29 +188,151 @@ fn terminal_baseline_releases_sent_chunk_text_before_ack() {
         PendingV2Baseline {
             terminal_id: "terminal".to_owned(),
             watch_id: "watch".to_owned(),
-            generation: None,
             process_state: "running".to_owned(),
-            terminal_size: Value::Null,
-            resume_served: false,
-            chunks: split_utf8_chunks_with_utf16_offsets(0, "abcdefghijkl", 4),
+            chunks: baseline_chunks(0, "abcdefghijkl", 4, &SnapshotSpans::default()),
             max_window_bytes: 4,
-            next_chunk_index: 0,
-            acked_cursor: 0,
-            buffered_live: Vec::new(),
-            buffered_live_bytes: 0,
+            ..PendingV2Baseline::default()
         },
     );
     assert!(out.flush_v2_baseline("terminal"));
     let pending = &out.pending_v2_baselines["terminal"];
     assert_eq!(pending.next_chunk_index, 1);
     assert_eq!(pending.chunks[0].data.capacity(), 0);
-    assert_eq!(pending.chunks[0].utf8_bytes, 4);
+    assert_eq!(pending.chunks[0].bytes, 4);
     assert_eq!(pending.chunks[1].data, "efgh");
     assert!(out.handle_v2_baseline_ack("terminal", "watch", 4));
     let pending = &out.pending_v2_baselines["terminal"];
     assert_eq!(pending.next_chunk_index, 2);
     assert_eq!(pending.chunks[1].data.capacity(), 0);
     assert_eq!(pending.chunks[2].data, "ijkl");
+}
+
+#[test]
+fn baseline_chunks_split_where_the_width_or_the_process_changes() {
+    let boundary = json!({"fromCursor": 7, "generation": "next"});
+    let spans = SnapshotSpans::read(&json!({
+        "columnChanges": [
+            {"fromCursor": 0, "columns": 80},
+            {"fromCursor": 4, "columns": null},
+            {"fromCursor": 5, "columns": 40},
+        ],
+        "generationBoundaries": [boundary],
+    }));
+    let mut pending = PendingV2Baseline::default();
+    // From cursor 2, with an emoji that takes two units.
+    pending.split(2, "ab-\u{1f600}cd", 4096, &spans);
+    let count = pending.chunks.len();
+    let frames: Vec<Value> = pending
+        .chunks
+        .iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            serde_json::from_str::<Value>(&pending.frame(index, count, chunk)).expect("frame")
+                ["cursorSync"]
+                .take()
+        })
+        .collect();
+    let seen: Vec<_> = frames
+        .iter()
+        .map(|frame| {
+            (
+                frame["fromCursor"].as_u64().expect("from"),
+                frame["toCursor"].as_u64().expect("to"),
+                frame["data"].as_str().expect("data"),
+                frame["terminalColumns"].as_u64(),
+                frame.get("generationBoundaries").cloned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (2, 4, "ab", Some(80), None),
+            (4, 5, "-", None, None),
+            (5, 7, "\u{1f600}", Some(40), None),
+            (7, 9, "cd", Some(40), Some(json!([boundary]))),
+        ]
+    );
+    // Control characters count at their encoded size.
+    let chunks = baseline_chunks(0, "\u{1b}\u{1b}a", 12, &SnapshotSpans::default());
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[1].data, "a");
+}
+
+#[test]
+fn restarts_do_not_shrink_a_baseline_chunk() {
+    let boundary =
+        |at: u64| json!({"fromCursor": at, "generation": format!("{at:036}"), "count": 256});
+    let text = "x".repeat(4000);
+    // Restarts before a resumed window, then one restart at every cursor of
+    // the history that precedes a long run of text.
+    for (from, restarts) in [(1000, 0..256), (0, 0..256)] {
+        let spans = SnapshotSpans::read(&json!({
+            "generationBoundaries": restarts.map(boundary).collect::<Vec<_>>(),
+        }));
+        let mut pending = PendingV2Baseline::default();
+        pending.split(from, &text, 1024, &spans);
+        let count = pending.chunks.len();
+        for (index, chunk) in pending.chunks.iter().enumerate() {
+            assert!(pending.frame(index, count, chunk).len() <= 1024);
+        }
+        let tail = pending
+            .chunks
+            .iter()
+            .filter(|chunk| chunk.from_cursor >= 256)
+            .count();
+        assert!(tail <= 16, "{tail} chunks for the text after {from}");
+    }
+}
+
+#[test]
+fn output_that_arrives_while_a_terminal_attaches_follows_its_baseline() {
+    let output = |generation: &str, from: u64, data: &str| {
+        json!({"threadId":"t", "terminalInstanceId":generation, "fromCursor":from,
+            "outputLength":from + data.len() as u64, "data":data})
+    };
+    for version in [1, 2] {
+        let (mut client, mut out) = loopback_outbound();
+        out.terminal_watches.insert(
+            "t".to_owned(),
+            TerminalWatchMode::Installing(LiveBuffer::default()),
+        );
+        out.sync_watched_threads();
+        assert_eq!(lock_watched(&out.watched_threads).get("t"), Some(&false));
+        for event in [
+            output("old", 90, "late"),
+            output("g", 0, "ab"),
+            output("g", 2, "cd"),
+            output("g", 4, "ef"),
+        ] {
+            out.deliveries.observe(&event);
+            assert!(out.send_terminal_output_event(&event));
+        }
+        assert_eq!(out.flushed_bytes, 0);
+        let sync = serde_json::from_value(json!({"version":version, "watchId":"w"})).expect("sync");
+        let snapshot = json!({"generation":"g", "fromCursor":0, "toCursor":3, "data":"abc",
+            "processState":"running", "terminalSize":{"cols":80,"rows":24}});
+        assert!(out.install_terminal_watch("t", sync, &snapshot));
+        assert_eq!(lock_watched(&out.watched_threads).get("t"), Some(&true));
+        assert_eq!(out.pending_outbound_bytes(), 0);
+        let mut received = vec![0; usize::try_from(out.flushed_bytes).expect("length")];
+        client.read_exact(&mut received).expect("frames");
+        let frames = String::from_utf8_lossy(&received).into_owned();
+        // Nobody had seen this output, so its questions are answered once.
+        assert_eq!(
+            frames.matches("\"repliesFromCursor\":0").count(),
+            1,
+            "{frames}"
+        );
+        assert!(!frames.contains("late"), "{frames}");
+        let baseline = frames.find("\"data\":\"abc\"").expect("baseline");
+        let rest = frames
+            .find("\"data\":\"d\"")
+            .expect("rest of the split event");
+        let live = frames.find("\"data\":\"ef\"").expect("live");
+        assert!(baseline < rest && rest < live, "{frames}");
+        assert_eq!(out.deliveries.replies_from("t", "g", 0, 6), None);
+    }
 }
 
 #[test]
@@ -220,16 +345,9 @@ fn stalled_terminal_baseline_bounds_live_event_count_and_bytes() {
             PendingV2Baseline {
                 terminal_id: "terminal".to_owned(),
                 watch_id: "watch".to_owned(),
-                generation: None,
                 process_state: "running".to_owned(),
-                terminal_size: Value::Null,
-                resume_served: false,
-                chunks: Vec::new(),
                 max_window_bytes: 4096,
-                next_chunk_index: 0,
-                acked_cursor: 0,
-                buffered_live: Vec::new(),
-                buffered_live_bytes: 0,
+                ..PendingV2Baseline::default()
             },
         );
         let event = json!({"threadId": "terminal", "data": data});
@@ -418,7 +536,7 @@ fn windows_wake_reports_peer_disconnect() {
             started_rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("worker started");
-            let clone = client.try_clone().expect("clone");
+            let clone = client.try_clone_private().expect("clone");
             match shutdown {
                 0 => {
                     drop(clone);
@@ -561,7 +679,9 @@ fn spawn_pair_options(
     let active = Arc::new(AtomicU64::new(0));
     let active_thread = Arc::clone(&active);
     let _ = server.set_nodelay(true);
-    let server_guard = server.try_clone().expect("retain test server socket");
+    let server_guard = server
+        .try_clone_private()
+        .expect("retain test server socket");
     let bus_thread = Arc::clone(&bus);
     let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
     let revocations_thread = Arc::clone(&revocations);
@@ -1166,7 +1286,7 @@ fn cursor_sync_v2_chunks_respect_window_and_respond_to_ping_mid_baseline() {
     let (server, _) = listener.accept().expect("accept");
     let _ = client.set_nonblocking(false);
     let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
-    let server_guard = server.try_clone().expect("guard");
+    let server_guard = server.try_clone_private().expect("guard");
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
@@ -1291,7 +1411,9 @@ fn cursor_sync_v2_chunks_respect_window_and_respond_to_ping_mid_baseline() {
     let c0: Value = serde_json::from_slice(&p0).expect("chunk 0");
     assert_eq!(c0["type"], json!("terminal-watch-baseline-chunk"));
     assert_eq!(c0["cursorSync"]["chunkIndex"], json!(0));
-    assert_eq!(c0["cursorSync"]["chunkCount"], json!(4));
+    // The budget covers the whole encoded frame.
+    let chunk_count = c0["cursorSync"]["chunkCount"].as_u64().expect("count");
+    assert!(chunk_count > 3 && p0.len() <= 1024, "{chunk_count}");
     assert!(c0["cursorSync"].get("isFinal").is_none());
 
     pair.send(&masked_frame(
@@ -1308,7 +1430,7 @@ fn cursor_sync_v2_chunks_respect_window_and_respond_to_ping_mid_baseline() {
 
     let mut prev_to = c0["cursorSync"]["toCursor"].as_u64().expect("toCursor");
     let mut assembled = c0["cursorSync"]["data"].as_str().expect("data0").to_owned();
-    for expected_idx in 1..4 {
+    for expected_idx in 1..chunk_count {
         let ack = json!({
             "type": "terminal-watch-baseline-ack",
             "id": "sh-v2",
@@ -1322,6 +1444,7 @@ fn cursor_sync_v2_chunks_respect_window_and_respond_to_ping_mid_baseline() {
         pair.send(&masked_frame(true, OP_TEXT, ack.as_bytes(), true));
         let (op, p) = pair.read_server_frame();
         assert_eq!(op, OP_TEXT);
+        assert!(p.len() <= 1024, "{}", p.len());
         let chunk: Value = serde_json::from_slice(&p).expect("chunk");
         assert_eq!(chunk["cursorSync"]["chunkIndex"], json!(expected_idx));
         assert_eq!(chunk["cursorSync"]["fromCursor"], json!(prev_to));
@@ -1653,7 +1776,8 @@ fn outbound_buffer_reclaims_capacity_after_large_burst() {
         git_interests: None,
         terminal_watches: HashMap::new(),
         pending_v2_baselines: HashMap::new(),
-        watched_threads: Arc::new(Mutex::new(HashSet::new())),
+        watched_threads: Default::default(),
+        deliveries: Default::default(),
     };
     assert!(out.outbound.capacity() > MAX_RETAINED_OUTBOUND_CAPACITY);
     assert!(out.flush_outbound());
@@ -1807,7 +1931,8 @@ fn read_only_scope_ignores_terminal_input_without_bypassing_validation() {
         git_interests: None,
         terminal_watches: HashMap::new(),
         pending_v2_baselines: HashMap::new(),
-        watched_threads: Arc::new(Mutex::new(HashSet::new())),
+        watched_threads: Default::default(),
+        deliveries: Default::default(),
     }));
     // `session:read` lacks `terminal:operate` / `session:operate`, so
     // `terminal-input` must be rejected by validation and must not touch

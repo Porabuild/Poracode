@@ -16,6 +16,8 @@
 //!   `RuntimeEventBuffer`, `HookCoordinator`, `ProviderRuntimeDispatcher`)
 
 pub mod acp_registry;
+mod acp_sign_in;
+pub(crate) mod agent_cli;
 pub mod binary_exec;
 mod browser_mcp;
 mod claude_mcp;
@@ -46,6 +48,7 @@ mod terminal_mcp;
 pub mod usage;
 pub(crate) mod user_mcp;
 pub mod wsl;
+mod wsl_launch;
 mod wsl_mcp;
 
 use std::path::PathBuf;
@@ -115,7 +118,7 @@ pub struct NativeSupervisor {
     terminal: Arc<TerminalAndCoreService>,
     subagent_runs: Arc<subagent_runs::SubagentRuns>,
     git_workspace: Arc<GitWorkspaceService>,
-    forges: ForgeService,
+    forges: Arc<ForgeService>,
     mcp: Arc<McpService>,
     app_controls: Mutex<Option<Arc<crate::app_controls::AppControlsMcpServer>>>,
     skills_plugins: Arc<SkillsPluginsService>,
@@ -161,6 +164,13 @@ impl NativeSupervisor {
         Self::build(
             base_dir, db, events, scrollback, sessions, execd, dispatcher, None, None,
         )
+    }
+
+    /// Keeps skill folders under `home`. Tests use it so that launching a
+    /// thread never writes into the developer's own provider folders.
+    #[doc(hidden)]
+    pub fn set_skill_home(&self, home: PathBuf) {
+        self.skills_plugins.set_user_home(home);
     }
 
     /// Construct with explicit [`ExecdClient`], optional [`ProviderRuntimeDispatcher`],
@@ -241,16 +251,28 @@ impl NativeSupervisor {
         if let Some(auth) = &settings {
             terminal = terminal.with_settings(Arc::clone(auth));
         }
-        let forges = ForgeService::new(base_dir.clone(), Arc::clone(&events));
+        let forges = Arc::new(ForgeService::new(base_dir.clone(), Arc::clone(&events)));
         let mut mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {
             mcp = mcp.with_settings(Arc::clone(auth));
         }
         let mcp = Arc::new(mcp);
-        let skills_plugins = Arc::new(SkillsPluginsService::new(
-            base_dir.clone(),
-            Arc::clone(&events),
-        ));
+        let skills_plugins = Arc::new(
+            SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events))
+                .with_mcp(Arc::clone(&mcp))
+                .with_installed_plugins({
+                    let (settings, db) = (settings.clone(), Arc::clone(&db));
+                    move || {
+                        crate::settings_authority::read_compat_shared_object(
+                            settings.as_deref(),
+                            Some(&db),
+                        )
+                        .map_or(serde_json::Value::Null, |(mut settings, _)| {
+                            settings["installedPlugins"].take()
+                        })
+                    }
+                }),
+        );
         let mut detection_usage =
             DetectionUsageService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {
@@ -466,13 +488,26 @@ impl NativeSupervisor {
         if self.terminal.handles_method(method) {
             return Some(self.terminal.dispatch(method, payload));
         }
-        if method == "createExperimentWorktrees"
-            && let Err(error) = crate::experiment_guard::check_preparation(&self.db, payload)
-        {
-            return Some(Err(error.message));
+        // Held until the worktrees exist, so a project removal takes them too.
+        let _preparing = if method == "createExperimentWorktrees" {
+            match crate::experiment_guard::check_preparation(&self.db, payload) {
+                Ok(claim) => Some(claim),
+                Err(error) => return Some(Err(error.message)),
+            }
+        } else {
+            None
+        };
+        if method == "cloneRepo" {
+            return Some(self.git_workspace.clone_repo(payload, Some(&self.forges)));
         }
         if self.git_workspace.handles_method(method) {
             return Some(self.git_workspace.dispatch(method, payload));
+        }
+        if method == "forgeGetPrForBranch"
+            && let Some(limit) = payload["withinMs"].as_u64()
+        {
+            let limit = std::time::Duration::from_millis(limit);
+            return Some(self.forges.get_pr_for_branch_within(payload, limit));
         }
         if self.forges.handles_method(method) {
             return Some(self.forges.dispatch(method, payload));

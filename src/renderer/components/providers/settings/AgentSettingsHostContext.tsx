@@ -181,9 +181,13 @@ export function updateHostHiddenModels(
   updates: ReadonlyMap<string, readonly string[]>,
 ): void | Promise<void> {
   if (connectionKey === undefined) {
-    const setHidden = useSharedSettings.getState().setHiddenModels;
+    const store = useSharedSettings.getState();
+    if (typeof store.setHiddenModelsBatch === "function") {
+      store.setHiddenModelsBatch(updates);
+      return;
+    }
     for (const [key, next] of updates) {
-      setHidden(key, [...next]);
+      store.setHiddenModels(key, [...next]);
     }
     return;
   }
@@ -191,11 +195,18 @@ export function updateHostHiddenModels(
     const next: Record<string, string[]> = { ...(current.hiddenModels ?? {}) };
     let changed = false;
     for (const [key, ids] of updates) {
-      const prev = next[key] ?? [];
-      if (prev.length === ids.length && prev.every((id, index) => id === ids[index])) continue;
+      const prev = next[key];
+      if (
+        prev !== undefined &&
+        prev.length === ids.length &&
+        prev.every((id, index) => id === ids[index])
+      ) {
+        continue;
+      }
       changed = true;
-      if (ids.length === 0) delete next[key];
-      else next[key] = [...ids];
+      // Preserve explicit empty arrays so unhiding all models does not fall
+      // back to provider defaultHiddenModels.
+      next[key] = [...ids];
     }
     return changed ? { hiddenModels: next } : undefined;
   });

@@ -31,6 +31,11 @@ pub(super) struct TokenEntry {
     pub issuer: Option<String>,
     #[serde(skip)]
     pub scope: Option<String>,
+    /// The protected resource the tokens were issued for.
+    #[serde(skip)]
+    pub resource: Option<String>,
+    #[serde(skip)]
+    pub client_auth_method: Option<String>,
     /// The sealed client registration, carried over unchanged.
     #[serde(skip)]
     pub client_information: Option<String>,
@@ -49,6 +54,8 @@ struct StoredTokens {
     issuer: Option<String>,
     #[serde(rename = "tokenEndpoint", skip_serializing_if = "Option::is_none")]
     token_endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
     #[serde(default = "bearer")]
     token_type: String,
 }
@@ -99,10 +106,12 @@ impl OAuthStore {
         {
             return protected;
         }
-        let stored = match document.get_mut("servers").map(Value::take) {
+        let mut stored = match document.get_mut("servers").map(Value::take) {
             Some(Value::Object(servers)) => servers,
             None | Some(_) => Map::new(),
         };
+        // The first native builds saved the authorization code as a token.
+        stored.retain(|_, entry| !is_plaintext(entry) || entry["tokenEndpoint"].is_string());
         let servers = stored
             .iter()
             .filter_map(|(key, entry)| Some((key.clone(), decode(entry, keyring)?)))
@@ -124,6 +133,27 @@ impl OAuthStore {
 
     pub fn get(&self, key: &str) -> Option<&TokenEntry> {
         self.servers.get(key)
+    }
+
+    /// The client registered for a sign-in, which may have no tokens yet.
+    pub fn client_information(&self, key: &str, keyring: &SecretKeyring) -> Option<Value> {
+        let sealed = match self.servers.get(key) {
+            Some(entry) => entry.client_information.as_deref()?,
+            None => self.stored.get(key)?["clientInformation"].as_str()?,
+        };
+        serde_json::from_str(&keyring.open(sealed).ok()?).ok()
+    }
+
+    pub fn set_client_information(&mut self, key: &str, sealed: String) {
+        if let Some(entry) = self.servers.get_mut(key) {
+            entry.client_information = Some(sealed.clone());
+        }
+        let entry = self.stored.entry(key).or_insert_with(|| json!({}));
+        if !is_plaintext(entry)
+            && let Some(fields) = entry.as_object_mut()
+        {
+            fields.insert("clientInformation".to_owned(), json!(sealed));
+        }
     }
 
     pub fn insert(&mut self, key: &str, entry: TokenEntry) {
@@ -178,6 +208,16 @@ fn decode(entry: &Value, keyring: &SecretKeyring) -> Option<TokenEntry> {
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     let text = |field: &str| client[field].as_str().map(str::to_owned);
+    // Every real sign-in has a registered client or says where it came from.
+    // An entry with neither holds the authorization code, not a token.
+    if client.is_null()
+        && tokens.token_endpoint.is_none()
+        && tokens.issuer.is_none()
+        && tokens.refresh_token.is_none()
+        && tokens.expires_in.is_none()
+    {
+        return None;
+    }
     let saved_at_ms = u128::from(entry["tokensSavedAt"].as_u64().unwrap_or(0));
     Some(TokenEntry {
         access_token: tokens.access_token,
@@ -191,6 +231,8 @@ fn decode(entry: &Value, keyring: &SecretKeyring) -> Option<TokenEntry> {
         client_secret: text("client_secret"),
         issuer: tokens.issuer.or_else(|| text("issuer")),
         scope: tokens.scope,
+        resource: tokens.resource,
+        client_auth_method: text("token_endpoint_auth_method"),
         client_information: entry["clientInformation"].as_str().map(str::to_owned),
     })
 }
@@ -205,6 +247,7 @@ fn encode(entry: &TokenEntry, keyring: &SecretKeyring) -> Result<Value, String> 
         scope: entry.scope.clone(),
         issuer: entry.issuer.clone(),
         token_endpoint: entry.token_endpoint.clone(),
+        resource: entry.resource.clone(),
         token_type: bearer(),
     })
     .map_err(|error| error.to_string())?;

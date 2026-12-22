@@ -201,15 +201,24 @@ impl LockedUseAuditWriter {
 
     /// Waits briefly for all previously queued audit entries to hit disk.
     pub fn flush(&self) {
-        let maybe_tx = {
-            let guard = lock_unpoisoned(&self.sender);
-            guard.clone()
-        };
-        if let Some(tx) = maybe_tx {
-            let (ack_tx, ack_rx) = mpsc::channel();
-            if tx.send(AuditCommand::Flush(ack_tx)).is_ok() {
-                let _ = ack_rx.recv_timeout(Duration::from_secs(2));
-            }
+        if let Some(written) = self.request_flush() {
+            let _ = written.recv_timeout(Duration::from_secs(2));
+        }
+    }
+
+    /// The receiver answers once every entry queued so far has been written.
+    fn request_flush(&self) -> Option<mpsc::Receiver<()>> {
+        let tx = lock_unpoisoned(&self.sender).clone()?;
+        let (ack_tx, ack_rx) = mpsc::channel();
+        tx.send(AuditCommand::Flush(ack_tx)).ok()?;
+        Some(ack_rx)
+    }
+
+    /// Unlike [`Self::flush`], waits as long as the disk needs.
+    #[cfg(test)]
+    fn flush_fully(&self) {
+        if let Some(written) = self.request_flush() {
+            assert!(written.recv().is_ok(), "the audit writer stopped");
         }
     }
 }
@@ -1444,7 +1453,7 @@ impl LockedUseCoordinator {
 
     #[cfg(test)]
     fn flush_audit_for_test(&self) {
-        self.inner.audit_writer.flush();
+        self.inner.audit_writer.flush_fully();
     }
 }
 
@@ -1606,6 +1615,7 @@ mod tests {
         end_error: Mutex<Option<ComputerUseDriverError>>,
         status_calls: AtomicUsize,
         begin_gate: Mutex<Option<BeginGate>>,
+        /// Holds the next end until the sender is dropped.
         end_gate: Mutex<Option<mpsc::Receiver<()>>>,
     }
 
@@ -2163,7 +2173,8 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if h.coordinator.owner_thread_id().is_none() {
+            // The owner is released before the helper call is recorded.
+            if !h.driver.end_calls.lock().expect("end_calls").is_empty() {
                 break;
             }
             thread::sleep(Duration::from_millis(10));
@@ -2238,8 +2249,8 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let state_dir = temp.path().join("computer-use");
         let driver = Arc::new(FakeDriver::new());
-        let (release, held) = mpsc::channel();
-        *driver.end_gate.lock().expect("end_gate") = Some(held);
+        let (release_end, end_gate) = mpsc::channel();
+        *driver.end_gate.lock().expect("end_gate") = Some(end_gate);
         let probe = Arc::new(FakeProbe::new_installed());
         let coordinator = LockedUseCoordinator::new_for_test_with_shutdown_timeout(
             Arc::clone(&driver) as Arc<dyn ComputerUseDriver>,
@@ -2257,14 +2268,15 @@ mod tests {
         coordinator.set_session_enabled("t1", true);
         assert_eq!(coordinator.prepare("t1", "click"), None);
 
-        // The relock hangs until released, so only a timeout lets this return.
+        // The helper cannot finish its end before shutdown gives up on it.
         coordinator.shutdown();
+        drop::<mpsc::Sender<()>>(release_end);
+
         let text = fs::read_to_string(state_dir.join(LOCKED_USE_AUDIT_FILE_NAME)).expect("audit");
         let last: Value =
             serde_json::from_str(text.lines().last().expect("last line")).expect("json");
         assert_eq!(last["outcome"], "timeout");
         assert_eq!(last["reason"], "shutdown");
-        drop(release);
     }
 
     #[test]
@@ -2325,7 +2337,7 @@ mod tests {
                 reason: None,
             });
         }
-        writer.flush();
+        writer.flush_fully();
 
         let path = state_dir.join(LOCKED_USE_AUDIT_FILE_NAME);
         let mut rotated_os = path.as_os_str().to_os_string();

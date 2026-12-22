@@ -675,15 +675,17 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         client_name: &str,
         client_version: &str,
     ) -> Result<MuseInitialize, MuseClientError> {
-        self.initialize_with_capabilities(client_name, client_version, &[])
+        self.initialize_with_capabilities(client_name, client_version, &[], false)
     }
 
-    /// Run the MSP handshake requesting `requested_capabilities`.
+    /// Run the MSP handshake requesting `requested_capabilities`. The
+    /// permission profile methods need `experimental_api`.
     pub fn initialize_with_capabilities(
         &mut self,
         client_name: &str,
         client_version: &str,
         requested_capabilities: &[&str],
+        experimental_api: bool,
     ) -> Result<MuseInitialize, MuseClientError> {
         if client_name.trim().is_empty() || client_version.trim().is_empty() {
             return Err(invalid("MSP client name and version must not be empty"));
@@ -692,7 +694,10 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             "clientInfo": { "name": client_name, "version": client_version }
         });
         if !requested_capabilities.is_empty() {
-            params["capabilities"] = json!({ "requestedCapabilities": requested_capabilities });
+            params["capabilities"]["requestedCapabilities"] = json!(requested_capabilities);
+        }
+        if experimental_api {
+            params["capabilities"]["experimentalApi"] = json!(true);
         }
         let result = self.request("initialize", params)?;
         let initialize = parse_initialize_result(&result)?;
@@ -704,6 +709,35 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         }
         self.notify("initialized", Value::Null)?;
         Ok(initialize)
+    }
+
+    /// The host's own read-only permission profile, when it has one.
+    pub fn read_only_profile(&mut self) -> Result<Option<String>, MuseClientError> {
+        let result = self.request("permissionProfile/list", json!({}))?;
+        Ok(result["profiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|profile| profile["available"] != false)
+            .filter_map(|profile| profile["profileId"].as_str())
+            .find(|id| matches!(*id, ":read-only" | "read-only"))
+            .map(str::to_owned))
+    }
+
+    /// Change when the host asks before it runs a tool.
+    pub fn set_approval_mode(
+        &mut self,
+        session_id: &str,
+        mode: MuseApprovalMode,
+    ) -> Result<(), MuseClientError> {
+        ensure_session_id(session_id)?;
+        self.request(
+            "session/setApprovalMode",
+            json!({
+                "commandId": mint_command_id(), "sessionId": session_id, "mode": mode.as_str()
+            }),
+        )?;
+        Ok(())
     }
 
     /// Create a session and return its host identity.
@@ -2173,7 +2207,7 @@ mod tests {
     fn initialize_requests_capabilities_and_rejects_schema_drift() {
         let mut client = scripted(MuseMode::Standard, &[initialize_response()]);
         client
-            .initialize_with_capabilities("poracode", "1.0.0", &["sessionMcp"])
+            .initialize_with_capabilities("poracode", "1.0.0", &["sessionMcp"], false)
             .expect("initialize with capabilities");
         let messages = written_messages(client.writer());
         assert_eq!(
@@ -2252,6 +2286,40 @@ mod tests {
             servers
         );
     }
+    #[test]
+    fn read_only_needs_an_available_native_profile() {
+        let profiles = |rows: Value| {
+            let mut client = scripted(
+                MuseMode::Standard,
+                &[response(1, json!({ "profiles": rows }))],
+            );
+            client.read_only_profile().expect("profiles")
+        };
+        assert_eq!(
+            profiles(json!([{"profileId":":workspace"}, {"profileId":":read-only"}])).as_deref(),
+            Some(":read-only")
+        );
+        assert_eq!(
+            profiles(json!([{"profileId":":read-only", "available":false}])),
+            None
+        );
+    }
+
+    #[test]
+    fn approval_mode_changes_on_a_live_session() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[response(1, json!({"status":"accepted"}))],
+        );
+        client
+            .set_approval_mode("session-1", MuseApprovalMode::PromptUnmatched)
+            .expect("set mode");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[0]["method"], "session/setApprovalMode");
+        assert_eq!(messages[0]["params"]["mode"], "promptUnmatched");
+        assert_eq!(messages[0]["params"]["sessionId"], "session-1");
+    }
+
     #[test]
     fn set_model_uses_catalog_provider_and_profile() {
         let mut client = scripted(

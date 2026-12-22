@@ -127,6 +127,17 @@ impl SecretKeyring {
         Ok(key)
     }
 
+    /// A session-only host must not be handed a secret that would outlive it.
+    pub(crate) fn assert_can_persist(&self) -> Result<(), String> {
+        if self.credential_state()?["mode"] == "session-only" {
+            return Err(
+                "This host uses session-only credential custody and cannot persist secrets."
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn seal(&self, plaintext: &str) -> Result<String, String> {
         if managed_secret::is_sealed_secret(plaintext) {
             return Ok(plaintext.to_owned());

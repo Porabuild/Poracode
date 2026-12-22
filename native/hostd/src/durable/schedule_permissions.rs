@@ -12,9 +12,7 @@ pub(super) fn unrestricted_permissions(
     location: &Value,
     runtime_variant: Option<&str>,
 ) -> Result<Map<String, Value>, String> {
-    let agent = project_statuses(statuses, location)
-        .into_iter()
-        .find(|status| status["kind"] == agent_kind);
+    let agent = agent_status(statuses, location, agent_kind);
     let capabilities = match runtime_variant {
         Some(variant) => agent
             .map(|status| &status["runtimeVariants"][variant])
@@ -30,6 +28,11 @@ pub(super) fn unrestricted_permissions(
             Value::Object(merged)
         }),
     };
+    Ok(unrestricted_from(&capabilities))
+}
+
+/// The most permissive posture that `capabilities` advertises.
+pub(crate) fn unrestricted_from(capabilities: &Value) -> Map<String, Value> {
     let declared = &capabilities["bypassPermissions"];
     let approval = choose(
         &capabilities["approvalPolicies"],
@@ -43,10 +46,59 @@ pub(super) fn unrestricted_permissions(
         &["danger-full-access", "yolo"],
         false,
     );
-    Ok([("approvalPolicy", approval), ("sandboxMode", sandbox)]
+    [("approvalPolicy", approval), ("sandboxMode", sandbox)]
         .into_iter()
         .filter_map(|(key, value)| Some((key.to_owned(), json!(value?))))
-        .collect())
+        .collect()
+}
+
+/// The status row of `agent_kind` in the environment `location` runs in.
+pub(crate) fn agent_status<'a>(
+    statuses: &'a Value,
+    location: &Value,
+    agent_kind: &str,
+) -> Option<&'a Value> {
+    project_statuses(statuses, location)
+        .into_iter()
+        .find(|status| status["kind"] == agent_kind)
+}
+
+/// Whether the agent is installed and signed in for native chat here.
+pub(super) fn can_run_gui(
+    statuses: &Value,
+    agent_kind: &str,
+    location: &Value,
+    runtime_variant: Option<&str>,
+) -> bool {
+    let Some(agent) = project_statuses(statuses, location)
+        .into_iter()
+        .find(|status| status["kind"] == agent_kind)
+    else {
+        return false;
+    };
+    let (status, capabilities, auth) = match runtime_variant {
+        Some(variant) => {
+            let found = &agent["runtimeVariants"][variant];
+            if found["presentationMode"] != "gui" {
+                return false;
+            }
+            (found, &found["capabilities"], &found["authState"])
+        }
+        None => {
+            let gui_auth = &agent["presentationAuthStates"]["gui"];
+            let auth = if gui_auth.is_null() {
+                &agent["authState"]
+            } else {
+                gui_auth
+            };
+            (agent, &agent["capabilities"], auth)
+        }
+    };
+    let has_gui = match capabilities["presentationModes"].as_array() {
+        Some(modes) => modes.iter().any(|mode| mode == "gui"),
+        None => capabilities["presentationMode"] == "gui",
+    };
+    status["installed"] == true && auth != "missing" && has_gui
 }
 
 /// The status rows for the environment `location` runs in.

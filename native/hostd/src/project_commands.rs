@@ -18,6 +18,7 @@ use crate::events::EventBus;
 use crate::native_supervisor::wsl::parse_wsl_unc_path;
 
 mod patch;
+pub(crate) use patch::{parse_mcp_server, reserved_mcp_name, valid_mcp_name};
 #[cfg(test)]
 mod tests;
 
@@ -339,6 +340,12 @@ impl<'a> ProjectCommands<'a> {
     fn remove(&self, command: &Value) -> Outcome<ProjectCommandResult> {
         let project = self.project(required(command, "projectId")?)?;
         let id = &project["id"];
+        // Held until the rows are gone: no thread starts and no experiment
+        // worktree is prepared in the project meanwhile.
+        let _removing = self
+            .db
+            .removals()
+            .remove_project(id.as_str().unwrap_or_default());
         // Fail before touching anything when experiment ownership is unknown.
         self.project_experiments(id)?;
         let threads = self.op("read_project_thread_ids", &json!({ "projectId": id }))?;

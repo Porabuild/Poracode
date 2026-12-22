@@ -850,7 +850,7 @@ fn wait_child_output(cmd: Command, timeout: Duration) -> CommandOutput {
 
 // Interactive probes exchange messages before exiting. Keep the process tree
 // and its reader together even when protocol parsing returns early via `?`.
-pub(super) struct InteractiveProbe<T> {
+pub(crate) struct InteractiveProbe<T> {
     stdin: Option<std::sync::mpsc::SyncSender<String>>,
     pub rx: std::sync::mpsc::Receiver<T>,
     child: Child,
@@ -892,7 +892,7 @@ impl<T> Drop for InteractiveProbe<T> {
     }
 }
 
-pub(super) fn spawn_interactive_probe<T: Send + 'static>(
+pub(crate) fn spawn_interactive_probe<T: Send + 'static>(
     cmd: Command,
     name: &str,
     parse: impl Fn(&str) -> Option<T> + Send + 'static,

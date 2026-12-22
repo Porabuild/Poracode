@@ -25,6 +25,42 @@ pub(super) fn parse_fork_command_params(
     Ok((source_thread_id, title, through_item_id))
 }
 
+/// Runs the project's setup script in a new worktree's terminal.
+pub(crate) fn start_worktree_setup(
+    native: &crate::native_supervisor::NativeSupervisor,
+    project: &Value,
+    registered: &str,
+    script: &str,
+) -> Result<(), String> {
+    let location = &project["location"];
+    let project_id = project["id"].as_str().unwrap_or_default();
+    let mut key = registered
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_owned();
+    if location["kind"] == "windows" {
+        key = key.to_lowercase();
+    }
+    // Match worktreeScriptShellId so a desktop can attach to this setup PTY.
+    let hash = format!("{project_id}\0{key}")
+        .encode_utf16()
+        .fold(0x811c9dc5u32, |hash, unit| {
+            (hash ^ u32::from(unit)).wrapping_mul(0x01000193)
+        });
+    let worktree =
+        crate::native_supervisor::sessions::apply_reopen_worktree_location(location, registered);
+    native
+        .terminal()
+        .start_shell(
+            &json!({
+                "shellId":format!("shell:worktree-setup:{hash:08x}"),"projectLocation":worktree,
+                "worktreePath":registered,"windowsShellRuntime":"powershell"
+            }),
+            Some(script),
+        )
+        .map(|_| ())
+}
+
 pub(super) fn prepare_worktree(
     ctx: &V3DispatchContext<'_>,
     body: &Value,
@@ -113,30 +149,13 @@ pub(super) fn prepare_worktree(
                 "Supervisor is not available.",
             )
         })?;
-        // Match worktreeScriptShellId so a desktop can attach to this setup PTY.
-        let hash = format!("{project_id}\0{key}")
-            .encode_utf16()
-            .fold(0x811c9dc5u32, |hash, unit| {
-                (hash ^ u32::from(unit)).wrapping_mul(0x01000193)
-            });
-        let worktree = crate::native_supervisor::sessions::apply_reopen_worktree_location(
-            location, registered,
-        );
-        native
-            .terminal()
-            .start_shell(
-                &json!({
-                    "shellId":format!("shell:worktree-setup:{hash:08x}"),"projectLocation":worktree,
-                    "worktreePath":registered,"windowsShellRuntime":"powershell"
-                }),
-                Some(script),
-            )
+        start_worktree_setup(native, &project, registered, script)
             .map_err(|msg| V3Response::error(502, "worktree_setup_failed", &msg))?;
     }
     Ok(())
 }
 
-pub(super) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Response> {
+pub(crate) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Response> {
     use crate::native_supervisor::detection_usage::DetectionUsageService;
     for key in [
         "projectId",
@@ -228,19 +247,11 @@ pub(super) fn with_thread_commands<T>(
         Some(native) => native.terminal().run_script(location, script),
         None => Err("Supervisor is not available.".to_owned()),
     };
-    let unmerged_pr = |ids: &[&str]| {
-        ctx.supplemental_git_summaries(ids)
-            .as_object()
-            .into_iter()
-            .flat_map(serde_json::Map::values)
-            .any(|summary| !summary["pr"].is_null() && summary["pr"]["state"] != "merged")
-    };
     run(&ThreadCommands {
         db,
         events: ctx.events,
         supervisor: &supervisor,
         run_script: &run_script,
-        unmerged_pr: &unmerged_pr,
     })
 }
 

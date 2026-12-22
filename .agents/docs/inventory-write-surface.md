@@ -1,5 +1,7 @@
 # SQLite Write-Surface Inventory (Slice 5b)
 
+> Historical record. Paths named below may no longer exist.
+
 Measured static inventory of every production (non-test, non-fixture) TypeScript module in `src/` referencing `getSqlite()`, produced to bound Phase 5 (control-plane writer transfer) under `.agents/docs/rust-migration-endgame.md`.
 
 ## Summary counts

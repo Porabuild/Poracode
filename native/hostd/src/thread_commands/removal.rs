@@ -3,6 +3,8 @@
 use super::*;
 
 const REMOVAL_ATTEMPTS: usize = 3;
+/// How long a removal waits for the source host to name a branch's pull request.
+const PR_LOOKUP_MS: u64 = 10_000;
 
 pub struct RemoveThreads<'i> {
     pub thread_ids: &'i [String],
@@ -109,6 +111,8 @@ impl ThreadCommands<'_> {
         path: &str,
         thread_ids: &[String],
     ) -> Outcome<()> {
+        // Held until the rows are gone, so a stopped thread cannot start again.
+        let _removing = self.db.removals().remove_threads(thread_ids);
         for id in thread_ids {
             self.stop_thread(id)?;
         }
@@ -117,6 +121,26 @@ impl ThreadCommands<'_> {
             self.delete_row(id)?;
         }
         Ok(())
+    }
+
+    /// Whether deleting `branch` could lose commits its pull request still
+    /// needs. The source host is asked now; no answer counts as yes.
+    fn may_need_commits(&self, project: &Value, branch: &str) -> bool {
+        let mut request = json!({
+            "projectLocation": project["location"],
+            "branch": branch,
+            "withinMs": PR_LOOKUP_MS,
+        });
+        if !project["ghAccount"].is_null() {
+            request["ghAccount"] = project["ghAccount"].clone();
+        }
+        match self.supervise("forgeGetPrForBranch", request) {
+            Ok(pr) => !pr.is_null() && pr["state"] != "merged",
+            Err(error) => {
+                eprintln!("poracode-hostd: pull request of {branch} is unknown: {error}");
+                true
+            }
+        }
     }
 
     /// Runs the cleanup script, removes the worktree, then deletes its branch.
@@ -186,9 +210,8 @@ impl ThreadCommands<'_> {
         }
 
         let Some(branch) = branch else { return Ok(()) };
-        // An open pull request still needs its commits, so Git decides.
-        let ids: Vec<&str> = thread_ids.iter().map(String::as_str).collect();
-        let force = !(self.unmerged_pr)(&ids);
+        // An unfinished pull request still needs its commits, so Git decides.
+        let force = !self.may_need_commits(&project, &branch);
         let request = json!({ "projectLocation": location, "branch": branch, "force": force });
         match self.supervise("gitDeleteBranch", request) {
             Ok(_) => Ok(()),
@@ -348,7 +371,7 @@ impl ThreadCommands<'_> {
 
     /// The database refuses to delete a thread while its checkpoint revert
     /// runs. Find that out before removing any files.
-    fn refuse_running_revert(&self, thread_ids: &[String]) -> Outcome<()> {
+    pub(crate) fn refuse_running_revert(&self, thread_ids: &[String]) -> Outcome<()> {
         let running = self.op(
             "read_mutation_admission",
             &json!({ "threadIds": thread_ids }),

@@ -4,6 +4,7 @@
 //! native helpers it was configured with (`helpers`), and serves loopback
 //! operational HTTP endpoints (`http`).
 
+mod agent_profiles;
 pub mod allocator;
 pub mod app_controls;
 pub mod attachments;
@@ -57,6 +58,7 @@ pub mod mdns;
 pub mod native_supervisor;
 pub mod ownership;
 mod packaged_assets;
+mod portable_path;
 pub mod profile_service;
 pub mod project_commands;
 pub mod promotion;
@@ -70,11 +72,13 @@ pub mod relay_client;
 mod remote_audit;
 pub mod remote_http_bridge;
 pub mod remote_profile;
+mod removals;
 pub mod runtime_download;
 pub mod scrollback;
 mod secret_keyring;
 pub mod settings_authority;
 pub mod shutdown;
+pub mod socket;
 pub mod sqlite_ops;
 pub mod standalone_ssh;
 pub mod static_web;

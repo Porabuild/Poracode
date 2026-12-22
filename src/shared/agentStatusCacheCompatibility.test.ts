@@ -335,4 +335,26 @@ describe("decodeAgentStatusCache", () => {
     expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["unaffected"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
+
+  it("re-probes v95 devin rows to restore collapsed modelFamilies and SWE grouping while keeping other providers", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: { models: [] },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 95,
+      windows: ["devin", "devin:work", "claude", "antigravity"].map(row),
+      wsl: ["devin", "claude"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
+    });
+    expect(decoded.state).toBe("available");
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual([
+      "claude",
+      "antigravity",
+    ]);
+    expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["claude"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
 });

@@ -1,3 +1,4 @@
+use crate::socket::PrivateClone as _;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,7 +122,7 @@ impl Connection {
                 other => other?,
             }
         }
-        let clone = socket.try_clone()?;
+        let clone = socket.try_clone_private()?;
         Ok(Self::Tls {
             socket: clone,
             session: Arc::new(Mutex::new(rustls::StreamOwned::new(session, socket))),
@@ -136,9 +137,9 @@ impl Connection {
 
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
         match self {
-            Self::Plain(socket) => Ok(Self::Plain(socket.try_clone()?)),
+            Self::Plain(socket) => Ok(Self::Plain(socket.try_clone_private()?)),
             Self::Tls { socket, session } => Ok(Self::Tls {
-                socket: socket.try_clone()?,
+                socket: socket.try_clone_private()?,
                 session: Arc::clone(session),
             }),
         }
@@ -315,7 +316,7 @@ mod tests {
         let (socket, _) = listener.accept().expect("accept");
         let conn = rustls::ServerConnection::new(Arc::new(test_config())).expect("server");
         let mut server = Connection::Tls {
-            socket: socket.try_clone().expect("clone"),
+            socket: socket.try_clone_private().expect("clone"),
             session: Arc::new(Mutex::new(rustls::StreamOwned::new(conn, socket))),
         };
         let writer = std::thread::spawn(move || {

@@ -922,52 +922,9 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
       }
     }
 
-    for (const m of sortFavoritesFirst(ungrouped, provider.kind)) {
-      const ungroupedPriceLine = rowPriceLine(provider.kind, m, cache);
-      out.push({
-        type: "model",
-        id: `model:${key}:${m.id}`,
-        providerKind: provider.kind,
-        providerKey: key,
-        hiddenModelsKey: visibilityKey,
-        providerLabel: providerLabelForPresentation(provider),
-        modelId: m.id,
-        label: m.label,
-        ...(provider.presentationMode ? { presentationMode: provider.presentationMode } : {}),
-        ...(runtimeVariant ? { runtimeVariant } : {}),
-        ...(groupLabel ? { runtimeLabel: groupLabel } : {}),
-        ...(provider.icon ? { providerIcon: provider.icon } : {}),
-        ...modelHintProps(m),
-        ...(m.tooltipDescription ? { tooltipDescription: m.tooltipDescription } : {}),
-        ...(ungroupedPriceLine ? { priceLine: ungroupedPriceLine } : {}),
-        ...(supportsFastModel(cap, m.id) ? { supportsFast: true } : {}),
-        ...familyModelIdsField(cache, m.id),
-        isFavorite: favoriteStateSet.has(
-          refKey({ agentKind: provider.kind, modelId: m.id, runtimeVariant }),
-        ),
-      });
-    }
-
-    if (grouped.size === 0) {
-      finishProviderRows();
-      continue;
-    }
-
-    for (const sp of listSubProviderOrder(cap, grouped.keys())) {
-      const models = grouped.get(sp.id);
-      if (!models?.length) continue;
-      if (models.length !== 1 || distinctGroupLabel(models[0]!.label, sp.label))
-        out.push({
-          type: "header-sub",
-          id: `sub:${key}:${sp.id}`,
-          providerKind: provider.kind,
-          providerKey: key,
-          hiddenModelsKey: visibilityKey,
-          subId: sp.id,
-          label: sp.label,
-        });
-      for (const m of sortFavoritesFirst(models, provider.kind)) {
-        const groupedPriceLine = rowPriceLine(provider.kind, m, cache);
+    const pushUngrouped = () => {
+      for (const m of sortFavoritesFirst(ungrouped, provider.kind)) {
+        const ungroupedPriceLine = rowPriceLine(provider.kind, m, cache);
         out.push({
           type: "model",
           id: `model:${key}:${m.id}`,
@@ -983,7 +940,7 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
           ...(provider.icon ? { providerIcon: provider.icon } : {}),
           ...modelHintProps(m),
           ...(m.tooltipDescription ? { tooltipDescription: m.tooltipDescription } : {}),
-          ...(groupedPriceLine ? { priceLine: groupedPriceLine } : {}),
+          ...(ungroupedPriceLine ? { priceLine: ungroupedPriceLine } : {}),
           ...(supportsFastModel(cap, m.id) ? { supportsFast: true } : {}),
           ...familyModelIdsField(cache, m.id),
           isFavorite: favoriteStateSet.has(
@@ -991,6 +948,67 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
           ),
         });
       }
+    };
+
+    const pushGrouped = () => {
+      for (const sp of listSubProviderOrder(cap, grouped.keys())) {
+        const models = grouped.get(sp.id);
+        if (!models?.length) continue;
+        if (models.length !== 1 || distinctGroupLabel(models[0]!.label, sp.label))
+          out.push({
+            type: "header-sub",
+            id: `sub:${key}:${sp.id}`,
+            providerKind: provider.kind,
+            providerKey: key,
+            hiddenModelsKey: visibilityKey,
+            subId: sp.id,
+            label: sp.label,
+          });
+        for (const m of sortFavoritesFirst(models, provider.kind)) {
+          const groupedPriceLine = rowPriceLine(provider.kind, m, cache);
+          out.push({
+            type: "model",
+            id: `model:${key}:${m.id}`,
+            providerKind: provider.kind,
+            providerKey: key,
+            hiddenModelsKey: visibilityKey,
+            providerLabel: providerLabelForPresentation(provider),
+            modelId: m.id,
+            label: m.label,
+            ...(provider.presentationMode ? { presentationMode: provider.presentationMode } : {}),
+            ...(runtimeVariant ? { runtimeVariant } : {}),
+            ...(groupLabel ? { runtimeLabel: groupLabel } : {}),
+            ...(provider.icon ? { providerIcon: provider.icon } : {}),
+            ...modelHintProps(m),
+            ...(m.tooltipDescription ? { tooltipDescription: m.tooltipDescription } : {}),
+            ...(groupedPriceLine ? { priceLine: groupedPriceLine } : {}),
+            ...(supportsFastModel(cap, m.id) ? { supportsFast: true } : {}),
+            ...familyModelIdsField(cache, m.id),
+            isFavorite: favoriteStateSet.has(
+              refKey({ agentKind: provider.kind, modelId: m.id, runtimeVariant }),
+            ),
+          });
+        }
+      }
+    };
+
+    if (grouped.size === 0) {
+      pushUngrouped();
+      finishProviderRows();
+      continue;
+    }
+
+    const subProvidersFirst =
+      getProviderManifest(provider.kind)?.showSubProvidersBeforeUngrouped === true;
+    if (subProvidersFirst) {
+      pushGrouped();
+      if (ungrouped.length > 0) {
+        out.push({ type: "header-plain", id: `models:${key}`, label: msg`Models` });
+        pushUngrouped();
+      }
+    } else {
+      pushUngrouped();
+      pushGrouped();
     }
     finishProviderRows();
   }

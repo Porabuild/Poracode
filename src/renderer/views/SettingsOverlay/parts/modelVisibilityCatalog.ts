@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { baseAgentKind, type AgentCapability, type AgentStatus } from "@/shared/contracts";
 import {
   buildProviderModelItems,
@@ -13,6 +15,8 @@ import {
   providerMenuKey,
   providerVisibilityKey,
 } from "@/renderer/components/common/ProviderModelMenu/parts/providerIdentity";
+import { primaryModelChoices } from "@/renderer/components/providers/modelPickerLayout";
+import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import { expandAgentToVisibilityProviders } from "@/renderer/components/thread/buildModelPickerControls";
 import { type ModelVisibilityCheckState, type ModelVisibilityEntry } from "./modelVisibilityGroups";
 import type { NativeAgentRuntimeSlots } from "./nativeAgentRuntimes";
@@ -26,6 +30,7 @@ export interface VisibilityModelRow {
   readonly supportsFast?: boolean;
   readonly subId?: string;
   readonly subLabel?: string;
+  readonly isPrimary?: boolean;
   /**
    * Surface badges shown only when a model belongs to a strict subset of a
    * multi-surface provider's surfaces (e.g. `["Terminal"]` or `["CLI", "ACP"]`).
@@ -33,6 +38,12 @@ export interface VisibilityModelRow {
   readonly surfaceBadges: readonly string[];
   readonly searchText: string;
   readonly targets: readonly ModelVisibilityEntry[];
+}
+
+export interface VisibilityPlainHeaderRow {
+  readonly type: "header-plain";
+  readonly id: string;
+  readonly label: MessageDescriptor;
 }
 
 export interface VisibilitySubHeaderRow {
@@ -43,7 +54,10 @@ export interface VisibilitySubHeaderRow {
   readonly modelRows: readonly VisibilityModelRow[];
 }
 
-export type VisibilityListItem = VisibilitySubHeaderRow | VisibilityModelRow;
+export type VisibilityListItem =
+  | VisibilityPlainHeaderRow
+  | VisibilitySubHeaderRow
+  | VisibilityModelRow;
 
 export interface ProviderVisibilitySurface {
   readonly id: string;
@@ -127,17 +141,22 @@ interface ExtractedSurfaceModel {
 function extractSurfaceModels(
   items: readonly ProviderModelItem[],
   capabilities: AgentCapability,
+  providerKind: string,
 ): ExtractedSurfaceModel[] {
   const models: ExtractedSurfaceModel[] = [];
+  const primaryIds = new Set(primaryModelChoices(providerKind, capabilities));
   const hasModelsDivider = items.some(
     (item) => item.type === "header-plain" && item.id.startsWith("models:"),
   );
-  let beforeModelsDivider = hasModelsDivider;
+  let beforeDivider = hasModelsDivider && primaryIds.size > 0;
   for (const item of items) {
     if (item.type === "header-plain") {
-      if (item.id.startsWith("models:")) beforeModelsDivider = false;
+      if (item.id.startsWith("models:")) beforeDivider = false;
+    } else if (item.type === "header-sub") {
+      beforeDivider = false;
     } else if (item.type === "model" && item.modelId !== "auto") {
-      const sub = beforeModelsDivider ? undefined : deriveSubProvider(item.modelId, capabilities);
+      const isPrimary = primaryIds.has(item.modelId) || beforeDivider;
+      const sub = isPrimary ? undefined : deriveSubProvider(item.modelId, capabilities);
       models.push({
         modelId: item.modelId,
         ...(item.familyModelIds ? { familyModelIds: item.familyModelIds } : {}),
@@ -145,7 +164,7 @@ function extractSurfaceModels(
         ...(item.contextDescription ? { contextDescription: item.contextDescription } : {}),
         ...(item.supportsFast ? { supportsFast: true } : {}),
         ...(sub ? { subId: sub.id, subLabel: sub.label } : {}),
-        ...(beforeModelsDivider ? { isPrimary: true } : {}),
+        ...(isPrimary ? { isPrimary: true } : {}),
       });
     }
   }
@@ -161,7 +180,9 @@ function buildGroupedItems(
   idPrefix: string,
   models: readonly VisibilityModelRow[],
   capabilities: readonly AgentCapability[],
+  options?: { readonly subProvidersFirst?: boolean },
 ): VisibilityListItem[] {
+  const primary: VisibilityModelRow[] = [];
   const ungrouped: VisibilityModelRow[] = [];
   const grouped = new Map<string, { rawId: string; label: string; rows: VisibilityModelRow[] }>();
   const explicitSubLabels = new Map<string, string>();
@@ -173,7 +194,9 @@ function buildGroupedItems(
   }
 
   for (const row of models) {
-    if (row.subId && row.subLabel) {
+    if (row.isPrimary) {
+      primary.push(row);
+    } else if (row.subId && row.subLabel) {
       const subKey = row.subId.toLowerCase();
       let entry = grouped.get(subKey);
       if (!entry) {
@@ -190,38 +213,61 @@ function buildGroupedItems(
     }
   }
 
-  const out: VisibilityListItem[] = [...ungrouped];
-  if (grouped.size === 0) return out;
+  const subItems: VisibilityListItem[] = [];
+  if (grouped.size > 0) {
+    const mergedCap: AgentCapability | undefined = capabilities[0]
+      ? {
+          ...capabilities[0],
+          subProviders: capabilities.flatMap((cap) => cap.subProviders ?? []),
+        }
+      : undefined;
+    const derivedRawIds = [...grouped.values()].map((entry) => entry.rawId);
+    const orderedSubProviders = mergedCap
+      ? listSubProviderOrder(mergedCap, derivedRawIds)
+      : [...grouped.values()].map((entry) => ({ id: entry.rawId, label: entry.label }));
 
-  const mergedCap: AgentCapability | undefined = capabilities[0]
-    ? {
-        ...capabilities[0],
-        subProviders: capabilities.flatMap((cap) => cap.subProviders ?? []),
+    const seenSubKeys = new Set<string>();
+    for (const sp of orderedSubProviders) {
+      const subKey = sp.id.toLowerCase();
+      if (seenSubKeys.has(subKey)) continue;
+      seenSubKeys.add(subKey);
+      const entry = grouped.get(subKey);
+      if (!entry || entry.rows.length === 0) continue;
+      const label = entry.label || sp.label;
+      if (entry.rows.length !== 1 || distinctGroupLabel(entry.rows[0]!.label, label)) {
+        subItems.push({
+          type: "header-sub",
+          id: `${idPrefix}:sub:${subKey}`,
+          subKey,
+          label,
+          modelRows: entry.rows,
+        });
       }
-    : undefined;
-  const derivedRawIds = [...grouped.values()].map((entry) => entry.rawId);
-  const orderedSubProviders = mergedCap
-    ? listSubProviderOrder(mergedCap, derivedRawIds)
-    : [...grouped.values()].map((entry) => ({ id: entry.rawId, label: entry.label }));
+      subItems.push(...entry.rows);
+    }
+  }
 
-  const seenSubKeys = new Set<string>();
-  for (const sp of orderedSubProviders) {
-    const subKey = sp.id.toLowerCase();
-    if (seenSubKeys.has(subKey)) continue;
-    seenSubKeys.add(subKey);
-    const entry = grouped.get(subKey);
-    if (!entry || entry.rows.length === 0) continue;
-    const label = entry.label || sp.label;
-    if (entry.rows.length !== 1 || distinctGroupLabel(entry.rows[0]!.label, label)) {
+  const out: VisibilityListItem[] = [...primary];
+  if (options?.subProvidersFirst && subItems.length > 0) {
+    out.push(...subItems);
+    if (ungrouped.length > 0) {
       out.push({
-        type: "header-sub",
-        id: `${idPrefix}:sub:${subKey}`,
-        subKey,
-        label,
-        modelRows: entry.rows,
+        type: "header-plain",
+        id: `${idPrefix}:models`,
+        label: msg`Models`,
+      });
+      out.push(...ungrouped);
+    }
+  } else {
+    if (primary.length > 0 && (ungrouped.length > 0 || subItems.length > 0)) {
+      out.push({
+        type: "header-plain",
+        id: `${idPrefix}:models`,
+        label: msg`Models`,
       });
     }
-    out.push(...entry.rows);
+    out.push(...ungrouped);
+    out.push(...subItems);
   }
   return out;
 }
@@ -275,7 +321,7 @@ export function buildProviderVisibilityCatalog(input: {
         providers: [surfaceProvider],
         search: "",
       });
-      const extracted = extractSurfaceModels(rawItems, surfaceProvider.capabilities);
+      const extracted = extractSurfaceModels(rawItems, surfaceProvider.capabilities, agent.kind);
       const models: VisibilityModelRow[] = extracted.map((m) => {
         const modelIds = m.familyModelIds ?? [m.modelId];
         const searchParts = [
@@ -297,16 +343,21 @@ export function buildProviderVisibilityCatalog(input: {
           ...(m.supportsFast ? { supportsFast: true } : {}),
           ...(!m.isPrimary && m.subId ? { subId: m.subId } : {}),
           ...(!m.isPrimary && m.subLabel ? { subLabel: m.subLabel } : {}),
+          ...(m.isPrimary ? { isPrimary: true } : {}),
           surfaceBadges: [],
           searchText: searchParts.join("\n").toLowerCase(),
           targets: [{ hiddenModelsKey, modelIds }],
         };
       });
+      const subProvidersFirst =
+        getProviderManifest(agent.kind)?.showSubProvidersBeforeUngrouped === true;
       const surface: ProviderVisibilitySurface = {
         id: surfaceId,
         label: surfaceLabel,
         hiddenModelsKey,
-        items: buildGroupedItems(`surface:${surfaceId}`, models, [surfaceProvider.capabilities]),
+        items: buildGroupedItems(`surface:${surfaceId}`, models, [surfaceProvider.capabilities], {
+          subProvidersFirst,
+        }),
         models,
       };
       return { provider: surfaceProvider, surface, extracted, index };
@@ -339,6 +390,7 @@ export function buildProviderVisibilityCatalog(input: {
     });
 
     interface MutableUnifiedModel {
+      order: number;
       id: string;
       label: string;
       isFamily: boolean;
@@ -356,6 +408,22 @@ export function buildProviderVisibilityCatalog(input: {
 
     const usedUnifiedIds = new Set<string>();
     const unifiedList: MutableUnifiedModel[] = [];
+    const byLowerId = new Map<string, MutableUnifiedModel[]>();
+    const byLabelKey = new Map<string, MutableUnifiedModel[]>();
+    const indexLowerId = (lowerId: string, candidate: MutableUnifiedModel) => {
+      const bucket = byLowerId.get(lowerId);
+      if (bucket) {
+        if (!bucket.includes(candidate)) bucket.push(candidate);
+      } else {
+        byLowerId.set(lowerId, [candidate]);
+      }
+    };
+    const indexLabelKey = (key: string, candidate: MutableUnifiedModel) => {
+      const bucket = byLabelKey.get(key);
+      if (bucket) bucket.push(candidate);
+      else byLabelKey.set(key, [candidate]);
+    };
+
     for (const { surface, extracted } of mergeOrder) {
       for (const m of extracted) {
         const modelIds = m.familyModelIds ?? [m.modelId];
@@ -363,27 +431,44 @@ export function buildProviderVisibilityCatalog(input: {
         const isFamily = Boolean(m.familyModelIds?.length);
         const labelKey = normalizeLabelKey(m.label, m.contextDescription);
 
-        let match = unifiedList.find(
-          (candidate) =>
-            !candidate.surfaceIds.has(surface.id) &&
-            candidate.isFamily === isFamily &&
-            lowerIds.some((id) => candidate.knownLowerIds.has(id)),
-        );
-        if (!match) {
-          match = unifiedList.find(
-            (candidate) =>
+        let match: MutableUnifiedModel | undefined;
+        for (const lowerId of lowerIds) {
+          const bucket = byLowerId.get(lowerId);
+          if (!bucket) continue;
+          for (const candidate of bucket) {
+            if (
               !candidate.surfaceIds.has(surface.id) &&
               candidate.isFamily === isFamily &&
-              candidate.labelKey === labelKey &&
-              (!candidate.subId ||
-                !m.subId ||
-                candidate.subId.toLowerCase() === m.subId.toLowerCase()),
-          );
+              (!match || candidate.order < match.order)
+            ) {
+              match = candidate;
+            }
+          }
+        }
+        if (!match) {
+          const bucket = byLabelKey.get(labelKey);
+          if (bucket) {
+            for (const candidate of bucket) {
+              if (
+                !candidate.surfaceIds.has(surface.id) &&
+                candidate.isFamily === isFamily &&
+                (!candidate.subId ||
+                  !m.subId ||
+                  candidate.subId.toLowerCase() === m.subId.toLowerCase())
+              ) {
+                match = candidate;
+                break;
+              }
+            }
+          }
         }
 
         if (match) {
           match.surfaceIds.add(surface.id);
-          for (const id of lowerIds) match.knownLowerIds.add(id);
+          for (const id of lowerIds) {
+            match.knownLowerIds.add(id);
+            indexLowerId(id, match);
+          }
           match.targets.push({
             hiddenModelsKey: surface.hiddenModelsKey,
             modelIds,
@@ -433,7 +518,8 @@ export function buildProviderVisibilityCatalog(input: {
               .filter(Boolean)
               .map((token) => token.toLowerCase()),
           );
-          unifiedList.push({
+          const created: MutableUnifiedModel = {
+            order: unifiedList.length,
             id: rowId,
             label: m.label,
             isFamily,
@@ -452,7 +538,10 @@ export function buildProviderVisibilityCatalog(input: {
                 modelIds,
               },
             ],
-          });
+          };
+          unifiedList.push(created);
+          for (const id of lowerIds) indexLowerId(id, created);
+          indexLabelKey(labelKey, created);
         }
       }
     }
@@ -470,6 +559,7 @@ export function buildProviderVisibilityCatalog(input: {
         ...(u.supportsFast ? { supportsFast: true } : {}),
         ...(u.subId ? { subId: u.subId } : {}),
         ...(u.subLabel ? { subLabel: u.subLabel } : {}),
+        ...(u.isPrimary ? { isPrimary: true } : {}),
         surfaceBadges,
         searchText: [...u.searchTokens].join("\n"),
         targets: u.targets,
@@ -477,13 +567,17 @@ export function buildProviderVisibilityCatalog(input: {
     });
 
     const mergedCapabilities = mergeOrder.map((entry) => entry.provider.capabilities);
+    const subProvidersFirst =
+      getProviderManifest(agent.kind)?.showSubProvidersBeforeUngrouped === true;
     groups.push({
       kind: agent.kind,
       label: agent.label,
       ...(agent.icon ? { icon: agent.icon } : {}),
       searchText: `${agent.kind}\n${agent.label}`.toLowerCase(),
       surfaces,
-      unifiedItems: buildGroupedItems(`unified:${agent.kind}`, unifiedModels, mergedCapabilities),
+      unifiedItems: buildGroupedItems(`unified:${agent.kind}`, unifiedModels, mergedCapabilities, {
+        subProvidersFirst,
+      }),
       unifiedModels,
     });
   }
@@ -556,34 +650,6 @@ export function computeTargetToggleUpdates(
   const updates = new Map<string, string[]>();
   for (const [key, set] of byKey) {
     updates.set(key, [...set]);
-  }
-  return updates;
-}
-
-export function computeSetAllVisibilityUpdates(
-  groups: readonly ProviderVisibilityGroup[],
-  hideAll: boolean,
-): Map<string, string[]> {
-  const byKey = new Map<string, Set<string>>();
-  for (const group of groups) {
-    for (const surface of group.surfaces) {
-      let set = byKey.get(surface.hiddenModelsKey);
-      if (!set) {
-        set = new Set<string>();
-        byKey.set(surface.hiddenModelsKey, set);
-      }
-      if (hideAll) {
-        for (const model of surface.models) {
-          for (const target of model.targets) {
-            for (const id of target.modelIds) set.add(id);
-          }
-        }
-      }
-    }
-  }
-  const updates = new Map<string, string[]>();
-  for (const [key, set] of byKey) {
-    updates.set(key, hideAll ? [...set] : []);
   }
   return updates;
 }

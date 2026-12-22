@@ -516,6 +516,8 @@ pub enum CodexNotification {
         turn_id: String,
         /// Human-readable error message.
         message: String,
+        /// The raw error object, so callers can reach vendor fields.
+        error: Value,
         /// Whether the server will retry the turn.
         will_retry: bool,
     },
@@ -1545,6 +1547,7 @@ fn parse_notification(method: &str, params: &Value) -> Result<CodexNotification,
                 thread_id,
                 turn_id,
                 message: required_string_field(error, "message", "error notification")?,
+                error: error.clone(),
                 will_retry: params
                     .get("willRetry")
                     .and_then(Value::as_bool)

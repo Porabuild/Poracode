@@ -107,6 +107,9 @@ impl DurableServices {
             else {
                 return;
             };
+            if run.resuming && signal != Signal::Exited {
+                return;
+            }
             let Some(step) = run.turn.apply(signal) else {
                 return;
             };

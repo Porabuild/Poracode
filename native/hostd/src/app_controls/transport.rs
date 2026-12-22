@@ -127,6 +127,8 @@ pub(super) fn serve_mcp_connection(
     let reason = match resp.status {
         200 => "OK",
         202 => "Accepted",
+        413 => "Payload Too Large",
+        426 => "Upgrade Required",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -190,6 +192,9 @@ impl AppControlsMcpServer {
                 json!({ "error": "MCP ingress is shutting down." }),
                 Vec::new(),
             );
+        }
+        if path == super::hooks::HOOK_PATH && allow_scope {
+            return self.handle_hook_event(method, headers, body);
         }
         if path != "/mcp" {
             return McpHttpResponse::json(404, json!({ "error": "not found" }), Vec::new());
@@ -407,10 +412,7 @@ impl AppControlsMcpServer {
                             "name": spec.name,
                             "description": spec.description,
                             "inputSchema": spec.input_schema,
-                            "annotations": {
-                                "readOnlyHint": spec.read_only,
-                                "destructiveHint": !spec.read_only,
-                            }
+                            "annotations": super::annotations::annotations(spec.name, spec.read_only),
                         })
                     })
                     .collect();

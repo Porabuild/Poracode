@@ -270,6 +270,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         config: &Value,
         servers: &[UserMcpServer],
         builtins: &[McpServer],
+        _segments: Option<&Value>,
     ) -> Result<(), String> {
         {
             let mut mcp = lock_unpoisoned(&self.mcp);
@@ -412,6 +413,10 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
 
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
         self.start_turn(turn_id, prompt, None)
+    }
+
+    fn supports_native_steer(&self) -> bool {
+        true
     }
 
     fn steer_turn(

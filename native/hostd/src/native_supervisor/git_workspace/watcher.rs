@@ -567,7 +567,11 @@ impl WatcherActor {
                 })
             })
         {
-            let _ = ack.send(());
+            // The caller stops waiting after a while and reads its baseline
+            // without the watch. Report again so an edit in between is seen.
+            if ack.send(()).is_err() {
+                self.mark_targets_dirty();
+            }
         }
         false
     }
@@ -821,15 +825,8 @@ pub(super) fn wsl_watch_command(distro: &str) -> Result<Command, String> {
             program: "wsl.exe".into(),
             args: Vec::new(),
         });
-    command.args([
-        "-d",
-        distro,
-        "--exec",
-        "/bin/sh",
-        "-c",
-        WSL_WATCH_START,
-        "poracode-watch",
-    ]);
+    let watch = ["/bin/sh", "-c", WSL_WATCH_START, "poracode-watch"];
+    command.args(super::super::wsl::exec_args(distro, None, watch));
     let mut available = false;
     for target in ["linux-x64", "linux-arm64"] {
         let binary = base.join("wslexec").join(target).join("poracode-wslexec");
