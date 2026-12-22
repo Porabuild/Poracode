@@ -110,6 +110,15 @@ impl std::error::Error for AuthError {}
 pub struct AuthenticatedSession {
     pub session_id: String,
     pub scopes: Vec<String>,
+    ephemeral: bool,
+}
+
+impl AuthenticatedSession {
+    /// Only the desktop app's own window gets a session that is never saved. A
+    /// restart or reconnect replaces it.
+    pub fn is_app_window(&self) -> bool {
+        self.ephemeral
+    }
 }
 
 /// One paired-session row for the session-management routes, shaped like the
@@ -989,6 +998,7 @@ impl AuthStore {
         let result = AuthenticatedSession {
             session_id: state.file.access_sessions[index].id.clone(),
             scopes: state.file.access_sessions[index].scopes.clone(),
+            ephemeral: state.file.access_sessions[index].ephemeral,
         };
         // Any authenticated API activity is a connection, so the session list
         // reports a live `lastConnectedAt`. The timestamp stays in memory for
@@ -1167,6 +1177,7 @@ impl AuthStore {
         Ok(AuthenticatedSession {
             session_id: session.id.clone(),
             scopes: session.scopes.clone(),
+            ephemeral: session.ephemeral,
         })
     }
 
@@ -1432,6 +1443,7 @@ impl AuthStore {
         Ok(AuthenticatedSession {
             session_id: session.id.clone(),
             scopes: session.scopes.clone(),
+            ephemeral: session.ephemeral,
         })
     }
 

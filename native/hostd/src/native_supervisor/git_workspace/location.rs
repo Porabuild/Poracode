@@ -307,12 +307,25 @@ pub(super) fn home_directory() -> PathBuf {
     PathBuf::from("/")
 }
 
-pub(super) fn resolve_built_in_worktree_root(base_dir: &Path) -> PathBuf {
-    if base_dir.as_os_str().is_empty() {
+/// Where worktrees go when no setting names a folder. A WSL project keeps them
+/// in the distro's own home, because the host's data folder is a Windows path.
+pub(super) fn resolve_built_in_worktree_root(
+    base_dir: &Path,
+    location: &ProjectLocation,
+) -> Result<PathBuf, String> {
+    if let ProjectLocation::Wsl { distro, .. } = location {
+        let home = crate::native_supervisor::mcp::resolve_wsl_home(distro)
+            .ok_or_else(|| format!("Could not find the home folder in WSL distro {distro}."))?;
+        return Ok(PathBuf::from(format!(
+            "{}/.poracode/worktrees",
+            home.trim_end_matches('/')
+        )));
+    }
+    Ok(if base_dir.as_os_str().is_empty() {
         home_directory().join(".poracode").join("worktrees")
     } else {
         base_dir.join("worktrees")
-    }
+    })
 }
 
 pub(super) fn compute_default_worktree_path(
@@ -321,14 +334,13 @@ pub(super) fn compute_default_worktree_path(
     branch: &str,
     root_override: Option<&str>,
     omit_repo_dir: bool,
-) -> String {
+) -> Result<String, String> {
     let branch_dir = sanitize_worktree_branch_name(branch);
-    let root = root_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| resolve_built_in_worktree_root(base_dir));
-    if location.is_wsl() {
+    let root = match root_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(root) => PathBuf::from(root),
+        None => resolve_built_in_worktree_root(base_dir, location)?,
+    };
+    Ok(if location.is_wsl() {
         let root_str = to_forward_slash(&root.to_string_lossy());
         let root_trimmed = root_str.trim_end_matches('/');
         if omit_repo_dir {
@@ -347,7 +359,7 @@ pub(super) fn compute_default_worktree_path(
             .join(branch_dir)
             .to_string_lossy()
             .into_owned()
-    }
+    })
 }
 
 pub(super) fn normalize_worktree_path(location: &ProjectLocation, path: &str) -> String {

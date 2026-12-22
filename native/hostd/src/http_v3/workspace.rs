@@ -19,7 +19,7 @@ use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
-use crate::project_commands::{ProjectCommandError, ProjectCommands, publish_projects_changed};
+use crate::project_commands::{ProjectCommands, publish_projects_changed};
 
 use super::session::sanitize_remote_project;
 use super::{V3DispatchContext, V3Request, V3Response};
@@ -300,7 +300,7 @@ fn can_manage_host_files(session: Option<&AuthenticatedSession>) -> bool {
     session.is_some_and(|s| s.scopes.iter().any(|sc| sc == "projects:manage"))
 }
 
-fn normalize_posix_path(raw: &str) -> String {
+pub(crate) fn normalize_posix_path(raw: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let absolute = raw.starts_with('/');
     for seg in raw.split('/') {
@@ -2624,6 +2624,22 @@ fn handle_procedure_call(
     ) {
         return resp;
     }
+    if let Some(db) = ctx.db
+        && !session.is_some_and(AuthenticatedSession::is_app_window)
+        && let Err(error) = crate::experiment_guard::check_procedure(db, procedure, &payload)
+    {
+        return V3Response::error(error.status, &error.code, &error.message);
+    }
+    if matches!(
+        procedure,
+        "gitWatchProject" | "gitWatchWorktrees" | "gitUnwatchProject"
+    ) && let Err(resp) = own_project_watch(ctx, session, &mut payload)
+    {
+        return resp;
+    }
+    if procedure == "gitAddWorktree" {
+        place_new_worktree(ctx, &mut payload);
+    }
     if procedure == "readProjectFile"
         && let Some(batch) = body.get("fileRevisions")
     {
@@ -2650,8 +2666,21 @@ fn handle_procedure_call(
         receipt.complete(&out);
         return V3Response::json(200, out);
     }
+    if procedure == "startThread" && !payload["providerSwitch"].is_null() {
+        return super::threads::switch_provider(
+            ctx,
+            &receipt,
+            &payload,
+            |started| json!({ "result": started }),
+        );
+    }
+    let observed = matches!(procedure, "gitProjectSnapshot" | "gitListWorktrees")
+        .then(|| payload["projectLocation"].clone());
     match ctx.call_supervisor(procedure, payload) {
         Ok(result) => {
+            if let Some(location) = observed {
+                repair_worktree_links(ctx, &location, &result["worktrees"]);
+            }
             let out = if is_void_remote_procedure(procedure) {
                 json!({})
             } else {
@@ -2668,6 +2697,142 @@ fn handle_procedure_call(
             }
             resp
         }
+    }
+}
+
+/// Ties a watch to the client that asked for it and to the project's own
+/// folder. Also ends the watches of sessions that expired or were revoked.
+fn own_project_watch(
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+    payload: &mut Value,
+) -> Result<(), V3Response> {
+    // The app's window gets a new session on every reconnect, but it does not
+    // register its watches again.
+    const APP_WINDOW: &str = "app-window";
+    if let (Some(auth), Some(native)) = (ctx.auth, ctx.native_supervisor) {
+        native
+            .git_workspace()
+            .retain_watch_owners(|owner| owner == APP_WINDOW || auth.session_exists(owner));
+    }
+    payload["watchOwner"] = match session {
+        Some(session) if !session.is_app_window() => json!(session.session_id),
+        _ => json!(APP_WINDOW),
+    };
+    if payload["projectLocation"].is_null() {
+        return Ok(());
+    }
+    let project = ctx
+        .require_db()?
+        .execute_op("read_project", &json!({ "id": payload["projectId"] }))
+        .map_err(|e| V3Response::error(500, "database_error", &e.message))?;
+    if project.is_null() {
+        return Err(V3Response::error(
+            404,
+            "project_not_found",
+            "Project not found.",
+        ));
+    }
+    payload["projectLocation"] = project["location"].clone();
+    Ok(())
+}
+
+/// Applies the host's worktree folder settings when the client did not choose a
+/// place. Mirrors `resolveWorktreePlacement` in `src/shared/worktree.ts`.
+fn place_new_worktree(ctx: &V3DispatchContext<'_>, payload: &mut Value) {
+    let chosen = |key: &str| payload[key].as_str().is_some_and(|v| !v.trim().is_empty());
+    if chosen("path") || chosen("worktreeRoot") {
+        return;
+    }
+    let location = &payload["projectLocation"];
+    let saved = ctx
+        .settings
+        .and_then(|settings| {
+            settings.persisted_settings_for_keys(&[
+                "worktreeStorageMode",
+                "worktreeBasePath",
+                "wslWorktreeBasePath",
+            ])
+        })
+        .unwrap_or_default();
+    let project = ctx
+        .db
+        .and_then(|db| {
+            db.execute_op("read_project_by_location", &json!({ "location": location }))
+                .ok()
+        })
+        .unwrap_or_default();
+    if let Some((root, omit_repo_dir)) =
+        worktree_placement(&saved, &project["worktreeLocation"], location)
+    {
+        payload["worktreeRoot"] = json!(root);
+        payload["worktreeOmitRepoDir"] = json!(omit_repo_dir);
+    }
+}
+
+/// The worktree root, and whether the project folder already separates it from
+/// other projects. `None` leaves the built-in root.
+fn worktree_placement(
+    settings: &Value,
+    project: &Value,
+    location: &Value,
+) -> Option<(String, bool)> {
+    let wsl = location["kind"] == "wsl";
+    let mode = project["mode"]
+        .as_str()
+        .or(settings["worktreeStorageMode"].as_str());
+    if mode == Some("project-relative") {
+        let base = location[if wsl { "linuxPath" } else { "path" }].as_str()?;
+        let separator = if location["kind"] == "windows" {
+            "\\"
+        } else {
+            "/"
+        };
+        let base = base.trim_end_matches(['/', '\\']);
+        let root = [base, ".poracode", "worktrees"].join(separator);
+        return Some((root, true));
+    }
+    let global = if wsl {
+        "wslWorktreeBasePath"
+    } else {
+        "worktreeBasePath"
+    };
+    [&project["basePath"], &settings[global]]
+        .into_iter()
+        .filter_map(|value| value.as_str().map(str::trim))
+        .find(|path| !path.is_empty())
+        .map(|path| (path.to_owned(), false))
+}
+
+/// A worktree that was moved or renamed outside the app keeps its threads. The
+/// listing just read from Git is the proof of where it is now.
+fn repair_worktree_links(ctx: &V3DispatchContext<'_>, location: &Value, worktrees: &Value) {
+    let Some(db) = ctx.db.filter(|_| worktrees.is_array()) else {
+        return;
+    };
+    let repaired = db
+        .execute_op("read_project_by_location", &json!({ "location": location }))
+        .and_then(|project| {
+            if project.is_null() {
+                return Ok(Value::Null);
+            }
+            let input = json!({
+                "projectId": project["id"],
+                "location": location,
+                "worktrees": worktrees,
+            });
+            db.execute_op("reconcile_worktree_links", &input)
+        });
+    match repaired {
+        Ok(Value::Array(ids)) if !ids.is_empty() => {
+            ctx.events
+                .publish(json!({ "type": "remote-threads-changed", "threadIds": ids }));
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!(
+            "poracode-hostd: could not repair worktree links: {}",
+            error.message
+        ),
     }
 }
 
@@ -2958,21 +3123,6 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Keep the status and code of a supervisor refusal, so a client can tell a
-/// busy repository from a rejected request.
-fn project_supervisor_error(response: V3Response) -> ProjectCommandError {
-    let body: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
-    ProjectCommandError::new(
-        response.status,
-        body["error"]["code"]
-            .as_str()
-            .unwrap_or("project_command_failed"),
-        response
-            .error_message()
-            .unwrap_or_else(|| "The project command failed.".to_owned()),
-    )
-}
-
 fn handle_project_command(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -3014,7 +3164,7 @@ fn handle_project_command(
 
     let supervisor = |method: &str, payload: Value| {
         ctx.call_supervisor_opt(method, payload)
-            .map(|reply| reply.map_err(project_supervisor_error))
+            .map(|reply| reply.map_err(V3Response::into_command_error))
     };
     let commands = ProjectCommands::new(db, &supervisor);
     let result = match commands.run(&body) {

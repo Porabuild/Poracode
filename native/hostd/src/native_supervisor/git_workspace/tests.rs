@@ -2600,3 +2600,49 @@ fn helper_manager_reaps_idle_daemon_without_zombie() {
     );
     manager.shutdown();
 }
+
+#[test]
+fn one_client_cannot_end_the_watches_of_another() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, _) = make_service(tmp.path());
+    let call = |method: &str, owner: &str, extra: Value| {
+        let mut payload = json!({ "projectId": "p", "watchOwner": owner });
+        for (key, value) in extra.as_object().unwrap() {
+            payload[key] = value.clone();
+        }
+        svc.dispatch(method, &payload).unwrap();
+    };
+    let watched = || svc.watches.lock().unwrap().registered.contains_key("p");
+    let paths = || {
+        let watches = svc.watches.lock().unwrap();
+        let watch = watches.local.get("p").unwrap();
+        let mut paths: Vec<String> = watch.paths.values().flatten().cloned().collect();
+        paths.sort();
+        paths
+    };
+    let root = json!({ "projectLocation": posix_loc(&repo) });
+    call("gitWatchProject", "one", root.clone());
+    call("gitWatchProject", "two", root);
+    call(
+        "gitWatchWorktrees",
+        "one",
+        json!({ "worktreePaths": ["/a"] }),
+    );
+    call(
+        "gitWatchWorktrees",
+        "two",
+        json!({ "worktreePaths": ["/b"] }),
+    );
+    assert_eq!(paths(), ["/a", "/b"]);
+
+    call("gitUnwatchProject", "one", json!({}));
+    assert!(watched());
+    assert_eq!(paths(), ["/b"]);
+
+    svc.retain_watch_owners(|owner| owner != "two");
+    assert!(!watched());
+    assert!(svc.watches.lock().unwrap().local.is_empty());
+}

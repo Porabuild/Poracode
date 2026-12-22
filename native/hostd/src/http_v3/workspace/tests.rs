@@ -1167,3 +1167,31 @@ fn push_config_register_and_unregister_use_vapid_and_managed_push() {
         .expect("list after");
     assert_eq!(list_after.as_array().expect("arr").len(), 0);
 }
+
+#[test]
+fn new_worktrees_follow_the_project_then_the_host_setting() {
+    let windows = json!({ "kind": "windows", "path": "C:\\repo\\" });
+    let wsl = json!({ "kind": "wsl", "distro": "U", "linuxPath": "/repo" });
+    let saved = json!({ "worktreeStorageMode": "global", "worktreeBasePath": " D:\\trees ",
+        "wslWorktreeBasePath": "/trees" });
+    let place = |settings: &Value, project: Value, location: &Value| {
+        worktree_placement(settings, &project, location)
+    };
+    let at = |root: &str, omit: bool| Some((root.to_owned(), omit));
+    assert_eq!(place(&json!({}), json!(null), &windows), None);
+    assert_eq!(place(&saved, json!(null), &windows), at("D:\\trees", false));
+    assert_eq!(place(&saved, json!(null), &wsl), at("/trees", false));
+    assert_eq!(
+        place(&saved, json!({ "basePath": "E:\\mine" }), &windows),
+        at("E:\\mine", false)
+    );
+    let relative = json!({ "mode": "project-relative" });
+    assert_eq!(
+        place(&saved, relative.clone(), &windows),
+        at("C:\\repo\\.poracode\\worktrees", true)
+    );
+    assert_eq!(
+        place(&saved, relative, &wsl),
+        at("/repo/.poracode/worktrees", true)
+    );
+}

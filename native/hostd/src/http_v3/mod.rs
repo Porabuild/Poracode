@@ -318,6 +318,19 @@ impl V3Response {
     }
 }
 
+impl V3Response {
+    /// Turns an error envelope back into the error it carries.
+    pub(crate) fn into_command_error(self) -> crate::command::CommandError {
+        let body: Value = serde_json::from_slice(&self.body).unwrap_or_default();
+        crate::command::CommandError::new(
+            self.status,
+            body["error"]["code"].as_str().unwrap_or("supervisor_error"),
+            self.error_message()
+                .unwrap_or_else(|| "The supervisor could not run this command.".to_owned()),
+        )
+    }
+}
+
 /// Borrowed host state passed into [`dispatch_v3_api`].
 ///
 /// Decoupled from private fields of `crate::http::ServerState` so `http.rs` can

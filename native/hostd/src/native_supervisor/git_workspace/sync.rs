@@ -541,10 +541,8 @@ impl GitWorkspaceService {
                 .unwrap_or(0)
         );
         let temp_path =
-            compute_default_worktree_path(&self.base_dir, &repo_location, &temp_name, None, false);
-        if let Some(parent) = Path::new(&temp_path).parent() {
-            let _ = fs::create_dir_all(parent);
-        }
+            compute_default_worktree_path(&self.base_dir, &repo_location, &temp_name, None, false)?;
+        ensure_worktree_parent_exists(&repo_location, &temp_path)?;
         let outcome = match exec_git(
             &repo_location,
             &["worktree", "add", &temp_path, source_branch],

@@ -606,3 +606,16 @@ fn windows_shell_args_and_configured_paths_are_parsed_cleanly() {
     assert_eq!(internal_cmd, r"C:\Windows\System32\cmd.exe");
     assert!(internal_args.is_empty());
 }
+
+#[test]
+fn a_project_script_runs_in_the_worktree_and_leaves_no_shell() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (service, _) = make_service(temp.path());
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    let location = json!({ "kind": kind, "path": temp.path().to_string_lossy() });
+    service
+        .run_script(&location, "# leave a mark\nmkdir cleaned\n")
+        .expect("script");
+    assert!(temp.path().join("cleaned").is_dir());
+    assert!(lock_unpoisoned(&service.state).sessions.is_empty());
+}
