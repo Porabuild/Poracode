@@ -246,6 +246,23 @@ jobs:
           # Install the second architecture before tsdown freezes the resource inventory.
           targets: ${{ inputs.qualification_mode == 'fast' && (matrix.name == 'darwin' && 'aarch64-apple-darwin' || matrix.name == 'linux' && 'x86_64-unknown-linux-musl' || 'x86_64-pc-windows-msvc') || (matrix.name == 'darwin' && 'x86_64-apple-darwin' || matrix.name == 'linux' && 'aarch64-unknown-linux-gnu' || 'x86_64-pc-windows-msvc') }}
 
+      - name: Cache Windows WSL services
+        id: wsl-master
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &wsl-services
+          path: |
+            resources/wsl-helpers/wslfs
+            resources/wsl-helpers/wslexec
+            tmp/wsl-services.sha256
+          key: wsl-services-v1-${{ runner.arch }}-${{ env.PORACODE_RELEASE_CHANNEL || 'stable' }}-${{ hashFiles('native/**', '!native/target/**', 'native/**/.cargo/config.toml', 'scripts/prepare-wslfs.mjs', 'scripts/prepare-wslexec.mjs', 'scripts/lib/native-helper-prepare.mjs', 'scripts/lib/wslexec-prepare.mjs', 'scripts/ci-install-build-deps.sh') }}
+
+      - name: Restore Windows WSL services
+        id: wsl-restore
+        if: runner.os == 'Windows' && github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *wsl-services
+
       - name: Cache native workspace build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -258,6 +275,8 @@ jobs:
           key: ${{ inputs.qualification_mode == 'fast' && 'server-host' || 'release-host' }}
 
       - name: Install JavaScript dependencies and stage Windows WSL services
+        env:
+          WSL_CACHE_HIT: ${{ steps.wsl-master.outputs.cache-hit || steps.wsl-restore.outputs.cache-hit }}
         run: bash scripts/ci-install-build-deps.sh server
 
       - name: Set the release version
