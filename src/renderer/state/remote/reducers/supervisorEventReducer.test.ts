@@ -129,6 +129,73 @@ describe("supervisorEventReducer — shared core semantics", () => {
     expect(itemIds()).toEqual(["item-1"]);
   });
 
+  it("delivers long Markdown appends on the next frame, including a change from plain text", () => {
+    vi.useFakeTimers();
+    const view = useAppStore.getState().view;
+    try {
+      const threadId = "thread-1";
+      const itemId = "reply";
+      useAppStore.setState({ view: { kind: "thread", panes: [threadId] } });
+      reducer.dispatch(runtimeEvent(threadId, itemId));
+      let expected = "";
+      for (const delta of ["a".repeat(8192), "\n\nNext paragraph", " continues", "."]) {
+        reducer.dispatch({
+          type: "thread-runtime-event",
+          threadId,
+          event: { type: "content.delta", threadId, itemId, stream: "assistant_text", delta },
+        });
+        expected += delta;
+        vi.advanceTimersToNextFrame();
+        const item = useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[itemId];
+        expect(item?.streams.assistant_text).toBe(expected);
+      }
+    } finally {
+      reducer.clear();
+      useAppStore.setState({ view });
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks formatting after a longer replacement with matching boundaries", () => {
+    vi.useFakeTimers();
+    const view = useAppStore.getState().view;
+    try {
+      const threadId = "thread-1";
+      const itemId = "reply";
+      useAppStore.setState({ view: { kind: "thread", panes: [threadId] } });
+      reducer.dispatch(runtimeEvent(threadId, itemId));
+      const send = (delta: string, replace = false) =>
+        reducer.dispatch({
+          type: "thread-runtime-event",
+          threadId,
+          event: {
+            type: "content.delta",
+            threadId,
+            itemId,
+            stream: "assistant_text",
+            delta,
+            replace,
+          },
+        });
+      const half = "a".repeat(4096);
+      send(half + half);
+      vi.advanceTimersToNextFrame();
+      send("b");
+      reducer.flushSync(threadId);
+      const replacement = half + "\n\n" + half;
+      send(replacement, true);
+      vi.advanceTimersToNextFrame();
+      send("c");
+      vi.advanceTimersToNextFrame();
+      const item = useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[itemId];
+      expect(item?.streams.assistant_text).toBe(replacement + "c");
+    } finally {
+      reducer.clear();
+      useAppStore.setState({ view });
+      vi.useRealTimers();
+    }
+  });
+
   it("pairs long reply appends without delaying first text, completion or sync reads", () => {
     vi.useFakeTimers();
     const view = useAppStore.getState().view;

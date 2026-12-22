@@ -1,8 +1,27 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { inspectPlainStream, plainTextWindow, shouldUseChunkedPlainText } from "./longPlainText";
+import {
+  inspectPlainStream,
+  inspectWindowedAppend,
+  plainTextWindow,
+  shouldUseChunkedPlainText,
+} from "./longPlainText";
 
 describe("longPlainText", () => {
+  it("only pairs appends to a windowed reply, including split Markdown openers", () => {
+    const plain = "a".repeat(8192);
+    expect(inspectWindowedAppend(plain.slice(1), "a", null).batch).toBe(false);
+    const { batch, inspection } = inspectWindowedAppend(plain, "a", null);
+    expect(batch).toBe(true);
+    expect(inspectWindowedAppend(plain + "]", "(", inspection).batch).toBe(false);
+    expect(inspectWindowedAppend(plain + "!", "[", inspection).batch).toBe(false);
+    expect(inspectWindowedAppend("\n" + plain, "a", inspection).batch).toBe(false);
+    expect(inspectWindowedAppend("\n" + "a".repeat(65_534), "a", null)).toEqual({
+      batch: true,
+      inspection: null,
+    });
+  });
+
   describe("shouldUseChunkedPlainText", () => {
     it("an empty string", () => {
       expect(shouldUseChunkedPlainText("")).toBe(false);

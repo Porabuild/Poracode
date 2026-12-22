@@ -94,6 +94,8 @@ export function useSmoothStreamedText(
   const lastChunkTimeRef = useRef(0);
   const idleSinceRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
+  const wakeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skippedFrameMsRef = useRef(0);
   const lastFrameRef = useRef<number | null>(null);
   const lastClockRef = useRef<number>(nowMs());
   const pendingFrameQueuedAtRef = useRef<number | null>(null);
@@ -107,6 +109,11 @@ export function useSmoothStreamedText(
   useEffect(() => {
     minEmitIntervalRef.current = minEmitIntervalMs;
     nextEmitAtRef.current = null;
+    if (wakeRef.current !== null) {
+      clearTimeout(wakeRef.current);
+      wakeRef.current = null;
+      frameRef.current = requestAnimationFrame((now) => tickRef.current(now));
+    }
   }, [minEmitIntervalMs]);
 
   useEffect(() => {
@@ -118,8 +125,10 @@ export function useSmoothStreamedText(
   // closure only touches refs and the stable setRevealed, so one assignment on
   // mount stays fresh; rAF callbacks always read through the ref.
   useEffect(() => {
-    tickRef.current = (now: number) => {
+    tickRef.current = (now) => {
       frameRef.current = null;
+      const skippedFrameMs = skippedFrameMsRef.current;
+      skippedFrameMsRef.current = 0;
       if (!isVisibleRef.current) return;
 
       const previous = lastFrameRef.current;
@@ -140,15 +149,20 @@ export function useSmoothStreamedText(
       const target = targetRef.current;
       if (shownRef.current > target.length) shownRef.current = target.length;
       const backlog = target.length - shownRef.current;
-      const advanced = advanceStreamReveal(
-        {
-          shown: shownRef.current,
-          velocity: velocityRef.current,
-          arrivalRate: arrivalRateRef.current,
-        },
-        target.length,
-        elapsed,
-      );
+      // Velocity eases per frame. Integrate the skipped steps without asking
+      // Chromium to prepare a frame for each one. Stalls use normal catch-up.
+      const steps =
+        skippedFrameMs && elapsed <= 0.05
+          ? Math.max(1, Math.min(24, Math.round((elapsed * 1_000) / skippedFrameMs)))
+          : 1;
+      let advanced = {
+        shown: shownRef.current,
+        velocity: velocityRef.current,
+        arrivalRate: arrivalRateRef.current,
+      };
+      for (let step = 0; step < steps; step++) {
+        advanced = advanceStreamReveal(advanced, target.length, elapsed / steps);
+      }
       shownRef.current = advanced.shown;
       velocityRef.current = advanced.velocity;
 
@@ -195,7 +209,21 @@ export function useSmoothStreamedText(
       }
 
       if (target.length > shownRef.current) {
-        frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
+        // On high-refresh displays, sleep only inside an existing emission
+        // interval. Leave a full 60 Hz frame of lead time for the next paint.
+        const remaining = (nextEmitAtRef.current ?? 0) - Math.max(now, wallNow);
+        if (elapsed > 0 && elapsed < 0.008 && remaining > 32) {
+          skippedFrameMsRef.current = elapsed * 1_000;
+          wakeRef.current = setTimeout(
+            () => {
+              wakeRef.current = null;
+              frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
+            },
+            Math.min(32, remaining - 17),
+          );
+        } else {
+          frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
+        }
       } else if (idleSinceRef.current !== null && now - idleSinceRef.current < IDLE_GRACE_MS) {
         // Keep tick loop warm for a short window so next chunk arrival doesn't stutter
         frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
@@ -214,6 +242,12 @@ export function useSmoothStreamedText(
     const now = nowMs();
     const previousTarget = targetRef.current;
     const isAppendOnly = text.startsWith(previousTarget);
+
+    if (!animate || !isAppendOnly || !isVisible) {
+      skippedFrameMsRef.current = 0;
+      if (wakeRef.current !== null) clearTimeout(wakeRef.current);
+      wakeRef.current = null;
+    }
 
     if (!animate || !isAppendOnly) {
       if (frameRef.current !== null) {
@@ -351,6 +385,30 @@ export function useSmoothStreamedText(
     }
 
     if (text.length > previousTarget.length) {
+      // Settle skipped frames against the old backlog and arrival rate. A
+      // chunk may arrive after the timer fires but before the next paint.
+      const stepMs = skippedFrameMsRef.current;
+      const lastFrame = lastFrameRef.current;
+      if (stepMs && lastFrame !== null && now - lastFrame <= 50) {
+        const steps = Math.min(
+          24,
+          Math.floor((now - lastFrame - FRAME_TIME_TOLERANCE_MS) / stepMs),
+        );
+        for (let step = 0; step < steps; step++) {
+          const next = advanceStreamReveal(
+            {
+              shown: shownRef.current,
+              velocity: velocityRef.current,
+              arrivalRate: arrivalRateRef.current,
+            },
+            previousTarget.length,
+            stepMs / 1_000,
+          );
+          shownRef.current = next.shown;
+          velocityRef.current = next.velocity;
+          lastFrameRef.current = lastFrame + (step + 1) * stepMs;
+        }
+      }
       if (
         now - lastClockRef.current > STALLED_FRAME_THRESHOLD_MS &&
         shownRef.current < previousTarget.length
@@ -373,7 +431,7 @@ export function useSmoothStreamedText(
 
     targetRef.current = text;
 
-    if (text.length > shownRef.current && frameRef.current === null) {
+    if (text.length > shownRef.current && frameRef.current === null && wakeRef.current === null) {
       lastClockRef.current = now;
       pendingFrameQueuedAtRef.current = now;
       frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
@@ -383,6 +441,9 @@ export function useSmoothStreamedText(
   useEffect(
     () => () => {
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      if (wakeRef.current !== null) clearTimeout(wakeRef.current);
+      wakeRef.current = null;
+      skippedFrameMsRef.current = 0;
       frameRef.current = null;
       lastFrameRef.current = null;
       pendingFrameQueuedAtRef.current = null;

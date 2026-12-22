@@ -79,10 +79,24 @@ export function splitStreamdownMarkdownBlocks(markdown: string): string[] {
     return [markdown];
   }
 
+  const input = markdown.replace(/\r\n|\r/g, "\n");
+  // When every nonempty line starts with a letter, no block marker can
+  // interrupt a paragraph. Keep blank lines on the preceding block and
+  // leave inline parsing to Streamdown. Math can span multiple paragraphs.
+  if (
+    input.includes("\n\n") &&
+    /^[A-Za-z]/u.test(input) &&
+    !/\n[^A-Za-z\n]/u.test(input) &&
+    !input.includes("$$")
+  ) {
+    // Streamdown retains unchanged blocks. Detach slices so a short paragraph
+    // cannot pin a different full-message snapshot on every append.
+    return input.split(/(?<=\n\n)(?=[A-Za-z])/u).map((block) => ` ${block}`.slice(1));
+  }
+
   const lexer = new Lexer({ gfm: true });
   // Match Lexer.lex's normalization and block bookkeeping, omitting only its
   // final drain of queued inlineTokens. Never reuse a lexer across snapshots.
-  const input = markdown.replace(/\r\n|\r/g, "\n");
   const tokens = lexer.blockTokens(input, lexer.tokens);
   if (Object.keys(lexer.tokens.links).length > 0) return [input];
   const blocks: string[] = [];
