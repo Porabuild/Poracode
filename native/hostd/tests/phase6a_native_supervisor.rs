@@ -386,7 +386,7 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
                     wsl_helpers_dir: root.join("wsl").to_string_lossy().into_owned(),
                     bundled_skills_dir: None,
                     bundled_plugins_dir: None,
-                    secret_storage_key: "test-key".into(),
+                    secret_storage_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=".into(),
                     prefer_ui_responsiveness: Some(true),
                 },
                 desktop: Some(DesktopInitConfig {

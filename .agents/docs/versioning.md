@@ -227,9 +227,9 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Supervisor package swaps use a version-1 `plugin-install-transaction.json` journal
   - Old artifacts: Artwork uses a separate read-only `pluginCatalog` action with inner version 1; older peers reject the unknown action and the UI retains its fallback. Artwork is supervisor-normalized PNG, never persisted. Catalog store v3 adds the authored `category` to catalog entries; v1 and v2 are read in memory and the next mutation persists v3 (v1 also registers missing default marketplaces). A v2 snapshot keeps entries readable without a re-fetch; they stay uncategorized until the source is refreshed. Future versions are refused without overwrite; swap recovery preserves the previous package; receipts retain source provenance.
 - **MCP OAuth credentials**
-  - Version constant: `src/supervisor/mcp/McpOAuthService.ts` `MCP_OAUTH_STORE_VERSION`
+  - Version constant: `native/hostd/src/native_supervisor/mcp/oauth_store.rs` `VERSION`
   - Mirrored copies / consumers: Supervisor MCP and plugin-account authorization
-  - Old artifacts: Legacy unversioned URL slots remain valid; plugin account keys are isolated; future versions are preserved and refused.
+  - Old artifacts: Entries are sealed `tokens` and `clientInformation` documents. Legacy unversioned URL slots remain valid; plugin account keys are isolated; future versions are preserved and refused. Early native hosts wrote plaintext entries under version 1; they are read and sealed on first use. Entries that cannot be opened are kept as stored.
 - **Custom themes**
   - Version constant: `src/shared/customThemes.ts` `CUSTOM_THEME_VERSION`, `themeDocumentSchema`
   - Mirrored copies / consumers: Settings records, renderer shared-settings cache, JSON import/export

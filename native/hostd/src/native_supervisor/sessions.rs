@@ -1015,6 +1015,7 @@ impl Drop for AgentStartGuard<'_> {
 
 struct ThreadSessionInner {
     base_dir: PathBuf,
+    secrets: Arc<crate::secret_keyring::SecretKeyring>,
     db: Arc<EmbeddedDb>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     events: Arc<EventBus>,
@@ -1169,6 +1170,7 @@ impl ThreadSessionService {
         let inner = Arc::new(ThreadSessionInner {
             runtime_routing: Mutex::new(()),
             runtime: runtime_events::RuntimePublisher::new(db.clone(), events.clone()),
+            secrets: crate::secret_keyring::SecretKeyring::for_root(&base_dir),
             base_dir,
             db,
             settings,
@@ -2097,6 +2099,14 @@ impl ThreadSessionService {
         } else {
             Value::Null
         };
+        let saved_sdk_key = if launch_plan
+            .as_ref()
+            .is_ok_and(|plan| plan.provider_id == "cursor")
+        {
+            self.saved_sdk_key(&settings, payload, &config, &cwd)?
+        } else {
+            None
+        };
         drop(settings);
 
         let generation = new_generation();
@@ -2128,6 +2138,7 @@ impl ThreadSessionService {
                     started_at_ms,
                     payload,
                     deepseek_settings,
+                    saved_sdk_key,
                     policies,
                     mcp,
                 )
@@ -2186,6 +2197,7 @@ impl ThreadSessionService {
         started_at_ms: u64,
         payload: &Value,
         deepseek_settings: Value,
+        saved_sdk_key: Option<BTreeMap<String, String>>,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
     ) -> Result<Value, ThreadCommandError> {
@@ -2292,6 +2304,9 @@ impl ThreadSessionService {
                 args_override = inst.args;
             }
             env.extend(inst.env);
+        }
+        if launch_plan.provider_id == "cursor" && sidecar_profile_env.is_none() {
+            sidecar_profile_env = saved_sdk_key;
         }
         env.extend(parse_env_map(payload.get("env")));
         for (key, value) in profile_env {
@@ -5292,6 +5307,7 @@ impl ThreadSessionInner {
             }
             return Ok(servers);
         }
+        super::user_mcp::open_secrets(&self.secrets, &mut servers);
         let mcp = lock_unpoisoned(&self.mcp).clone();
         if let Some(mcp) = mcp {
             super::user_mcp::apply_cached_tokens(&mcp, &mut servers);
@@ -6579,6 +6595,37 @@ struct AgentInstanceLaunch {
 }
 
 impl ThreadSessionService {
+    /// The API key saved in settings for the SDK runtime, as the environment
+    /// that carries it to the sidecar. A WSL sidecar accepts no host
+    /// environment and reads the key from the distribution instead.
+    fn saved_sdk_key(
+        &self,
+        settings: &Value,
+        payload: &Value,
+        config: &Value,
+        cwd: &str,
+    ) -> Result<Option<BTreeMap<String, String>>, String> {
+        if super::providers::sidecar_wsl_location(
+            &payload["projectLocation"],
+            &config["executionEnvironment"],
+            cwd,
+        )?
+        .is_some()
+        {
+            return Ok(None);
+        }
+        let saved = ["grok", "grok-sdk", "cursor"]
+            .iter()
+            .filter_map(|kind| settings["agentSettings"][kind]["sdkApiKey"].as_str())
+            .find(|key| !key.trim().is_empty());
+        let Some(saved) = saved else {
+            return Ok(None);
+        };
+        let mut env = BTreeMap::from([("CURSOR_API_KEY".to_owned(), saved.to_owned())]);
+        self.inner.secrets.open_all(&mut env)?;
+        Ok(Some(env))
+    }
+
     fn resolve_agent_instance_launch(
         &self,
         provider: &str,
@@ -6632,6 +6679,8 @@ impl ThreadSessionService {
                 }
             }
         }
+        // Launching without the saved key could silently use another account.
+        self.inner.secrets.open_all(&mut env)?;
 
         let binary = instance
             .pointer("/config/binary")
@@ -7541,6 +7590,65 @@ mod tests {
     }
 
     #[test]
+    fn saved_secrets_are_opened_before_launch_and_never_passed_on_sealed() {
+        let h = Harness::new(vec![]);
+        let root = h._dir.path();
+        let seal = |value: &str| h.service.inner.secrets.seal(value).expect("seal");
+        let write = |settings: Value| {
+            std::fs::write(root.join("settings.json"), settings.to_string()).expect("settings");
+        };
+        let profile = |value: String| {
+            json!({"agentInstances":{"work":{"driver":"claude","config":{"configDir":root.join("account")},
+                "environment":{"ANTHROPIC_API_KEY":{"value":value,"sensitive":true}}}}})
+        };
+        write(profile(seal("profile-key")));
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("profile", "claude:work", "hello"),
+            )
+            .expect("start profile");
+        write(json!({"agentSettings":{"grok":{"sdkApiKey":seal("saved-key")}}}));
+        let settings = crate::settings_authority::SettingsAuthority::open(root).expect("settings");
+        ThreadSessionService::with_backend_and_settings(
+            root.to_path_buf(),
+            Arc::clone(&h.db),
+            Some(Arc::new(settings)),
+            Arc::clone(&h.events),
+            Arc::clone(&h.scrollback),
+            Arc::clone(&h.registry),
+            Arc::new(HookCoordinator::new()),
+            Arc::clone(&h.backend) as Arc<dyn ProviderBackend>,
+        )
+        .dispatch("startThread", &gui_start_payload("sdk", "cursor", "hello"))
+        .expect("start with the saved key");
+        let opened = h.backend.opened_configs();
+        let env = |index: usize| {
+            opened[index]
+                .sidecar_profile_env
+                .clone()
+                .expect("environment")
+        };
+        assert_eq!(env(0)["ANTHROPIC_API_KEY"], "profile-key");
+        assert_eq!(
+            env(1),
+            BTreeMap::from([("CURSOR_API_KEY".to_owned(), "saved-key".to_owned())])
+        );
+
+        // Falling back to another account would be worse than not starting.
+        write(profile("lc-safe:v1:AAAA:AAAA:AAAA".to_owned()));
+        let error = h
+            .service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("broken", "claude:work", "hello"),
+            )
+            .expect_err("unreadable key");
+        assert!(error.contains("ANTHROPIC_API_KEY") && !error.contains("lc-safe"));
+        assert_eq!(h.backend.opened_configs().len(), 2);
+    }
+
+    #[test]
     fn managed_profile_home_matches_node_owned_data_root() {
         #[cfg(windows)]
         let (root, namespace) = (r"C:\qa\profile.host-v1", "60834af856e283c1");
@@ -8338,8 +8446,13 @@ mod tests {
         ));
         let settings = json!({
             "installedPlugins":{"demo":{"enabled":true}},
-            "mcpServers":[{"id":"docs","name":"docs","enabled":true,
-                "transport":{"type":"http","url":"https://docs.test/mcp","headers":{}}}]
+            "mcpServers":[
+                {"id":"docs","name":"docs","enabled":true,
+                    "transport":{"type":"http","url":"https://docs.test/mcp","headers":{
+                        "X-Key": h.service.inner.secrets.seal("opened").unwrap()}}},
+                {"id":"broken","name":"broken","enabled":true,
+                    "transport":{"type":"http","url":"https://broken.test/mcp","headers":{
+                        "X-Key": "lc-safe:v1:AAAA:AAAA:AAAA"}}}]
         });
         h.db.upsert_project(
             &json!({"id":"p","name":"Project","location":{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/fixture","uncPath":r"\\wsl.localhost\Ubuntu\home\fixture"},"createdAt":"2026-01-01T00:00:00.000Z"}),
@@ -8362,6 +8475,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["docs", "plugin:demo:remote"]
         );
+        assert!(matches!(
+            &servers[0].transport,
+            super::super::user_mcp::UserMcpTransport::Http { headers, .. } if headers["X-Key"] == "opened"
+        ));
         assert!(resolve(McpScope::WslUnsupported, &json!({})).is_err());
         assert!(
             resolve(

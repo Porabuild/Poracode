@@ -288,10 +288,6 @@ impl UsageService {
         }
     }
 
-    pub fn set_secret_storage_key(&self, key_b64: &str) {
-        self.inner.secrets.set_key_base64(key_b64);
-    }
-
     pub fn secret_store(&self) -> &Arc<UsageSecretStore> {
         &self.inner.secrets
     }
@@ -1395,7 +1391,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = UsageSecretStore::new(dir.path().to_path_buf());
         let key_bytes = [0x42u8; 32];
-        store.set_key_base64(&STANDARD.encode(key_bytes));
+        store
+            .set_key_base64(&STANDARD.encode(key_bytes))
+            .expect("key");
 
         store
             .set_usage_secret("qoder", "cookie", "session=abc123; Path=/")
@@ -1566,7 +1564,9 @@ mod tests {
     fn extracts_profile_targets_and_decrypts_sealed_env() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = UsageSecretStore::new(dir.path().to_path_buf());
-        store.set_key_base64(&STANDARD.encode([7u8; 32]));
+        store
+            .set_key_base64(&STANDARD.encode([7u8; 32]))
+            .expect("key");
         let sealed = store.encrypt_value("secret-home").unwrap();
 
         let settings = json!({

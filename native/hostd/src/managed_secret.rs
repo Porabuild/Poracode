@@ -78,6 +78,28 @@ pub(crate) fn seal_secret_with_key(
         BASE64_STANDARD.encode(&buf)
     ))
 }
+
+pub(crate) fn open_secret_with_key(key_bytes: &[u8; 32], value: &str) -> Result<String, String> {
+    let rest = value
+        .strip_prefix(LC_SAFE_PREFIX)
+        .ok_or_else(|| "Invalid encrypted secret.".to_owned())?;
+    let mut parts = rest.split(':').map(|part| BASE64_STANDARD.decode(part));
+    let (Some(Ok(iv)), Some(Ok(tag)), Some(Ok(mut sealed)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("Invalid encrypted secret.".to_owned());
+    };
+    let nonce = Nonce::try_assume_unique_for_key(&iv)
+        .map_err(|_| "Invalid encrypted secret.".to_owned())?;
+    let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)
+        .map_err(|_| "Failed to initialize secret decryption key.".to_owned())?;
+    sealed.extend_from_slice(&tag);
+    let opened = LessSafeKey::new(unbound)
+        .open_in_place(nonce, Aad::empty(), &mut sealed)
+        .map_err(|_| "Failed to decrypt secret value.".to_owned())?;
+    String::from_utf8(opened.to_vec())
+        .map_err(|_| "Decrypted secret is not valid UTF-8.".to_owned())
+}
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;

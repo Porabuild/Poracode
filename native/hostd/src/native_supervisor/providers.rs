@@ -10031,7 +10031,7 @@ fn sidecar_mcp_servers(
     Ok(mcp_servers)
 }
 
-fn sidecar_wsl_location(
+pub(super) fn sidecar_wsl_location(
     location: &Value,
     execution: &Value,
     cwd: &str,

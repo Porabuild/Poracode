@@ -9,7 +9,7 @@
 //! - controlled CLI runs (`run-*`)
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -200,7 +200,6 @@ pub struct HostAdminService {
     native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     hmac_secret: [u8; 32],
-    secret_key_cache: Mutex<Option<[u8; 32]>>,
     minted_pairings: Mutex<HashMap<String, String>>,
     exports: Mutex<HashMap<String, Arc<ExportSessionState>>>,
     runs: Mutex<HashMap<String, Arc<Mutex<HostRunState>>>>,
@@ -235,7 +234,6 @@ impl HostAdminService {
             native_supervisor: None,
             supervisor_bridge,
             hmac_secret,
-            secret_key_cache: Mutex::new(None),
             minted_pairings: Mutex::new(HashMap::new()),
             exports: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
@@ -543,57 +541,9 @@ impl HostAdminService {
         Ok(())
     }
 
-    fn resolve_secret_key(&self) -> Result<[u8; 32], String> {
-        if let Some(key) = crate::managed_secret::configured_storage_key()? {
-            return Ok(key);
-        }
-
-        let key_path = self.config.base_dir.join("secret-key.headless");
-        if let Ok(raw) = fs::read_to_string(&key_path) {
-            return crate::managed_secret::decode_secret_storage_key(&raw)
-                .map_err(|err| format!("Headless secret key file invalid: {err}"));
-        }
-
-        let mut cache = lock_mutex(&self.secret_key_cache);
-        if let Some(existing) = *cache {
-            return Ok(existing);
-        }
-
-        let mut key = [0u8; 32];
-        getrandom::fill(&mut key)
-            .map_err(|err| format!("Failed to generate secret encryption key: {err}"))?;
-        if self.config.base_dir.exists() {
-            let encoded = STANDARD.encode(key);
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            match opts.open(&key_path) {
-                Ok(mut file) => {
-                    let _ = file.write_all(encoded.as_bytes());
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if let Ok(existing_raw) = fs::read_to_string(&key_path)
-                        && let Ok(decoded) = STANDARD.decode(existing_raw.trim())
-                        && decoded.len() == 32
-                    {
-                        key.copy_from_slice(&decoded);
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-        *cache = Some(key);
-        Ok(key)
-    }
-
     fn seal_secret(&self, plaintext: &str) -> Result<String, String> {
         self.assert_can_persist_secrets()?;
-        let key_bytes = self.resolve_secret_key()?;
-        crate::managed_secret::seal_secret_with_key(&key_bytes, plaintext)
+        crate::secret_keyring::SecretKeyring::for_root(&self.config.base_dir).seal(plaintext)
     }
 
     fn call_bridge(&self, method: &str, payload: Value) -> Result<Value, String> {
@@ -5642,6 +5592,34 @@ mod tests {
             .as_str()
             .expect("error string")
             .to_owned()
+    }
+
+    #[test]
+    fn commands_against_a_running_desktop_use_its_key_and_create_no_other() {
+        let fix = make_fixture();
+        let root = &fix.service.config.base_dir;
+        let keyring = crate::secret_keyring::SecretKeyring::for_root(root);
+        keyring.require_desktop_key();
+        let server = json!({"id": "docs", "name": "docs", "transport": {
+            "type": "http", "url": "https://docs.test/mcp", "headers": {"X-Key": "secret"}}});
+        let server = server.as_object().expect("server");
+        assert!(fix.service.validate_and_seal_mcp_server(server).is_err());
+
+        keyring
+            .set_key_base64(&STANDARD.encode([7u8; 32]))
+            .expect("desktop key");
+        let sealed = fix
+            .service
+            .validate_and_seal_mcp_server(server)
+            .expect("seal");
+        let value = sealed["transport"]["headers"]["X-Key"]
+            .as_str()
+            .expect("header");
+        assert_eq!(
+            crate::managed_secret::open_secret_with_key(&[7u8; 32], value).as_deref(),
+            Ok("secret")
+        );
+        assert!(!root.join("secret-key.headless").exists());
     }
 
     #[test]

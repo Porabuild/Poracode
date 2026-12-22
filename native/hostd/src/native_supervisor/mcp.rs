@@ -17,7 +17,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use poracode_forge_http::tls_config;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -27,9 +26,11 @@ use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 
 const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+mod oauth_store;
+use crate::secret_keyring::SecretKeyring;
+use oauth_store::{OAuthStore, TokenEntry};
+
 const DEFAULT_MCP_TIMEOUT_MS: u64 = 30_000;
-const OAUTH_STORE_VERSION: u32 = 1;
-const OAUTH_STORE_FILE: &str = "mcp-oauth.json";
 const OAUTH_FLOW_TIMEOUT_SECS: u64 = 300;
 const MAX_ACTIVE_AUTH_OPS: usize = 8;
 
@@ -45,36 +46,6 @@ const HANDLED_METHODS: &[&str] = &[
     "getNativeMcpSetup",
     "applyNativeMcpSetup",
 ];
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OAuthTokenEntry {
-    access_token: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    refresh_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    token_endpoint: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    client_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    expires_at_ms: Option<u128>,
-    saved_at_ms: u128,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct OAuthStoreFile {
-    version: u32,
-    servers: BTreeMap<String, OAuthTokenEntry>,
-}
-
-impl Default for OAuthStoreFile {
-    fn default() -> Self {
-        Self {
-            version: OAUTH_STORE_VERSION,
-            servers: BTreeMap::new(),
-        }
-    }
-}
 
 struct ActiveOAuthFlow {
     flow_id: String,
@@ -159,6 +130,7 @@ const NATIVE_MCP_SETUP_SPECS: &[NativeMcpSetupSpec] = &[
 
 pub struct McpService {
     base_dir: PathBuf,
+    secrets: Arc<SecretKeyring>,
     db: Arc<EmbeddedDb>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     events: Arc<EventBus>,
@@ -191,6 +163,7 @@ impl McpService {
                 .into(),
         };
         Self {
+            secrets: SecretKeyring::for_root(&base_dir),
             base_dir,
             db,
             settings: None,
@@ -265,6 +238,7 @@ impl McpService {
             .clamp(500, 120_000);
 
         let mut server_val = server.clone();
+        self.open_transport_secrets(&mut server_val["transport"])?;
         if let Some(loc_val) = loc
             && server_val["transport"]["type"].as_str() == Some("stdio")
             && server_val["transport"]["cwd"].as_str().is_none()
@@ -772,7 +746,7 @@ impl McpService {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut store = self.read_oauth_store();
-        store.servers.remove(url);
+        store.remove(url);
         self.write_oauth_store(&store)?;
         Ok(Value::Null)
     }
@@ -785,8 +759,7 @@ impl McpService {
         let store = self.read_oauth_store();
         let now = now_ms();
         let urls: Vec<String> = store
-            .servers
-            .iter()
+            .entries()
             .filter(|(k, entry)| {
                 !k.starts_with("plugin-account-v1:")
                     && entry.expires_at_ms.is_none_or(|exp| exp > now)
@@ -1023,7 +996,7 @@ impl McpService {
         &self,
         flow: &ActiveOAuthFlow,
         code: &str,
-    ) -> Result<OAuthTokenEntry, String> {
+    ) -> Result<TokenEntry, String> {
         let now = now_ms();
         if let Some(token_ep) = &flow.token_endpoint {
             let redirect_uri = format!("http://127.0.0.1:{}/callback", flow.port);
@@ -1065,22 +1038,21 @@ impl McpService {
             let expires_at_ms = payload["expires_in"]
                 .as_u64()
                 .map(|secs| now + u128::from(secs) * 1000);
-            return Ok(OAuthTokenEntry {
+            return Ok(TokenEntry {
                 access_token,
                 refresh_token,
                 token_endpoint: flow.token_endpoint.clone(),
                 client_id: flow.client_id.clone(),
                 expires_at_ms,
                 saved_at_ms: now,
+                ..TokenEntry::default()
             });
         }
-        Ok(OAuthTokenEntry {
+        Ok(TokenEntry {
             access_token: code.to_owned(),
-            refresh_token: None,
-            token_endpoint: None,
             client_id: flow.client_id.clone(),
-            expires_at_ms: None,
             saved_at_ms: now,
+            ..TokenEntry::default()
         })
     }
 
@@ -1112,35 +1084,28 @@ impl McpService {
         }
     }
 
-    fn oauth_store_path(&self) -> PathBuf {
-        self.base_dir.join(OAUTH_STORE_FILE)
+    /// Callers hold `oauth_store_lock`.
+    fn read_oauth_store(&self) -> OAuthStore {
+        let store = OAuthStore::read(&self.base_dir, &self.secrets);
+        if store.has_plaintext()
+            && let Err(error) = self.write_oauth_store(&store)
+        {
+            eprintln!("[hostd] saved MCP sign-ins could not be encrypted: {error}");
+        }
+        store
     }
 
-    fn read_oauth_store(&self) -> OAuthStoreFile {
-        let path = self.oauth_store_path();
-        let Ok(text) = fs::read_to_string(&path) else {
-            return OAuthStoreFile::default();
-        };
-        serde_json::from_str::<OAuthStoreFile>(&text)
-            .ok()
-            .filter(|s| s.version == OAUTH_STORE_VERSION)
-            .unwrap_or_default()
+    fn write_oauth_store(&self, store: &OAuthStore) -> Result<(), String> {
+        store.write(&self.base_dir, &self.secrets)
     }
 
-    fn write_oauth_store(&self, store: &OAuthStoreFile) -> Result<(), String> {
-        let path = self.oauth_store_path();
-        let encoded = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-        crate::private_file::replace(&path, &encoded)
-            .map_err(|e| format!("Failed committing oauth store: {e}"))
-    }
-
-    fn save_oauth_entry(&self, key: &str, entry: OAuthTokenEntry) -> Result<(), String> {
+    fn save_oauth_entry(&self, key: &str, entry: TokenEntry) -> Result<(), String> {
         let _lock = self
             .oauth_store_lock
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut store = self.read_oauth_store();
-        store.servers.insert(key.to_owned(), entry);
+        store.insert(key, entry);
         self.write_oauth_store(&store)
     }
 
@@ -1150,7 +1115,7 @@ impl McpService {
                 .oauth_store_lock
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            self.read_oauth_store().servers.get(key)?.clone()
+            self.read_oauth_store().get(key)?.clone()
         };
         Self::valid_access_token(&entry, now_ms()).or_else(|| self.refresh_access_token(key))
     }
@@ -1174,7 +1139,7 @@ impl McpService {
                     .oauth_store_lock
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
-                self.read_oauth_store().servers.get(key).and_then(|entry| {
+                self.read_oauth_store().get(key).and_then(|entry| {
                     if success && entry.expires_at_ms.is_none_or(|expires| expires > now_ms()) {
                         Some(entry.access_token.clone())
                     } else {
@@ -1191,7 +1156,7 @@ impl McpService {
                             .oauth_store_lock
                             .lock()
                             .unwrap_or_else(|p| p.into_inner());
-                        self.read_oauth_store().servers.get(key)?.clone()
+                        self.read_oauth_store().get(key)?.clone()
                     };
                     if let Some(token) = Self::valid_access_token(&entry, now_ms()) {
                         return Some(token);
@@ -1202,7 +1167,7 @@ impl McpService {
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
                     let mut store = self.read_oauth_store();
-                    let current = store.servers.get(key)?;
+                    let current = store.get(key)?;
                     if current != &entry || self.shutdown.load(Ordering::Acquire) {
                         return Self::valid_access_token(current, now_ms());
                     }
@@ -1211,7 +1176,7 @@ impl McpService {
                     let usable = refreshed
                         .expires_at_ms
                         .is_none_or(|expires| expires > now_ms());
-                    store.servers.insert(key.to_owned(), refreshed);
+                    store.insert(key, refreshed);
                     self.write_oauth_store(&store).ok()?;
                     usable.then_some(token)
                 })();
@@ -1221,19 +1186,25 @@ impl McpService {
         }
     }
 
-    fn request_refreshed_token(
-        &self,
-        key: &str,
-        entry: &OAuthTokenEntry,
-    ) -> Option<OAuthTokenEntry> {
-        let endpoint = Url::parse(entry.token_endpoint.as_deref()?).ok()?;
+    fn request_refreshed_token(&self, key: &str, entry: &TokenEntry) -> Option<TokenEntry> {
         let resource = Url::parse(key).ok()?;
+        // Sign-ins saved by older releases name their issuer, not the endpoint.
+        let issuer = entry.issuer.as_deref().and_then(|url| Url::parse(url).ok());
+        let endpoint = match &entry.token_endpoint {
+            Some(endpoint) => endpoint.clone(),
+            None => {
+                self.discover_oauth_endpoints(entry.issuer.as_deref().unwrap_or(key))
+                    .1?
+            }
+        };
+        let endpoint = Url::parse(&endpoint).ok()?;
         let loopback = match endpoint.host()? {
             url::Host::Ipv4(ip) => ip.is_loopback(),
             url::Host::Ipv6(ip) => ip.is_loopback(),
             _ => false,
         };
-        if endpoint.origin() != resource.origin()
+        if (endpoint.origin() != resource.origin()
+            && issuer.is_none_or(|issuer| issuer.origin() != endpoint.origin()))
             || !(endpoint.scheme() == "https" || (endpoint.scheme() == "http" && loopback))
             || !endpoint.username().is_empty()
             || endpoint.password().is_some()
@@ -1247,14 +1218,17 @@ impl McpService {
             .refresh_token
             .as_deref()
             .filter(|token| !token.is_empty())?;
-        let form = form_urlencoded::Serializer::new(String::new())
-            .append_pair("grant_type", "refresh_token")
+        let mut form = form_urlencoded::Serializer::new(String::new());
+        form.append_pair("grant_type", "refresh_token")
             .append_pair("refresh_token", refresh_token)
             .append_pair(
                 "client_id",
                 entry.client_id.as_deref().unwrap_or("poracode"),
-            )
-            .finish();
+            );
+        if let Some(secret) = &entry.client_secret {
+            form.append_pair("client_secret", secret);
+        }
+        let form = form.finish();
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -1299,21 +1273,25 @@ impl McpService {
             return None;
         }
         let now = now_ms();
-        Some(OAuthTokenEntry {
+        Some(TokenEntry {
             access_token: token.to_owned(),
             refresh_token: payload["refresh_token"]
                 .as_str()
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
                 .or_else(|| entry.refresh_token.clone()),
-            token_endpoint: entry.token_endpoint.clone(),
-            client_id: entry.client_id.clone(),
+            token_endpoint: Some(endpoint.to_string()),
             expires_at_ms,
             saved_at_ms: now,
+            scope: payload["scope"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| entry.scope.clone()),
+            ..entry.clone()
         })
     }
 
-    fn valid_access_token(entry: &OAuthTokenEntry, now: u128) -> Option<String> {
+    fn valid_access_token(entry: &TokenEntry, now: u128) -> Option<String> {
         if entry
             .expires_at_ms
             .is_some_and(|exp| exp <= now.saturating_add(60_000))
@@ -1337,7 +1315,7 @@ impl McpService {
         let now = now_ms();
         keys.iter()
             .filter_map(|&key| {
-                let entry = store.servers.get(key)?;
+                let entry = store.get(key)?;
                 Self::valid_access_token(entry, now)
                     .or_else(|| self.refresh_access_token(key))
                     .map(|token| (key.to_owned(), token))
@@ -1587,12 +1565,20 @@ impl McpService {
                 .as_str()
                 .ok_or_else(|| "Missing configPath".to_owned())?,
         );
-        let mut root_doc: Value = fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!({}));
+        let unreadable = || {
+            format!(
+                "{} could not be read, so it was not changed.",
+                config_path.display()
+            )
+        };
+        let mut root_doc: Value = match fs::read_to_string(&config_path) {
+            Ok(text) if text.trim().is_empty() => json!({}),
+            Ok(text) => serde_json::from_str(&text).map_err(|_| unreadable())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(_) => return Err(unreadable()),
+        };
         if !root_doc.is_object() {
-            root_doc = json!({});
+            return Err(unreadable());
         }
         let servers = self.read_saved_mcp_servers();
         let install_ids: Vec<&str> = params["installIds"]
@@ -1621,7 +1607,9 @@ impl McpService {
                     if let Some(srv) = servers.iter().find(|s| s["id"].as_str() == Some(id))
                         && let Some(name) = srv["name"].as_str()
                     {
-                        map.insert(name.to_owned(), srv["transport"].clone());
+                        let mut transport = srv["transport"].clone();
+                        self.open_transport_secrets(&mut transport)?;
+                        map.insert(name.to_owned(), transport);
                         if !owned.iter().any(|o| o == name) {
                             owned.push(name.to_owned());
                         }
@@ -1658,6 +1646,23 @@ impl McpService {
     ) -> Self {
         self.settings = Some(settings);
         self
+    }
+
+    fn open_transport_secrets(&self, transport: &mut Value) -> Result<(), String> {
+        for field in ["env", "headers"] {
+            let Some(values) = transport.get_mut(field).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for (name, value) in values {
+                if let Some(text) = value.as_str() {
+                    let opened = self.secrets.open(text).map_err(|error| {
+                        format!("The saved value of {name} cannot be read. {error}")
+                    })?;
+                    *value = Value::String(opened);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn read_saved_mcp_servers(&self) -> Vec<Value> {
@@ -3118,14 +3123,14 @@ mod tests {
         (format!("http://{address}/mcp"), seen_rx, resume_tx, worker)
     }
 
-    fn expired_fixture(key: &str) -> OAuthTokenEntry {
-        OAuthTokenEntry {
+    fn expired_fixture(key: &str) -> TokenEntry {
+        TokenEntry {
             access_token: "old-access".into(),
             refresh_token: Some("old-refresh".into()),
             token_endpoint: Some(format!("{}/token", key.trim_end_matches("/mcp"))),
             client_id: Some("fixture".into()),
             expires_at_ms: Some(1),
-            saved_at_ms: 0,
+            ..TokenEntry::default()
         }
     }
 
@@ -3134,7 +3139,7 @@ mod tests {
         let (_dir, mut service) = test_service();
         let store_dir = tempfile::tempdir().expect("store directory");
         service.base_dir = store_dir.path().to_path_buf();
-        let path = service.oauth_store_path();
+        let path = service.base_dir.join(oauth_store::FILE_NAME);
         fs::write(&path, "previous").expect("existing store");
         #[cfg(unix)]
         {
@@ -3142,7 +3147,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("permissions");
         }
         service
-            .write_oauth_store(&OAuthStoreFile::default())
+            .write_oauth_store(&OAuthStore::default())
             .expect("replace store");
         #[cfg(unix)]
         {
@@ -3154,11 +3159,7 @@ mod tests {
         }
         fs::remove_file(&path).expect("remove fixture");
         fs::create_dir(&path).expect("destination directory");
-        assert!(
-            service
-                .write_oauth_store(&OAuthStoreFile::default())
-                .is_err()
-        );
+        assert!(service.write_oauth_store(&OAuthStore::default()).is_err());
         assert!(path.is_dir());
         assert_eq!(fs::read_dir(store_dir.path()).expect("entries").count(), 1);
     }
@@ -3193,8 +3194,10 @@ mod tests {
         }
         server.join().expect("server");
         assert_eq!(
-            service.read_oauth_store().servers[&key]
-                .refresh_token
+            service
+                .read_oauth_store()
+                .get(&key)
+                .and_then(|entry| entry.refresh_token.clone())
                 .as_deref(),
             Some("new-refresh")
         );
@@ -3225,7 +3228,13 @@ mod tests {
             Some("replacement")
         );
         server.join().expect("server");
-        assert_eq!(service.read_oauth_store().servers[&key], replacement);
+        assert_eq!(
+            service
+                .read_oauth_store()
+                .get(&key)
+                .map(|entry| &entry.access_token),
+            Some(&replacement.access_token)
+        );
     }
 
     #[test]
@@ -3270,7 +3279,7 @@ mod tests {
             .expect("wait oauth");
         assert_eq!(waited["status"], "authorized");
 
-        assert!(dir.path().join(OAUTH_STORE_FILE).is_file());
+        assert!(dir.path().join(oauth_store::FILE_NAME).is_file());
 
         let status = svc
             .dispatch("getMcpOauthStatus", &json!({}))
