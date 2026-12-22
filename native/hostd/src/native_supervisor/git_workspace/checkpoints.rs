@@ -209,7 +209,11 @@ impl GitWorkspaceService {
         };
 
         let write_res: Result<String, String> = (|| {
-            if fs::copy(&real_index, &temp_index).is_err() {
+            let copied = fs::copy(
+                location.host_path(&real_index),
+                location.host_path(&temp_index),
+            );
+            if copied.is_err() {
                 let base_tree = exec_git(location, &["rev-parse", "--verify", "HEAD^{tree}"])
                     .map(|s| s.trim().to_owned())
                     .unwrap_or_else(|_| EMPTY_TREE_OID.to_owned());
@@ -259,7 +263,7 @@ impl GitWorkspaceService {
             Ok(commit)
         })();
 
-        let _ = fs::remove_file(&temp_index);
+        let _ = fs::remove_file(location.host_path(&temp_index));
         let commit = write_res?;
         Ok(FileCheckpointMetadata {
             thread_id: thread_id.to_owned(),

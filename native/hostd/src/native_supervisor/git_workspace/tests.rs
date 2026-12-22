@@ -2646,3 +2646,217 @@ fn one_client_cannot_end_the_watches_of_another() {
     assert!(!watched());
     assert!(svc.watches.lock().unwrap().local.is_empty());
 }
+
+#[test]
+fn wsl_paths_open_through_the_distro_share() {
+    let wsl = ProjectLocation::Wsl {
+        distro: "Ubuntu".to_owned(),
+        linux_path: "/home/me/app".to_owned(),
+        unc_path: r"\\wsl.localhost\Ubuntu\home\me\app".to_owned(),
+        remote_server_id: None,
+    };
+    assert_eq!(
+        wsl.host_path("/home/me/.config/tool.toml"),
+        PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\.config\tool.toml")
+    );
+    assert_eq!(
+        wsl.host_path("/mnt/c/notes/a.txt"),
+        PathBuf::from(r"C:\notes\a.txt")
+    );
+    let posix = ProjectLocation::Posix {
+        path: "/srv/app".to_owned(),
+        remote_server_id: None,
+    };
+    assert_eq!(posix.host_path("/etc/hosts"), PathBuf::from("/etc/hosts"));
+}
+
+#[test]
+fn a_failed_fetch_does_not_pull_an_outdated_source_branch() {
+    let tmp = TempDir::new().unwrap();
+    let (upstream, clone) = (tmp.path().join("upstream"), tmp.path().join("clone"));
+    fs::create_dir(&upstream).unwrap();
+    init_git_repo(&upstream);
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(
+        tmp.path(),
+        &["clone", "-q", &upstream.to_string_lossy(), "clone"],
+    );
+    git(&clone, &["config", "user.name", "Test User"]);
+    git(&clone, &["config", "user.email", "test@example.com"]);
+    git(&clone, &["switch", "-q", "-c", "feature"]);
+    fs::write(upstream.join("new.txt"), "new\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-q", "-m", "newer"]);
+    git(&clone, &["fetch", "-q"]);
+    fs::write(clone.join("README.md"), "local edit\n").unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let head = git(&clone, &["rev-parse", "HEAD"]);
+    let pull = || {
+        svc.dispatch(
+            "gitPullFromSource",
+            &json!({
+                "worktreeLocation": posix_loc(&clone),
+                "sourceBranch": "main",
+                "preserveLocalChanges": true,
+            }),
+        )
+        .unwrap()
+    };
+
+    fs::rename(&upstream, tmp.path().join("gone")).unwrap();
+    let reply = pull();
+    assert_eq!(reply["merged"], false, "{reply}");
+    assert!(reply["error"].is_string(), "{reply}");
+    assert_eq!(git(&clone, &["rev-parse", "HEAD"]), head);
+    // Nothing was stashed for a pull that never started.
+    assert_eq!(
+        fs::read_to_string(clone.join("README.md")).unwrap(),
+        "local edit\n"
+    );
+    assert!(reply.get("stashPreserved").is_none(), "{reply}");
+
+    fs::rename(tmp.path().join("gone"), &upstream).unwrap();
+    let reply = pull();
+    assert_eq!(reply["merged"], true, "{reply}");
+    assert!(clone.join("new.txt").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn copying_a_folder_keeps_its_links() {
+    let tmp = TempDir::new().unwrap();
+    let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("file"), "x").unwrap();
+    std::os::unix::fs::symlink("file", src.join("link")).unwrap();
+    std::os::unix::fs::symlink("missing/target", src.join("dangling")).unwrap();
+    copy_dir_recursive_no_overwrite(&src, &dst).unwrap();
+    assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new("file"));
+    assert_eq!(
+        fs::read_link(dst.join("dangling")).unwrap(),
+        Path::new("missing/target")
+    );
+}
+
+/// Windows needs a privilege to create links. Without it a move must fail
+/// with the source intact.
+#[cfg(windows)]
+#[test]
+fn a_folder_whose_link_cannot_be_copied_is_not_removed() {
+    let tmp = TempDir::new().unwrap();
+    let (src, target) = (tmp.path().join("src"), tmp.path().join("target"));
+    fs::create_dir(&src).unwrap();
+    fs::create_dir(&target).unwrap();
+    let linked = super::super::binary_exec::hidden_command("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(src.join("junction"))
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(linked.success());
+    let dst = tmp.path().join("dst");
+    match copy_dir_recursive_no_overwrite(&src, &dst) {
+        Ok(()) => assert!(fs::symlink_metadata(dst.join("junction")).is_ok()),
+        Err(err) => assert!(err.contains("Failed to copy link"), "{err}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_find_tools_from_the_login_shell_path() {
+    let captured = crate::native_supervisor::detection::binary::parse_login_env(
+        "motd\n__PORACODE_ENV_START__\nPATH=/login/bin:/usr/bin\nBASH_FUNC_x%%=() {\n__PORACODE_ENV_END__\nPATH=/late\n",
+    );
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured["PATH"], "/login/bin:/usr/bin");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a WSL distro named by PORACODE_TEST_WSL_DISTRO"]
+fn wsl_checkpoints_leave_the_staged_changes_alone() {
+    let distro = std::env::var("PORACODE_TEST_WSL_DISTRO").unwrap();
+    let linux_path = format!("/tmp/poracode-checkpoint-{}", Uuid::new_v4());
+    struct Cleanup(String, String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = super::super::binary_exec::hidden_command("wsl.exe")
+                .args(["-d", &self.0, "--exec", "rm", "-rf", "--", &self.1])
+                .status();
+        }
+    }
+    let _cleanup = Cleanup(distro.clone(), linux_path.clone());
+    let sh = |script: &str| {
+        let out = super::super::binary_exec::hidden_command("wsl.exe")
+            .args(["-d", &distro, "--exec", "bash", "-c", script, "bash"])
+            .arg(&linux_path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{script}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    sh(
+        "mkdir \"$1\" && cd \"$1\" && git init -q -b main && git config user.name T \
+        && git config user.email t@example.com && printf 1 > staged && printf 1 > edited \
+        && git add . && git commit -qm init && printf 2 > staged && git add staged \
+        && printf 2 > edited && printf new > untracked && mkdir -p .git/hooks \
+        && printf '#!/bin/sh\\nprintf %s \"$PATH\" > hook-path\\n' > .git/hooks/pre-commit \
+        && chmod +x .git/hooks/pre-commit",
+    );
+    let status = "cd \"$1\" && git status --porcelain=v1";
+    let before = sh(status);
+    let location = json!({
+        "kind": "wsl",
+        "distro": distro,
+        "linuxPath": linux_path,
+        "uncPath": to_wsl_unc_path(&distro, &linux_path),
+    });
+    let tmp = TempDir::new().unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let checkpoint = svc.dispatch(
+        "createFileCheckpoint",
+        &json!({
+            "threadId": "thread",
+            "checkpointItemId": "item",
+            "projectLocation": location,
+        }),
+    );
+    let after = sh(status);
+    let leftovers = sh("cd \"$1\" && ls -A .git | grep -c 'index.poracode' || true");
+    let commit = checkpoint
+        .as_ref()
+        .ok()
+        .and_then(|reply| reply["checkpoint"]["commit"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let files = sh(&format!("cd \"$1\" && git ls-tree --name-only {commit}"));
+    let external = svc.dispatch(
+        "readExternalFile",
+        &json!({
+            "projectLocation": location,
+            "absolutePath": format!("{linux_path}/untracked"),
+        }),
+    );
+    svc.dispatch(
+        "gitCommit",
+        &json!({ "projectLocation": location, "message": "from host" }),
+    )
+    .unwrap();
+    let hook_path = sh("cat \"$1/hook-path\"");
+    assert_eq!(before, after, "{checkpoint:?}");
+    assert_eq!(leftovers.trim(), "0");
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["edited", "staged", "untracked"]
+    );
+    assert_eq!(external.unwrap()["content"], "new");
+    assert!(hook_path.contains(".local/bin"), "{hook_path}");
+}

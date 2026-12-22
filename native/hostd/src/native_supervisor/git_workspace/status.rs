@@ -514,11 +514,12 @@ impl GitWorkspaceService {
         if trimmed_path.is_empty() {
             return None;
         }
-        let meta = fs::metadata(trimmed_path).ok()?;
+        let message_path = location.host_path(trimmed_path);
+        let meta = fs::metadata(&message_path).ok()?;
         if meta.len() > MAX_MERGE_MESSAGE_BYTES as u64 {
             return None;
         }
-        let raw = fs::read_to_string(trimmed_path).ok()?;
+        let raw = fs::read_to_string(&message_path).ok()?;
         let cleaned = strip_commit_message_comments(&raw);
         (!cleaned.is_empty()).then_some(cleaned)
     }

@@ -146,7 +146,7 @@ impl GitWorkspaceService {
         worktree_path: &str,
         patterns: &[String],
     ) {
-        if patterns.is_empty() || location.is_wsl() {
+        if patterns.is_empty() {
             return;
         }
         let Ok(raw) = exec_git(
@@ -172,7 +172,7 @@ impl GitWorkspaceService {
         }
         let matcher = compile_glob_matcher(&normalized_patterns, true);
         let source_root = PathBuf::from(location.fs_path());
-        let dest_root = PathBuf::from(worktree_path);
+        let dest_root = location.host_path(worktree_path);
         for entry in raw.split('\0').filter(|s| !s.is_empty()) {
             let trimmed = entry.trim_end_matches('/');
             if !matcher(&to_forward_slash(trimmed)) {
@@ -184,7 +184,9 @@ impl GitWorkspaceService {
             }
             let src = source_root.join(trimmed);
             let dst = dest_root.join(trimmed);
-            let _ = copy_dir_recursive_no_overwrite(&src, &dst);
+            if let Err(err) = copy_dir_recursive_no_overwrite(&src, &dst) {
+                eprintln!("poracode-hostd: ignored file not copied into worktree: {err}");
+            }
         }
     }
 
@@ -1177,7 +1179,11 @@ pub(super) fn copy_dir_recursive_no_overwrite(src: &Path, dst: &Path) -> Result<
     let meta = fs::symlink_metadata(src)
         .map_err(|err| format!("Failed to inspect {}: {err}", src.display()))?;
     if meta.file_type().is_symlink() {
-        return Ok(());
+        if fs::symlink_metadata(dst).is_ok() {
+            return Ok(());
+        }
+        return copy_symlink(src, dst)
+            .map_err(|err| format!("Failed to copy link {}: {err}", src.display()));
     }
     if meta.is_dir() {
         if !dst.exists() {
@@ -1203,4 +1209,20 @@ pub(super) fn copy_dir_recursive_no_overwrite(src: &Path, dst: &Path) -> Result<
     }
     fs::copy(src, dst).map_err(|err| format!("Failed to copy {}: {err}", src.display()))?;
     Ok(())
+}
+
+/// Recreate the link `src` at `dst` with the same target text.
+fn copy_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let target = fs::read_link(src)?;
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, dst);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+        if fs::symlink_metadata(src)?.file_type().is_symlink_dir() {
+            symlink_dir(target, dst)
+        } else {
+            symlink_file(target, dst)
+        }
+    }
 }

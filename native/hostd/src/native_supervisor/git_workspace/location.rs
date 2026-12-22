@@ -26,6 +26,18 @@ impl ProjectLocation {
         }
     }
 
+    /// The path this host opens for an absolute path of the project's system.
+    /// For WSL a Linux path such as one printed by Git becomes a Windows path.
+    pub(super) fn host_path(&self, absolute: &str) -> PathBuf {
+        match self {
+            Self::Wsl { distro, .. } if absolute.starts_with('/') => PathBuf::from(
+                wsl_drvf_to_windows_path(absolute)
+                    .unwrap_or_else(|| to_wsl_unc_path(distro, absolute)),
+            ),
+            _ => PathBuf::from(absolute),
+        }
+    }
+
     pub(super) fn posix_path(&self) -> &str {
         match self {
             Self::Posix { path, .. } | Self::Windows { path, .. } => path,
