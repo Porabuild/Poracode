@@ -1246,23 +1246,15 @@ impl ThreadSessionService {
             self.inner.publish_thread_state(&ev);
         }
 
-        dispatch_terminal_input(
-            &self.inner,
-            &thread_id,
-            generation,
-            &term_instance_id,
-            immediate_prompt.map(|prompt| {
-                (
-                    TerminalInput {
-                        handle,
-                        serial: input_serial,
-                        goal_pending,
-                    },
-                    prompt,
-                )
-            }),
-            TerminalInput::type_prompt,
-        );
+        // Typed here so a failed write fails the start.
+        if let Some(prompt) = immediate_prompt {
+            TerminalInput {
+                handle,
+                serial: input_serial,
+                goal_pending,
+            }
+            .type_prompt(&prompt)?;
+        }
 
         Ok(json!({ "threadId": thread_id }))
     }
