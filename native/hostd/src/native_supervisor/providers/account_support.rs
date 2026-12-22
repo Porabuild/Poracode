@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
     claude_account, codex_account, deepseek_model_providers, fx_account, gemini_account,
-    kimi_account, opencode_account,
+    kimi_account, opencode_account, opencode_packages,
 };
 use crate::native_supervisor::agent_cli::AgentTarget;
 use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
@@ -132,6 +132,24 @@ const MODEL_PROVIDERS: &[(&str, ManageModelProviders)] =
 
 pub(crate) fn model_provider_support(agent_kind: &str) -> Option<ManageModelProviders> {
     MODEL_PROVIDERS
+        .iter()
+        .find(|(kind, _)| *kind == agent_kind)
+        .map(|&(_, manage)| manage)
+}
+
+/// Lists or changes the provider's own packages. `latest_version` looks a
+/// package name up in the npm registry.
+pub(crate) type ManagePackages = fn(
+    target: &AgentTarget,
+    action: &str,
+    package: Option<&str>,
+    latest_version: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<Value>, String>;
+
+const PACKAGES: &[(&str, ManagePackages)] = &[("opencode", opencode_packages::manage)];
+
+pub(crate) fn package_support(agent_kind: &str) -> Option<ManagePackages> {
+    PACKAGES
         .iter()
         .find(|(kind, _)| *kind == agent_kind)
         .map(|&(_, manage)| manage)

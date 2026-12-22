@@ -108,6 +108,7 @@ mod muse;
 mod opencode;
 mod opencode_account;
 mod opencode_goals;
+mod opencode_packages;
 mod pi;
 mod pipe_io;
 mod request_broker;

@@ -407,6 +407,33 @@ impl OpenCodeApi {
         serde_json::from_slice(&raw).map_err(|_| "OpenCode sent an unreadable answer.".to_owned())
     }
 
+    /// Ask the server to do something. The answer is `null` for 204.
+    pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let url = format!("{}{path}?{}", self.base, self.location);
+        let response = self
+            .agent
+            .post(&url)
+            .header("Authorization", &self.authorization)
+            .header("Content-Type", "application/json")
+            .send(body.to_string().as_str())
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        match response.status().as_u16() {
+            204 => Ok(Value::Null),
+            200 => {
+                let mut raw = Vec::new();
+                response
+                    .into_body()
+                    .as_reader()
+                    .take(8 * 1024 * 1024)
+                    .read_to_end(&mut raw)
+                    .map_err(|_| "OpenCode did not answer.".to_owned())?;
+                serde_json::from_slice(&raw)
+                    .map_err(|_| "OpenCode sent an unreadable answer.".to_owned())
+            }
+            status => Err(format!("OpenCode answered with status {status}.")),
+        }
+    }
+
     pub(crate) fn delete(&self, path: &str) -> Result<(), String> {
         let response = self
             .agent

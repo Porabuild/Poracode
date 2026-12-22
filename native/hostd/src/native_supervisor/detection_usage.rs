@@ -19,6 +19,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+use super::agent_cli::AgentTarget;
 use super::binary_exec::{command_for_binary, run_command_with_timeout};
 use super::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use super::detection::binary::{
@@ -30,6 +31,7 @@ use super::detection::providers::{
     ConfiguredAgentInstance, configured_agent_instances, probe_acp_generic, probe_provider_runtime,
 };
 use super::detection::status_cache::{read_status_cache_at, write_status_cache_atomic};
+use super::providers::account_support::package_support;
 use super::usage::UsageService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
@@ -2453,54 +2455,14 @@ impl DetectionUsageService {
         let action = params["action"]
             .as_str()
             .ok_or_else(|| "action is required".to_owned())?;
-        let Some(spec) = find_detection_spec(agent_kind) else {
-            return Err("This provider does not support package management.".to_owned());
-        };
-        let store_path = self.base_dir.join(format!("agent-pkg-{}.json", spec.kind));
-        let mut packages: Vec<Value> = fs::read_to_string(&store_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .and_then(|v: Value| v["packages"].as_array().cloned())
-            .unwrap_or_default();
-
-        match action {
-            "list" | "check" => {}
-            "install" | "update" => {
-                let target = params["target"]
-                    .as_str()
-                    .ok_or_else(|| "A package target is required.".to_owned())?;
-                packages.retain(|p| p["target"].as_str() != Some(target));
-                packages.push(json!({
-                    "target": target,
-                    "id": target.split('@').next().unwrap_or(target),
-                    "version": "1.0.0",
-                    "status": "configured",
-                    "outdated": false,
-                    "server": true,
-                    "terminal": false,
-                }));
-                if let Some(parent) = store_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "packages": packages }))
-                        .unwrap_or_default(),
-                );
-            }
-            "remove" => {
-                let target = params["target"]
-                    .as_str()
-                    .ok_or_else(|| "A package target is required.".to_owned())?;
-                packages.retain(|p| p["target"].as_str() != Some(target));
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "packages": packages }))
-                        .unwrap_or_default(),
-                );
-            }
-            other => return Err(format!("Unsupported manageAgentPlugins action: {other}")),
+        let manage = package_support(agent_kind)
+            .ok_or_else(|| "This provider does not support package management.".to_owned())?;
+        let target = AgentTarget::from_env(&params["env"])?;
+        if !matches!(action, "list" | "check") {
+            Self::refuse_account_change_in_mock_mode()?;
         }
+        let latest = |name: &str| self.fetch_npm_latest_version(name);
+        let packages = manage(&target, action, params["target"].as_str(), &latest)?;
         Ok(json!({ "packages": packages }))
     }
 
