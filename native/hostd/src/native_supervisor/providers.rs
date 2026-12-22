@@ -104,6 +104,7 @@ mod pipe_io;
 mod request_broker;
 mod sidecar_bridge;
 mod sidecar_events;
+pub(crate) mod skill_support;
 mod stdio_handle;
 mod terminal;
 mod worker;

@@ -816,3 +816,143 @@ fn skills_manager_smoke_sequence_round_trips() {
     assert_eq!(remaining_ext["enabled"], true);
     assert_eq!(remaining_ext["importState"], "available");
 }
+
+fn write_skill(root: &Path, name: &str, extra: &str) {
+    let folder = root.join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: A skill\n{extra}---\nBody\n"),
+    )
+    .unwrap();
+}
+
+fn named<'a>(scan: &'a Value, name: &str) -> Option<&'a Value> {
+    scan["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == name)
+}
+
+#[test]
+fn a_wsl_distro_selects_its_own_global_and_project_skill_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    let distro_home = dir.path().join("distro");
+    let resolved = distro_home.clone();
+    svc.hosts.wsl_home = Arc::new(move |distro| {
+        (distro == "Ubuntu").then(|| (resolved.clone(), "/home/me".to_owned()))
+    });
+    write_skill(&distro_home.join(".agents/skills"), "distro-skill", "");
+    write_skill(
+        &dir.path().join("data/home/.agents/skills"),
+        "host-skill",
+        "",
+    );
+    let project = dir.path().join("project");
+    write_skill(&project.join(".claude/skills"), "project-skill", "");
+
+    let global = svc
+        .dispatch("scanSkills", &json!({"wslDistro": "Ubuntu"}))
+        .unwrap();
+    assert!(named(&global, "host-skill").is_none());
+    let skill = named(&global, "distro-skill").unwrap();
+    assert_eq!(
+        skill["skillFilePath"],
+        "/home/me/.agents/skills/distro-skill/SKILL.md"
+    );
+    let absolute = skill["absolutePath"].as_str().unwrap().to_owned();
+    assert!(Path::new(&absolute).starts_with(&distro_home));
+
+    let in_project = svc
+        .dispatch(
+            "scanSkills",
+            &json!({"projectLocation": {
+                "kind": "wsl", "distro": "Ubuntu", "linuxPath": "/srv/app",
+                "uncPath": project.to_string_lossy(),
+            }}),
+        )
+        .unwrap();
+    assert_eq!(
+        named(&in_project, "project-skill").unwrap()["skillFilePath"],
+        "/srv/app/.claude/skills/project-skill/SKILL.md"
+    );
+
+    for enabled in [false, true] {
+        let current = svc
+            .dispatch("scanSkills", &json!({"wslDistro": "Ubuntu"}))
+            .unwrap();
+        let path = named(&current, "distro-skill").unwrap()["absolutePath"].clone();
+        svc.dispatch(
+            "setSkillEnabled",
+            &json!({"absolutePath": path, "enabled": enabled, "wslDistro": "Ubuntu"}),
+        )
+        .unwrap();
+    }
+    svc.dispatch(
+        "importSkills",
+        &json!({"skills": [{
+            "sourcePath": project.join(".claude/skills/project-skill").to_string_lossy(),
+            "destinationScope": "global", "mode": "copy", "wslDistro": "Ubuntu",
+        }]}),
+    )
+    .unwrap();
+    assert!(
+        distro_home
+            .join(".agents/skills/project-skill/SKILL.md")
+            .is_file()
+    );
+    svc.dispatch(
+        "deleteSkill",
+        &json!({"absolutePath": absolute, "wslDistro": "Ubuntu"}),
+    )
+    .unwrap();
+    assert!(!Path::new(&absolute).exists());
+
+    let windows = json!({"kind": "windows", "path": project.to_string_lossy()});
+    for params in [
+        json!({"projectLocation": windows, "wslDistro": "Ubuntu"}),
+        json!({"wslDistro": "Missing"}),
+        json!({"wslDistro": "--exec"}),
+    ] {
+        assert!(svc.dispatch("scanSkills", &params).is_err(), "{params}");
+    }
+}
+
+#[test]
+fn a_scan_for_one_agent_lists_the_folders_that_agent_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    let home = dir.path().join("data/home");
+    let codex_home = dir.path().join("codex-home");
+    let configured = codex_home.to_string_lossy().into_owned();
+    svc.hosts.variable = Arc::new(move |name| (name == "CODEX_HOME").then(|| configured.clone()));
+    write_skill(&codex_home.join("skills"), "from-codex", "");
+    write_skill(&home.join(".codex/skills"), "default-codex", "");
+    write_skill(
+        &home.join(".claude/skills"),
+        "from-claude",
+        "user-invocable: false\n",
+    );
+
+    let codex = svc
+        .dispatch("scanSkills", &json!({"agentKind": "codex:work"}))
+        .unwrap();
+    assert!(named(&codex, "from-codex").is_some());
+    assert!(named(&codex, "default-codex").is_none());
+    assert!(named(&codex, "from-claude").is_none());
+    assert_eq!(codex["invocation"], "dollar");
+
+    let claude = svc
+        .dispatch("scanSkills", &json!({"agentKind": "claude"}))
+        .unwrap();
+    assert_eq!(
+        named(&claude, "from-claude").unwrap()["invocation"],
+        "prompt"
+    );
+    assert!(named(&claude, "from-codex").is_none());
+
+    let all = svc.dispatch("scanSkills", &json!({})).unwrap();
+    assert!(named(&all, "from-codex").is_some() && named(&all, "from-claude").is_some());
+}
