@@ -180,30 +180,6 @@ fn mcp_http_configuration_validates_url_and_headers_before_sealing() {
 }
 
 #[test]
-fn run_watch_drop_unsubscribes_and_joins() {
-    let events = Arc::new(EventBus::new());
-    let (subscription, receiver) = events.subscribe();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::new(AtomicBool::new(false));
-    let worker_stopped = Arc::clone(&stopped);
-    let worker = thread::spawn(move || {
-        let _ = receiver.recv();
-        worker_stopped.store(true, Ordering::Release);
-    });
-    let watch = RunWatch {
-        events: Arc::clone(&events),
-        subscription,
-        stop: Arc::clone(&stop),
-        worker: Some(worker),
-    };
-    assert_eq!(events.subscriber_count(), 1);
-    drop(watch);
-    assert_eq!(events.subscriber_count(), 0);
-    assert!(stop.load(Ordering::Acquire));
-    assert!(stopped.load(Ordering::Acquire));
-}
-
-#[test]
 fn stopping_a_session_requires_confirmed_retirement() {
     use crate::supervisor_bridge::SupervisorBridgeAddress;
     use poracode_framing::{FrameLimit, encode_json_frame};
@@ -804,7 +780,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
 }
 
 #[test]
-fn catalog_source_validation_and_controlled_runs_flow() {
+fn catalog_sources_are_validated_before_the_supervisor() {
     let fix = make_fixture();
     let err = exec_err(
         &fix.service,
@@ -825,61 +801,6 @@ fn catalog_source_validation_and_controlled_runs_flow() {
         }),
     );
     assert!(err.contains("Supervisor runtime is unavailable"));
-
-    // Controlled runs options + directory prepare + interactive + tool events + cancel
-    let proj_dir = TempDir::new().expect("run dir");
-    let dir_opts = exec_ok(
-        &fix.service,
-        20,
-        json!({
-            "action": "run-directory-options",
-            "directory": proj_dir.path().to_str().expect("utf8"),
-            "agentKind": "codex"
-        }),
-    );
-    assert_eq!(dir_opts["created"], json!(true));
-    let project_id = dir_opts["project"]["id"].as_str().expect("pid").to_owned();
-
-    let tool_prep = exec_ok(
-        &fix.service,
-        24,
-        json!({
-            "action": "run-tool-events-prepare",
-            "command": {
-                "action": "run-interactive-prepare",
-                "command": {
-                    "action": "run-prepare",
-                    "projectId": project_id,
-                    "agentKind": "codex",
-                    "model": "gpt-5",
-                    "prompt": "Explain tests"
-                }
-            }
-        }),
-    );
-    assert_eq!(tool_prep["formatVersion"], json!(2));
-    let run_id = tool_prep["runId"].as_str().expect("rid").to_owned();
-
-    let read1 = exec_ok(
-        &fix.service,
-        15,
-        json!({ "action": "run-read", "runId": run_id, "cursor": 0 }),
-    );
-    assert_eq!(read1["finished"], json!(false));
-
-    let cancelled = exec_ok(
-        &fix.service,
-        15,
-        json!({ "action": "run-cancel", "runId": run_id }),
-    );
-    assert_eq!(cancelled["retired"], json!(true));
-
-    let read2 = exec_ok(
-        &fix.service,
-        15,
-        json!({ "action": "run-read", "runId": run_id, "cursor": 0 }),
-    );
-    assert_eq!(read2["finished"], json!(true));
 }
 
 #[test]

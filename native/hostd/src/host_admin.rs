@@ -22,7 +22,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_hostdb_writer::export_session::export_session;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::auth::{ALL_SCOPES, AuthError, AuthStore, OPERATOR_SCOPES, PairingOptions};
@@ -50,7 +49,7 @@ use envelope::*;
 pub use envelope::{is_readonly_admin_action, redact_diagnostic_line};
 use export::*;
 use projects::*;
-use runs::*;
+use runs::Runs;
 
 pub const HOST_ADMIN_MIN_VERSION: u64 = 1;
 pub const HOST_ADMIN_MAX_VERSION: u64 = 24;
@@ -75,8 +74,6 @@ pub const HOST_RUN_TOOL_SUMMARY_BYTES: usize = 2_048;
 pub const HOST_RUN_REQUEST_BYTES: usize = 24_576;
 pub const HOST_RUN_MAX_FILES: usize = 16;
 pub const HOST_RUN_MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
-const HOST_RUN_MAX_CONCURRENT: usize = 4;
-const HOST_RUN_IDLE_TTL_MS: u128 = 5 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_DEFAULT_TTL_MS: u64 = 10 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_MAX_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const CUSTOM_ACP_AGENTS_VERSION: u64 = 1;
@@ -107,7 +104,7 @@ pub struct HostAdminService {
     hmac_secret: [u8; 32],
     minted_pairings: Mutex<HashMap<String, String>>,
     exports: Mutex<HashMap<String, Arc<ExportSessionState>>>,
-    runs: Mutex<HashMap<String, Arc<Mutex<HostRunState>>>>,
+    runs: Runs,
     auth_sessions: Arc<Mutex<HashMap<String, AuthSessionState>>>,
     runtime_endpoint: Mutex<Option<String>>,
 }
@@ -140,7 +137,7 @@ impl HostAdminService {
             hmac_secret,
             minted_pairings: Mutex::new(HashMap::new()),
             exports: Mutex::new(HashMap::new()),
-            runs: Mutex::new(HashMap::new()),
+            runs: Runs::default(),
             auth_sessions: Arc::default(),
             runtime_endpoint: Mutex::new(runtime_endpoint),
         }
@@ -228,17 +225,11 @@ impl HostAdminService {
             state.cancelled.store(true, Ordering::SeqCst);
             state.condvar.notify_all();
         }
-        let runs: Vec<Arc<Mutex<HostRunState>>> = {
-            let mut guard = lock_mutex(&self.runs);
-            guard.drain().map(|(_, state)| state).collect()
-        };
-        for state in runs {
-            let mut run = lock_mutex(&state);
-            run.finished = true;
-            if run.terminal_state.is_none() {
-                run.terminal_state = Some("cancelled".to_owned());
-            }
-            run.retirement_confirmed = true;
+        for run_id in self.runs.close() {
+            let mut command = Map::new();
+            command.insert("runId".to_owned(), json!(run_id));
+            let _ = self
+                .handle_run_cancel(&command, &|| Err("The server is shutting down.".to_owned()));
         }
     }
 
@@ -346,9 +337,9 @@ impl HostAdminService {
             "run-tool-events-prepare" => self.handle_run_tool_events_prepare(command, is_active),
             "run-start" => self.handle_run_start(command, is_active),
             "run-read" => self.handle_run_read(command),
-            "run-cancel" => self.handle_run_cancel(command),
+            "run-cancel" => self.handle_run_cancel(command, is_active),
             "run-request-read" => self.handle_run_request_read(command),
-            "run-request-respond" => self.handle_run_request_respond(command),
+            "run-request-respond" => self.handle_run_request_respond(command, is_active),
 
             other => Err(format!(
                 "Unsupported administration action '{other}' for adminVersion {admin_version}."
