@@ -1,6 +1,8 @@
 use super::*;
 use crate::socket::PrivateClone as _;
 
+mod oauth;
+
 fn test_service() -> (tempfile::TempDir, McpService) {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db"));
@@ -169,69 +171,6 @@ fn saved_mcp_refresh_does_not_overwrite_replaced_account() {
             .map(|entry| &entry.access_token),
         Some(&replacement.access_token)
     );
-}
-
-#[test]
-fn pkce_loopback_oauth_begin_callback_wait_status_and_clear() {
-    let (dir, svc) = test_service();
-    let server = json!({
-        "id": "srv-1",
-        "name": "demo",
-        "transport": {
-            "type": "http",
-            "url": "https://mcp.example.com/mcp",
-            "headers": {}
-        }
-    });
-
-    let begin = svc
-        .dispatch("beginMcpServerOauth", &json!({ "server": server }))
-        .expect("begin oauth");
-    assert_eq!(begin["status"], "redirect");
-    let flow_id = begin["flowId"].as_str().expect("flowId").to_owned();
-    let auth_url = Url::parse(begin["authorizationUrl"].as_str().expect("authUrl")).unwrap();
-    let port = begin["port"].as_u64().expect("port") as u16;
-    let state = auth_url
-        .query_pairs()
-        .find(|(k, _)| k == "state")
-        .map(|(_, v)| v.into_owned())
-        .expect("state query");
-    let challenge = auth_url
-        .query_pairs()
-        .find(|(k, _)| k == "code_challenge")
-        .map(|(_, v)| v.into_owned())
-        .expect("code_challenge");
-    assert!(!challenge.is_empty());
-
-    // Simulate browser redirect hitting the real loopback listener
-    let cb_url = format!("http://127.0.0.1:{port}/callback?code=auth-code-123&state={state}");
-    let resp = ureq::get(&cb_url).call().expect("loopback callback");
-    assert_eq!(resp.status().as_u16(), 200);
-
-    let waited = svc
-        .dispatch("waitMcpServerOauth", &json!({ "flowId": flow_id }))
-        .expect("wait oauth");
-    assert_eq!(waited["status"], "authorized");
-
-    assert!(dir.path().join(oauth_store::FILE_NAME).is_file());
-
-    let status = svc
-        .dispatch("getMcpOauthStatus", &json!({}))
-        .expect("status");
-    assert_eq!(
-        status["authenticatedUrls"],
-        json!(["https://mcp.example.com/mcp"])
-    );
-
-    svc.dispatch(
-        "clearMcpServerOauth",
-        &json!({ "url": "https://mcp.example.com/mcp" }),
-    )
-    .expect("clear");
-    let after = svc
-        .dispatch("getMcpOauthStatus", &json!({}))
-        .expect("status after clear");
-    assert_eq!(after["authenticatedUrls"], json!([]));
 }
 
 #[test]

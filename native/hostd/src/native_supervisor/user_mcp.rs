@@ -574,7 +574,7 @@ mod tests {
         let service = super::super::mcp::McpService::new(dir.path().to_path_buf(), db, events);
         fs::write(
             dir.path().join("mcp-oauth.json"),
-            r#"{"version":1,"servers":{"https://example.test/mcp":{"accessToken":"cached","savedAtMs":1},"https://example.test/expired":{"accessToken":"expired","savedAtMs":1,"expiresAtMs":1}}}"#,
+            r#"{"version":1,"servers":{"https://example.test/mcp":{"accessToken":"cached","tokenEndpoint":"https://example.test/token","savedAtMs":1},"https://example.test/expired":{"accessToken":"expired","tokenEndpoint":"https://example.test/token","savedAtMs":1,"expiresAtMs":1}}}"#,
         )
         .expect("write synthetic OAuth store");
         let servers = [
