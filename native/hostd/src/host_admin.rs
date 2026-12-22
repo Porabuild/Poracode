@@ -110,7 +110,7 @@ pub struct HostAdminService {
     minted_pairings: Mutex<HashMap<String, String>>,
     exports: Mutex<HashMap<String, Arc<ExportSessionState>>>,
     runs: Mutex<HashMap<String, Arc<Mutex<HostRunState>>>>,
-    auth_sessions: Mutex<HashMap<String, AuthSessionState>>,
+    auth_sessions: Arc<Mutex<HashMap<String, AuthSessionState>>>,
     integration_ops: Mutex<HashMap<String, IntegrationOpState>>,
     runtime_endpoint: Mutex<Option<String>>,
 }
@@ -144,7 +144,7 @@ impl HostAdminService {
             minted_pairings: Mutex::new(HashMap::new()),
             exports: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
-            auth_sessions: Mutex::new(HashMap::new()),
+            auth_sessions: Arc::default(),
             integration_ops: Mutex::new(HashMap::new()),
             runtime_endpoint: Mutex::new(runtime_endpoint),
         }
@@ -221,8 +221,9 @@ impl HostAdminService {
         }
     }
 
-    /// Cancel all in-flight exports and runs during shutdown.
+    /// Cancel all in-flight exports, logins and runs during shutdown.
     pub fn dispose(&self) {
+        self.close_all_logins();
         let exports: Vec<Arc<ExportSessionState>> = {
             let mut guard = lock_mutex(&self.exports);
             guard.drain().map(|(_, state)| state).collect()
@@ -303,7 +304,7 @@ impl HostAdminService {
             // Auth & integration accounts
             "auth-methods" => self.handle_auth_methods(command),
             "auth-accounts" => self.handle_auth_accounts(command),
-            "auth-login" => self.handle_auth_login(command),
+            "auth-login" => self.handle_auth_login(command, is_active),
             "auth-logout" => self.handle_auth_logout(command),
             "auth-read" => self.handle_auth_read(command),
             "auth-write" => self.handle_auth_write(command),
