@@ -215,6 +215,15 @@ impl AppControlsMcpServer {
         if let Some(result) = self.agent_tool(name, args) {
             return result;
         }
+        if let Some(result) = self.provider_auth_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.provider_settings_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.provider_profile_tool(name, args) {
+            return result;
+        }
         if let Some(result) = self.provider_installation_tool(name, args, identity) {
             return result;
         }

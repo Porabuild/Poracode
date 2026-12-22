@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
 use super::*;
+use crate::socket::PrivateClone as _;
 
 /// Answers one request per response and returns "METHOD path body" lines.
 fn server(responses: Vec<(u16, Value)>) -> (OpenCodeApi, thread::JoinHandle<Vec<String>>) {
@@ -14,7 +15,7 @@ fn server(responses: Vec<(u16, Value)>) -> (OpenCodeApi, thread::JoinHandle<Vec<
             .into_iter()
             .map(|(status, body)| {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut reader = BufReader::new(stream.try_clone_private().unwrap());
                 let mut request = String::new();
                 reader.read_line(&mut request).unwrap();
                 let mut header = String::new();

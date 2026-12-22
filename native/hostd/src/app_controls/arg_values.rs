@@ -48,3 +48,37 @@ pub(super) fn page<T>(
     }
     reply
 }
+
+/// The schema lists the arguments of every action; each takes only its own.
+pub(super) fn only(args: &Value, allowed: &[&str]) -> Result<(), String> {
+    let unknown = args
+        .as_object()
+        .and_then(|args| args.keys().find(|key| !allowed.contains(&key.as_str())));
+    match unknown {
+        Some(key) => Err(format!("Unknown argument: {key}")),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn env_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+            "kind": { "type": "string", "enum": ["native", "wsl"] },
+            "distro": { "type": "string", "minLength": 1 },
+        },
+    })
+}
+
+/// `{kind:"native"}` or `{kind:"wsl",distro}`, rebuilt from the known fields.
+pub(super) fn agent_env(value: &Value, key: &str) -> Result<Value, String> {
+    match value["kind"].as_str() {
+        Some("native") => Ok(json!({ "kind": "native" })),
+        Some("wsl") => Ok(json!({
+            "kind": "wsl",
+            "distro": req_str(value, "distro")?,
+        })),
+        _ => Err(format!("{key}.kind must be native or wsl.")),
+    }
+}

@@ -26,6 +26,22 @@ pub(super) struct DesktopLink {
     update_status: Box<UpdateStatus>,
 }
 
+impl DesktopLink {
+    pub(super) fn send(&self, operation: &str, payload: Value) -> Result<Value, String> {
+        (self.request)(operation, payload)
+    }
+
+    #[cfg(test)]
+    pub(super) fn answering(
+        request: impl Fn(&str, Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            request: Box::new(request),
+            update_status: Box::new(|| None),
+        }
+    }
+}
+
 pub(super) fn specs() -> Vec<ToolSpec> {
     let text = json!({ "type": "string", "minLength": 1 });
     let port = json!({ "type": "integer", "minimum": 1, "maximum": 65_535 });

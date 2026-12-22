@@ -156,6 +156,17 @@ pub(crate) fn run(
     command: &ProfileCommand,
     secrets: &Secrets<'_>,
 ) -> Result<Option<Value>, ProfileError> {
+    run_checked(authority, events, command, secrets, |_| Ok(()))
+}
+
+/// [`run`] with a precondition on the settings the command is applied to.
+pub(crate) fn run_checked(
+    authority: &SettingsAuthority,
+    events: &crate::events::EventBus,
+    command: &ProfileCommand,
+    secrets: &Secrets<'_>,
+    check: impl FnOnce(&Map<String, Value>) -> Result<(), ProfileError>,
+) -> Result<Option<Value>, ProfileError> {
     let storage = |message: String| ProfileError {
         status: 500,
         code: "settings_io_error",
@@ -164,6 +175,7 @@ pub(crate) fn run(
     let snapshot = authority
         .read_full()
         .map_err(|error| storage(error.to_string()))?;
+    check(&snapshot.settings)?;
     let (patch, written) = plan(&snapshot.settings, command, secrets)?;
     authority
         .patch(

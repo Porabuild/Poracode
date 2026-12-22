@@ -1,5 +1,6 @@
 //! Tools for installed Agent Plugin packages and their switches.
 
+mod accounts;
 mod catalog;
 mod state;
 #[cfg(test)]
@@ -55,6 +56,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             }),
         ),
     ];
+    specs.push(accounts::spec());
     specs.extend(catalog::specs());
     specs
 }
@@ -78,6 +80,7 @@ impl AppControlsMcpServer {
         Some(match name {
             "list_plugins" => self.list_plugins(args, identity),
             "configure_plugin" => self.configure_plugin(args, identity),
+            "manage_plugin_accounts" => self.manage_plugin_accounts(args),
             "list_plugin_catalogs" => self.list_plugin_catalogs(args),
             "manage_plugin_catalog" => self.manage_plugin_catalog(args),
             "inspect_plugin_package" => self.inspect_plugin_package(args),

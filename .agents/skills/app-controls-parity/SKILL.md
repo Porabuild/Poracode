@@ -187,16 +187,14 @@ controls live in Settings → Privacy and the first-run choice (see
 These tools are not registered until the host command behind them works. A tool
 that reports success for an action the host does not perform is worse than none.
 
-- `manage_model_providers`, `manage_provider_plugins`,
-  `manage_provider_credentials`, `manage_provider_auth` and
-  `manage_provider_hooks`: the supervisor procedures are placeholders. Model
-  routes and packages are only written to a side file, API keys are dropped,
-  ACP sign-in and sign-out do nothing, and hook install writes a manifest only.
-- `manage_provider_profiles`: profile writes exist in two copies with different
-  driver lists, without provider config validation, dependency checks or
-  removal cleanup.
-- `manage_plugin_accounts`: plugin OAuth sign-in is not ported.
+- `manage_provider_hooks`: the host cannot install or remove CLI hook plugins;
+  the commands report them as unsupported.
 - `list_devices`, `open_device`, `inspect_device`, `control_device` and
   `screenshot_device`: the host has no agent-owned device lease.
 - `manage_provider_installation` `remove` does not stop the provider's live
   threads.
+
+The other provider account tools are registered, and the host refuses what it
+cannot do: model routes are DeepSeek only and packages OpenCode only, neither
+inside WSL; sign-in and account listing cover only providers in
+`providers/account_support.rs`.

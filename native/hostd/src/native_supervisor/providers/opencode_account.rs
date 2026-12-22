@@ -89,6 +89,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::socket::PrivateClone as _;
 
     /// Answers one request per response and returns the request lines.
     fn server(responses: Vec<(u16, String)>) -> (OpenCodeApi, thread::JoinHandle<Vec<String>>) {
@@ -99,7 +100,7 @@ mod tests {
                 .into_iter()
                 .map(|(status, body)| {
                     let (mut stream, _) = listener.accept().unwrap();
-                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut reader = BufReader::new(stream.try_clone_private().unwrap());
                     let mut request = String::new();
                     reader.read_line(&mut request).unwrap();
                     let mut header = String::new();

@@ -11,8 +11,8 @@ use crate::app_controls::arg_values::opt_str;
 use crate::app_controls::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, tool};
 
 /// Stays under common MCP client tool timeouts; a flow itself lasts 5 minutes.
-const MAX_WAIT_SECONDS: u64 = 280;
-const DEFAULT_WAIT_SECONDS: u64 = 60;
+pub(in crate::app_controls) const MAX_WAIT_SECONDS: u64 = 280;
+pub(in crate::app_controls) const DEFAULT_WAIT_SECONDS: u64 = 60;
 /// How long a finished sign-in stays readable by a late `wait`.
 const SETTLED_RETENTION: Duration = Duration::from_secs(10 * 60);
 
@@ -117,7 +117,7 @@ impl AppControlsMcpServer {
     }
 
     /// Starts one wait per flow; later callers share its result.
-    fn watch_sign_in(&self, flow_id: &str) {
+    pub(in crate::app_controls) fn watch_sign_in(&self, flow_id: &str) {
         {
             let mut flows = self
                 .oauth_waits
@@ -157,7 +157,7 @@ impl AppControlsMcpServer {
         }
     }
 
-    fn wait_for_sign_in(&self, flow_id: &str, seconds: u64) -> Value {
+    pub(in crate::app_controls) fn wait_for_sign_in(&self, flow_id: &str, seconds: u64) -> Value {
         self.watch_sign_in(flow_id);
         self.oauth_waits
             .result(flow_id, Duration::from_secs(seconds))

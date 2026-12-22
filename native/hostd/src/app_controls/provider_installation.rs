@@ -6,7 +6,7 @@ mod tests;
 
 use serde_json::{Map, Value, json};
 
-use super::arg_values::{opt_str, page};
+use super::arg_values::{agent_env, env_schema, only, opt_str, page};
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 
 const ACTIONS: [&str; 7] = [
@@ -30,14 +30,7 @@ const REGISTRY_FIELDS: [&str; 6] = [
 
 pub(super) fn specs() -> Vec<ToolSpec> {
     let text = json!({ "type": "string", "minLength": 1 });
-    let env = json!({
-        "type": "object",
-        "required": ["kind"],
-        "properties": {
-            "kind": { "type": "string", "enum": ["native", "wsl"] },
-            "distro": text,
-        },
-    });
+    let env = env_schema();
     vec![tool(
         "manage_provider_installation",
         "providers",
@@ -170,26 +163,6 @@ impl AppControlsMcpServer {
             Value::Object(installed) => Ok(installed),
             _ => Ok(Map::new()),
         }
-    }
-}
-
-/// The schema lists the arguments of every action; each takes only its own.
-fn only(args: &Value, allowed: &[&str]) -> Result<(), String> {
-    let unknown = args
-        .as_object()
-        .and_then(|args| args.keys().find(|key| !allowed.contains(&key.as_str())));
-    match unknown {
-        Some(key) => Err(format!("Unknown argument: {key}")),
-        None => Ok(()),
-    }
-}
-
-/// `{kind:"native"}` or `{kind:"wsl",distro}`, rebuilt from the known fields.
-fn agent_env(value: &Value, key: &str) -> Result<Value, String> {
-    match value["kind"].as_str() {
-        Some("native") => Ok(json!({ "kind": "native" })),
-        Some("wsl") => Ok(json!({ "kind": "wsl", "distro": req_str(value, "distro")? })),
-        _ => Err(format!("{key}.kind must be native or wsl.")),
     }
 }
 

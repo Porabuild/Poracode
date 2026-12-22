@@ -9,7 +9,7 @@ mod tests;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-pub(super) use self::oauth::OauthWaits;
+pub(super) use self::oauth::{DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, OauthWaits};
 use super::arg_values::opt_str;
 use super::projects::thread_project;
 use super::{
