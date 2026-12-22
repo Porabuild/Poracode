@@ -1,17 +1,12 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { resolveSmokeRendererMode, SMOKE_RENDERER_MODES } from "./smoke-runner-cli.mjs";
-import {
-  assertWithin,
-  copyRuntimeDependencies,
-  copyTree,
-  hashTree,
-} from "./smoke-runtime-files.mjs";
+import { assertWithin, copyRuntimeDependencies, hashTree } from "./smoke-runtime-files.mjs";
 
 const execute = promisify(execFile);
 const SOURCE_PATHS = [
@@ -116,9 +111,11 @@ async function snapshotSource(repoRoot, appRoot) {
     const target = join(appRoot, name);
     assertWithin(repoRoot, source);
     assertWithin(appRoot, target);
-    await mkdir(dirname(target), { recursive: true });
+    // This runs in the dedicated build child. Avoid a thread-pool round trip
+    // for every filesystem operation on thousands of individual source files.
+    mkdirSync(dirname(target), { recursive: true });
     try {
-      await copyTree(source, target);
+      cpSync(source, target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
     } catch (error) {
       // A tracked deletion belongs to the dirty source snapshot too.
       if (error.code !== "ENOENT") throw error;
@@ -278,5 +275,10 @@ export async function removeSmokeRuntime(runtime, root) {
   }
   if (owner !== runtime.ownerToken)
     throw new Error("Refusing to remove a runtime owned by another session.");
-  await rm(runtime.appRoot, { recursive: true, force: true });
+  // Windows can hold a descendant's cwd briefly after the launcher exits.
+  await rm(runtime.appRoot, {
+    recursive: true,
+    force: true,
+    maxRetries: process.platform === "win32" ? 5 : 0,
+  });
 }

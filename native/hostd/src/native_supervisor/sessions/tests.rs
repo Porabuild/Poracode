@@ -3353,3 +3353,89 @@ fn retained_terminals_evicts_least_recently_used_beyond_16_entries() {
     assert!(cache.contains_key("t-0"));
     assert!(cache.contains_key("t-17"));
 }
+
+#[test]
+fn saved_memory_reaches_the_first_prompt_once_and_stays_out_of_the_transcript() {
+    let h = Harness::new(Vec::new());
+    h.db.update_shared_settings(&json!({"memory": {"enabled": true}}), None, &h.events)
+        .expect("settings");
+    for (id, scope, project, summary) in [
+        ("mine", "global", Value::Null, "Prefer small diffs"),
+        ("theirs", "project", json!("other"), "Belongs elsewhere"),
+    ] {
+        h.db.execute_op(
+            "save_user_memory",
+            &json!({
+                "id": id, "scope": scope, "projectId": project, "category": "user",
+                "summary": summary, "body": summary, "polarity": "fact", "pinned": true,
+                "now": "2026-01-01T00:00:00.000Z",
+            }),
+        )
+        .expect("memory");
+    }
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "codex", "hello"))
+        .expect("start");
+    let handle = h.backend.latest_handle();
+    let turn_id = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("turn");
+    handle.sink.on_turn_completed(&turn_id, None);
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId": "t", "prompt": "again", "config": {}}),
+        )
+        .expect("second turn");
+
+    let prompts: Vec<String> = handle
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert!(prompts[0].starts_with("<poracode_memory>"), "{prompts:?}");
+    assert!(prompts[0].ends_with("\n\nhello"), "{prompts:?}");
+    assert!(prompts[0].contains("Prefer small diffs"), "{prompts:?}");
+    assert!(!prompts[0].contains("Belongs elsewhere"), "{prompts:?}");
+    assert_eq!(prompts[1], "again");
+    let transcript = serde_json::to_string(&h.drain_events()).expect("events");
+    assert!(!transcript.contains("poracode_memory"), "{transcript}");
+    let entries =
+        h.db.execute_op("read_memory_entries", &json!({}))
+            .expect("entries");
+    let used: Vec<(&str, u64)> = entries
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().expect("id"),
+                row["usageCount"].as_u64().expect("count"),
+            )
+        })
+        .collect();
+    assert!(
+        used.contains(&("mine", 1)) && used.contains(&("theirs", 0)),
+        "{used:?}"
+    );
+
+    h.db.execute_op(
+        "set_memory_thread_state",
+        &json!({"threadId": "private", "mode": "incognito", "updatedAt": "2026-01-01T00:00:00.000Z"}),
+    )
+    .expect("mode");
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("private", "codex", "hello"),
+        )
+        .expect("start incognito");
+    assert!(matches!(
+        h.backend.latest_handle().calls().as_slice(),
+        [RecordedCall::StartTurn { prompt, .. }] if prompt == "hello"
+    ));
+}

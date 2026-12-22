@@ -57,6 +57,7 @@ pub const DEFAULT_TERMINAL_COLS: u16 = 120;
 pub const DEFAULT_TERMINAL_ROWS: u16 = 30;
 const MAX_RETAINED_SHELL_SNAPSHOTS: usize = 64;
 const RETAINED_SHELL_TTL: Duration = Duration::from_secs(5 * 60);
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const OVERLOAD_RETRY_AFTER_MS: u64 = 1_000;
 
 /// All supervisor IPC procedure names handled by [`TerminalAndCoreService`].
@@ -603,6 +604,32 @@ impl TerminalAndCoreService {
             }
         }
         Ok(confirmed)
+    }
+
+    /// Runs a saved project script in its own shell and waits until it ends.
+    pub(crate) fn run_script(&self, location: &Value, script: &str) -> Result<(), String> {
+        let shell_id = format!("shell:host-worktree-{}", uuid::Uuid::new_v4());
+        let request = json!({
+            "shellId": shell_id,
+            "projectLocation": location,
+            "windowsShellRuntime": "powershell",
+        });
+        self.start_shell(&request, Some(script))?;
+        let deadline = Instant::now() + SCRIPT_TIMEOUT;
+        while lock_unpoisoned(&self.state)
+            .sessions
+            .contains_key(&shell_id)
+        {
+            if Instant::now() >= deadline {
+                self.close_shell(&shell_id)?;
+                return Err(format!(
+                    "the script did not finish within {} seconds",
+                    SCRIPT_TIMEOUT.as_secs()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
 
     pub(crate) fn start_shell(

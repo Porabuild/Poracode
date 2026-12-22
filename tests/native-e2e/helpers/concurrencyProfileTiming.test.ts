@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { type RealHostHandle } from "../harness/realHost.ts";
 import { ProfileClient } from "./concurrencyProfileClient.ts";
+import { acquireDeviceCredential } from "./profileClientFactory.ts";
 import { collectReplayWindow } from "./sharedHostImpairmentScenario.ts";
 import { summarizeLatencies } from "./profileMetrics.ts";
 import { renameProjectAndAwaitFanout, type WorkloadProject } from "./sharedHostWorkload.ts";
 
 vi.mock("./testClient.ts", () => ({
+  exchangeToken: async () => ({
+    status: 200,
+    accessToken: "first",
+    body: { expiresAt: new Date(Date.now() + 86_400_000).toISOString(), refreshToken: "rotate-1" },
+  }),
   issueTicket: vi.fn<() => Promise<{ status: number; ticket: string }>>(async () => ({
     status: 200,
     ticket: "ticket-1",
@@ -100,6 +106,79 @@ afterEach(async () => {
   nowSpy = undefined;
   vi.unstubAllGlobals();
   await client.close();
+});
+
+it("rotates the shared soak session before expiry and uses the replacement for HTTP", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const fetchMock = vi.fn<typeof fetch>(async () =>
+    Response.json({
+      accessToken: "second",
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      refreshToken: "rotate-2",
+    }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const credential = await acquireDeviceCredential(
+    {
+      ...handle,
+      pair: async () => ({
+        pairingUrl: "http://127.0.0.1:9/#token=pair",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+    },
+    "soak",
+  );
+  await credential.refreshIfNeeded();
+  expect(fetchMock).not.toHaveBeenCalled();
+  vi.setSystemTime(Date.now() + 86_400_000 - 30_000);
+  await credential.refreshIfNeeded();
+  await credential.refreshIfNeeded();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledWith(
+    new URL("oauth/token", handle.httpBaseUrl),
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ grantType: "refresh_token", refreshToken: "rotate-1" }),
+    }),
+  );
+  expect(credential.accessToken).toBe("second");
+  expect(JSON.stringify(credential)).not.toContain("rotate-");
+  await client.fetchJson("snapshot-refresh", "/api/snapshot", {
+    accessToken: credential.accessToken,
+  });
+  expect(fetchMock).toHaveBeenLastCalledWith(
+    new URL("/api/snapshot", handle.httpBaseUrl),
+    expect.objectContaining({
+      headers: expect.objectContaining({ authorization: "Bearer second" }),
+    }),
+  );
+});
+
+it("keeps cursor checks bounded during sustained output without losing frame counts", async () => {
+  const watchId = "load";
+  const ready = client.watchTerminalReliable("shell", watchId, "cursor-only");
+  await receiveJson({
+    type: "terminal-watch-result",
+    cursorSync: { watchId, result: { status: "ready", generation: "g", toCursor: 1, data: "x" } },
+  });
+  await ready;
+  const before = client.metrics.framesReceived;
+  const output = (fromCursor: number) =>
+    receiveJson({
+      type: "terminal-output",
+      data: "x",
+      cursorSync: { watchId, generation: "g", fromCursor, toCursor: fromCursor + 1 },
+    });
+  for (let cursor = 1; cursor <= 10_000; cursor++) await output(cursor);
+  const state = client.terminalState(watchId)!;
+  expect(client.metrics.framesReceived - before).toBe(10_000);
+  expect(state.finalCursor).toBe(10_001);
+  expect(state.contiguityViolations).toBe(0);
+  expect(state.ranges.length).toBe(1);
+  expect(state.assembledText).toBe("");
+  await output(10_002);
+  expect(state.contiguityViolations).toBe(1);
+  expect(state.violations[0]?.expectedFromCursor).toBe(10_001);
 });
 
 describe("ProfileClient timing clocks", () => {

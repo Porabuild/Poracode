@@ -3027,7 +3027,7 @@ fn project_location_fs_path(loc: &Value) -> Result<PathBuf, String> {
     }
 }
 
-fn resolve_wsl_home(distro: &str) -> Option<String> {
+pub(super) fn resolve_wsl_home(distro: &str) -> Option<String> {
     let out = super::binary_exec::hidden_command("wsl.exe")
         .args(["-d", distro, "--exec", "sh", "-c", "printf %s \"$HOME\""])
         .output()

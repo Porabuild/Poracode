@@ -395,10 +395,14 @@ mod files;
 mod location;
 mod parse;
 mod search;
+mod shell_env;
+#[cfg(windows)]
+pub(crate) use shell_env::wsl_login_env;
 mod status;
 mod sync;
 mod transfer;
 mod watcher;
+pub(crate) use watcher::strip_windows_verbatim;
 mod worktrees;
 
 use exec::*;

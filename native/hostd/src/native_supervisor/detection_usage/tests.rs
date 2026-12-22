@@ -50,16 +50,13 @@ fn gemini_startup_reuses_only_compatible_dynamic_inventory() {
 #[cfg(unix)]
 #[test]
 fn grok_startup_does_not_authenticate_but_refresh_can() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let bin = dir.path().join("grok-fixture");
     let invoked = dir.path().join("grok-fixture.invoked");
-    std::fs::write(
+    crate::test_script::write_executable(
         &bin,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
-    )
-    .expect("fixture");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).expect("permissions");
+    );
     let spec = find_detection_spec("grok").expect("grok spec");
     let instance = ConfiguredAgentInstance {
         kind: "grok:fixture".to_owned(),
@@ -74,26 +71,24 @@ fn grok_startup_does_not_authenticate_but_refresh_can() {
         ]),
         ..ConfiguredAgentInstance::default()
     };
-    let status = probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
+    let status =
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
     assert_eq!(status["authState"], "authenticated");
     assert!(!invoked.exists());
-    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
+    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false, None);
     assert!(invoked.exists());
 }
 
 #[cfg(unix)]
 #[test]
 fn gemini_startup_does_not_launch_acp_but_refresh_can() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let bin = dir.path().join("gemini-fixture");
     let invoked = dir.path().join("gemini-fixture.invoked");
-    std::fs::write(
+    crate::test_script::write_executable(
         &bin,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
-    )
-    .expect("fixture");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).expect("permissions");
+    );
     let spec = find_detection_spec("gemini").expect("gemini spec");
     let instance = ConfiguredAgentInstance {
         kind: "gemini:fixture".to_owned(),
@@ -111,9 +106,9 @@ fn gemini_startup_does_not_launch_acp_but_refresh_can() {
         ]),
         ..ConfiguredAgentInstance::default()
     };
-    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
+    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
     assert!(!invoked.exists());
-    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
+    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false, None);
     assert!(invoked.exists());
 }
 
@@ -340,16 +335,11 @@ fn latest_version_cache_expires_and_evicts_oldest_entries() {
 #[cfg(unix)]
 #[test]
 fn probes_declarative_agent_detection_spec() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let bin_dir = dir.path().join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_bin = bin_dir.join("claude");
-    fs::write(&fake_bin, "#!/bin/sh\necho \"claude 2.1.42\"\n").unwrap();
-    let mut perms = fs::metadata(&fake_bin).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&fake_bin, perms).unwrap();
+    crate::test_script::write_executable(&fake_bin, "#!/bin/sh\necho \"claude 2.1.42\"\n");
 
     let spec = find_detection_spec("claude").expect("claude spec exists");
     let status = probe_spec_native(spec, Some(&[bin_dir]));
@@ -926,7 +916,7 @@ fn resolve_update_command_respects_windows_pm_precedence_winget_pnpm_bun_and_ins
 }
 
 #[test]
-fn run_update_with_executor_falls_back_on_builtin_failure_or_unchanged_version() {
+fn update_falls_back_on_builtin_failure_or_unchanged_version() {
     let qwen = find_detection_spec("qwen").expect("qwen");
     let primary = UpdateCommandPlan {
         binary: "qwen".to_owned(),
@@ -945,7 +935,7 @@ fn run_update_with_executor_falls_back_on_builtin_failure_or_unchanged_version()
 
     // Built-in exits 0 without changing version when verify_built_in_version_change = true.
     let mut called = Vec::new();
-    let res = run_update_with_executor(
+    let res = update_run::run_update(
         qwen,
         &primary,
         Some(&fallback),
@@ -955,19 +945,21 @@ fn run_update_with_executor_falls_back_on_builtin_failure_or_unchanged_version()
             (true, format!("ran {}", plan.strategy))
         },
         || Some("1.0.0".to_owned()),
+        None,
     );
     assert_eq!(called, vec!["built-in", "npm-global"]);
     assert_eq!(res["ok"], json!(true));
     assert_eq!(res["strategy"], json!("npm-global"));
 
     // Both primary and fallback fail -> combined error tail.
-    let res_fail = run_update_with_executor(
+    let res_fail = update_run::run_update(
         qwen,
         &primary,
         Some(&fallback),
         Some("1.0.0"),
         |plan| (false, format!("{} err", plan.strategy)),
         || Some("1.0.0".to_owned()),
+        None,
     );
     assert_eq!(res_fail["ok"], json!(false));
     assert_eq!(res_fail["strategy"], json!("npm-global"));

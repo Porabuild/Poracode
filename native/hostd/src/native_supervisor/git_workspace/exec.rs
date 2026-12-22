@@ -160,7 +160,12 @@ pub(super) fn exec_git_detailed(
         full_args.push((*arg).to_owned());
     }
 
-    let mut env_pairs: Vec<(&str, &str)> = Vec::with_capacity(opts.env.len() + 1);
+    let shell_env = shell_env::for_command(location, args);
+    let mut env_pairs: Vec<(&str, &str)> = shell_env
+        .iter()
+        .flat_map(|env| env.iter())
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
     env_pairs.push(("GIT_OPTIONAL_LOCKS", "0"));
     env_pairs.extend_from_slice(opts.env);
 
@@ -192,14 +197,21 @@ pub(super) fn exec_git_detailed(
                     "--cd".to_owned(),
                     linux_path.clone(),
                     "--exec".to_owned(),
-                    "git".to_owned(),
+                    // Windows does not pass variables on to Linux processes.
+                    "env".to_owned(),
                 ];
+                wsl_args.extend(
+                    env_pairs
+                        .iter()
+                        .map(|(key, value)| format!("{key}={value}")),
+                );
+                wsl_args.push("git".to_owned());
                 wsl_args.extend(full_args);
                 run_command_bounded(
                     super::super::binary_exec::hidden_command("wsl.exe"),
                     &wsl_args,
                     Path::new("."),
-                    &env_pairs,
+                    &[],
                     opts.stdin_input,
                     opts.timeout,
                     opts.max_buffer,

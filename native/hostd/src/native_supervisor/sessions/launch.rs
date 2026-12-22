@@ -376,6 +376,16 @@ impl ThreadSessionService {
         } else {
             None
         };
+        let launch_instructions = (presentation_mode == PresentationMode::Gui)
+            .then(|| {
+                super::launch_instructions::LaunchInstructions::prepare(
+                    &self.inner.db,
+                    &settings,
+                    &thread_id,
+                    payload,
+                )
+            })
+            .flatten();
         drop(settings);
 
         let generation = new_generation();
@@ -410,6 +420,7 @@ impl ThreadSessionService {
                     saved_sdk_key,
                     policies,
                     mcp,
+                    launch_instructions,
                 )
             }
             PresentationMode::Terminal => {
@@ -469,6 +480,7 @@ impl ThreadSessionService {
         saved_sdk_key: Option<BTreeMap<String, String>>,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
+        launch_instructions: Option<super::launch_instructions::LaunchInstructions>,
     ) -> Result<Value, ThreadCommandError> {
         let mut model = config
             .get("model")
@@ -641,6 +653,7 @@ impl ThreadSessionService {
             session_config_options: None,
             thread_mention_tools_available: false,
             mcp_title,
+            launch_instructions,
             computer_use_access,
             app_controls_access,
             crossagent_access,
@@ -1026,6 +1039,7 @@ impl ThreadSessionService {
             session_config_options: None,
             thread_mention_tools_available: false,
             mcp_title: first_line_trimmed(&prompt),
+            launch_instructions: None,
             computer_use_access,
             app_controls_access,
             crossagent_access,

@@ -64,10 +64,32 @@ fn schedule_run_value(row: ScheduleRunRow) -> OpResult<Value> {
             let Some(mut result) = value.as_object().cloned() else {
                 return Err(failed("scheduled_task_runs.result must be an object"));
             };
+            // Older hosts stored only the read state, from the moment a run started.
+            if !result.contains_key("outcome") {
+                if row.status == "running" {
+                    result.clear();
+                } else {
+                    let full = schedule_run_result(
+                        &row.status,
+                        row.summary.as_deref(),
+                        result
+                            .get("changedFiles")
+                            .and_then(Value::as_array)
+                            .map_or(&[], Vec::as_slice),
+                        result.get("stopReason").and_then(Value::as_str),
+                        row.completed_at.as_deref(),
+                    );
+                    result = full.as_object().cloned().unwrap_or_default();
+                }
+            }
             // The ledger columns win over the persisted copy.
-            result.insert("unread".into(), Value::Bool(row.unread == 1));
-            result.insert("archivedAt".into(), text_or_null(row.archived_at));
-            Value::Object(result)
+            if result.is_empty() {
+                Value::Null
+            } else {
+                result.insert("unread".into(), Value::Bool(row.unread == 1));
+                result.insert("archivedAt".into(), text_or_null(row.archived_at));
+                Value::Object(result)
+            }
         }
     };
     let automation_snapshot = match parse_json_column(
@@ -98,6 +120,39 @@ fn schedule_run_value(row: ScheduleRunRow) -> OpResult<Value> {
     run.insert("result".into(), result);
     run.insert("automationSnapshot".into(), automation_snapshot);
     Ok(Value::Object(run))
+}
+
+/// The `result` of a run in `status`, as `scheduleRunResultSchema` expects it.
+/// The unread and archive state here are only the initial ones.
+pub fn schedule_run_result(
+    status: &str,
+    summary: Option<&str>,
+    changed_files: &[Value],
+    stop_reason: Option<&str>,
+    completed_at: Option<&str>,
+) -> Value {
+    let (outcome, severity, unread) = match status {
+        "succeeded" if changed_files.is_empty() => ("unknown", "info", true),
+        "succeeded" => ("changed-files", "info", true),
+        "cancelled" | "skipped" => ("no-findings", "info", false),
+        "interrupted" | "waiting-for-approval" => ("needs-attention", "warning", true),
+        _ => ("needs-attention", "error", true),
+    };
+    let archived_at = completed_at.filter(|_| matches!(status, "cancelled" | "skipped"));
+    let changed_files: Vec<_> = changed_files
+        .iter()
+        .filter(|path| path.is_string())
+        .take(100)
+        .collect();
+    json!({
+        "outcome": outcome,
+        "summary": summary.map(|text| slice_utf16(text, 2_000)),
+        "severity": severity,
+        "unread": unread,
+        "archivedAt": archived_at,
+        "changedFiles": changed_files,
+        "stopReason": stop_reason.map(|text| slice_utf16(text, 1_000)),
+    })
 }
 
 /// `dbListScheduleRuns`: one schedule's run history, newest first, capped by
@@ -449,6 +504,59 @@ fn optional_source(object: &Map<String, Value>) -> bool {
 fn slice_utf16(value: &str, max_units: usize) -> String {
     let units = value.encode_utf16().take(max_units).collect::<Vec<_>>();
     String::from_utf16_lossy(&units)
+}
+
+#[cfg(test)]
+mod stored_result_tests {
+    use super::*;
+
+    fn read(status: &str, result: &str) -> Result<Value, String> {
+        let row = ScheduleRunRow {
+            id: "r".into(),
+            schedule_id: "s".into(),
+            thread_id: "t".into(),
+            scheduled_for: None,
+            trigger: None,
+            attempt: None,
+            iteration: None,
+            started_at: "2026-01-01T00:00:00.000Z".into(),
+            completed_at: Some("2026-01-01T00:01:00.000Z".into()),
+            status: status.into(),
+            summary: None,
+            error: None,
+            result: Some(result.into()),
+            automation_snapshot: None,
+            unread: 1,
+            archived_at: None,
+        };
+        Ok(schedule_run_value(row).map_err(|error| error.message)?["result"].clone())
+    }
+
+    #[test]
+    fn partial_results_of_older_hosts_read_as_complete_results() -> Result<(), String> {
+        let partial = r#"{"version":1,"unread":true,"archivedAt":null}"#;
+        assert_eq!(read("running", partial)?, Value::Null);
+        for (status, outcome, severity) in [
+            ("succeeded", "unknown", "info"),
+            ("failed", "needs-attention", "error"),
+            ("cancelled", "no-findings", "info"),
+            ("interrupted", "needs-attention", "warning"),
+        ] {
+            assert_eq!(
+                read(status, partial)?,
+                json!({
+                    "outcome": outcome, "summary": null, "severity": severity,
+                    "unread": true, "archivedAt": null, "changedFiles": [],
+                    "stopReason": null
+                }),
+                "{status}"
+            );
+        }
+        let complete = r#"{"outcome":"findings","summary":"kept","severity":"info",
+            "unread":false,"archivedAt":null,"changedFiles":[],"stopReason":null}"#;
+        assert_eq!(read("succeeded", complete)?["summary"], "kept");
+        Ok(())
+    }
 }
 
 #[cfg(test)]

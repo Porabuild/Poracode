@@ -65,6 +65,7 @@ poracode-paths = { path = "../crates/poracode-paths" }
 poracode-supervisor = { path = "../crates/poracode-supervisor" }
 notify = "=9.0.0"
 regex = "1"
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
 rusqlite = { workspace = true, features = ["backup", "functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

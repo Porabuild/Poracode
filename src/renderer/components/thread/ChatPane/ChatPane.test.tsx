@@ -954,6 +954,26 @@ describe("ChatPane", () => {
     expect(metrics.getScrollTop()).toBe(300);
   });
 
+  it("streams assistant text without rerendering the outer chat row for each delta", async () => {
+    const thread = makeThread();
+    seedAssistantMessage(thread.id, "stream begins");
+    localStorage.setItem("lc-chat-debug-renders", "1");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      renderChatPane(thread);
+      await screen.findByText(/stream begins/);
+      const rowRender = expect.objectContaining({ itemId: ASSISTANT_ITEM_ID });
+      expect(log).toHaveBeenCalledWith("[lc-chat-debug] ChatItemRow render", rowRender);
+      log.mockClear();
+      for (let i = 0; i < 25; i++) act(() => appendAssistantText(thread.id, ` chunk${i}`));
+      await screen.findByText(/chunk23 chunk24/);
+      expect(log).not.toHaveBeenCalledWith("[lc-chat-debug] ChatItemRow render", rowRender);
+    } finally {
+      log.mockRestore();
+      localStorage.removeItem("lc-chat-debug-renders");
+    }
+  });
+
   it.each([
     ["wheel", "stream"],
     ["touch", "stream"],

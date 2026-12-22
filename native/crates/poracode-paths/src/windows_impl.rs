@@ -116,7 +116,7 @@ fn refused(refusal: Refusal) -> ContainmentError {
     ContainmentError::Refused(refusal)
 }
 
-/// `FILE_ATTRIBUTE_TAG_INFORMATION` вЂ” not exposed by the windows crate.
+/// `FILE_ATTRIBUTE_TAG_INFORMATION` — not exposed by the windows crate.
 #[repr(C)]
 struct AttributeTagInfo {
     file_attributes: u32,
@@ -384,7 +384,7 @@ fn canonical_prefix(handle: windows::Win32::Foundation::HANDLE) -> Option<String
     Some(normalize_prefix(&stripped))
 }
 
-/// Open `child` relative to `handle` as a directory вЂ” used for the `.`
+/// Open `child` relative to `handle` as a directory — used for the `.`
 /// self-reference that yields a fresh independent scan state.
 fn reopen_self(handle: windows::Win32::Foundation::HANDLE) -> Result<NtHandle, ContainmentError> {
     // NT rejects "." as an object name (STATUS_OBJECT_NAME_INVALID); a

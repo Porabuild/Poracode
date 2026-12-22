@@ -81,8 +81,9 @@ operations to its scope, and preserves incognito mode.
 The same tool uses the Memory Settings Dream and undo commands, the composer's
 thread mode command, and the Skills panel's suggestion actions. Dream runs
 coalesce across entry points, and suggestion decisions use exact pending IDs.
-Memory sync delegates to the desktop client that owns the existing paired
-grants and uses the same sync function as **Sync now**.
+Gap: the Rust host has no path to the desktop client that owns the paired grants,
+so `sync` is refused and **Sync now** stays client-only. Dream consolidates by rule;
+no model is called.
 
 `manage_experiment` uses the owning desktop's experiment authority for reads,
 rename, and manual crown selection. Mutations preserve the store-wide revision

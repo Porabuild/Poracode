@@ -1,6 +1,7 @@
 //! Starting and reopening threads.
 
 use super::*;
+use crate::thread_title;
 
 pub(super) fn handle_thread_start_existing(
     req: &V3Request<'_>,
@@ -40,6 +41,11 @@ pub(super) fn handle_thread_start_existing(
     if !db.thread_exists(thread_id) {
         return V3Response::error(404, "thread_not_found", "Thread not found.");
     }
+    if !session.is_some_and(AuthenticatedSession::is_app_window)
+        && let Err(error) = experiment_guard::refuse_candidates(db, [thread_id])
+    {
+        return V3Response::error(error.status, &error.code, &error.message);
+    }
     let ensure_running = body
         .get("ensureRunning")
         .and_then(Value::as_bool)
@@ -65,6 +71,18 @@ pub(super) fn handle_thread_start_existing(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if !body["providerSwitch"].is_null() {
+        let receipt = match CommandReceipt::claim(
+            cmd_id.as_deref().map(|id| (db, id)),
+            req.path,
+            session,
+            &body,
+        ) {
+            Ok(receipt) => receipt,
+            Err(resp) => return resp,
+        };
+        return switch_provider(ctx, &receipt, &body, Value::clone);
+    }
     run_receipted_supervisor_call(
         db,
         ctx,
@@ -74,6 +92,36 @@ pub(super) fn handle_thread_start_existing(
         "startThread",
         body,
     )
+}
+
+/// Runs the `providerSwitch` form of a thread start for both start routes.
+/// `reply` shapes the answer that the route sends and its receipt replays.
+pub(crate) fn switch_provider(
+    ctx: &V3DispatchContext<'_>,
+    receipt: &CommandReceipt<'_>,
+    payload: &Value,
+    reply: impl FnOnce(&Value) -> Value,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(db) => db,
+        Err(resp) => return resp,
+    };
+    match with_thread_commands(ctx, db, |commands| commands.switch_provider(payload)) {
+        Ok(started) => {
+            let reply = reply(&started);
+            receipt.complete(&reply);
+            V3Response::json(200, reply)
+        }
+        Err(failure) => {
+            if failure.dispatched {
+                receipt.uncertain();
+            } else {
+                receipt.fail();
+            }
+            let error = failure.error;
+            V3Response::error(error.status, &error.code, &error.message)
+        }
+    }
 }
 
 pub(super) fn handle_terminal_start(
@@ -197,18 +245,28 @@ pub(crate) fn build_reopen_launch_payload(
     Ok(Value::Object(launch))
 }
 
+/// Saves the row of a thread that is about to start and returns the payload of
+/// its launch. The database refuses the write when the thread changed since it
+/// was read here, and an existing thread keeps its place in the list.
 pub(super) fn persist_and_prepare_thread_start(
+    ctx: &V3DispatchContext<'_>,
     db: &crate::db::EmbeddedDb,
     thread_id: &str,
     body: &Value,
 ) -> Result<Value, V3Response> {
-    let project_id = body
-        .get("projectId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| V3Response::error(400, "invalid_request", "projectId is required."))?;
-    let project = db
-        .execute_op("read_project", &json!({ "id": project_id }))
-        .map_err(|e| V3Response::error(400, "invalid_project", &e.message))?;
+    let read = |op: &str, id: &Value| {
+        db.execute_op(op, &json!({ "id": id }))
+            .map_err(|e| V3Response::error(500, "database_error", &e.message))
+    };
+    let project_id = &body["projectId"];
+    if !project_id.is_string() {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "projectId is required.",
+        ));
+    }
+    let project = read("read_project", project_id)?;
     if project.is_null() {
         return Err(V3Response::error(
             404,
@@ -216,104 +274,53 @@ pub(super) fn persist_and_prepare_thread_start(
             "Project not found.",
         ));
     }
-    let saved = db
-        .execute_op("read_thread", &json!({ "id": thread_id }))
-        .ok()
-        .filter(|v| !v.is_null());
+    let saved = read("read_thread", &json!(thread_id))?;
+    refuse_changed_checkout(&project, &saved, body)?;
+
+    let first = |key: &str| match &body[key] {
+        Value::Null => saved[key].clone(),
+        value => value.clone(),
+    };
+    let or = |value: Value, default: Value| if value.is_null() { default } else { value };
+    let agent_kind = or(first("agentKind"), json!("claude"));
+    let mode = or(first("presentationMode"), json!("terminal"));
+    let title = match first("title") {
+        Value::Null => json!(derived_title(ctx, &agent_kind, &project["location"], body)),
+        title => title,
+    };
+    let mut config = or(first("config"), json!({}));
+    if saved["agentKind"] == agent_kind {
+        // Older clients omit these choices. They belong to the thread.
+        for key in crate::thread_commands::RETAINED_CONFIG {
+            if config.get(key).is_none() && !saved["config"][key].is_null() {
+                config[key] = saved["config"][key].clone();
+            }
+        }
+    }
 
     let now = now_iso();
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
-        .unwrap_or(0);
-    let agent_kind = body
-        .get("agentKind")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            saved
-                .as_ref()
-                .and_then(|s| s.get("agentKind").and_then(Value::as_str))
-        })
-        .unwrap_or("claude");
-    let config = body
-        .get("config")
-        .filter(|v| !v.is_null())
-        .cloned()
-        .or_else(|| saved.as_ref().and_then(|s| s.get("config").cloned()))
-        .unwrap_or_else(|| json!({}));
-    let presentation_mode = body
-        .get("presentationMode")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            saved
-                .as_ref()
-                .and_then(|s| s.get("presentationMode").and_then(Value::as_str))
-        })
-        .unwrap_or("terminal");
-    let title = body
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| {
-            saved
-                .as_ref()
-                .and_then(|s| s.get("title").and_then(Value::as_str).map(str::to_owned))
-        })
-        .or_else(|| {
-            body.get("prompt")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(60).collect())
-        })
-        .unwrap_or_else(|| "New thread".to_owned());
-    let worktree_path = saved
-        .as_ref()
-        .and_then(|s| s.get("worktreePath").and_then(Value::as_str))
-        .or_else(|| body.get("worktreePath").and_then(Value::as_str))
-        .map(str::to_owned);
-    let worktree_branch = saved
-        .as_ref()
-        .and_then(|s| s.get("worktreeBranch").and_then(Value::as_str))
-        .or_else(|| body.get("worktreeBranch").and_then(Value::as_str))
-        .map(str::to_owned);
-    let session_ref = saved
-        .as_ref()
-        .and_then(|s| s.get("sessionRef").cloned())
-        .filter(|v| !v.is_null());
-    let created_at = saved
-        .as_ref()
-        .and_then(|s| s.get("createdAt").and_then(Value::as_str))
-        .map(str::to_owned)
-        .unwrap_or_else(|| now.clone());
-
-    let mut thread_obj = Map::new();
-    thread_obj.insert("id".to_owned(), json!(thread_id));
-    thread_obj.insert("projectId".to_owned(), json!(project_id));
-    thread_obj.insert("title".to_owned(), json!(title));
-    thread_obj.insert("agentKind".to_owned(), json!(agent_kind));
-    if let Some(inst) = body
-        .get("agentInstanceId")
-        .or_else(|| saved.as_ref().and_then(|s| s.get("agentInstanceId")))
-        .filter(|v| !v.is_null())
-    {
-        thread_obj.insert("agentInstanceId".to_owned(), inst.clone());
-    }
-    thread_obj.insert("config".to_owned(), config.clone());
-    if let Some(sref) = &session_ref {
-        thread_obj.insert("sessionRef".to_owned(), sref.clone());
-    }
-    thread_obj.insert("status".to_owned(), json!("launching"));
-    thread_obj.insert("attention".to_owned(), json!("none"));
-    thread_obj.insert("canResumeWithConfig".to_owned(), json!(false));
-    thread_obj.insert("archived".to_owned(), json!(false));
-    thread_obj.insert("done".to_owned(), json!(false));
-    thread_obj.insert("starred".to_owned(), json!(false));
-    thread_obj.insert("presentationMode".to_owned(), json!(presentation_mode));
-    if presentation_mode != "terminal" {
-        thread_obj.insert("threadStatusSource".to_owned(), json!("server"));
+    let mut thread = json!({
+        "id": thread_id,
+        "projectId": project_id,
+        "title": title,
+        "agentKind": agent_kind,
+        "config": config,
+        "status": "launching",
+        "attention": "none",
+        "canResumeWithConfig": false,
+        "archived": false,
+        "done": false,
+        "starred": saved["starred"] == true,
+        "presentationMode": mode,
+        "createdAt": or(saved["createdAt"].clone(), json!(now)),
+        "updatedAt": now,
+        "activeTurnStartedAt": now,
+    });
+    if mode != "terminal" {
+        thread["threadStatusSource"] = json!("server");
     }
     for key in [
+        "agentInstanceId",
         "groupId",
         "groupName",
         "parentThreadId",
@@ -321,52 +328,44 @@ pub(super) fn persist_and_prepare_thread_start(
         "workspaceId",
         "forkedFrom",
     ] {
-        if let Some(val) = body
-            .get(key)
-            .or_else(|| saved.as_ref().and_then(|s| s.get(key)))
-            .filter(|v| !v.is_null())
-        {
-            thread_obj.insert(key.to_owned(), val.clone());
+        let value = first(key);
+        if !value.is_null() {
+            thread[key] = value;
         }
     }
-    if let Some(ref wp) = worktree_path {
-        thread_obj.insert("worktreePath".to_owned(), json!(wp));
+    // The saved checkout and session win over what the client last saw.
+    for key in ["worktreePath", "worktreeBranch"] {
+        let value = or(saved[key].clone(), body[key].clone());
+        if !value.is_null() {
+            thread[key] = value;
+        }
     }
-    if let Some(ref wb) = worktree_branch {
-        thread_obj.insert("worktreeBranch".to_owned(), json!(wb));
+    if !saved["sessionRef"].is_null() {
+        thread["sessionRef"] = saved["sessionRef"].clone();
     }
-    thread_obj.insert("createdAt".to_owned(), json!(created_at));
-    thread_obj.insert("updatedAt".to_owned(), json!(now));
-    thread_obj.insert("activeTurnStartedAt".to_owned(), json!(now));
 
-    db.execute_op(
-        "upsert_thread",
-        &json!({ "thread": Value::Object(thread_obj), "sortOrder": -now_ms }),
-    )
-    .map_err(|e| V3Response::error(400, "invalid_thread", &e.message))?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+    let write = json!({
+        "kind": "launch",
+        "thread": thread,
+        "expected": saved,
+        "sortOrder": -now_ms,
+    });
+    db.execute_op("catalog_save_thread", &write)
+        .map_err(|e| V3Response::error(409, "thread_changed", &e.message))?;
 
-    let project_location = match &worktree_path {
-        Some(wp) => crate::native_supervisor::sessions::apply_reopen_worktree_location(
-            &project["location"],
-            wp,
-        ),
-        None => project["location"].clone(),
-    };
-    let mut launch = Map::new();
-    launch.insert("threadId".to_owned(), json!(thread_id));
-    launch.insert("projectId".to_owned(), json!(project_id));
-    launch.insert("projectLocation".to_owned(), project_location);
-    launch.insert("agentKind".to_owned(), json!(agent_kind));
-    launch.insert("config".to_owned(), config);
-    launch.insert("presentationMode".to_owned(), json!(presentation_mode));
-    launch.insert("title".to_owned(), json!(title));
-    launch.insert(
-        "initialSize".to_owned(),
-        body.get("initialSize")
-            .filter(|v| !v.is_null())
-            .cloned()
-            .unwrap_or_else(|| json!({ "cols": 120, "rows": 30 })),
-    );
+    let mut launch = json!({
+        "threadId": thread_id,
+        "projectId": project_id,
+        "projectLocation": crate::worktree_location::thread_location(&project["location"], &thread),
+        "agentKind": agent_kind,
+        "config": config,
+        "presentationMode": mode,
+        "title": title,
+        "initialSize": or(body["initialSize"].clone(), json!({ "cols": 120, "rows": 30 })),
+    });
     for key in [
         "agentInstanceId",
         "prompt",
@@ -375,12 +374,69 @@ pub(super) fn persist_and_prepare_thread_start(
         "automaticPrompt",
         "clientContext",
     ] {
-        if let Some(val) = body.get(key).filter(|v| !v.is_null()) {
-            launch.insert(key.to_owned(), val.clone());
+        if !body[key].is_null() {
+            launch[key] = body[key].clone();
         }
     }
-    if let Some(sref) = session_ref {
-        launch.insert("sessionRef".to_owned(), sref);
+    if !saved["sessionRef"].is_null() {
+        launch["sessionRef"] = saved["sessionRef"].clone();
     }
-    Ok(Value::Object(launch))
+    Ok(launch)
+}
+
+/// A client with an old copy of the thread must not start an agent in a folder
+/// that the thread no longer uses.
+fn refuse_changed_checkout(project: &Value, saved: &Value, body: &Value) -> Result<(), V3Response> {
+    let Some(path) = saved["worktreePath"].as_str().filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    let windows = project["location"]["kind"] == "windows";
+    let key = |path: &str| crate::thread_commands::worktree_key(path, windows);
+    let moved = body["worktreePath"]
+        .as_str()
+        .is_some_and(|requested| !requested.is_empty() && key(requested) != key(path));
+    if !moved && saved["projectId"] == body["projectId"] {
+        return Ok(());
+    }
+    Err(V3Response::error(
+        409,
+        "thread_checkout_conflict",
+        "The saved thread checkout changed before launch.",
+    ))
+}
+
+fn derived_title(
+    ctx: &V3DispatchContext<'_>,
+    agent_kind: &Value,
+    location: &Value,
+    body: &Value,
+) -> String {
+    let prompt = body["prompt"].as_str().unwrap_or_default();
+    let prompt = thread_title::title_prompt(prompt, &body["segments"]);
+    // Only a slash command needs the provider's list of title commands.
+    let commands = if thread_title::is_slash_command(&prompt) {
+        let distros: Vec<&Value> = location.get("distro").into_iter().collect();
+        let statuses =
+            ctx.call_supervisor_opt("getAgentStatuses", json!({ "wslDistros": distros }));
+        let statuses = statuses.and_then(Result::ok).unwrap_or_default();
+        let rows = match location["distro"].as_str() {
+            Some(distro) => &statuses["wsl"][distro],
+            None => &statuses["windows"],
+        };
+        rows.as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["kind"] == *agent_kind)
+            .map(|row| row["capabilities"]["threadTitleCommands"].clone())
+            .unwrap_or_default()
+    } else {
+        Value::Null
+    };
+    let title =
+        thread_title::make_thread_title(thread_title::strip_title_command(&prompt, &commands));
+    if title.is_empty() {
+        "New thread".to_owned()
+    } else {
+        title
+    }
 }

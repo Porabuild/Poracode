@@ -320,6 +320,8 @@ describe("structured workload managed-cell integration", () => {
     const markers = prepareStructuredWorkloadMarkers(root);
     expect(existsSync(markers.directory)).toBe(true);
     expect(markers.readyMarkerPath.startsWith(root)).toBe(true);
+    writeFileSync(markers.cancelMarkerPath, "");
+    expect(readStructuredWorkloadMarker(markers.cancelMarkerPath)).toBeNull();
     writeFileSync(markers.cancelMarkerPath, "1");
     expect(readStructuredWorkloadMarker(markers.cancelMarkerPath)).toBe("1");
     expect(readStructuredWorkloadMarker(join(root, "absent.marker"))).toBeNull();

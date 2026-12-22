@@ -1,13 +1,16 @@
 //! Remote-v3 thread, history, terminal, runtime-gap, and thread-transfer route handlers.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::auth::AuthenticatedSession;
+use crate::command::{CommandError, Outcome};
 use crate::command_receipts::CommandReceipt;
+use crate::experiment_guard;
+use crate::thread_commands::{RemoveThreads, ThreadCommands};
 use poracode_hostdb_writer::writer::now_iso;
 
 use super::session::{map_catalog_read_result, resolve_catalog_caps, strip_null_keys};

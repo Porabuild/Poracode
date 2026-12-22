@@ -1763,6 +1763,7 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
     assert_eq!(body["projects"].as_array().expect("projects").len(), 1);
     assert_eq!(body["threads"].as_array().expect("threads").len(), 1);
 
+    // There is no unversioned search that scans raw transcript payloads.
     let (status, body) = http_json(
         &addr,
         "GET",
@@ -1770,22 +1771,8 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
         Some(&access),
         None,
     );
-    assert_eq!(status, 200, "{body}");
-    assert!(
-        body["results"]
-            .as_array()
-            .expect("results")
-            .iter()
-            .any(|hit| hit["threadId"] == "t-seed"),
-        "{body}"
-    );
-
-    // An empty query is refused instead of dumping the whole database.
-    for path in ["/api/search/conversations?q=", "/api/search/conversations"] {
-        let (status, body) = http_json(&addr, "GET", path, Some(&access), None);
-        assert_eq!(status, 400, "{path}: {body}");
-        assert_eq!(body["error"]["code"], json!("invalid_search_query"));
-    }
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_search_query"));
 
     // JSON/auth responses carry the safe header set.
     let auth_header = format!("Bearer {access}");

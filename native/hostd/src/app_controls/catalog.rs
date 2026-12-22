@@ -171,10 +171,21 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         tool(
             "search",
             "settings",
-            "Search conversations across the host database.",
+            "Search across the app. 'threads' matches titles; 'messages' searches saved user text and final assistant replies, including archived and unopened chats (excludes delegated threads and subagent/tool/reasoning content). 'projects' matches names/paths; 'files' requires projectId. 'all' includes titles, messages, projects and optional files. Message pages contain excerpts and threadId/itemId, at most 50 hits; pass their nextCursor with the same query/filter and scope 'messages' or 'all'. A cursor returns only messages, without repeating other search results. indexing=true means saved text is still being indexed; repeat the first page to finish indexing.",
             true,
             true,
-            json!({"type":"object","required":["query"],"properties":{"query":{"type":"string"}}}),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "minLength": 1, "maxLength": 500 },
+                    "scope": { "type": "string", "enum": ["threads", "messages", "projects", "files", "all"] },
+                    "projectId": { "type": "string" },
+                    "cursor": { "type": "string", "maxLength": 1024 },
+                    "includeArchived": { "type": "boolean" },
+                },
+            }),
         ),
         tool(
             "git_status",
@@ -314,54 +325,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
         ),
         tool(
-            "list_schedules",
-            "schedules",
-            "List scheduled tasks.",
-            true,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "create_schedule",
-            "schedules",
-            "Create a scheduled task.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "update_schedule",
-            "schedules",
-            "Update a scheduled task.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "delete_schedule",
-            "schedules",
-            "Delete a scheduled task.",
-            false,
-            false,
-            json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
-        ),
-        tool(
-            "list_schedule_runs",
-            "schedules",
-            "List runs for a schedule.",
-            true,
-            false,
-            json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
-        ),
-        tool(
-            "list_schedule_run_inbox",
-            "schedules",
-            "List schedule run inbox items.",
-            true,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
             "pr_watch",
             "schedules",
             "List, upsert, or delete PR watches.",
@@ -369,31 +332,9 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             false,
             json!({"type":"object"}),
         ),
-        tool(
-            "memory_list",
-            "memory",
-            "List memory entries.",
-            true,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "memory_save",
-            "memory",
-            "Save a memory entry.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "memory_delete",
-            "memory",
-            "Delete a memory entry.",
-            false,
-            false,
-            json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
-        ),
     ];
     tools.extend(projects::specs());
+    tools.extend(schedules::specs());
+    tools.extend(memory::specs());
     tools
 }

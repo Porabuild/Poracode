@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { useAppStore } from "./appStore";
 import { createThreadRuntimeItemSubscriptions } from "./threadRuntimeItemSubscriptions";
 import { useThreadHistoryIndexStore } from "./threadHistoryIndexStore";
@@ -52,10 +52,18 @@ const NOOP_UNSUBSCRIBE = () => {};
 
 /** Item selectors for other threads never run on a live delta for this thread. */
 export function useThreadRuntimeItem(threadId: string, itemId: string | undefined) {
-  return useSyncExternalStore(
-    (notify) => {
+  return useThreadRuntimeItemSelector(threadId, itemId, (item) => item);
+}
+
+export function useThreadRuntimeItemSelector<T>(
+  threadId: string,
+  itemId: string | undefined,
+  select: (item: RuntimeChatItem | undefined) => T,
+) {
+  const subscribeItem = useCallback(
+    (notify: () => void) => {
       if (itemId === undefined) return NOOP_UNSUBSCRIBE;
-      const unsubscribeRuntime = subscribe(threadId, notify);
+      const unsubscribeRuntime = subscribe(threadId, itemId, notify);
       const unsubscribeIndex = useThreadHistoryIndexStore.subscribe((state, previous) => {
         if (state.byThreadId[threadId] !== previous.byThreadId[threadId]) notify();
       });
@@ -64,14 +72,18 @@ export function useThreadRuntimeItem(threadId: string, itemId: string | undefine
         unsubscribeIndex();
       };
     },
-    () => readThreadRuntimeItem(threadId, itemId),
+    [threadId, itemId],
+  );
+  return useSyncExternalStore(
+    subscribeItem,
+    () => select(readThreadRuntimeItem(threadId, itemId)),
     () => {
-      if (itemId === undefined) return undefined;
-      return (
+      if (itemId === undefined) return select(undefined);
+      return select(
         useAppStore.getInitialState().runtimeItemsByIdByThread[threadId]?.[itemId] ??
-        useThreadHistoryIndexStore
-          .getInitialState()
-          .byThreadId[threadId]?.items.find((candidate) => candidate.id === itemId)
+          useThreadHistoryIndexStore
+            .getInitialState()
+            .byThreadId[threadId]?.items.find((candidate) => candidate.id === itemId),
       );
     },
   );

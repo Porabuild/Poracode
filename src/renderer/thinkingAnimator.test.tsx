@@ -272,6 +272,28 @@ describe("thinkingAnimator", () => {
     expect(vi.getTimerCount()).toBe(1);
   });
 
+  it("does not rewrite an unchanged animation frame when activity repeats", () => {
+    const view = render(
+      <>
+        <ShimmerProbe active />
+        <BrainProbe active />
+      </>,
+    );
+    // The brain joins an existing timer and receives its first frame on the next tick.
+    vi.advanceTimersByTime(50);
+    const shimmer = view.getByTestId("shimmer").style;
+    const path = view.getByTestId("p0").style;
+    const position = vi.spyOn(shimmer, "backgroundPositionX", "set");
+    const opacity = vi.spyOn(path, "opacity", "set");
+    document.documentElement.setAttribute("data-app-unfocused", "");
+    window.dispatchEvent(new Event("blur"));
+    expect(position).not.toHaveBeenCalled();
+    expect(opacity).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(position).toHaveBeenCalledTimes(1);
+    expect(opacity).toHaveBeenCalledTimes(1);
+  });
+
   it("fires the three brain path groups out of phase", () => {
     const { getByTestId } = render(<BrainProbe active={true} />);
     // At t=0 the groups (delays 0 / 0.6s / 1.2s) sit at different points of the

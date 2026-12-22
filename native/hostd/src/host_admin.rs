@@ -28,6 +28,7 @@ use uuid::Uuid;
 use crate::auth::{ALL_SCOPES, AuthError, AuthStore, OPERATOR_SCOPES, PairingOptions};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
+use crate::native_supervisor::git_workspace::strip_windows_verbatim;
 use crate::settings_authority::{SettingsAuthority, SettingsAuthorityError, SettingsWriteOptions};
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
@@ -813,6 +814,7 @@ impl HostAdminService {
             if !canonical.is_dir() {
                 return Err(format!("Project path is not a directory: {native_path}"));
             }
+            let canonical = strip_windows_verbatim(&canonical);
             if let Some(obj) = location.as_object_mut() {
                 obj.insert(
                     "path".to_owned(),

@@ -517,8 +517,12 @@ impl GitWorkspaceService {
                     &candidate_name,
                     root_override,
                     omit_repo_dir,
-                );
-                if !Path::new(&candidate_path).exists() {
+                )?;
+                let on_host = match &location {
+                    ProjectLocation::Wsl { distro, .. } => to_wsl_unc_path(distro, &candidate_path),
+                    _ => candidate_path.clone(),
+                };
+                if !Path::new(&on_host).exists() {
                     chosen_path = Some(candidate_path);
                     break;
                 }
