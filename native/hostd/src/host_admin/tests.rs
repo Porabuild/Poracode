@@ -1,3 +1,6 @@
+use super::plugins::{
+    catalog_install_state, native_catalog_result, plugin_enable_state, summarize_plugin_inventory,
+};
 use super::*;
 use crate::auth::AuthStore;
 use tempfile::TempDir;
