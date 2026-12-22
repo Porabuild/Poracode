@@ -609,12 +609,25 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
   }
 });
 
-void test("Windows fast builds join execd and the server batch before building the web app", async () => {
+void test("Windows fast builds join installation, launchers and the server batch before the web build", async () => {
   const { steps } = (await readWorkflow("_server-artifact.yml")).jobs.build_windows;
-  const { run } = steps.find((step) => step.name === "Build and assemble the server artifact");
-  const throughWebBuild = run.slice(0, run.indexOf("REQUIRE_ARGS=()"));
-  assert.match(throughWebBuild, /prepare-execd\.mjs --if-supported &\n/u);
-  const build = (batchStatus, execdStatus, profile = "ci-release") =>
+  const install = steps.find((step) => step.run?.includes("ci-install-build-deps.sh server"));
+  const assemble = steps.find((step) => step.name === "Build and assemble the server artifact");
+  assert.ok(steps.indexOf(install) < steps.indexOf(assemble));
+  for (const key of ["PORACODE_NATIVE_CARGO_PROFILE", "PORACODE_EXECD_HOST_ONLY"])
+    assert.equal(install.env[key], assemble.env[key]);
+  assert.match(
+    install.run,
+    /\) &\s+install_pid=\$![\s\S]*prebuild-native-workspace[\s\S]*wait "\$install_pid"/u,
+  );
+  const throughWebBuild = assemble.run.slice(0, assemble.run.indexOf("REQUIRE_ARGS=()"));
+  const build = (
+    batchStatus,
+    execdStatus,
+    profile = "ci-release",
+    installStatus = 0,
+    ownerStatus = 0,
+  ) =>
     spawnSync(
       "bash",
       [
@@ -624,12 +637,21 @@ void test("Windows fast builds join execd and the server batch before building t
     PORACODE_NATIVE_CARGO_PROFILE=$1
     batch_status_stub=$2
     execd_status_stub=$3
+    install_status_stub=$4
+    owner_status_stub=$5
+    set -e
+    bash() { echo "$*"; return "$install_status_stub"; }
     bun() { echo "$*"; }
     node() {
+      if [[ "$1" == scripts/prepare-pty-job-owner.mjs ]]; then
+        echo "$*"
+        return "$owner_status_stub"
+      fi
       if [[ "$1" == scripts/prepare-execd.mjs ]]; then
         echo "execd"
         return "$execd_status_stub"
       fi
+      [[ "$*" == "scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-pc-windows-msvc" ]] || return 1
       [[ "$CARGO_TERM_VERBOSE" == true && "$CARGO_TERM_COLOR" == never ]] || return 1
       echo '       Fresh unchanged'
       echo '       Dirty native-dep: the env variable CC changed' >&2
@@ -637,24 +659,40 @@ void test("Windows fast builds join execd and the server batch before building t
       if [[ "$batch_status_stub" != 0 ]]; then echo 'error: build failed' >&2; fi
       return "$batch_status_stub"
     }
+    (
+      ${install.run}
+    )
     ${throughWebBuild}
   `,
         "server-build",
         profile,
         String(batchStatus),
         String(execdStatus),
+        String(installStatus),
+        String(ownerStatus),
       ],
       { encoding: "utf8" },
     );
   const success = build(0, 0);
   assert.equal(success.status, 0, success.stderr);
-  assert.match(success.stdout, /execd[\s\S]*run build:web/u);
+  assert.match(
+    success.stdout,
+    /ci-install-build-deps\.sh server[\s\S]*prepare-pty-job-owner\.mjs --if-supported --host-only[\s\S]*execd[\s\S]*run build:web/u,
+  );
+  assert.equal(success.stdout.match(/Dirty native-dep/gu)?.length, 1);
+  const installFailure = build(0, 0, "ci-release", 44);
+  assert.equal(installFailure.status, 44, installFailure.stderr);
+  assert.doesNotMatch(installFailure.stdout, /prepare-pty|execd|run build:web/u);
+  const ownerFailure = build(0, 0, "ci-release", 0, 45);
+  assert.equal(ownerFailure.status, 45, ownerFailure.stderr);
+  assert.doesNotMatch(ownerFailure.stdout, /execd|run build:web/u);
   const launcher = build(0, 43);
   assert.equal(launcher.status, 43, launcher.stderr);
   assert.doesNotMatch(launcher.stdout, /run build:web/u);
   const release = build(42, 43, "release");
   assert.equal(release.status, 0, release.stderr);
-  assert.doesNotMatch(release.stdout, /execd|Dirty/u);
+  assert.match(release.stdout, /ci-install-build-deps\.sh server[\s\S]*run build:web/u);
+  assert.doesNotMatch(release.stdout, /prepare-pty|execd|Dirty/u);
   const result = build(42, 0);
   assert.equal(result.status, 42, result.stderr);
   assert.doesNotMatch(result.stdout, /run build:web/u);
@@ -1149,8 +1187,8 @@ void test("server and desktop stage WSL after Rust restore and before the build"
   ]) {
     const { steps } = (await readWorkflow(file)).jobs.build;
     const cache = steps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    const install = steps.findIndex(
-      (step) => step.run === `bash scripts/ci-install-build-deps.sh ${mode}`,
+    const install = steps.findIndex((step) =>
+      step.run?.includes(`bash scripts/ci-install-build-deps.sh ${mode}`),
     );
     assert.ok(
       cache >= 0 && cache < install && install < steps.findIndex((step) => step.name === build),
@@ -2043,12 +2081,10 @@ void test("native-helper-prepare resolves ci-release profiles, macOS fast triple
   assert.equal(isCurrent(bin, "fp-1", root, "release", { macHostArchOnly: false }), true);
   assert.equal(isCurrent(bin, "fp-1", root, "release", { macHostArchOnly: true }), false);
 
-  // prepare-execd.mjs CLI honors PORACODE_EXECD_HOST_ONLY=1 without clobbering argv.
-  const prepareExecdSource = await readFile(
-    new URL("./prepare-execd.mjs", import.meta.url),
-    "utf8",
-  );
-  assert.match(prepareExecdSource, /process\.env\.PORACODE_EXECD_HOST_ONLY === "1"/u);
+  for (const helper of ["execd", "pty-job-owner"]) {
+    const source = await readFile(new URL(`./prepare-${helper}.mjs`, import.meta.url), "utf8");
+    assert.match(source, /process\.env\.PORACODE_EXECD_HOST_ONLY === "1"/u);
+  }
 });
 
 void test("release builds use ThinLTO, skip per-helper clean, parallelize Windows arm64 helpers, and avoid off-master cache bloat", async () => {
