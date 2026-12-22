@@ -298,6 +298,39 @@ fn muse_session_disables_automatic_updates_in_both_modes() {
 }
 
 #[test]
+fn muse_launch_follows_the_approval_policy() {
+    use super::*;
+    for (policy, mode, sandbox) in [
+        (None, "onRequest", true),
+        (Some("on-request"), "onRequest", true),
+        (Some("untrusted"), "promptUnmatched", true),
+        (Some("read-only"), "promptUnmatched", true),
+        (Some("never"), "allowAll", true),
+        (Some("yolo"), "allowAll", false),
+    ] {
+        assert_eq!(muse_approval_mode(policy).as_str(), mode, "{policy:?}");
+        let args = muse_serve_args(policy);
+        assert_eq!(args[..2], ["serve", "--trust-workspace"]);
+        assert_eq!(args.len() == 2, sandbox, "{policy:?}");
+    }
+}
+
+#[test]
+fn muse_approval_changes_never_cross_read_only() {
+    use super::*;
+    let change =
+        |from, to| muse_approval_change(from, to).map(|mode| mode.map(MuseApprovalMode::as_str));
+    assert_eq!(change(Some("never"), None), Ok(None));
+    assert_eq!(change(Some("never"), Some("never")), Ok(None));
+    assert_eq!(
+        change(Some("never"), Some("untrusted")),
+        Ok(Some("promptUnmatched"))
+    );
+    assert!(change(Some("read-only"), Some("never")).is_err());
+    assert!(change(None, Some("read-only")).is_err());
+}
+
+#[test]
 fn deepseek_policy_disables_telemetry_and_controls_session_approval() {
     let mut args = vec!["acp".to_owned()];
     let dir = super::stage_deepseek_policy(

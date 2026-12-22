@@ -132,6 +132,44 @@ pub(super) fn muse_interrupt_frame(session_id: &str, turn_id: Option<&str>) -> V
     })
 }
 
+const READ_ONLY: &str = "read-only";
+
+pub(super) fn muse_approval_mode(policy: Option<&str>) -> MuseApprovalMode {
+    match policy {
+        Some(READ_ONLY | "untrusted" | "promptUnmatched") => MuseApprovalMode::PromptUnmatched,
+        Some("never" | "yolo" | "bypassPermissions" | "allowAll") => MuseApprovalMode::AllowAll,
+        _ => MuseApprovalMode::OnRequest,
+    }
+}
+
+/// Muse connects to no MCP server of a session, and says nothing about it,
+/// unless the workspace is trusted.
+pub(super) fn muse_serve_args(policy: Option<&str>) -> Vec<String> {
+    let mut args = vec!["serve".to_owned(), "--trust-workspace".to_owned()];
+    if matches!(policy, Some("yolo" | "bypassPermissions")) {
+        args.push("--disable-sandbox".to_owned());
+    }
+    args
+}
+
+/// The approval mode to switch to, if the policy changed. Muse fixes the
+/// read-only profile when a session opens.
+pub(super) fn muse_approval_change(
+    current: Option<&str>,
+    next: Option<&str>,
+) -> Result<Option<MuseApprovalMode>, String> {
+    if next.is_none() || next == current {
+        return Ok(None);
+    }
+    if (next == Some(READ_ONLY)) != (current == Some(READ_ONLY)) {
+        return Err(
+            "Muse read-only permissions are fixed when the session launches. Start a new thread to change them."
+                .to_owned(),
+        );
+    }
+    Ok(Some(muse_approval_mode(next)))
+}
+
 pub(super) fn open_muse_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -145,7 +183,7 @@ pub(super) fn open_muse_session(
     let args = config
         .args_override
         .clone()
-        .unwrap_or_else(|| vec!["serve".to_owned()]);
+        .unwrap_or_else(|| muse_serve_args(config.approval_mode.as_deref()));
     let mode = if config
         .env
         .get(MUSE_CONTRIBUTOR_MODE_ENV)
@@ -175,8 +213,14 @@ pub(super) fn open_muse_session(
     } else {
         &[][..]
     };
+    let read_only = config.approval_mode.as_deref() == Some(READ_ONLY);
     let initialized = client
-        .initialize_with_capabilities(&config.client_name, &config.client_version, requested)
+        .initialize_with_capabilities(
+            &config.client_name,
+            &config.client_version,
+            requested,
+            read_only,
+        )
         .map_err(|err| {
             let _ = writer_for_handle.close();
             err.to_string()
@@ -193,20 +237,31 @@ pub(super) fn open_muse_session(
         None
     };
 
-    let approval = match config.approval_mode.as_deref() {
-        Some("never" | "allowAll") => MuseApprovalMode::AllowAll,
-        Some("promptUnmatched") => MuseApprovalMode::PromptUnmatched,
-        _ => MuseApprovalMode::OnRequest,
+    let permission_profile = if read_only {
+        let profile = client.read_only_profile().ok().flatten().ok_or_else(|| {
+            let _ = writer_for_handle.close();
+            "This Muse version has no read-only permission profile. Update Muse or choose another permission mode."
+                .to_owned()
+        })?;
+        Some(profile)
+    } else {
+        None
     };
+    let approval = muse_approval_mode(config.approval_mode.as_deref());
 
     let session = if let Some(resume_id) = &config.resume_session_id {
         let mut req = MuseResumeSession::new(resume_id);
         client.reader_mut().deadline = Some(Instant::now() + request_timeout);
         req.mcp_servers = mcp_servers;
+        req.permission_profile = permission_profile;
         if let Some(m) = &config.model {
             req = req.with_model(m);
         }
-        client.resume_session(&req)
+        // A resumed session keeps the approval mode that it was saved with.
+        client.resume_session(&req).and_then(|session| {
+            client.set_approval_mode(&session.session_id, approval)?;
+            Ok(session)
+        })
     } else {
         let model = config.model.as_deref().unwrap_or("default");
         let mut req = MuseStartSession::new(&config.cwd, model).with_approval_mode(approval);
@@ -214,6 +269,7 @@ pub(super) fn open_muse_session(
         req.provider_id = client.resolve_provider_id(model);
         client.reader_mut().deadline = Some(Instant::now() + request_timeout);
         req.mcp_servers = mcp_servers;
+        req.permission_profile = permission_profile;
         client.start_session(&req)
     }
     .map_err(|err| {
@@ -241,6 +297,7 @@ pub(super) fn open_muse_session(
     let worker_exited = Arc::clone(&exited_emitted);
     let worker_cancel = Arc::clone(&cancel_requested);
     let worker_muse_turn = Arc::clone(&active_muse_turn_id);
+    let worker_policy = config.approval_mode.clone();
     let effort = Arc::new(Mutex::new(config.reasoning_effort.clone()));
     let worker_effort = Arc::clone(&effort);
     let goal_tracking = Arc::new(AtomicBool::new(false));
@@ -256,6 +313,7 @@ pub(super) fn open_muse_session(
         .name(format!("provider-muse-{}", config.thread_id))
         .spawn(move || {
             let mut completed_turns = VecDeque::new();
+            let mut policy = worker_policy;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
@@ -266,11 +324,22 @@ pub(super) fn open_muse_session(
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         if let Some(turn_config) = turn_config {
-                            if let Some(model) =
-                                turn_config["model"].as_str().filter(|v| !v.is_empty())
-                                && let Err(err) = client.set_model(&worker_sid, model)
-                            {
-                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                            let model = turn_config["model"].as_str().filter(|v| !v.is_empty());
+                            let next = turn_config["approvalPolicy"].as_str();
+                            let applied = model
+                                .map_or(Ok(()), |model| client.set_model(&worker_sid, model))
+                                .map_err(|err| err.to_string())
+                                .and_then(|()| muse_approval_change(policy.as_deref(), next))
+                                .and_then(|mode| {
+                                    let Some(mode) = mode else { return Ok(()) };
+                                    client
+                                        .set_approval_mode(&worker_sid, mode)
+                                        .map_err(|err| err.to_string())?;
+                                    policy = next.map(str::to_owned);
+                                    Ok(())
+                                });
+                            if let Err(err) = applied {
+                                mapper.emit_error(worker_sink.as_ref(), &err);
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
                                     &turn_id,
