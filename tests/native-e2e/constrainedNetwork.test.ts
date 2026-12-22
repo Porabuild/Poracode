@@ -234,7 +234,7 @@ async function runCalibration(): Promise<Record<string, unknown>> {
     const sentHash = createHash("sha256").update(payload).digest("hex");
 
     // Imposed delay: one small round trip through the shaped path.
-    const probeSentAtMs = Date.now();
+    const probeSentAtMs = performance.now();
     socket.write("p\n");
     const probe = await new Promise<Buffer>((resolve, reject) => {
       const received: Buffer[] = [];
@@ -249,7 +249,7 @@ async function runCalibration(): Promise<Record<string, unknown>> {
       socket.once("error", reject);
       setTimeout(() => reject(new Error("calibration probe never echoed")), 10_000).unref();
     });
-    const probeRttMs = Date.now() - probeSentAtMs;
+    const probeRttMs = Math.round(performance.now() - probeSentAtMs);
     assert(probe.toString("utf8") === "p\n", "calibration probe must echo byte-exact");
     assert(
       probeRttMs >= 2 * oneWayDelayMs - 40,
@@ -260,7 +260,7 @@ async function runCalibration(): Promise<Record<string, unknown>> {
     // with the client HALF-CLOSING its request side (socket.end). The shaper
     // must forward the full paced echo back to the half-closed client before
     // propagating the echo server's FIN — truncation here fails the run.
-    const payloadSentAtMs = Date.now();
+    const payloadSentAtMs = performance.now();
     const received: Buffer[] = [];
     let endedCleanly = false;
     await new Promise<void>((resolve, reject) => {
@@ -284,7 +284,7 @@ async function runCalibration(): Promise<Record<string, unknown>> {
       socket.on("data", onChunk);
       socket.end(payload);
     });
-    const payloadElapsedMs = Date.now() - payloadSentAtMs;
+    const payloadElapsedMs = Math.round(performance.now() - payloadSentAtMs);
     const echoed = Buffer.concat(received).subarray(0, payload.length);
     // The propagated FIN follows the last paced byte; give it a bounded grace.
     await new Promise<void>((resolve) => {

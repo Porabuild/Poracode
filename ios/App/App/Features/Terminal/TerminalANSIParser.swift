@@ -179,6 +179,44 @@ enum TerminalANSIParser {
       }
     }
 
+    /// A row projected while the width was unknown can be longer than the PTY is
+    /// wide. The PTY had wrapped it, so wrap it the same way before positioning
+    /// inside it: clamping the cursor into the width would let the next output
+    /// overwrite text already on the row.
+    func wrapWidthlessRow(_ width: Int) {
+      let line = lines[row]
+      if line.count > width {
+        // Cut in one pass: a widthless row can hold the whole cell budget.
+        var pieces: [ArraySlice<Cell>] = []
+        var start = line.startIndex
+        while start < line.endIndex {
+          var end = min(start + width, line.endIndex)
+          // A wide glyph moves to the next row whole.
+          if end < line.endIndex && line[end].width == 0 { end -= 1 }
+          pieces.append(ArraySlice(Array(line[start..<end])))
+          start = end
+        }
+        var cursorPiece = 0
+        while cursorPiece < pieces.count - 1 && column >= pieces[cursorPiece].count {
+          column -= pieces[cursorPiece].count
+          cursorPiece += 1
+        }
+        lines.replaceSubrange(row...row, with: pieces)
+        // The last piece continues wherever the whole row did.
+        lineSoftWraps.insert(
+          contentsOf: repeatElement(true, count: pieces.count - 1),
+          at: row
+        )
+        renderedCells += pieces.count - 1
+        row += cursorPiece
+      }
+      if column >= width {
+        // Exactly at the edge of a full row is a pending wrap, not a column.
+        wrapPending = column == width && lines[row].count == width
+        column = width - 1
+      }
+    }
+
     /// Advance the absolute cursor offset to `index` and apply every width
     /// marker at or before it. Runs before each scalar and again at a CSI
     /// terminator so a width change inside an escape applies before the
@@ -196,9 +234,16 @@ enum TerminalANSIParser {
           // A pending wrap leaves the logical cursor one cell past the last
           // column; keep that position through the width change.
           if wrapPending { column += 1 }
+          let widthless = widthLimit == nil
           widthLimit = nextWidth
-          if let nextWidth { column = min(column, nextWidth - 1) }
           wrapPending = false
+          if let nextWidth {
+            if widthless {
+              wrapWidthlessRow(nextWidth)
+            } else {
+              column = min(column, nextWidth - 1)
+            }
+          }
         }
         changeIndex += 1
       }

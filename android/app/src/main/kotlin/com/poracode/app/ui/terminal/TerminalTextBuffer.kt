@@ -16,40 +16,7 @@ class TerminalTextBuffer(
 ) {
     private val lineUnitLimit = minOf(maxLineUtf16Units, TerminalCursorReconciler.MAX_TRANSCRIPT_UTF16_UNITS)
     private val lineCellLimit = 2 * lineUnitLimit
-    private data class Cell(val text: String, val style: TerminalAnsiStyle, val width: Int = 1)
-
-    private class Line {
-        var softWrapped = false
-        var cells = ArrayDeque<Cell>()
-            private set
-        var utf16Units = 0
-        private var peakCells = 0
-
-        fun add(cell: Cell) {
-            cells += cell
-            utf16Units += cell.text.length
-            peakCells = maxOf(peakCells, cells.size)
-        }
-
-        fun set(column: Int, cell: Cell) {
-            utf16Units += cell.text.length - cells[column].text.length
-            cells[column] = cell
-        }
-
-        fun trim(count: Int, fromStart: Boolean) {
-            repeat(count) {
-                val removed = if (fromStart) cells.removeFirst() else cells.removeLast()
-                utf16Units -= removed.text.length
-            }
-            // Erasing a large row must release its backing array, not only its cells.
-            if (cells.isEmpty() || cells.size < peakCells / 2) {
-                cells = ArrayDeque(cells)
-                peakCells = cells.size
-            }
-        }
-    }
-
-    private val lines = ArrayDeque<Line>().apply { add(Line()) }
+    private val lines = ArrayDeque<TerminalRow>().apply { add(TerminalRow()) }
     private var activeLineIndex = 0
     private var renderedCells = 0
     private var source = ""
@@ -128,9 +95,16 @@ class TerminalTextBuffer(
                     // past the right edge; keep that position across the
                     // transition instead of clamping onto the last cell.
                     if (wrapPending) cursorColumn += 1
+                    val widthless = columns == null
                     columns = next
-                    if (next != null) cursorColumn = minOf(cursorColumn, next - 1)
                     wrapPending = false
+                    if (next != null) {
+                        if (widthless) {
+                            wrapWidthlessRow(next)
+                        } else {
+                            cursorColumn = minOf(cursorColumn, next - 1)
+                        }
+                    }
                 }
                 markerIndex += 1
             }
@@ -140,6 +114,32 @@ class TerminalTextBuffer(
             index += charCount
         }
         reserveCells()
+    }
+
+    /**
+     * A row projected while the width was unknown can be longer than the PTY is
+     * wide. The PTY had wrapped it, so wrap it the same way before positioning
+     * inside it: clamping the cursor into the width would let the next output
+     * overwrite text already on the row.
+     */
+    private fun wrapWidthlessRow(width: Int) {
+        if (activeLine().cells.size > width) {
+            val rows = activeLine().wrapped(width)
+            lines.removeAt(activeLineIndex)
+            lines.addAll(activeLineIndex, rows)
+            renderedCells += rows.size - 1
+            var row = 0
+            while (row < rows.lastIndex && cursorColumn >= rows[row].cells.size) {
+                cursorColumn -= rows[row].cells.size
+                row += 1
+            }
+            activeLineIndex += row
+        }
+        if (cursorColumn >= width) {
+            // Exactly at the edge of a full row is a pending wrap, not a column.
+            wrapPending = cursorColumn == width && activeLine().cells.size == width
+            cursorColumn = width - 1
+        }
     }
 
     /** Usable observed width (20...400); anything else is an unknown span. */
@@ -264,7 +264,7 @@ class TerminalTextBuffer(
                 if (missing > 0) {
                     reserveCells(missing)
                     while (wrappedLine.cells.size < boundedColumns) {
-                        wrappedLine.add(Cell(" ", style))
+                        wrappedLine.add(TerminalCell(" ", style))
                         renderedCells += 1
                     }
                 } else {
@@ -291,10 +291,10 @@ class TerminalTextBuffer(
             }
         } else {
             canJoinPrevious = true
-            while (line.cells.size < cursorColumn + width) line.add(Cell(" ", style))
+            while (line.cells.size < cursorColumn + width) line.add(TerminalCell(" ", style))
             repeat(width) { eraseCell(line, cursorColumn + it) }
-            line.set(cursorColumn, Cell(text, style, width))
-            if (width == 2) line.set(cursorColumn + 1, Cell("", style, 0))
+            line.set(cursorColumn, TerminalCell(text, style, width))
+            if (width == 2) line.set(cursorColumn + 1, TerminalCell("", style, 0))
             if (boundedColumns == null) {
                 cursorColumn += width
             } else {
@@ -319,11 +319,11 @@ class TerminalTextBuffer(
         reserveCells()
     }
 
-    private fun activeLine(): Line = lines[activeLineIndex]
+    private fun activeLine(): TerminalRow = lines[activeLineIndex]
 
     private fun advanceRow(softWrapped: Boolean): Boolean {
         if (activeLineIndex == lines.lastIndex) {
-            lines += Line().apply { this.softWrapped = softWrapped }
+            lines += TerminalRow().apply { this.softWrapped = softWrapped }
             activeLineIndex = lines.lastIndex
             return true
         }
@@ -332,15 +332,15 @@ class TerminalTextBuffer(
         return false
     }
 
-    private fun eraseCell(line: Line, column: Int) {
+    private fun eraseCell(line: TerminalRow, column: Int) {
         if (column >= line.cells.size) return
         val width = line.cells[column].width
-        if (width == 0 && column > 0) line.set(column - 1, Cell(" ", style))
-        else if (width == 2 && column + 1 < line.cells.size) line.set(column + 1, Cell(" ", style))
-        line.set(column, Cell(" ", style))
+        if (width == 0 && column > 0) line.set(column - 1, TerminalCell(" ", style))
+        else if (width == 2 && column + 1 < line.cells.size) line.set(column + 1, TerminalCell(" ", style))
+        line.set(column, TerminalCell(" ", style))
     }
 
-    private fun trimLine(line: Line) {
+    private fun trimLine(line: TerminalRow) {
         if (line.utf16Units <= lineUnitLimit && line.cells.size <= lineCellLimit) return
         var removed = 0
         var remainingUnits = line.utf16Units
@@ -387,7 +387,7 @@ class TerminalTextBuffer(
 
     private fun clearScreen() {
         lines.clear()
-        lines += Line()
+        lines += TerminalRow()
         activeLineIndex = 0
         cursorColumn = 0
         wrapPending = false
@@ -399,7 +399,7 @@ class TerminalTextBuffer(
             (renderedCells + additional > MAX_RENDERED_CELLS || lines.size > maxLines)
         ) {
             // The active row must stay attached: evict the oldest non-active
-            // row and keep activeLineIndex on the same Line.
+            // row and keep activeLineIndex on the same row.
             val evictIndex = if (activeLineIndex > 0) 0 else 1
             val evicted = lines.removeAt(evictIndex)
             renderedCells -= evicted.cells.size + 1

@@ -349,6 +349,21 @@ fn contained_symlinks_and_root_replacement_are_resolved_on_each_listing() {
     );
 }
 
+// A clean file with stale stat data makes libgit2 2 refresh the index by default.
+fn stale_index(repo: &Path) -> Vec<u8> {
+    let file = repo.join("unchanged.txt");
+    fs::write(&file, "clean\n").expect("write unchanged file");
+    git(repo, &["add", "unchanged.txt"]);
+    git(repo, &["commit", "-m", "unchanged file"]);
+    fs::File::options()
+        .write(true)
+        .open(file)
+        .expect("open unchanged file")
+        .set_modified(std::time::UNIX_EPOCH)
+        .expect("change mtime");
+    fs::read(repo.join(".git/index")).expect("read index")
+}
+
 #[test]
 fn native_status_succeeds_without_git_in_path() {
     let temp = TempDir::new("no-git-status");
@@ -371,6 +386,7 @@ fn native_status_succeeds_without_git_in_path() {
             "git@github.com-work:poracode/status.git",
         ],
     );
+    let index = stale_index(&repo);
     fs::write(repo.join("tracked.txt"), "changed\nextra\n").expect("modified");
     fs::write(repo.join("new.txt"), "one\ntwo\n").expect("new");
     // Resolve Git inside the child environment: Rust's Windows launcher can
@@ -410,6 +426,10 @@ fn native_status_succeeds_without_git_in_path() {
         assert!(status.is_repo);
         assert_eq!(status.branch, "main");
         assert_eq!(status.unstaged.len(), 2);
+        assert_eq!(
+            fs::read(repo.join(".git/index")).expect("read index"),
+            index
+        );
         if detail == "full" {
             assert_eq!(status.total_insertions, 4);
             assert_eq!(status.total_deletions, 1);
@@ -777,6 +797,7 @@ fn checkpoint_writes_the_git_add_all_tree_without_git_subprocesses() {
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "base"]);
 
+    let index = stale_index(&repo);
     fs::write(repo.join("keep.txt"), "base\nchanged\n").expect("modify");
     fs::remove_file(repo.join("delete.txt")).expect("remove");
     fs::write(repo.join("new.txt"), "new\n").expect("new");
@@ -851,6 +872,7 @@ fn checkpoint_writes_the_git_add_all_tree_without_git_subprocesses() {
         "Poracode checkpoint\n\n{\"threadId\":\"thread\"}"
     );
     // The real index and HEAD are untouched by the checkpoint.
+    assert_eq!(fs::read(&index_path).expect("read index"), index);
     assert_eq!(
         git_stdout(&repo, &["diff", "--cached", "--name-status"], &[]),
         staged_before
