@@ -1,6 +1,8 @@
-//! Schedule timing and launch.
+//! Schedule timing and run records.
 
 use super::recurrence::Recurrence;
+use super::schedule_input::{Automation, ExecutionMode};
+use super::schedule_launch::LaunchError;
 use super::schedule_settlement::ended_run;
 use super::schedule_turn::{Outcome, TurnProgress};
 use super::*;
@@ -123,13 +125,21 @@ impl DurableServices {
             self.disable_schedule(task, schedule_id, None)?;
             return Ok(Attempt::Skipped);
         }
+        let automation = match &task["automation"] {
+            Value::Null => Automation::default(),
+            stored => match Automation::parse(stored) {
+                Ok(automation) => automation,
+                Err(error) => {
+                    self.disable_schedule(task, schedule_id, Some(&error))?;
+                    return Err(error);
+                }
+            },
+        };
         let run_id = Uuid::new_v4().to_string();
-        let thread_id = task
-            .pointer("/automation/mode/threadId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let thread_id = match &automation.mode {
+            ExecutionMode::NewThread => Uuid::new_v4().to_string(),
+            ExecutionMode::Heartbeat { target_thread_id } => target_thread_id.clone(),
+        };
 
         let iteration = task["iterationCount"].as_i64().unwrap_or(0) + 1;
         let cursor = self
@@ -162,6 +172,7 @@ impl DurableServices {
                     "iteration": iteration,
                     "startedAt": started_at,
                     "status": "running",
+                    "automationSnapshot": automation,
                 }
             }),
         );
@@ -231,15 +242,23 @@ impl DurableServices {
             };
         }
 
-        {
+        let target_busy = {
             let mut state = lock_unpoisoned(&self.schedule_state);
             for older in &mut state.unsaved {
                 if older.schedule_id == schedule_id {
                     older.schedule_update = None;
                 }
             }
-            state.in_flight.insert(schedule_id.to_owned(), run.clone());
-        }
+            // One run at a time may own a conversation.
+            let busy = state
+                .in_flight
+                .values()
+                .any(|run| run.thread_id == thread_id);
+            if !busy {
+                state.in_flight.insert(schedule_id.to_owned(), run.clone());
+            }
+            busy
+        };
 
         self.events.publish(json!({
             "type": "schedule-run-updated",
@@ -250,60 +269,33 @@ impl DurableServices {
             "status": "running",
         }));
 
-        let project_id_val = task.get("projectId").cloned().unwrap_or(Value::Null);
-        let project_location = project_id_val
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .and_then(|id| {
-                self.db.projects().ok().and_then(|doc| {
-                    doc.get("projects")
-                        .and_then(Value::as_array)
-                        .and_then(|rows| {
-                            rows.iter()
-                                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
-                                .and_then(|row| row.get("location").cloned())
-                        })
-                })
+        let launched = if target_busy {
+            Err(LaunchError {
+                stop_reason: "target-busy",
+                message: "Another automation is already using this conversation.".to_owned(),
             })
-            .unwrap_or(Value::Null);
+        } else {
+            self.launch_schedule_run(task, &automation.mode, &run_id, &thread_id)
+        };
 
-        let mut start_params = json!({
-            "threadId": thread_id,
-            "projectId": project_id_val,
-            "agentKind": task.get("agentKind").cloned().unwrap_or(json!("codex")),
-            "config": task.get("config").cloned().unwrap_or_else(|| json!({})),
-            "prompt": task.get("prompt").cloned().unwrap_or_else(|| json!("")),
-        });
-        if !project_location.is_null() {
-            start_params["projectLocation"] = project_location;
-        }
-
-        let launch_result = crate::native_supervisor::dispatch_native_or_bridge(
-            self.native_supervisor.as_deref(),
-            self.supervisor_bridge.as_deref(),
-            "startThread",
-            start_params,
-        )
-        .map_err(|e| e.to_string());
-
-        if let Err(err) = &launch_result {
+        if let Err(error) = launched {
             let _settle = lock_unpoisoned(&self.schedule_settle);
-            let active = {
+            let still_ours = target_busy || {
                 let mut state = lock_unpoisoned(&self.schedule_state);
-                let active = state
+                let live = state
                     .in_flight
                     .get(schedule_id)
                     .is_some_and(|run| run.run_id == run_id);
-                if active {
+                if live {
                     state.in_flight.remove(schedule_id);
                 }
-                active
+                live
             };
-            if active {
+            if still_ours {
                 let mut failed = ended_run(
                     schedule_id.to_owned(),
                     run,
-                    &Outcome::new("failed", Some(err), Some("launch-error")),
+                    &Outcome::new("failed", Some(&error.message), Some(error.stop_reason)),
                     &Value::Null,
                 );
                 if let Some(update) = &mut failed.schedule_update {

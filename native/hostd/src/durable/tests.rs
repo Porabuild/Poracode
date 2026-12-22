@@ -488,7 +488,14 @@ fn schedule_advances_before_fast_completion() {
                 "kind": "hello", "protocolVersion": 1, "role": "supervisor"
             }),
         );
-        let request = read_frame(&mut stream);
+        let mut request = read_frame(&mut stream);
+        if request["type"] == "getAgentStatuses" {
+            write_frame(
+                &mut stream,
+                &json!({"replyTo": request["id"], "ok": true, "data": {}}),
+            );
+            request = read_frame(&mut stream);
+        }
         assert_eq!(request["type"], "startThread");
         let thread_id = request["payload"]["threadId"].as_str().expect("thread id");
         let service = receive_service.recv().expect("service");

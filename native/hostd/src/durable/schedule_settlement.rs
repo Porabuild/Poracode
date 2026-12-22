@@ -69,12 +69,9 @@ impl DurableServices {
         {
             return;
         }
-        if let Err(error) = crate::native_supervisor::dispatch_native_or_bridge(
-            self.native_supervisor.as_deref(),
-            self.supervisor_bridge.as_deref(),
-            "interruptThread",
-            json!({ "threadId": thread_id }),
-        ) {
+        if let Err(error) =
+            self.supervisor_request("interruptThread", json!({ "threadId": thread_id }))
+        {
             eprintln!("poracode-hostd: could not interrupt scheduled run thread: {error}");
         }
     }

@@ -41,6 +41,8 @@ mod memory_capture;
 mod pr_watch;
 mod recurrence;
 mod schedule_input;
+mod schedule_launch;
+mod schedule_permissions;
 mod schedule_service;
 mod schedule_settlement;
 mod schedule_turn;
