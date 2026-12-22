@@ -466,6 +466,21 @@ describe("ModelOrderSection provider updates", () => {
     ).toHaveClass("min-h-9", "shrink-0", "items-center");
   });
 
+  it("distinguishes profiles with the same name by provider", () => {
+    statusesState.agentStatuses = [
+      makeStatus({ kind: "grok:work", label: "Work" }),
+      makeStatus({ kind: "claude:work", label: "Work" }),
+    ];
+    render(<ModelOrderSection />);
+
+    expect(screen.getByRole("button", { name: "Grok Build Work" })).toHaveTextContent(
+      "Grok Build Work",
+    );
+    expect(screen.getByRole("button", { name: "Claude Code Work" })).toHaveTextContent(
+      "Claude Code Work",
+    );
+  });
+
   it("opens the selected machine's provider profile by clicking its row button without nested buttons", () => {
     const profile = cursorWorkStatus();
     selectRemoteMachine({ ...remoteStatuses(), windows: [profile] });
