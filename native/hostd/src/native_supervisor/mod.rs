@@ -472,7 +472,7 @@ impl NativeSupervisor {
             return Some(Err(error.message));
         }
         if method == "cloneRepo" {
-            return Some(self.git_workspace.clone_repo(&payload, Some(&self.forges)));
+            return Some(self.git_workspace.clone_repo(payload, Some(&self.forges)));
         }
         if self.git_workspace.handles_method(method) {
             return Some(self.git_workspace.dispatch(method, payload));
