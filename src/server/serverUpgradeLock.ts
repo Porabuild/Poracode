@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { hostname as osHostname } from "node:os";
 import { join } from "node:path";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { restrictToOwner } from "@/shared/restrictToOwner";
 import { windowsSystemTool } from "@/shared/windowsSystemTool";
 
@@ -127,6 +128,26 @@ function defaultRun(command: string, args: readonly string[], timeoutMs: number)
   });
 }
 
+function windowsCreationTicks(pid: number, run?: ProcessIdentityDeps["run"]): string {
+  const hostd = run ? undefined : tryResolveHostdBinary();
+  if (hostd) {
+    try {
+      return defaultRun(
+        hostd,
+        ["--windows-process-ticks-v1", String(pid)],
+        WIN32_IDENTITY_TIMEOUT_MS,
+      );
+    } catch {
+      // An older installation can still be active while it is being upgraded.
+    }
+  }
+  return (run ?? defaultRun)(
+    windowsSystemTool("powershell"),
+    ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().Ticks`],
+    WIN32_IDENTITY_TIMEOUT_MS,
+  );
+}
+
 export function readProcessIdentity(pid: number, deps: ProcessIdentityDeps = {}): string | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   const platform = deps.platform ?? process.platform;
@@ -135,14 +156,9 @@ export function readProcessIdentity(pid: number, deps: ProcessIdentityDeps = {})
     const self = pid === process.pid && !deps.run;
     if (self && windowsSelfIdentity !== undefined) return windowsSelfIdentity;
     // Process creation time in .NET ticks (UTC) distinguishes a reused PID.
-    // Any failure (no PowerShell, constrained language mode, timeout) is null:
-    // callers then keep the conservative "live PID is the holder" behavior.
+    // Unknown identity keeps the conservative "live PID is the holder" behavior.
     try {
-      const output = (deps.run ?? defaultRun)(
-        windowsSystemTool("powershell"),
-        ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().Ticks`],
-        WIN32_IDENTITY_TIMEOUT_MS,
-      ).trim();
+      const output = windowsCreationTicks(pid, deps.run).trim();
       if (!/^\d{10,20}$/u.test(output)) return null;
       const identity = `win32:${output}`;
       if (self) windowsSelfIdentity = identity;

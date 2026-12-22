@@ -176,6 +176,7 @@ describe("win32 process identity", () => {
     const run = vi.fn<() => string>().mockReturnValueOnce("").mockReturnValue("638912345678901234");
     vi.resetModules();
     vi.doMock("node:child_process", () => ({ execFileSync: run }));
+    vi.doMock("@/shared/native/hostdBinary", () => ({ tryResolveHostdBinary: () => "hostd.exe" }));
     try {
       const { readProcessIdentity: read } = await import("./serverUpgradeLock");
       const deps = { platform: "win32" } as const;
@@ -183,11 +184,26 @@ describe("win32 process identity", () => {
       expect(read(process.pid, deps)).toBe("win32:638912345678901234");
       expect(read(process.pid, deps)).toBe("win32:638912345678901234");
       expect(run).toHaveBeenCalledTimes(2);
+      expect(run).toHaveBeenLastCalledWith(
+        "hostd.exe",
+        ["--windows-process-ticks-v1", String(process.pid)],
+        expect.objectContaining({ windowsHide: true, timeout: 5000 }),
+      );
       expect(read(process.pid, { ...deps, run: () => "" })).toBeNull();
       expect(read(process.pid + 1, deps)).toBe("win32:638912345678901234");
       run.mockReturnValue("638912345678901235");
       expect(read(process.pid + 1, deps)).toBe("win32:638912345678901235");
+      run.mockImplementationOnce(() => {
+        throw new Error("unknown argument from previous hostd");
+      });
+      expect(read(process.pid + 1, deps)).toBe("win32:638912345678901235");
+      expect(run).toHaveBeenLastCalledWith(
+        windowsSystemTool("powershell"),
+        expect.any(Array),
+        expect.objectContaining({ windowsHide: true }),
+      );
     } finally {
+      vi.doUnmock("@/shared/native/hostdBinary");
       vi.doUnmock("node:child_process");
       vi.resetModules();
     }
