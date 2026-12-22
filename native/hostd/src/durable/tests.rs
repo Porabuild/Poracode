@@ -1199,3 +1199,167 @@ fn notes_spooled_from_deleted_chats_are_captured_by_default() {
         .expect("pass");
     assert_eq!(stats.spooled, 1);
 }
+
+mod housekeeping_tests {
+    use super::super::housekeeping::HousekeepingReport;
+    use super::*;
+
+    const DAY: u64 = 86_400_000;
+    const NOW: u64 = 2_000_000_000_000;
+
+    fn host(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
+        let (svc, lease) = test_services(dir);
+        svc.db.arm_runtime_persistence_epoch().expect("arm");
+        svc.db
+            .upsert_project(
+                &json!({"id":"p","name":"P","location":{"kind":"posix","path":"/tmp/p"}}),
+                0,
+                &svc.events,
+            )
+            .expect("project");
+        (svc, lease)
+    }
+
+    fn thread(svc: &DurableServices, id: &str, extra: Value) {
+        let mut row = json!({
+            "id": id, "projectId": "p", "title": "T", "agentKind": "codex", "config": {},
+            "status": "idle", "attention": "none",
+            "createdAt": format_iso_ms(NOW - 90 * DAY), "updatedAt": format_iso_ms(NOW - 90 * DAY),
+        });
+        for (key, value) in extra.as_object().expect("fields") {
+            row[key] = value.clone();
+        }
+        svc.db.upsert_thread(&row, 0, &svc.events).expect("thread");
+    }
+
+    fn done(at: u64) -> Value {
+        json!({"done": true, "doneAt": format_iso_ms(at)})
+    }
+
+    fn archived(at: u64) -> Value {
+        json!({"archived": true, "archivedAt": format_iso_ms(at)})
+    }
+
+    fn sweep(svc: &DurableServices, confirmed: bool) -> Result<HousekeepingReport, String> {
+        svc.run_thread_housekeeping(NOW, &|_| Ok(confirmed))
+    }
+
+    fn remaining(svc: &DurableServices) -> Vec<String> {
+        let rows = svc
+            .db
+            .execute_op("read_threads", &json!({}))
+            .expect("threads");
+        let mut ids: Vec<String> = rows
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["id"].as_str().expect("id").to_owned())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn archives_and_purges_exactly_at_the_retention_boundaries() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        thread(&svc, "done-due", done(NOW - 3 * DAY));
+        thread(&svc, "done-early", done(NOW - 3 * DAY + 1));
+        let mut starred = done(NOW - 30 * DAY);
+        starred["starred"] = json!(true);
+        thread(&svc, "done-starred", starred);
+        thread(&svc, "open", json!({}));
+        thread(&svc, "purge-due", archived(NOW - 30 * DAY));
+        thread(&svc, "purge-early", archived(NOW - 30 * DAY + 1));
+        let (_, rx) = svc.events.subscribe_v3(true);
+
+        let report = sweep(&svc, true).expect("sweep");
+        assert_eq!(report.archived, ["done-due"]);
+        assert_eq!(report.purged, ["purge-due"]);
+        assert_eq!(
+            remaining(&svc),
+            [
+                "done-due",
+                "done-early",
+                "done-starred",
+                "open",
+                "purge-early"
+            ]
+        );
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn keeps_rows_it_cannot_prove_safe_to_delete() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        thread(&svc, "old", archived(NOW - 60 * DAY));
+        thread(&svc, "done", done(NOW - 60 * DAY));
+
+        // A runtime that may still act.
+        assert!(sweep(&svc, false).expect("sweep").purged.is_empty());
+        let failed = svc.run_thread_housekeeping(NOW, &|_| Err("no supervisor".to_owned()));
+        assert!(failed.expect("sweep").purged.is_empty());
+        assert_eq!(remaining(&svc), ["done", "old"]);
+
+        // Unreadable experiment ownership stops the whole sweep.
+        let raw = rusqlite::Connection::open(tmp.path().join("state.sqlite")).expect("raw");
+        raw.execute(
+            "INSERT INTO app_state(key,value) VALUES('poracode-experiments-v1','{')",
+            [],
+        )
+        .expect("corrupt");
+        thread(&svc, "done-later", done(NOW - 60 * DAY));
+        assert!(sweep(&svc, true).is_err());
+        assert_eq!(remaining(&svc), ["done", "done-later", "old"]);
+        let row = svc
+            .db
+            .execute_op("read_thread", &json!({"id": "done-later"}))
+            .expect("row");
+        assert_ne!(row["archived"], json!(true));
+
+        // Experiment candidates are never touched by policy.
+        raw.execute(
+            "UPDATE app_state SET value=? WHERE key='poracode-experiments-v1'",
+            [json!({"version":1,"state":{"experiments":{"e":{"id":"e","projectId":"p","candidates":[
+                {"threadId":"old","agentKind":"codex","worktreeBranch":"a","worktreeOwnerToken":"a"},
+                {"threadId":"done-later","agentKind":"codex","worktreeBranch":"b","worktreeOwnerToken":"b"}
+            ]}}}})
+            .to_string()],
+        )
+        .expect("experiment");
+        let report = sweep(&svc, true).expect("sweep");
+        assert!(report.purged.is_empty());
+        assert!(!report.archived.contains(&"done-later".to_owned()));
+        assert!(remaining(&svc).contains(&"old".to_owned()));
+    }
+
+    #[test]
+    fn a_thread_unarchived_during_the_close_survives() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        thread(&svc, "old", archived(NOW - 60 * DAY));
+        let report = svc
+            .run_thread_housekeeping(NOW, &|id| {
+                thread(&svc, id, json!({"archived": false}));
+                Ok(true)
+            })
+            .expect("sweep");
+        assert!(report.purged.is_empty());
+        assert_eq!(remaining(&svc), ["old"]);
+    }
+
+    #[test]
+    fn zero_days_turns_off_automatic_archiving() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        svc.db
+            .update_shared_settings(&json!({"autoArchiveDoneAfterDays": 0}), None, &svc.events)
+            .expect("settings");
+        thread(&svc, "done", done(NOW - 60 * DAY));
+        assert_eq!(
+            sweep(&svc, true).expect("sweep"),
+            HousekeepingReport::default()
+        );
+    }
+}

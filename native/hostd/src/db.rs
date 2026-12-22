@@ -502,6 +502,15 @@ impl EmbeddedDb {
         Ok(())
     }
 
+    /// This process's runtime-persistence epoch, once armed.
+    pub(crate) fn runtime_epoch(&self) -> Option<i64> {
+        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        match runtime.owner {
+            RuntimeEpoch::Armed(epoch) => Some(epoch),
+            _ => None,
+        }
+    }
+
     /// Touch each durable thread before admitting its first event in this boot.
     pub(crate) fn touch_runtime_thread(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.lock();

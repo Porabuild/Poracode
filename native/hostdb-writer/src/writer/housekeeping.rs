@@ -39,7 +39,10 @@ pub(super) fn inspect(conn: &Connection, input: &Value) -> OpResult<Value> {
     };
     let raw = experiments(&tx)?;
     tx.commit().map_err(sql_failed)?;
-    Ok(json!({"revision":experiment_revision(raw.as_deref()),"raw":raw,"identity":identity}))
+    let protected = super::experiment::protected_ids(raw.as_deref())?;
+    Ok(
+        json!({"revision":experiment_revision(raw.as_deref()),"protectedThreadIds":protected,"identity":identity}),
+    )
 }
 
 fn protected_ids(tx: &Transaction<'_>, input: &Value) -> OpResult<HashSet<String>> {

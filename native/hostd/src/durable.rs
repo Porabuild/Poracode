@@ -37,6 +37,7 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 
 mod control;
 mod git_state;
+mod housekeeping;
 mod memory_capture;
 mod pr_watch;
 mod recurrence;
@@ -55,6 +56,7 @@ pub(crate) use schedule_service::ScheduleError;
 
 pub use control::*;
 pub use git_state::*;
+use housekeeping::*;
 use memory_capture::*;
 use pr_watch::*;
 use schedule_settlement::spawn_schedule_observer;
@@ -432,6 +434,7 @@ impl DurableServices {
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
         workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
         workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
+        workers.push(spawn_housekeeping(Arc::clone(self))?);
         Ok(())
     }
 
