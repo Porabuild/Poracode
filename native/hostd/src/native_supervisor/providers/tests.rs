@@ -982,9 +982,23 @@ fn codex_typed_items_keep_streams_and_completion_fallbacks_separate() {
         thread_id: "remote".into(),
         turn_id: "turn".into(),
         message: "retry".into(),
+        error: json!({"message":"retry"}),
         will_retry: true,
     });
+    notify(CodexNotification::Error {
+        thread_id: "remote".into(),
+        turn_id: "turn".into(),
+        message: "expired".into(),
+        error: json!({"codexErrorInfo":"unauthorized"}),
+        will_retry: false,
+    });
     let events = lock_unpoisoned(&sink.0);
+    assert_eq!(
+        events.last(),
+        Some(
+            &json!({"type":"error","threadId":"host","message":"expired","reason":"auth_required"})
+        )
+    );
     let starts: Vec<_> = events
         .iter()
         .filter(|e| e["type"] == "item.started")
@@ -2928,4 +2942,31 @@ fn sidecar_bridge_sink_forwards_requests_status_and_session_ref() {
         *lock_unpoisoned(&capture.statuses),
         vec![(ThreadStatus::Working, ThreadAttention::NeedsApproval)]
     );
+}
+
+#[test]
+fn a_failed_codex_turn_says_why() {
+    use super::*;
+    struct Sink(Mutex<Vec<Value>>);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.0).push(event);
+        }
+    }
+    let sink = Sink(Mutex::new(Vec::new()));
+    let mapper = CanonicalTurnMapper::new("host");
+    let turn = |status: &str, info: Value| poracode_supervisor::codex_client::CodexTurn {
+        id: "turn".into(),
+        status: status.into(),
+        error: Some("no luck".into()),
+        raw: json!({"error": {"message": "no luck", "codexErrorInfo": info}}),
+    };
+    let rejected = json!({"httpConnectionFailed": {"httpStatusCode": 401}});
+    emit_codex_turn_error(&mapper, &sink, &turn("failed", json!("usageLimitExceeded")));
+    emit_codex_turn_error(&mapper, &sink, &turn("failed", rejected));
+    emit_codex_turn_error(&mapper, &sink, &turn("interrupted", Value::Null));
+    let error = json!({"type":"error", "threadId":"host", "message":"no luck"});
+    let mut sign_in = error.clone();
+    sign_in["reason"] = json!("auth_required");
+    assert_eq!(*lock_unpoisoned(&sink.0), [error, sign_in]);
 }

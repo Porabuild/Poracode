@@ -275,6 +275,7 @@ struct LiveThreadSession {
     persistence_failed: bool,
     thread_status_source: &'static str,
     has_cli_hook_plugin_activity: bool,
+    terminal_interrupt: terminal_status::TerminalInterrupt,
     slash_commands: Option<Value>,
     session_config_options: Option<Value>,
     thread_mention_tools_available: bool,
@@ -948,6 +949,7 @@ impl ThreadSessionService {
                             newly_discovered_ref = Some(sid.to_owned());
                         }
                         if let Some(transition) = acceptance.transition {
+                            session.terminal_interrupt.settled_by_hook();
                             session.status = transition.status;
                             session.attention = transition.attention;
                             if transition.status != ThreadStatus::Error {

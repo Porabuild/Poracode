@@ -361,6 +361,21 @@ fn a_message_waiting_on_an_unconfirmed_stop_is_queued() {
 }
 
 #[test]
+fn a_steer_waits_for_an_unconfirmed_stop() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    set_deadline(&h, std::time::Duration::from_secs(3600));
+    interrupt(&h, "t");
+    send(&h, "setPendingSteer", "t", "next");
+    assert_eq!(started(&handle), ["first"]);
+
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "state":"cancelled"}));
+    assert_eq!(started(&handle), ["first", "next"]);
+}
+
+#[test]
 fn a_confirmed_stop_keeps_the_session() {
     let h = harness();
     let handle = chat(&h, "t");

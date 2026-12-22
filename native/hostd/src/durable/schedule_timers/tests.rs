@@ -101,6 +101,24 @@ fn cancel_drops_a_pending_retry() {
 }
 
 #[test]
+fn a_retry_that_may_not_run_leaves_the_schedule_failed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease, _requests) = launching(tmp.path(), refusing_first_start());
+    add_due(&svc, retrying());
+    svc.tick_schedules_once(now_ms()).expect("tick");
+    let run = lock_unpoisoned(&svc.schedule_state).retries["s"]
+        .run
+        .clone();
+    let failed = Outcome::new("failed", Some("not again"), None);
+
+    svc.end_retry("s", &run, &failed).expect("end");
+
+    assert_eq!(schedule(&svc)["lastStatus"], "failed");
+    assert_eq!(schedule(&svc)["lastError"], "not again");
+    assert_eq!(runs(&svc)[0]["result"]["stopReason"], "retry-cancelled");
+}
+
+#[test]
 fn an_unanswered_start_is_never_repeated() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (svc, _lease) = test_services(tmp.path());

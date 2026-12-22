@@ -190,6 +190,7 @@ impl DurableServices {
         }
         let mut resume = start_payload(task, project, &location, thread_id, &config, &json!(""));
         resume["sessionRef"] = target["sessionRef"].clone();
+        self.set_schedule_run_resuming(run_id, true);
         self.supervisor_request("startThread", resume)
             .map_err(LaunchError::supervisor)?;
         // The target may have changed, or the run been cancelled, while resuming.
@@ -201,9 +202,21 @@ impl DurableServices {
         if !self.is_live_schedule_run(run_id) {
             return Ok(());
         }
+        self.set_schedule_run_resuming(run_id, false);
         self.supervisor_request("sendThreadInput", input)
             .map_err(LaunchError::supervisor)?;
         Ok(())
+    }
+
+    fn set_schedule_run_resuming(&self, run_id: &str, resuming: bool) {
+        let mut state = lock_unpoisoned(&self.schedule_state);
+        if let Some(run) = state
+            .in_flight
+            .values_mut()
+            .find(|run| run.run_id == run_id)
+        {
+            run.resuming = resuming;
+        }
     }
 
     /// The heartbeat conversation, if a run may use it now.

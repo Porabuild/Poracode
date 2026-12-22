@@ -238,11 +238,18 @@ pub(super) fn open_muse_session(
     };
 
     let permission_profile = if read_only {
-        let profile = client.read_only_profile().ok().flatten().ok_or_else(|| {
-            let _ = writer_for_handle.close();
-            "This Muse version has no read-only permission profile. Update Muse or choose another permission mode."
-                .to_owned()
-        })?;
+        let profile = client
+            .read_only_profile()
+            .map_err(|error| error.to_string())
+            .and_then(|profile| {
+                profile.ok_or_else(|| {
+                    "This Muse version has no read-only permission profile. Update Muse or choose another permission mode."
+                        .to_owned()
+                })
+            })
+            .inspect_err(|_| {
+                let _ = writer_for_handle.close();
+            })?;
         Some(profile)
     } else {
         None

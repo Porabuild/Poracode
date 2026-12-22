@@ -372,6 +372,16 @@ impl CanonicalTurnMapper {
         }));
     }
 
+    /// An error the user fixes by signing in to the provider again.
+    pub(super) fn emit_auth_error(&self, sink: &dyn ProviderEventSink, message: &str) {
+        sink.on_runtime_event(json!({
+            "type": "error",
+            "threadId": self.thread_id,
+            "message": message,
+            "reason": "auth_required",
+        }));
+    }
+
     pub(super) fn emit_error(&self, sink: &dyn ProviderEventSink, message: &str) {
         sink.on_runtime_event(json!({
             "type": "error",

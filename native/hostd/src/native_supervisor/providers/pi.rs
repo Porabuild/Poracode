@@ -51,6 +51,27 @@ impl PiSelection {
     }
 }
 
+/// Custom arguments leave out the conversation, model and thinking level, which
+/// a resumed thread needs.
+fn launch_args(config: &ProviderSessionConfig) -> Vec<String> {
+    let model = config.model.as_deref().filter(|id| !id.trim().is_empty());
+    let level = config.reasoning_effort.as_deref().and_then(thinking_level);
+    let mut args = config
+        .args_override
+        .clone()
+        .unwrap_or_else(|| ["--mode", "rpc", "--approve"].map(str::to_owned).to_vec());
+    for (flag, value) in [
+        ("--session", config.resume_session_id.as_deref()),
+        ("--model", model),
+        ("--thinking", level),
+    ] {
+        if let Some(value) = value {
+            args.extend([flag.to_owned(), value.to_owned()]);
+        }
+    }
+    args
+}
+
 pub(super) fn open_pi_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -61,25 +82,7 @@ pub(super) fn open_pi_session(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("pi");
-    let mut args = config.args_override.clone().unwrap_or_else(|| {
-        let mut a = vec![
-            "--mode".to_owned(),
-            "rpc".to_owned(),
-            "--approve".to_owned(),
-        ];
-        if let Some(session) = &config.resume_session_id {
-            a.extend(["--session".to_owned(), session.clone()]);
-        }
-        if let Some(model) = &config.model
-            && !model.trim().is_empty()
-        {
-            a.extend(["--model".to_owned(), model.clone()]);
-        }
-        if let Some(level) = config.reasoning_effort.as_deref().and_then(thinking_level) {
-            a.extend(["--thinking".to_owned(), level.to_owned()]);
-        }
-        a
-    });
+    let mut args = launch_args(config);
     let mut mcp_files = Vec::new();
     let (mcp_args, mcp_env) = super::super::pi_mcp::pi_mcp_launch(
         &config.mcp_servers,
@@ -261,4 +264,28 @@ pub(super) fn open_pi_session(
         sink,
         on_close_hook: None,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_arguments_keep_the_conversation() {
+        let config = ProviderSessionConfig::new("pi", "thread", ".")
+            .with_args_override(vec!["--mode".into(), "rpc".into()])
+            .with_resume_session_id("saved")
+            .with_model("anthropic/one");
+        assert_eq!(
+            launch_args(&config),
+            [
+                "--mode",
+                "rpc",
+                "--session",
+                "saved",
+                "--model",
+                "anthropic/one"
+            ]
+        );
+    }
 }

@@ -226,7 +226,8 @@ fn saved_mcp_servers_reach_a_terminal_cli() {
 
 #[test]
 fn status_reports_move_a_running_terminal_thread() {
-    let (h, _cli) = scripted_provider("gemini", "set /p WAIT=", "read WAIT");
+    // It ignores what is typed, and lives longer than the test needs.
+    let (h, _cli) = scripted_provider("gemini", "ping -n 10 127.0.0.1 >nul", "sleep 9");
     create_thread(&h, "live", "gemini");
     h.service
         .dispatch("startThread", &start_payload("live", "gemini", json!({})))
@@ -261,6 +262,60 @@ fn status_reports_move_a_running_terminal_thread() {
         .expect("hook event");
     on_status(&json!({"status":"idle", "attention":"none"}));
     assert_eq!(status(), ThreadStatus::Working);
+
+    // No hook runs when the user interrupts a reply.
+    let type_key = |data: &str| {
+        h.service
+            .write_terminal(&json!({"threadId":"live", "data":data}))
+            .expect("type");
+    };
+    type_key("\u{1b}[A");
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(status(), ThreadStatus::Working);
+    let _ = h.drain_events();
+    type_key("\u{1b}");
+    h.wait_for_event(Duration::from_secs(10), |event| {
+        event["type"] == "thread-state" && event["status"] == "idle"
+    })
+    .expect("idle after Esc");
+    h.service
+        .dispatch("closeThread", &json!({"threadId":"live"}))
+        .expect("stop");
+}
+
+#[test]
+fn an_interrupt_the_cli_ignores_leaves_it_working() {
+    let (h, _cli) = scripted_provider("gemini", "set /p WAIT=", "read WAIT");
+    create_thread(&h, "live", "gemini");
+    h.service
+        .dispatch("startThread", &start_payload("live", "gemini", json!({})))
+        .expect("start terminal thread");
+    let generation = lock_unpoisoned(&h.service.inner.state).sessions["live"].generation;
+    let status = || h.registry.get("live").expect("registered").status();
+    let spin = || {
+        super::super::terminal_status::apply_terminal_state(
+            &h.service.inner,
+            "live",
+            generation,
+            (ThreadStatus::Working, ThreadAttention::Working),
+        );
+    };
+    let interrupt = || h.service.inner.watch_terminal_interrupt("live");
+
+    spin();
+    interrupt();
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(50));
+        spin();
+    }
+    assert_eq!(status(), ThreadStatus::Working);
+
+    let _ = h.drain_events();
+    interrupt();
+    h.wait_for_event(Duration::from_secs(10), |event| {
+        event["type"] == "thread-state" && event["status"] == "idle"
+    })
+    .expect("idle once the spinner stops");
     h.service
         .dispatch("closeThread", &json!({"threadId":"live"}))
         .expect("stop");

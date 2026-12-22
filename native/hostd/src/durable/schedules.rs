@@ -19,6 +19,8 @@ pub(super) struct ActiveScheduleRun {
     /// The thread's last runtime item before this run.
     pub(super) cursor: i64,
     pub(super) turn: TurnProgress,
+    /// Its conversation is being reopened; nothing it reports is this run's.
+    pub(super) resuming: bool,
     pub(super) attempt: u32,
     pub(super) iteration: i64,
     pub(super) scheduled_for: String,
@@ -323,6 +325,36 @@ impl DurableServices {
         Ok(())
     }
 
+    /// The recorded next attempt, or `None` when the schedule may not run now.
+    fn admit_retry(
+        &self,
+        task: &Value,
+        schedule_id: &str,
+        failed: &ActiveScheduleRun,
+    ) -> Result<Option<ActiveScheduleRun>, String> {
+        let admission = self
+            .db
+            .execute_op("admit_schedule_execution", &json!({ "task": task }))
+            .map_err(|e| e.message)?;
+        if admission.as_str() != Some("accepted") {
+            return Ok(None);
+        }
+        let run = self.new_schedule_run(
+            failed.automation.clone(),
+            &failed.scheduled_for,
+            failed.iteration,
+            failed.attempt + 1,
+        )?;
+        self.db
+            .execute_op(
+                "transition_schedule_retry",
+                &json!({ "id": failed.run_id, "phase": "retry-attempt" }),
+            )
+            .map_err(|e| e.message)?;
+        self.record_schedule_run(schedule_id, &run, "retry", &format_iso_ms(now_ms()))?;
+        Ok(Some(run))
+    }
+
     /// Claim the run's conversation and launch it. A failed launch is settled
     /// on the run; `expected` keeps it off a schedule edited meanwhile.
     /// Callers hold `schedule_tick`.
@@ -418,27 +450,16 @@ impl DurableServices {
         let Some(task) = self.db.schedule(schedule_id)? else {
             return Ok(Attempt::Skipped);
         };
-        self.db
-            .execute_op(
-                "transition_schedule_retry",
-                &json!({ "id": failed.run_id, "phase": "retry-attempt" }),
-            )
-            .map_err(|e| e.message)?;
-        let admission = self
-            .db
-            .execute_op("admit_schedule_execution", &json!({ "task": task }))
-            .map_err(|e| e.message)?;
-        if admission.as_str() != Some("accepted") {
-            return Ok(Attempt::Skipped);
-        }
-        let run = self.new_schedule_run(
-            failed.automation,
-            &failed.scheduled_for,
-            failed.iteration,
-            failed.attempt + 1,
-        )?;
+        let run = match self.admit_retry(&task, schedule_id, &failed) {
+            Ok(Some(run)) => run,
+            refused => {
+                let error = Some("The automation could not be run again.");
+                let outcome = Outcome::new("failed", error, None);
+                self.end_retry(schedule_id, &failed, &outcome)?;
+                return refused.map(|_| Attempt::Skipped);
+            }
+        };
         let now = format_iso_ms(now_ms());
-        self.record_schedule_run(schedule_id, &run, "retry", &now)?;
         self.db
             .execute_op(
                 "patch_schedule_runtime",

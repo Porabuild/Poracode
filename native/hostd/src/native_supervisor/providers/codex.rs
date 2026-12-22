@@ -756,6 +756,7 @@ pub(super) fn map_codex_notification(
         CodexNotification::Error {
             thread_id,
             message,
+            error,
             will_retry,
             ..
         } => {
@@ -765,7 +766,7 @@ pub(super) fn map_codex_notification(
                         json!({"type":"warning", "threadId":mapper.thread_id, "message":message}),
                     );
                 } else {
-                    mapper.emit_error(sink, message);
+                    emit_codex_error(mapper, sink, message, error);
                 }
             }
         }
@@ -983,6 +984,45 @@ pub(super) fn map_codex_notification(
             let _ = host_turn_id;
         }
     }
+}
+
+/// Why a turn failed, shown before the turn ends.
+pub(super) fn emit_codex_turn_error(
+    mapper: &CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    turn: &poracode_supervisor::codex_client::CodexTurn,
+) {
+    if turn.status == "failed"
+        && let Some(message) = &turn.error
+    {
+        emit_codex_error(mapper, sink, message, &turn.raw["error"]);
+    }
+}
+
+fn emit_codex_error(
+    mapper: &CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    message: &str,
+    error: &Value,
+) {
+    if is_codex_auth_error(&error["codexErrorInfo"]) {
+        mapper.emit_auth_error(sink, message);
+    } else {
+        mapper.emit_error(sink, message);
+    }
+}
+
+/// Read from the structured error, never from its text.
+fn is_codex_auth_error(info: &Value) -> bool {
+    info == "unauthorized"
+        || [
+            "httpConnectionFailed",
+            "responseStreamConnectionFailed",
+            "responseStreamDisconnected",
+            "responseTooManyFailedAttempts",
+        ]
+        .iter()
+        .any(|kind| info[*kind]["httpStatusCode"] == 401)
 }
 
 /// What a Codex launch may take into a distribution: a profile home native to
@@ -1418,11 +1458,7 @@ pub(super) fn open_codex_session(
                         match outcome {
                             Ok(outcome) => {
                                 *lock_unpoisoned(&worker_turn_slot) = None;
-                                if outcome.turn.status == "failed"
-                                    && let Some(err) = &outcome.turn.error
-                                {
-                                    mapper.emit_error(worker_sink.as_ref(), err);
-                                }
+                                emit_codex_turn_error(&mapper, worker_sink.as_ref(), &outcome.turn);
                                 let state = match outcome.turn.status.as_str() {
                                     "interrupted" => "interrupted",
                                     "cancelled" => "cancelled",
@@ -1491,6 +1527,7 @@ pub(super) fn open_codex_session(
                                 {
                                     *lock_unpoisoned(&worker_turn_slot) = None;
                                     autonomous_turn = None;
+                                    emit_codex_turn_error(&mapper, worker_sink.as_ref(), turn);
                                     let state = match turn.status.as_str() {
                                         "interrupted" => "interrupted",
                                         "cancelled" => "cancelled",

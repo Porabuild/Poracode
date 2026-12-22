@@ -465,6 +465,7 @@ impl ThreadSessionService {
             }
         } else if let Some(pty) = pty_handle {
             pty.write_input(b"\x03")?;
+            self.inner.watch_terminal_interrupt(thread_id);
         }
         Ok(())
     }

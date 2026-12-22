@@ -145,7 +145,7 @@ impl ThreadSessionService {
 
         let client_context = payload.get("clientContext").filter(|v| v.is_object());
 
-        let (generation, status, active_turn_id, has_existing_steer, handle) = {
+        let (generation, status, active_turn_id, has_existing_steer, interrupting, handle) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let session = guard
                 .sessions
@@ -164,6 +164,7 @@ impl ThreadSessionService {
                 session.status,
                 session.active_turn_id.clone(),
                 session.pending_steer.is_some(),
+                session.interrupting.is_some(),
                 handle,
             )
         };
@@ -216,7 +217,8 @@ impl ThreadSessionService {
             return Ok(());
         }
 
-        if is_steer_drainable_status(status) && !has_existing_steer {
+        // After a Stop the provider may still be ending the last turn.
+        if is_steer_drainable_status(status) && !has_existing_steer && !interrupting {
             let turn_id = Uuid::new_v4().to_string();
             return self.dispatch_structured_turn(
                 thread_id,
