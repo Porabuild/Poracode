@@ -22,6 +22,7 @@ fn agent(provider: &str, cases: &str, configure: impl FnOnce(&mut ProviderSessio
     let body = format!(
         r#"#!/bin/sh
 trace='{}'
+printf '%s\n' "$*" > "$trace.argv"
 prompts=0
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,%s}}\n' "$id" "$1"; }}
 while IFS= read -r line; do
@@ -112,6 +113,8 @@ fn a_rejected_prompt_keeps_the_acp_session() {
 #[test]
 fn a_model_error_keeps_the_pi_session() {
     let cases = r#"
+    *'"type":"get_session_stats"'*)
+      printf '{"type":"response","id":%s,"success":true,"data":{"sessionId":"s1"}}\n' "$id" ;;
     *'"type":"prompt"'*)
       prompts=$((prompts+1))
       printf '{"type":"response","id":%s,"success":true}\n' "$id"
@@ -202,5 +205,68 @@ fn a_bypass_the_agent_has_no_mode_for_is_approved_by_the_host() {
             .snapshot()
             .iter()
             .any(|event| event["type"] == "request.opened")
+    );
+}
+
+const PI: &str = r#"
+    *'"type":"get_session_stats"'*)
+      printf '{"type":"response","id":%s,"success":true,"data":{"sessionId":"pi-session"}}\n' "$id" ;;
+    *'"type":"set_model"'*|*'"type":"set_thinking_level"'*)
+      printf '{"type":"response","id":%s,"success":true}\n' "$id" ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":%s,"success":true}\n' "$id"
+      printf '%s\n' '{"type":"agent_end","messages":[]}' ;;
+"#;
+
+#[test]
+fn pi_records_its_session_and_resumes_it_with_the_selection() {
+    let agent = agent("pi", PI, |config| {
+        config.args_override = None;
+        config.resume_session_id = Some("earlier".to_owned());
+        config.reasoning_effort = Some("low".to_owned());
+    });
+    assert_eq!(
+        lock_unpoisoned(&agent.sink.session_refs).as_slice(),
+        ["pi-session"]
+    );
+    assert_eq!(agent.turn("one"), "completed");
+    let argv = fs::read_to_string(agent.trace.with_extension("argv")).expect("argv");
+    assert!(argv.contains("--session earlier --thinking low"), "{argv}");
+}
+
+#[test]
+fn pi_applies_a_changed_model_and_effort_before_the_prompt() {
+    let agent = agent("pi", PI, |_| {});
+    for (turn_id, config) in [
+        ("one", json!({"model":"acme/large","effort":"high"})),
+        ("two", json!({"model":"acme/large","effort":"high"})),
+        ("three", json!({"model":"acme/small","effort":"unknown"})),
+    ] {
+        assert_eq!(agent.turn_with(turn_id, &config), "completed");
+    }
+    let sent: Vec<String> = agent
+        .received()
+        .iter()
+        .filter_map(|command| match command["type"].as_str()? {
+            "set_model" => Some(format!(
+                "model {}/{}",
+                command["provider"].as_str()?,
+                command["modelId"].as_str()?
+            )),
+            "set_thinking_level" => Some(format!("effort {}", command["level"].as_str()?)),
+            "prompt" => Some("prompt".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "model acme/large",
+            "effort high",
+            "prompt",
+            "prompt",
+            "model acme/small",
+            "prompt"
+        ]
     );
 }

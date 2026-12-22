@@ -2085,6 +2085,7 @@ mod turns;
 #[cfg(unix)]
 struct CollectingSink {
     events: Mutex<Vec<Value>>,
+    session_refs: Mutex<Vec<String>>,
     cv: Condvar,
 }
 
@@ -2093,6 +2094,7 @@ impl CollectingSink {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             events: Mutex::new(Vec::new()),
+            session_refs: Mutex::new(Vec::new()),
             cv: Condvar::new(),
         })
     }
@@ -2127,6 +2129,10 @@ impl ProviderEventSink for CollectingSink {
     fn on_runtime_event(&self, event: Value) {
         lock_unpoisoned(&self.events).push(event);
         self.cv.notify_all();
+    }
+
+    fn on_session_ref(&self, session_id: &str) {
+        lock_unpoisoned(&self.session_refs).push(session_id.to_owned());
     }
 }
 

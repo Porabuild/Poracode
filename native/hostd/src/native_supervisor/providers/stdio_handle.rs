@@ -57,7 +57,10 @@ impl StdioSessionHandle {
         let turn_config = config
             .filter(|_| {
                 self.acp_dispatch.is_some()
-                    || matches!(self.lane, RuntimeLane::DevinAcp | RuntimeLane::MuseMsp)
+                    || matches!(
+                        self.lane,
+                        RuntimeLane::DevinAcp | RuntimeLane::MuseMsp | RuntimeLane::PiJsonl
+                    )
             })
             .and_then(Value::as_object)
             .map(|config| {
