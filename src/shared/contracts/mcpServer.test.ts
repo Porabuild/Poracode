@@ -54,6 +54,7 @@ const rustAppControlsSource = [
   "files",
   "terminals",
   "workspaces",
+  "experiments",
   "threads",
   "thread_launch",
   "thread_lifecycle",

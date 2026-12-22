@@ -185,6 +185,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(files::specs());
     tools.extend(terminals::specs());
     tools.extend(workspaces::specs());
+    tools.extend(experiments::specs());
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());
