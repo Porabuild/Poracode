@@ -255,7 +255,7 @@ jobs:
             resources/wsl-helpers/wslfs
             resources/wsl-helpers/wslexec
             tmp/wsl-services.sha256
-          key: wsl-services-v1-${{ runner.arch }}-${{ env.PORACODE_RELEASE_CHANNEL || 'stable' }}-${{ hashFiles('native/**', '!native/target/**', 'native/**/.cargo/config.toml', 'scripts/prepare-wslfs.mjs', 'scripts/prepare-wslexec.mjs', 'scripts/lib/native-helper-prepare.mjs', 'scripts/lib/wslexec-prepare.mjs', 'scripts/ci-install-build-deps.sh') }}
+          key: wsl-services-v2-${{ runner.arch }}-${{ env.PORACODE_RELEASE_CHANNEL || 'stable' }}-${{ hashFiles('native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/.cargo/**', 'native/wslfs/**', 'native/wslexec/**', 'native/crates/poracode-paths/**', 'native/crates/poracode-hook-contract/**', 'scripts/prepare-wslfs.mjs', 'scripts/prepare-wslexec.mjs', 'scripts/lib/native-helper-prepare.mjs', 'scripts/lib/wslexec-prepare.mjs', 'scripts/ci-install-build-deps.sh') }}
 
       - name: Restore Windows WSL services
         id: wsl-restore
@@ -274,10 +274,32 @@ jobs:
           # dependencies on the toolchain, manifests, Cargo config and lockfile.
           key: ${{ inputs.qualification_mode == 'fast' && 'server-host' || 'release-host' }}
 
-      - name: Install JavaScript dependencies and stage Windows WSL services
+      - name: Install JavaScript dependencies and stage Windows helpers
         env:
           WSL_CACHE_HIT: ${{ steps.wsl-master.outputs.cache-hit || steps.wsl-restore.outputs.cache-hit }}
-        run: bash scripts/ci-install-build-deps.sh server
+          PORACODE_NATIVE_CARGO_PROFILE: &server-profile ${{ inputs.qualification_mode == 'fast' && 'ci-release' || 'release' }}
+          PORACODE_EXECD_HOST_ONLY: &server-host-only ${{ inputs.qualification_mode == 'fast' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" != Windows || "$PORACODE_NATIVE_CARGO_PROFILE" != ci-release ]]; then
+            bash scripts/ci-install-build-deps.sh server
+            exit 0
+          fi
+          # Only the server batch uses Node built-ins alone. Both launchers need
+          # installed packages and use temporary Cargo targets outside the batch.
+          (
+            bash scripts/ci-install-build-deps.sh server
+            node scripts/prepare-pty-job-owner.mjs --if-supported --host-only
+            node scripts/prepare-execd.mjs --if-supported
+          ) &
+          install_pid=$!
+          batch_status=0
+          # Keep Cargo's reasons for rebuilding dependencies after a cache hit.
+          CARGO_TERM_VERBOSE=true CARGO_TERM_COLOR=never \
+            node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-pc-windows-msvc 2>&1 |
+            sed -E '/^[[:space:]]+(Fresh |Running `)/d' || batch_status=$?
+          wait "$install_pid"
+          exit "$batch_status"
 
       - name: Set the release version
         if: ${{ inputs.version != '' }}
@@ -355,10 +377,10 @@ jobs:
           REQUIRE_TARGETS: ${{ matrix.require_targets }}
           TUI_MANIFEST: ${{ inputs.tui_manifest }}
           GH_TOKEN: ${{ github.token }}
-          PORACODE_NATIVE_CARGO_PROFILE: ${{ inputs.qualification_mode == 'fast' && 'ci-release' || 'release' }}
+          PORACODE_NATIVE_CARGO_PROFILE: *server-profile
           PORACODE_NATIVE_SKIP_CLEAN: "1"
           PORACODE_MAC_HOST_ARCH_ONLY: ${{ inputs.qualification_mode == 'fast' && '1' || '0' }}
-          PORACODE_EXECD_HOST_ONLY: ${{ inputs.qualification_mode == 'fast' && '1' || '0' }}
+          PORACODE_EXECD_HOST_ONLY: *server-host-only
         run: |
           set -euo pipefail
           bun run codex-protocol:gen
@@ -373,18 +395,7 @@ jobs:
           if [ "$PORACODE_NATIVE_CARGO_PROFILE" = "ci-release" ]; then
             if [ "$RUNNER_OS" = "macOS" ]; then
               node scripts/prebuild-native-workspace.mjs --set server-host --target aarch64-apple-darwin
-            elif [ "$RUNNER_OS" = "Windows" ]; then
-              # Execd builds in its own temporary target. Join both builds before build:web stages it.
-              node scripts/prepare-execd.mjs --if-supported &
-              execd_pid=$!
-              batch_status=0
-              # Keep Cargo's reasons for rebuilding dependencies after a cache hit.
-              CARGO_TERM_VERBOSE=true CARGO_TERM_COLOR=never \
-                node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-pc-windows-msvc 2>&1 |
-                sed -E '/^[[:space:]]+(Fresh |Running `)/d' || batch_status=$?
-              wait "$execd_pid"
-              if [ "$batch_status" -ne 0 ]; then exit "$batch_status"; fi
-            else
+            elif [ "$RUNNER_OS" = "Linux" ]; then
               node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-unknown-linux-musl
             fi
           fi
@@ -450,7 +461,11 @@ jobs:
 
       - name: Verify CLI provisioning on Windows
         if: ${{ runner.os == 'Windows' }}
-        run: node scripts/setup-bun.mjs --run run vitest run src/server/cli.test.ts src/server/cliServiceInstall.test.ts src/server/cliServiceProfileAdmission.test.ts src/server/cliProfileNamespace.test.ts src/server/cliUp.test.ts src/server/cliInstallCommand.test.ts src/server/cliInstallMigration.windows.test.ts
+        # Report a first migration failure directly, before concurrent service installs.
+        run: |
+          set -euo pipefail
+          node scripts/setup-bun.mjs --run run vitest run --retry=0 src/server/cliInstallMigration.windows.test.ts
+          node scripts/setup-bun.mjs --run run vitest run src/server/cli.test.ts src/server/cliServiceInstall.test.ts src/server/cliServiceProfileAdmission.test.ts src/server/cliProfileNamespace.test.ts src/server/cliUp.test.ts src/server/cliInstallCommand.test.ts
 
       - name: Build the standalone container
         if: runner.os == 'Linux'

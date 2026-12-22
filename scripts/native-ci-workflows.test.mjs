@@ -418,6 +418,14 @@ void test("API 37 workflow preserves shell state, joins its harness, and propaga
   const step = workflow.jobs.android_api37_runtime.steps.find((item) =>
     item.uses?.startsWith("ReactiveCircus/android-emulator-runner@"),
   );
+  // The second emulator boots afresh, so it needs the same dialog guard.
+  const realPeer = workflow.jobs.android_api37_runtime.steps.find(
+    (item) => item.name === "Boot Android 17 and run the real-peer family journey",
+  );
+  assert.deepEqual(realPeer.with.script.trim().split(/\r?\n/), [
+    "bash ../scripts/ci-android-system-dialogs.sh",
+    "node ../scripts/native-e2e.mjs android-real",
+  ]);
   const buildStep = workflow.jobs.android_api37_runtime.steps.find(
     (item) => item.name === "Build Android runtime APKs before boot",
   );
@@ -441,6 +449,10 @@ void test("API 37 workflow preserves shell state, joins its harness, and propaga
       new URL("./ci-android-api37.sh", import.meta.url),
       join(temporary, "scripts/ci-android-api37.sh"),
     );
+    await copyFile(
+      new URL("./ci-android-system-dialogs.sh", import.meta.url),
+      join(temporary, "scripts/ci-android-system-dialogs.sh"),
+    );
     await writeFile(join(sources, "Coverage.kt"), "ACCESS_LOCAL_NETWORK granted denied\n");
     const nodeShebang = `#!${process.execPath}\n`;
     await Promise.all([
@@ -449,7 +461,11 @@ void test("API 37 workflow preserves shell state, joins its harness, and propaga
         `#!/bin/sh
 case "$*" in
   'pull /data/local/tmp/poracode-background-task-details.png '*) if [ "$FAILURE_STAGE" = screenshot ]; then printf 'not-a-png' > "$3"; else printf '\\211PNG\\r\\n\\032\\n' > "$3"; fi;;
-  'install '*) test "$ANDROID_SERIAL" = emulator-5554 || exit 13; if [ "$FAILURE_STAGE" = install ]; then exit 6; fi; touch "$RUNNER_TEMP/installed";;
+  'shell settings put global hide_error_dialogs 1') touch "$RUNNER_TEMP/dialogs-hidden";;
+  'shell settings get global hide_error_dialogs') echo 1;;
+  'shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS') test -f "$RUNNER_TEMP/dialogs-hidden" || exit 14;;
+  'shell dumpsys window windows') if [ "$FAILURE_STAGE" = system-dialog ]; then echo '  Window #6 Window{975b25f u0 Application Not Responding: com.android.systemui}:'; fi;;
+  'install '*) test -f "$RUNNER_TEMP/dialogs-hidden" || exit 15; test "$ANDROID_SERIAL" = emulator-5554 || exit 13; if [ "$FAILURE_STAGE" = install ]; then exit 6; fi; touch "$RUNNER_TEMP/installed";;
   '-s emulator-5554 uninstall com.poracode.mobile') test -f "$RUNNER_TEMP/android-api37-launch.txt" || exit 10; if [ "$FAILURE_STAGE" = uninstall ]; then exit 11; fi; rm "$RUNNER_TEMP/installed";;
   'logcat -d -t '*) if [ "$FAILURE_STAGE" = instrumentation-logcat ]; then echo fixture-logcat-error >&2; exit 8; fi; echo fixture-logcat;;
   'logcat -d '*) echo fixture-logcat;;
@@ -518,6 +534,7 @@ if (process.argv[2] === 'assembleDebug') {
       ["build", 5],
       ["physical", 1],
       ["existing", 1],
+      ["system-dialog", 1],
       ["install", 6],
       ["uninstall", 11],
       ["harness", 1],
@@ -566,8 +583,12 @@ if (process.argv[2] === 'assembleDebug') {
           assert.equal(logcat, "fixture-logcat\nfixture-logcat-error\n");
         }
       }
-      if (["build", "physical", "existing", "install", "uninstall"].includes(failureStage)) {
-        if (failureStage === "physical" || failureStage === "existing") {
+      if (
+        ["build", "physical", "existing", "system-dialog", "install", "uninstall"].includes(
+          failureStage,
+        )
+      ) {
+        if (["physical", "existing", "system-dialog"].includes(failureStage)) {
           await assert.rejects(readFile(join(evidence, "installed")), { code: "ENOENT" });
           await assert.rejects(readFile(join(evidence, "android-api37-launch.txt")), {
             code: "ENOENT",
