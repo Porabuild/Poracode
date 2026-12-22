@@ -21,7 +21,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::events::EventBus;
+use crate::native_supervisor::mcp::McpService;
 
+pub(super) mod accounts;
 mod import;
 mod listing;
 mod manifest;
@@ -36,7 +38,6 @@ use roots::Environment;
 
 pub(crate) const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
 const PLUGIN_CATALOG_STORE_VERSION: u32 = 3;
-const PLUGIN_ACCOUNT_STORE_VERSION: u32 = 1;
 const RECEIPT_FILE: &str = ".poracode-install.json";
 
 const HANDLED_METHODS: &[&str] = &[
@@ -80,33 +81,6 @@ impl Default for PluginCatalogStore {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PluginAccountRecord {
-    id: String,
-    plugin_name: String,
-    server_name: String,
-    label: String,
-    selected: bool,
-    url: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PluginAccountStore {
-    version: u32,
-    accounts: Vec<PluginAccountRecord>,
-}
-
-impl Default for PluginAccountStore {
-    fn default() -> Self {
-        Self {
-            version: PLUGIN_ACCOUNT_STORE_VERSION,
-            accounts: Vec::new(),
-        }
-    }
-}
-
 pub(super) struct TrustedPluginMcp {
     pub(super) plugin_name: String,
     pub(super) root: PathBuf,
@@ -127,6 +101,7 @@ pub struct SkillsPluginsService {
     projection_lock: Mutex<()>,
     catalog_lock: Mutex<()>,
     accounts_lock: Mutex<()>,
+    mcp: Option<Arc<McpService>>,
 }
 
 impl SkillsPluginsService {
@@ -158,9 +133,17 @@ impl SkillsPluginsService {
             projection_lock: Mutex::new(()),
             catalog_lock: Mutex::new(()),
             accounts_lock: Mutex::new(()),
+            mcp: None,
         };
         let _ = service.recover_plugin_replacement();
         service
+    }
+
+    /// The MCP OAuth service that holds plugin account tokens.
+    #[must_use]
+    pub(super) fn with_mcp(mut self, mcp: Arc<McpService>) -> Self {
+        self.mcp = Some(mcp);
+        self
     }
 
     /// Where to read which plugins are installed and switched on.
@@ -1005,156 +988,6 @@ impl SkillsPluginsService {
     }
 
     // --- Plugin Accounts ---
-
-    fn plugin_accounts(&self, params: &Value) -> Result<Value, String> {
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let plugin_name = params["pluginName"]
-            .as_str()
-            .ok_or_else(|| "pluginName is required".to_owned())?;
-        let _lock = self.accounts_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_account_store()?;
-        let plugins = self.collect_loaded_plugins(None);
-        let plugin = plugins
-            .iter()
-            .find(|p| p["name"].as_str() == Some(plugin_name))
-            .ok_or_else(|| "Plugin not found.".to_owned())?;
-
-        let list_accounts = |acc_store: &PluginAccountStore| -> Vec<Value> {
-            acc_store
-                .accounts
-                .iter()
-                .filter(|a| a.plugin_name == plugin_name)
-                .map(|a| {
-                    json!({
-                        "id": a.id,
-                        "pluginName": a.plugin_name,
-                        "serverName": a.server_name,
-                        "label": a.label,
-                        "scopes": [],
-                        "status": "disconnected",
-                        "selected": a.selected,
-                    })
-                })
-                .collect()
-        };
-
-        match action {
-            "list" => Ok(json!({ "accounts": list_accounts(&store) })),
-            "begin" => {
-                let server_name = params["serverName"]
-                    .as_str()
-                    .ok_or_else(|| "serverName is required".to_owned())?;
-                let label = params["label"]
-                    .as_str()
-                    .ok_or_else(|| "label is required".to_owned())?;
-                let mcp_entry = plugin["mcpServers"]
-                    .as_array()
-                    .and_then(|arr| arr.iter().find(|s| s["name"].as_str() == Some(server_name)))
-                    .ok_or_else(|| "This service does not support MCP OAuth sign-in.".to_owned())?;
-                let url = mcp_entry["entry"]["url"]
-                    .as_str()
-                    .ok_or_else(|| "This service does not support MCP OAuth sign-in.".to_owned())?
-                    .trim()
-                    .to_owned();
-                let id = params["accountId"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| Uuid::new_v4().to_string());
-                if let Some(existing) = store.accounts.iter_mut().find(|a| a.id == id) {
-                    existing.label = label.to_owned();
-                } else {
-                    let has_selected = store.accounts.iter().any(|a| {
-                        a.plugin_name == plugin_name && a.server_name == server_name && a.selected
-                    });
-                    store.accounts.push(PluginAccountRecord {
-                        id: id.clone(),
-                        plugin_name: plugin_name.to_owned(),
-                        server_name: server_name.to_owned(),
-                        label: label.to_owned(),
-                        selected: !has_selected,
-                        url,
-                    });
-                }
-                self.write_account_store(&store)?;
-                Ok(json!({
-                    "accounts": list_accounts(&store),
-                    "accountId": id,
-                }))
-            }
-            "select" => {
-                let server_name = params["serverName"]
-                    .as_str()
-                    .ok_or_else(|| "serverName is required".to_owned())?;
-                let account_id = params["accountId"]
-                    .as_str()
-                    .ok_or_else(|| "accountId is required".to_owned())?;
-                if !store
-                    .accounts
-                    .iter()
-                    .any(|a| a.id == account_id && a.plugin_name == plugin_name)
-                {
-                    return Err("Plugin account not found.".to_owned());
-                }
-                for acc in &mut store.accounts {
-                    if acc.plugin_name == plugin_name && acc.server_name == server_name {
-                        acc.selected = acc.id == account_id;
-                    }
-                }
-                self.write_account_store(&store)?;
-                Ok(json!({ "accounts": list_accounts(&store) }))
-            }
-            "logout" => {
-                let account_id = params["accountId"]
-                    .as_str()
-                    .ok_or_else(|| "accountId is required".to_owned())?;
-                store.accounts.retain(|a| a.id != account_id);
-                self.write_account_store(&store)?;
-                Ok(json!({ "accounts": list_accounts(&store) }))
-            }
-            other => Err(format!("Unsupported pluginAccounts action: {other}")),
-        }
-    }
-
-    fn remove_plugin_accounts(&self, plugin_name: &str) -> Result<(), String> {
-        let _lock = self.accounts_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_account_store()?;
-        let saved = store.accounts.len();
-        store.accounts.retain(|a| a.plugin_name != plugin_name);
-        if store.accounts.len() == saved {
-            return Ok(());
-        }
-        self.write_account_store(&store)
-    }
-
-    /// Only a missing file is an empty store: anything this build cannot read
-    /// must not be replaced.
-    fn read_account_store(&self) -> Result<PluginAccountStore, String> {
-        let text = match fs::read_to_string(self.base_dir.join("plugin-accounts.json")) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(PluginAccountStore::default());
-            }
-            Err(error) => return Err(format!("Cannot read saved plugin accounts: {error}")),
-        };
-        serde_json::from_str::<PluginAccountStore>(&text)
-            .ok()
-            .filter(|store| store.version == PLUGIN_ACCOUNT_STORE_VERSION)
-            .ok_or_else(|| {
-                "Saved plugin accounts are damaged or from a newer version; they were not changed."
-                    .to_owned()
-            })
-    }
-
-    fn write_account_store(&self, store: &PluginAccountStore) -> Result<(), String> {
-        let encoded = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-        crate::private_file::replace(
-            &self.base_dir.join("plugin-accounts.json"),
-            &format!("{encoded}\n"),
-        )
-        .map_err(|e| format!("Failed writing plugin-accounts.json: {e}"))
-    }
 }
 
 /// The start of a file, up to one byte past the size limit.

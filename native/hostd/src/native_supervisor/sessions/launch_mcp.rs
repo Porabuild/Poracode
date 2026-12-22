@@ -209,6 +209,12 @@ impl ThreadSessionInner {
                 kind,
                 &mut servers,
             )?;
+            let mcp = lock_unpoisoned(&self.mcp).clone();
+            super::super::skills_plugins::accounts::authorize_launch(
+                &self.base_dir,
+                &mut servers,
+                |keys| mcp.map_or_else(Default::default, |mcp| mcp.valid_tokens_for_keys(keys)),
+            );
         }
         Ok(servers)
     }

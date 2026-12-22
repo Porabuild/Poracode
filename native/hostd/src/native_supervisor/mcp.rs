@@ -28,6 +28,7 @@ use crate::events::EventBus;
 const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 mod oauth_flow;
 mod oauth_store;
+use super::skills_plugins::accounts::CREDENTIAL_PREFIX;
 use crate::secret_keyring::SecretKeyring;
 use oauth_store::{OAuthStore, TokenEntry};
 
@@ -569,8 +570,9 @@ impl McpService {
         let server = params
             .get("server")
             .ok_or_else(|| "server is required".to_owned())?;
-        let credential_key = params["credentialKey"].as_str().map(str::to_owned);
-        Ok(self.begin_oauth_for_credential(server, credential_key.as_deref()))
+        // Only the host names credential keys, so a request cannot reach a
+        // plugin account's tokens.
+        Ok(self.begin_oauth_for_credential(server, None))
     }
 
     pub fn begin_oauth_for_credential(
@@ -767,16 +769,43 @@ impl McpService {
     fn clear_mcp_server_oauth(&self, params: &Value) -> Result<Value, String> {
         let url = params["url"]
             .as_str()
+            .filter(|url| !url.starts_with(CREDENTIAL_PREFIX))
             .ok_or_else(|| "url is required".to_owned())?;
-        self.cancel_flow_for_key(url);
+        self.clear_credential(url)?;
+        Ok(Value::Null)
+    }
+
+    /// Cancel any sign-in for `key` and forget its tokens.
+    pub(super) fn clear_credential(&self, key: &str) -> Result<(), String> {
+        self.cancel_flow_for_key(key);
         let _lock = self
             .oauth_store_lock
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut store = self.read_oauth_store();
-        store.remove(url);
-        self.write_oauth_store(&store)?;
-        Ok(Value::Null)
+        store.remove(key);
+        self.write_oauth_store(&store)
+    }
+
+    /// `connected`, `expired` or `disconnected`, with the granted scopes.
+    pub(super) fn credential_status(&self, key: &str) -> (&'static str, Vec<String>) {
+        let _lock = self
+            .oauth_store_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let store = self.read_oauth_store();
+        let Some(entry) = store.get(key) else {
+            return ("disconnected", Vec::new());
+        };
+        let expired = entry.refresh_token.is_none()
+            && entry
+                .expires_at_ms
+                .is_some_and(|expires| expires <= now_ms());
+        let scopes = entry.scope.as_deref().unwrap_or_default();
+        (
+            if expired { "expired" } else { "connected" },
+            scopes.split_whitespace().map(str::to_owned).collect(),
+        )
     }
 
     fn get_mcp_oauth_status(&self, _params: &Value) -> Result<Value, String> {
@@ -789,7 +818,7 @@ impl McpService {
         let urls: Vec<String> = store
             .entries()
             .filter(|(k, entry)| {
-                !k.starts_with("plugin-account-v1:")
+                !k.starts_with(CREDENTIAL_PREFIX)
                     && (entry.expires_at_ms.is_none_or(|exp| exp > now)
                         || entry.refresh_token.is_some())
             })

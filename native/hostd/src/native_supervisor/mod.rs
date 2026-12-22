@@ -259,6 +259,7 @@ impl NativeSupervisor {
         let mcp = Arc::new(mcp);
         let skills_plugins = Arc::new(
             SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events))
+                .with_mcp(Arc::clone(&mcp))
                 .with_installed_plugins({
                     let (settings, db) = (settings.clone(), Arc::clone(&db));
                     move || {
