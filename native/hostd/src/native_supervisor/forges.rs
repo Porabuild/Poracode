@@ -34,6 +34,7 @@ mod pulls;
 mod remote;
 mod rest;
 mod review_store;
+mod runtime;
 #[cfg(test)]
 mod tests;
 mod util;
@@ -41,6 +42,7 @@ mod util;
 pub use capabilities::ForgeKind;
 use mappers::*;
 pub use remote::*;
+pub(in crate::native_supervisor) use runtime::*;
 pub use util::resolve_binary;
 pub(super) use util::url_encode;
 use util::*;
@@ -144,7 +146,7 @@ pub(super) struct ResolvedRepo {
     pub(super) remote: String,
     pub(super) account: Option<ForgeAccountRef>,
     pub(super) capabilities: Value,
-    pub(super) cwd: PathBuf,
+    pub(super) place: Place,
 }
 
 impl ResolvedRepo {
@@ -180,6 +182,7 @@ pub struct ForgeService {
     base_dir: PathBuf,
     events: Arc<EventBus>,
     http_agent: ureq::Agent,
+    pub(super) runtime: Arc<dyn ForgeRuntime>,
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
     pub(super) azure_patch_flights: super::forges_bitbucket_azure::AzurePatchFlights,
     viewed_files_lock: Mutex<()>,
@@ -212,6 +215,7 @@ impl ForgeService {
             base_dir,
             events,
             http_agent,
+            runtime: Arc::new(SystemRuntime::default()),
             polling_problems: Mutex::new(HashMap::new()),
             azure_patch_flights: Default::default(),
             viewed_files_lock: Mutex::new(()),
@@ -233,6 +237,17 @@ impl ForgeService {
         let mut svc = Self::new(base_dir, events);
         svc.api_root_override = Some(api_root_override);
         svc.api_auth_override = Some(api_auth_override);
+        svc
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_runtime(
+        base_dir: PathBuf,
+        events: Arc<EventBus>,
+        runtime: Arc<dyn ForgeRuntime>,
+    ) -> Self {
+        let mut svc = Self::new(base_dir, events);
+        svc.runtime = runtime;
         svc
     }
 
@@ -312,15 +327,19 @@ impl ForgeService {
         let loc = params
             .get("projectLocation")
             .ok_or_else(|| "projectLocation is required".to_owned())?;
-        let cwd = extract_project_location(loc)?;
-        if !cwd.exists() {
+        let place = Place::from_location(loc)?;
+        if matches!(&place, Place::Host(path) if !path.exists()) {
             return Ok(None);
         }
 
-        let remote_output = match run_git(&cwd, &["remote", "-v"]) {
-            Ok(out) => out,
-            Err(_) => return Ok(None),
-        };
+        let listed = self.git(&place, &["remote", "-v"])?;
+        if !listed.success() {
+            if listed.stderr.contains("not a git repository") {
+                return Ok(None);
+            }
+            return Err(format!("git remote failed: {}", listed.stderr.trim()));
+        }
+        let remote_output = listed.stdout;
         let mut remotes = Vec::new();
         for line in remote_output.lines() {
             if let Some((name, url)) = parse_git_remote_fetch_line(line)
@@ -333,20 +352,20 @@ impl ForgeService {
             return Ok(None);
         }
 
-        let upstream = run_git(
-            &cwd,
+        // Fails when the branch has no upstream.
+        let upstream = self.git(
+            &place,
             &[
                 "rev-parse",
                 "--abbrev-ref",
                 "--symbolic-full-name",
                 "@{upstream}",
             ],
-        )
-        .ok()
-        .and_then(|s| {
-            let trimmed = s.trim();
-            trimmed.split('/').next().map(str::to_owned)
-        });
+        )?;
+        let upstream = upstream
+            .success()
+            .then(|| upstream.stdout.trim().split('/').next().map(str::to_owned))
+            .flatten();
 
         let selected = upstream
             .as_deref()
@@ -396,10 +415,11 @@ impl ForgeService {
         }
 
         let auto_fix = if selected.remote == "origin" {
-            run_git(&cwd, &["remote", "get-url", "--push", "--all", "origin"])
-                .ok()
+            Some(self.git(&place, &["remote", "get-url", "--push", "--all", "origin"])?)
+                .filter(ToolOutput::success)
                 .is_some_and(|out| {
                     let push_urls: Vec<&str> = out
+                        .stdout
                         .lines()
                         .map(str::trim)
                         .filter(|l| !l.is_empty())
@@ -433,8 +453,24 @@ impl ForgeService {
             remote: selected.remote,
             account: requested_account,
             capabilities: forge.capabilities_json(auto_fix),
-            cwd,
+            place,
         }))
+    }
+
+    /// Run `git` in the project. A non-zero exit is the caller's to read.
+    fn git(&self, place: &Place, args: &[&str]) -> Result<ToolOutput, String> {
+        let mut invocation = Invocation::new("git", args);
+        // Untranslated messages, and no lock that could stall the user's own git.
+        invocation.env = vec![
+            ("LC_ALL".to_owned(), "C".to_owned()),
+            ("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned()),
+        ];
+        self.runtime
+            .run(place, &invocation)
+            .map_err(|error| match error {
+                RunError::Missing => "Git is not installed or not on PATH.".to_owned(),
+                RunError::Failed(message) => message,
+            })
     }
 
     fn require_repo(&self, params: &Value) -> Result<ResolvedRepo, String> {

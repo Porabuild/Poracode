@@ -190,16 +190,8 @@ impl ForgeService {
         } else {
             "unavailable"
         };
-        let execution_host = if params["projectLocation"]["kind"].as_str() == Some("wsl") {
-            format!(
-                "localhost / WSL {}",
-                params["projectLocation"]["distro"]
-                    .as_str()
-                    .unwrap_or("Linux")
-            )
-        } else {
-            "localhost".to_owned()
-        };
+        let execution_host = Place::from_location(&params["projectLocation"])
+            .map_or_else(|_| "localhost".to_owned(), |place| place.label());
         let mut guard = self
             .polling_problems
             .lock()
@@ -589,7 +581,8 @@ impl ForgeService {
             .as_array()
             .ok_or_else(|| "attachments array is required".to_owned())?;
         let canonical_cwd = repo
-            .cwd
+            .place
+            .fs_path()
             .canonicalize()
             .map_err(|e| format!("Cannot resolve repo root: {e}"))?;
         let mut lines = Vec::new();

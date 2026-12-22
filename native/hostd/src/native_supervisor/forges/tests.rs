@@ -1,6 +1,141 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
+
 use super::*;
+
+type Reply = dyn Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send + Sync;
+
+/// Stands in for git and the source-host tools, and records what ran.
+struct FakeRuntime {
+    calls: Mutex<Vec<(Place, Invocation)>>,
+    reply: Box<Reply>,
+}
+
+impl ForgeRuntime for FakeRuntime {
+    fn run(&self, place: &Place, invocation: &Invocation) -> Result<ToolOutput, RunError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((place.clone(), invocation.clone()));
+        (self.reply)(place, invocation)
+    }
+
+    fn environment(&self, _place: &Place) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+}
+
+fn ok(stdout: &str) -> Result<ToolOutput, RunError> {
+    Ok(ToolOutput {
+        code: Some(0),
+        stdout: stdout.to_owned(),
+        stderr: String::new(),
+    })
+}
+
+fn fail(code: i32, stderr: &str) -> Result<ToolOutput, RunError> {
+    Ok(ToolOutput {
+        code: Some(code),
+        stdout: String::new(),
+        stderr: stderr.to_owned(),
+    })
+}
+
+fn fake(
+    reply: impl Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send + Sync + 'static,
+) -> (ForgeService, Arc<FakeRuntime>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(FakeRuntime {
+        calls: Mutex::new(Vec::new()),
+        reply: Box::new(reply),
+    });
+    let service = ForgeService::with_runtime(
+        dir.path().to_path_buf(),
+        Arc::new(EventBus::new()),
+        runtime.clone(),
+    );
+    (service, runtime, dir)
+}
+
+fn wsl_project() -> Value {
+    json!({
+        "kind": "wsl",
+        "distro": "Ubuntu",
+        "linuxPath": "/home/me/repo",
+        "uncPath": r"\\wsl.localhost\Ubuntu\home\me\repo",
+    })
+}
+
+/// A checkout of `github.com/acme/app` with no upstream.
+fn github_git(invocation: &Invocation) -> Result<ToolOutput, RunError> {
+    match invocation.args[0].as_str() {
+        "remote" if invocation.args[1] == "-v" => {
+            ok("origin\tgit@github.com:acme/app.git (fetch)\n")
+        }
+        "remote" => ok("git@github.com:acme/app.git\n"),
+        _ => fail(128, "fatal: no upstream configured"),
+    }
+}
+
+#[test]
+fn a_wsl_project_runs_git_and_gh_in_its_distro() {
+    let (service, runtime, _dir) = fake(|_, invocation| match invocation.program.as_str() {
+        "git" => github_git(invocation),
+        _ => ok("[]"),
+    });
+
+    let listed = service
+        .dispatch("ghListPrs", &json!({ "projectLocation": wsl_project() }))
+        .unwrap();
+
+    assert_eq!(listed, json!({ "prs": {} }));
+    let calls = runtime.calls.lock().unwrap();
+    assert!(calls.iter().any(|(_, call)| call.program == "gh"));
+    assert!(calls.iter().all(|(place, _)| *place
+        == Place::Wsl {
+            distro: "Ubuntu".into(),
+            cwd: "/home/me/repo".into()
+        }));
+}
+
+#[test]
+fn a_git_failure_is_an_error_and_not_a_missing_repository() {
+    let (service, _runtime, _dir) =
+        fake(|_, _| fail(128, "fatal: detected dubious ownership in repository"));
+    let error = service
+        .dispatch(
+            "forgeGetRepository",
+            &json!({ "projectLocation": wsl_project() }),
+        )
+        .unwrap_err();
+    assert!(error.contains("dubious ownership"), "{error}");
+
+    let (service, _runtime, _dir) = fake(|_, _| {
+        fail(
+            128,
+            "fatal: not a git repository (or any of the parent directories)",
+        )
+    });
+    let found = service
+        .dispatch(
+            "forgeGetRepository",
+            &json!({ "projectLocation": wsl_project() }),
+        )
+        .unwrap();
+    assert_eq!(found, json!({ "repository": null }));
+
+    let (service, _runtime, _dir) = fake(|_, _| Err(RunError::Missing));
+    assert!(
+        service
+            .dispatch(
+                "forgeGetRepository",
+                &json!({ "projectLocation": wsl_project() })
+            )
+            .unwrap_err()
+            .contains("Git is not installed")
+    );
+}
 
 #[test]
 fn parses_git_remote_urls_across_forges() {

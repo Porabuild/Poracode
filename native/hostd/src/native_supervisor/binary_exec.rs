@@ -888,6 +888,17 @@ pub fn run_command_with_input(
     run_command_bounded(cmd, timeout, input, cancel, 1024 * 1024)
 }
 
+/// [`run_command_with_input`] for replies that can be large, such as diffs.
+pub fn run_command_with_io(
+    cmd: Command,
+    timeout: Duration,
+    input: &[u8],
+    max_output_bytes: usize,
+) -> Result<Output, String> {
+    let cancel = tokio::sync::Notify::new();
+    run_command_bounded(cmd, timeout, input, &cancel, max_output_bytes)
+}
+
 fn run_command_bounded(
     cmd: Command,
     timeout: Duration,

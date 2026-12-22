@@ -16,7 +16,8 @@ use serde_json::{Map, Value, json};
 
 use super::binary_exec;
 use super::forges::{
-    ForgeKind, ForgeService, ResolvedRepo, map_pr_state, resolve_binary, url_encode,
+    ForgeKind, ForgeService, Invocation, Place, ResolvedRepo, RunError, map_pr_state,
+    resolve_binary, url_encode,
 };
 
 const AZURE_RESOURCE_ID: &str = "499b84ac-1321-427f-aa17-267ca6975798";
@@ -74,37 +75,40 @@ fn azure_url(root: &str, path: &str, query: &[(&str, &str)]) -> String {
 }
 
 /// Resolve an Azure DevOps bearer token via the `az` CLI (`az account get-access-token`).
-pub(super) fn azure_cli_access_token() -> Result<String, String> {
-    let az_bin = binary_exec::resolve_binary("az").ok_or_else(|| {
-        "Missing Azure DevOps credentials: set AZURE_DEVOPS_EXT_PAT or sign in with `az login`"
-            .to_owned()
-    })?;
-    let args = vec![
-        "account".to_owned(),
-        "get-access-token".to_owned(),
-        "--resource".to_owned(),
-        AZURE_RESOURCE_ID.to_owned(),
-        "--output".to_owned(),
-        "json".to_owned(),
-    ];
-    let cmd = binary_exec::command_for_binary(&az_bin, &args);
-    let output = binary_exec::run_command_with_timeout(cmd, Duration::from_secs(15))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let msg = stderr.trim();
-        return Err(if msg.is_empty() {
-            "Azure CLI authentication failed; run `az login`".to_owned()
-        } else {
-            format!("Azure CLI authentication failed: {msg}")
-        });
+pub(super) fn azure_cli_access_token(svc: &ForgeService, place: &Place) -> Result<String, String> {
+    let mut invocation = Invocation::new(
+        "az",
+        &[
+            "account",
+            "get-access-token",
+            "--resource",
+            AZURE_RESOURCE_ID,
+            "--output",
+            "json",
+        ],
+    );
+    invocation.timeout = Duration::from_secs(15);
+    let output = match svc.runtime.run(place, &invocation) {
+        Ok(output) => output,
+        Err(RunError::Missing) => {
+            return Err(
+                "Missing Azure DevOps credentials: set AZURE_DEVOPS_EXT_PAT or sign in with `az login`"
+                    .to_owned(),
+            );
+        }
+        Err(RunError::Failed(message)) => return Err(message),
+    };
+    // The output can hold a token, so no part of it reaches the message.
+    let failed = || "Azure CLI authentication failed; run `az login`".to_owned();
+    if !output.success() {
+        return Err(failed());
     }
-    let parsed: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Invalid Azure CLI token JSON: {e}"))?;
+    let parsed: Value = serde_json::from_str(&output.stdout).map_err(|_| failed())?;
     let token = parsed["accessToken"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Azure CLI returned an empty accessToken".to_owned())?;
+        .ok_or_else(failed)?;
     Ok(format!("Bearer {token}"))
 }
 
@@ -1043,7 +1047,7 @@ fn azure_patches(
     head: &str,
 ) -> AzurePatchResult {
     let key = json!([
-        repo.cwd.to_string_lossy(),
+        repo.place.fs_path().to_string_lossy(),
         repo.host,
         repo.repository,
         repo.account,
@@ -1155,7 +1159,7 @@ fn compute_azure_patches(
             Some(content(path, head)?)
         };
         let patch = azure_patch(
-            &repo.cwd,
+            &repo.place.fs_path(),
             path,
             old_path,
             before.as_deref(),
@@ -2631,7 +2635,7 @@ mod tests {
             remote: "origin".to_owned(),
             account: None,
             capabilities: forge.capabilities_json(true),
-            cwd: PathBuf::from("."),
+            place: Place::Host(PathBuf::from(".")),
         }
     }
 

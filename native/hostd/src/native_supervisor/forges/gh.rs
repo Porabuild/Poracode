@@ -8,54 +8,46 @@ impl ForgeService {
         {
             return Ok(json!({ "available": true }));
         }
-        let Some(gh) = resolve_binary("gh") else {
-            return Ok(json!({ "available": false }));
-        };
-        let status = crate::native_supervisor::binary_exec::hidden_command(gh)
-            .args(["auth", "status"])
-            .output()
-            .is_ok_and(|o| o.status.success());
-        Ok(json!({ "available": status }))
+        let place = request_place(params)?;
+        let available = self
+            .runtime
+            .run(&place, &Invocation::new("gh", &["auth", "status"]))
+            .is_ok_and(|output| output.success());
+        Ok(json!({ "available": available }))
     }
 
-    pub(super) fn gh_list_accounts(&self, _params: &Value) -> Result<Value, String> {
-        let Some(gh) = resolve_binary("gh") else {
-            return Ok(json!({ "accounts": [] }));
+    pub(super) fn gh_list_accounts(&self, params: &Value) -> Result<Value, String> {
+        let place = request_place(params)?;
+        let output = match self
+            .runtime
+            .run(&place, &Invocation::new("gh", &["auth", "status"]))
+        {
+            Ok(output) => output,
+            Err(RunError::Missing) => return Ok(json!({ "accounts": [] })),
+            Err(RunError::Failed(message)) => return Err(message),
         };
-        let output = crate::native_supervisor::binary_exec::hidden_command(gh)
-            .args(["auth", "status"])
-            .output()
-            .map_err(|e| format!("Failed to execute gh auth status: {e}"))?;
-        let text = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let text = format!("{}\n{}", output.stdout, output.stderr);
         let accounts = parse_gh_auth_accounts(&text);
         Ok(json!({ "accounts": accounts }))
     }
 
     pub(super) fn gh_list_repos(&self, params: &Value) -> Result<Value, String> {
-        let gh = resolve_binary("gh").ok_or_else(|| "gh CLI is not installed".to_owned())?;
-        let mut cmd = crate::native_supervisor::binary_exec::hidden_command(gh);
-        cmd.args([
-            "repo",
-            "list",
-            "--limit",
-            "100",
-            "--json",
-            "nameWithOwner,owner,name,description,isPrivate,isFork,sshUrl,url,pushedAt",
-        ]);
+        let mut invocation = Invocation::new(
+            "gh",
+            &[
+                "repo",
+                "list",
+                "--limit",
+                "100",
+                "--json",
+                "nameWithOwner,owner,name,description,isPrivate,isFork,sshUrl,url,pushedAt",
+            ],
+        );
         if let Some(host) = params["account"]["host"].as_str() {
-            cmd.env("GH_HOST", host);
+            invocation.env.push(("GH_HOST".to_owned(), host.to_owned()));
         }
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to run gh repo list: {e}"))?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        let raw: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        let output = self.run_tool(&request_place(params)?, &invocation)?;
+        let raw: Vec<Value> = serde_json::from_str(&output).unwrap_or_default();
         let repos: Vec<Value> = raw
             .into_iter()
             .map(|r| {
@@ -83,28 +75,7 @@ impl ForgeService {
     }
 
     pub(super) fn run_gh(&self, repo: &ResolvedRepo, args: &[&str]) -> Result<String, String> {
-        let gh = resolve_binary("gh").ok_or_else(|| "gh CLI is not installed".to_owned())?;
-        let mut cmd = crate::native_supervisor::binary_exec::hidden_command(gh);
-        cmd.current_dir(&repo.cwd).args(args);
-        if repo.forge == ForgeKind::GitHub {
-            cmd.env("GH_HOST", repo.host_header());
-            cmd.env(
-                "GH_REPO",
-                format!("{}/{}", repo.host_header(), repo.repository),
-            );
-        }
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to execute gh: {e}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(if stderr.is_empty() {
-                format!("gh exited with status {}", output.status)
-            } else {
-                stderr
-            });
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        self.run_tool(&repo.place, &gh_invocation(repo, args))
     }
 
     pub(super) fn run_gh_with_input(
@@ -113,39 +84,77 @@ impl ForgeService {
         args: &[&str],
         stdin_bytes: &[u8],
     ) -> Result<String, String> {
-        use std::io::Write;
-        use std::process::Stdio;
-        let gh = resolve_binary("gh").ok_or_else(|| "gh CLI is not installed".to_owned())?;
-        let mut cmd = crate::native_supervisor::binary_exec::hidden_command(gh);
-        cmd.current_dir(&repo.cwd)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if repo.forge == ForgeKind::GitHub {
-            cmd.env("GH_HOST", repo.host_header());
-            cmd.env(
-                "GH_REPO",
+        let mut invocation = gh_invocation(repo, args);
+        invocation.input = stdin_bytes.to_vec();
+        self.run_tool(&repo.place, &invocation)
+    }
+
+    /// Run a source-host tool and return its output, or a message without it.
+    pub(super) fn run_tool(
+        &self,
+        place: &Place,
+        invocation: &Invocation,
+    ) -> Result<String, String> {
+        let program = invocation.program.as_str();
+        let output = self
+            .runtime
+            .run(place, invocation)
+            .map_err(|error| match error {
+                RunError::Missing if program == "gh" => GH_MISSING.to_owned(),
+                RunError::Missing => format!("{program} is not installed or not on PATH."),
+                RunError::Failed(message) => message,
+            })?;
+        if output.success() {
+            return Ok(output.stdout);
+        }
+        let stderr = output.stderr.trim();
+        if program == "gh" && is_gh_auth_failure(stderr) {
+            return Err(GH_UNAUTHENTICATED.to_owned());
+        }
+        Err(if stderr.is_empty() {
+            format!("{program} failed")
+        } else {
+            stderr.to_owned()
+        })
+    }
+}
+
+const GH_MISSING: &str =
+    "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com";
+const GH_UNAUTHENTICATED: &str =
+    "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal.";
+
+fn is_gh_auth_failure(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    [
+        "authentication failed",
+        "not logged in",
+        "gh auth login",
+        "no oauth token",
+        "bad credentials",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn gh_invocation(repo: &ResolvedRepo, args: &[&str]) -> Invocation {
+    let mut invocation = Invocation::new("gh", args);
+    if repo.forge == ForgeKind::GitHub {
+        invocation.env = vec![
+            ("GH_HOST".to_owned(), repo.host_header()),
+            (
+                "GH_REPO".to_owned(),
                 format!("{}/{}", repo.host_header(), repo.repository),
-            );
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to spawn gh: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(stdin_bytes);
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("Failed waiting for gh: {e}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(if stderr.is_empty() {
-                format!("gh exited with status {}", output.status)
-            } else {
-                stderr
-            });
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            ),
+        ];
+    }
+    invocation
+}
+
+/// Where a request that may name no project runs.
+fn request_place(params: &Value) -> Result<Place, String> {
+    match params.get("projectLocation") {
+        Some(location) if !location.is_null() => Place::from_location(location),
+        _ => Ok(Place::home()),
     }
 }

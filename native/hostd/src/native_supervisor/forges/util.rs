@@ -1,27 +1,5 @@
 use super::*;
 
-pub(super) fn extract_project_location(loc: &Value) -> Result<PathBuf, String> {
-    let kind = loc["kind"]
-        .as_str()
-        .ok_or_else(|| "projectLocation.kind is required".to_owned())?;
-    match kind {
-        "posix" | "windows" => {
-            let p = loc["path"]
-                .as_str()
-                .ok_or_else(|| "projectLocation.path is required".to_owned())?;
-            Ok(PathBuf::from(p))
-        }
-        "wsl" => {
-            let p = loc["uncPath"]
-                .as_str()
-                .or_else(|| loc["linuxPath"].as_str())
-                .ok_or_else(|| "projectLocation.uncPath is required".to_owned())?;
-            Ok(PathBuf::from(p))
-        }
-        other => Err(format!("Unsupported projectLocation.kind: {other}")),
-    }
-}
-
 pub(super) fn project_location_key(loc: &Value) -> String {
     match loc["kind"].as_str() {
         Some("wsl") => format!(
@@ -41,19 +19,6 @@ pub(super) fn viewed_files_key(repo: &ResolvedRepo, pr_number: u64) -> String {
         repo.host,
         repo.repository
     )
-}
-
-pub(super) fn run_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let git = resolve_binary("git").unwrap_or_else(|| PathBuf::from("git"));
-    let output = crate::native_supervisor::binary_exec::hidden_command(git)
-        .current_dir(cwd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("Failed to execute git: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub fn resolve_binary(name: &str) -> Option<PathBuf> {

@@ -52,6 +52,20 @@ pub(crate) fn wsl_login_env(distro: &str) -> ShellEnv {
     wsl::for_distro(distro, true).unwrap_or_default()
 }
 
+/// The distro's whole login environment, read now. It can hold credentials, so
+/// callers must keep it off command lines.
+pub(crate) fn wsl_full_login_env(distro: &str) -> Option<ShellEnv> {
+    #[cfg(windows)]
+    {
+        wsl::capture(distro)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = distro;
+        None
+    }
+}
+
 #[cfg(any(windows, test))]
 fn wsl_variables(mut captured: ShellEnv) -> Option<ShellEnv> {
     captured.retain(|key, value| WSL_VARIABLES.contains(&key.as_str()) && !value.is_empty());
@@ -89,7 +103,7 @@ mod wsl {
         if !wait {
             return None;
         }
-        let env = capture(distro);
+        let env = capture(distro).and_then(wsl_variables);
         CAPTURES.lock().unwrap_or_else(|p| p.into_inner()).insert(
             distro.to_owned(),
             Capture {
@@ -100,7 +114,7 @@ mod wsl {
         env
     }
 
-    fn capture(distro: &str) -> Option<ShellEnv> {
+    pub(super) fn capture(distro: &str) -> Option<ShellEnv> {
         let run_login_shell = "shell=$(getent passwd \"$(id -u)\" | cut -d: -f7); \
              [ -x \"$shell\" ] || shell=/bin/bash; exec \"$shell\" -l -i -c \"$1\"";
         let args = [
@@ -124,10 +138,7 @@ mod wsl {
             1024 * 1024,
         )
         .ok()?;
-        status
-            .success()
-            .then(|| parse_login_env(&stdout))
-            .and_then(wsl_variables)
+        status.success().then(|| parse_login_env(&stdout))
     }
 }
 

@@ -396,6 +396,7 @@ mod location;
 mod parse;
 mod search;
 mod shell_env;
+pub(crate) use shell_env::wsl_full_login_env;
 #[cfg(windows)]
 pub(crate) use shell_env::wsl_login_env;
 mod status;
