@@ -149,15 +149,13 @@ is attached is a coupling the type system will not catch.
 
 ### Enforcement
 
-`src/supervisor/agents/acp/providerIsolation.test.ts` fails the build when a
-provider name appears in an identifier, type, regex, comparison literal, or
-provider import anywhere under `acp/` or `acp-generic/`. It discovers provider
-folders the same way the registry parity test does, so a new provider is covered
-once its `detection.ts` lands. Comments and prose strings are ignored;
-expressions inside template strings are checked. `AMBIGUOUS_KINDS` excludes kind
-names that are also ordinary words (`cursor`); review covers those. The guard
-covers only the shared ACP stack; the rule applies to all shared code and the
-rest is enforced in review.
+`scripts/provider-isolation-audit.mjs` runs in `bun run architecture:check`. It
+counts string literals that are exactly a provider id in shared TypeScript and
+Rust code, and fails when a file gains one. Provider folders, Rust files named
+after a provider and tests are exempt. `provider-isolation-baseline.json` holds
+the uses that existed when the check was added. Lower it with `--update` when
+you remove some; never raise it to make a change pass. The audit sees only
+string literals, so review covers identifiers, types, regexes and parsers.
 
 ### Worked example
 
