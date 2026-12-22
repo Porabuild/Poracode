@@ -16,6 +16,7 @@ const remoteServerRefreshSeqByDesktopId = new Map<string, number>();
  */
 const remoteServerRowResyncPendingByDesktopId = new Set<string>();
 const remoteServerAgentStatusRefreshes = new Set<string>();
+const catalogRefreshes = new Set<string>();
 const remoteHostUpdateReconnectSeqByDesktopId = new Map<string, number>();
 const remoteHostUpdateRequestSeqByDesktopId = new Map<string, number>();
 let remoteHostUpdateSequence = 0;
@@ -70,6 +71,7 @@ export function clearRemoteServerRefreshTimer(desktopId: string): void {
     remoteServerRefreshTimers.delete(desktopId);
   }
   remoteServerAgentStatusRefreshes.delete(desktopId);
+  catalogRefreshes.delete(desktopId);
 }
 
 export function invalidateRemoteServerRefresh(desktopId: string): void {
@@ -80,12 +82,16 @@ export function invalidateRemoteServerRefresh(desktopId: string): void {
 export function scheduleServerRefresh(
   get: () => RemoteServersState,
   connectionKey: string,
-  options: { readonly includeAgentStatuses?: boolean } = {},
+  options: { readonly includeAgentStatuses?: boolean; readonly agentStatusesOnly?: boolean } = {},
 ): void {
   if (!get().servers.some((entry) => remoteConnectionKey(entry) === connectionKey)) return;
   const shouldIncludeAgentStatuses =
-    options.includeAgentStatuses === true || remoteServerAgentStatusRefreshes.has(connectionKey);
+    options.agentStatusesOnly ||
+    options.includeAgentStatuses === true ||
+    remoteServerAgentStatusRefreshes.has(connectionKey);
+  const includeCatalog = !options.agentStatusesOnly || catalogRefreshes.has(connectionKey);
   clearRemoteServerRefreshTimer(connectionKey);
+  if (includeCatalog) catalogRefreshes.add(connectionKey);
   if (shouldIncludeAgentStatuses) remoteServerAgentStatusRefreshes.add(connectionKey);
   remoteServerRefreshTimers.set(
     connectionKey,
@@ -93,8 +99,12 @@ export function scheduleServerRefresh(
       remoteServerRefreshTimers.delete(connectionKey);
       if (!get().servers.some((entry) => remoteConnectionKey(entry) === connectionKey)) return;
       const includeAgentStatuses = remoteServerAgentStatusRefreshes.delete(connectionKey);
+      const readCatalog = catalogRefreshes.delete(connectionKey);
       void get()
-        .refreshServer(connectionKey, { includeAgentStatuses })
+        .refreshServer(
+          connectionKey,
+          readCatalog ? { includeAgentStatuses } : { agentStatusesOnly: true },
+        )
         .catch(() => undefined);
     }, REMOTE_SERVER_REFRESH_DEBOUNCE_MS),
   );
@@ -107,6 +117,7 @@ export function __resetConnectionRefreshForTest(): void {
   remoteServerRefreshSeqByDesktopId.clear();
   remoteServerRowResyncPendingByDesktopId.clear();
   remoteServerAgentStatusRefreshes.clear();
+  catalogRefreshes.clear();
   remoteHostUpdateReconnectSeqByDesktopId.clear();
   remoteHostUpdateRequestSeqByDesktopId.clear();
 }

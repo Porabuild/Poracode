@@ -356,6 +356,7 @@ export class DesktopLoopbackIntake {
         // A routed frame proves the decode lane works: the reduced-state
         // backoff starts over only then, never merely because a socket opened.
         this.noteDecodeHealthy();
+        if (frame.kind === "ready") this.liveness.markReady();
         routeDesktopLoopbackFrame(frame, this.framePorts);
       },
       onUnavailable: (reason) => this.noteDecodeUnavailable(reason),

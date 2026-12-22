@@ -198,6 +198,7 @@ export interface RemoteBoundedShellSnapshotOptions extends RemoteBoundedReadByte
 }
 
 export type RemoteBoundedThreadPageOptions = RemoteBoundedReadByteBudget & {
+  readonly inventoryIds?: boolean;
   readonly mode?: CatalogReadMode;
   readonly order?: CatalogPaintOrder;
   readonly limit?: number;
@@ -395,7 +396,7 @@ function assertThreadInventoryFrontier(
   cursorProvided: boolean,
 ): void {
   if (mode !== "inventory" || cursorProvided) return;
-  if (page.threads.length > 0 && page.inventoryFrontier === undefined) {
+  if ((page.inventoryIds ?? page.threads).length > 0 && page.inventoryFrontier === undefined) {
     throw boundedReadProtocolError(
       "bounded_response_invalid",
       "The first bounded thread inventory page omitted its inventoryFrontier.",
@@ -451,6 +452,7 @@ export function parseBoundedShellSnapshot(body: unknown): RemoteBoundedShellSnap
 export function parseBoundedThreadListPage(
   body: unknown,
   context: {
+    readonly inventoryIds?: boolean;
     readonly mode: CatalogReadMode;
     readonly order: CatalogPaintOrder;
     readonly cursorProvided: boolean;
@@ -469,6 +471,16 @@ export function parseBoundedThreadListPage(
         "thread list page",
       );
   if (outcome.negotiation === "bounded") {
+    const ids = outcome.page.inventoryIds;
+    if (
+      ids &&
+      (!context.inventoryIds ||
+        context.mode !== "inventory" ||
+        outcome.page.threads.length !== 0 ||
+        new Set(ids).size !== ids.length)
+    ) {
+      throw boundedReadProtocolError("bounded_response_invalid", "Invalid inventory id page.");
+    }
     if (outcome.page.nextCursor !== null) {
       assertRemoteBoundedThreadCursor(outcome.page.nextCursor, context.mode, context.order);
     }

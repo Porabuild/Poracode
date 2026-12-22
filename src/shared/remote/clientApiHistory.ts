@@ -22,10 +22,9 @@ export abstract class RemoteClientHistoryApi extends RemoteClientExperimentsApi 
     input: Omit<ConversationSearchQuery, "version">,
     options: { signal?: AbortSignal } = {},
   ) {
-    const descriptor = await this.environment();
-    if (
-      !descriptor.capabilities?.conversationSearch?.versions.includes(CONVERSATION_SEARCH_VERSION)
-    )
+    if (this.conversationSearchSupported === undefined) await this.environment(options);
+    options.signal?.throwIfAborted();
+    if (!this.conversationSearchSupported)
       throw new Error("Conversation search is not supported by this host.");
     const query = conversationSearchQuerySchema.parse({
       ...input,

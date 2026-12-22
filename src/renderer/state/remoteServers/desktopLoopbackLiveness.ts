@@ -76,14 +76,16 @@ export class DesktopLoopbackLiveness {
     this.connectTimer.unref?.();
   }
 
-  /** The socket reached OPEN: clear the deadline, reset the retry budget, and
-   * start correlated health probing. */
-  markOpen(): void {
-    this.clearConnectDeadline();
-    this.open = true;
+  markReady(): void {
+    if (!this.open) return;
     this.localFailures = 0;
     this.escalationNotified = false;
     this.reconnectPolicy.reset();
+  }
+
+  markOpen(): void {
+    this.clearConnectDeadline();
+    this.open = true;
     this.clearHealth();
     const socket = this.socket;
     if (!socket) return;

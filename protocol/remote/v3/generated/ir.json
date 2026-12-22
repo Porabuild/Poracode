@@ -21,7 +21,7 @@
     "webSocketServerMessages": 14
   },
   "manifestFormatVersion": 1,
-  "manifestHash": "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
+  "manifestHash": "sha256:d721477f03bd5353a408c9ca88da4d597e67a25c24caa11f7b4e8f555a7bfa75",
   "portableTransformIds": [
     "agent-settings.strip-sensitive",
     "push.routing.client-connection-id.lowercase",
@@ -65987,9 +65987,39 @@
       "request": {
         "bodyKind": "json",
         "jsonSchema": {
+          "$defs": {
+            "__schema0": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": true,
           "properties": {
+            "fileRevisions": {
+              "additionalProperties": true,
+              "properties": {
+                "paths": {
+                  "items": {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "version": {
+                  "const": 1,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "version",
+                "paths"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "payload": {},
             "procedure": {
               "minLength": 1,
@@ -90567,6 +90597,12 @@
           "repeated": false
         },
         {
+          "kind": "string",
+          "name": "inventoryIds",
+          "optional": true,
+          "repeated": false
+        },
+        {
           "kind": "0-or-1",
           "name": "summaries",
           "optional": true,
@@ -90591,6 +90627,7 @@
         "limit",
         "order",
         "mode",
+        "inventoryIds",
         "summaries",
         "maxBytes",
         "maxDecodeBytes"
@@ -90610,6 +90647,10 @@
           "properties": {
             "cursor": {
               "minLength": 1,
+              "type": "string"
+            },
+            "inventoryIds": {
+              "const": "v1",
               "type": "string"
             },
             "limit": {
@@ -90747,6 +90788,10 @@
                 "fast",
                 "context"
               ],
+              "type": "string"
+            },
+            "__schema11": {
+              "minLength": 1,
               "type": "string"
             },
             "__schema2": {
@@ -90974,6 +91019,13 @@
             "inventoryFrontier": {
               "minLength": 1,
               "type": "string"
+            },
+            "inventoryIds": {
+              "items": {
+                "$ref": "#/$defs/__schema11"
+              },
+              "maxItems": 200,
+              "type": "array"
             },
             "nextCursor": {
               "anyOf": [
@@ -93818,9 +93870,39 @@
       "request": {
         "bodyKind": "json",
         "jsonSchema": {
+          "$defs": {
+            "__schema0": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": true,
           "properties": {
+            "fileRevisions": {
+              "additionalProperties": true,
+              "properties": {
+                "paths": {
+                  "items": {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "version": {
+                  "const": 1,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "version",
+                "paths"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "payload": {},
             "procedure": {
               "minLength": 1,
@@ -100576,7 +100658,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:46e1746148a1d7f528e6734feef21fab8c224243ea5cd20b5bcd202d664975a5",
+  "sourceHash": "sha256:2447bd4a0f7d1a49d9a90ad02cc28baaacfa4cafa0aad1d1104835a852f513eb",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

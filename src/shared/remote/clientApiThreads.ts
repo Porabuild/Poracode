@@ -31,6 +31,7 @@ import {
   sendThreadInputPayloadSchema,
   type CheckpointRevertResult,
   type ControlThreadGoalPayload,
+  type ProjectLocation,
   type RemoteThreadCommand,
   type ResizeTerminalPayload,
   type SendThreadInputPayload,
@@ -126,6 +127,38 @@ const COMPLETED_TURNS_WALK_PAGE_LIMIT = HISTORY_COMPLETED_TURNS_MAX_LIMIT;
 const COMPLETED_TURNS_WALK_MAX_PAGES = 4;
 
 export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
+  /** Older hosts ignore the extension and return the first ordinary file. */
+  async projectFileRevisions(projectLocation: ProjectLocation, paths: string[]) {
+    const response = await this.requestJson("/api/git/call", {
+      method: "POST",
+      retryableRead: true,
+      body: {
+        procedure: "readProjectFile",
+        payload: { projectLocation, path: paths[0] },
+        fileRevisions: { version: 1, paths },
+      },
+    });
+    const result = z
+      .object({
+        result: z.object({
+          version: z.literal(1),
+          revisions: z
+            .array(
+              z
+                .object({
+                  path: z.string(),
+                  modifiedAtMs: z.number(),
+                  sha256: z.string().length(64),
+                })
+                .nullable(),
+            )
+            .length(paths.length),
+        }),
+      })
+      .safeParse(response);
+    return result.success ? result.data.result.revisions : null;
+  }
+
   /** Never advertise a wire budget this transport would refuse before decode. */
   private transportBoundedReadBudget(
     budget: RemoteBoundedReadByteBudget,
@@ -275,6 +308,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
     const search = new URLSearchParams();
     search.set("reads", REMOTE_BOUNDED_READS_CAPABILITY);
     search.set("mode", mode);
+    if (mode === "inventory" && options.inventoryIds) search.set("inventoryIds", "v1");
     if (mode === "page") {
       search.set("order", order);
       search.set("summaries", options.summaries === true ? "1" : "0");
@@ -302,6 +336,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
         ),
       parse: (body) =>
         parseBoundedThreadListPage(body, {
+          inventoryIds: options.inventoryIds === true,
           mode,
           order,
           cursorProvided: options.cursor !== undefined,

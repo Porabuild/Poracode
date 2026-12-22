@@ -75,14 +75,15 @@ function record(overrides: Partial<ServerUpgradeLockRecord>): ServerUpgradeLockR
 describe("server upgrade lock (D4)", () => {
   it("serializes two upgraders and releases only for its owner", () => {
     const prefix = sandbox();
-    const first = acquireServerUpgradeLock({ prefix, releaseId: "release-first" });
-    expect(() => acquireServerUpgradeLock({ prefix, releaseId: "release-second" })).toThrow(
+    const owner = { prefix, processIdentity: "fixture-only", readIdentity: () => "fixture-only" };
+    const first = acquireServerUpgradeLock({ ...owner, releaseId: "release-first" });
+    expect(() => acquireServerUpgradeLock({ ...owner, releaseId: "release-second" })).toThrow(
       ServerUpgradeBusyError,
     );
     first.assertHeld();
     first.release();
     expect(readServerUpgradeLockRecord(prefix)).toBeNull();
-    const second = acquireServerUpgradeLock({ prefix, releaseId: "release-second" });
+    const second = acquireServerUpgradeLock({ ...owner, releaseId: "release-second" });
     second.release();
   });
 

@@ -71,7 +71,7 @@ void test("desktop launch checks gate both release channels before upload", () =
   for (const [job, platform, source] of [
     [build, "win", "release/win-unpacked"],
     [build, "linux", "release/linux*-unpacked"],
-    [mac, null, "${zip_apps[0]:-${apps[0]}}"],
+    [mac, null, '"$launch_app"'],
   ]) {
     const { steps } = job;
     const packaging = steps.findIndex((step) => step.name.startsWith("Package "));

@@ -44,6 +44,7 @@ export interface EventSocketConnectionContext {
   readonly isCurrent: () => boolean;
   readonly forceReconnect: (socket: RemoteSocketLike) => void;
   readonly noteClientDetectedLoss: () => void;
+  readonly onReady: () => void;
   /** A3: decode one raw socket frame through this connection's engine lane.
    * Bulk frames never fall back to a synchronous UI parse on failure; the
    * typed rejection drives the client-detected-loss resync below. */
@@ -57,6 +58,6 @@ export interface EventSocketConnectionContext {
     forward: unknown,
     sequence: number,
     omittedRuntimeThreadIds?: readonly string[],
-  ) => void;
+  ) => boolean;
   recoverInterestedThreads: (onlyThreadIds?: ReadonlySet<string>) => Promise<boolean>;
 }

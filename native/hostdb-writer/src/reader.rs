@@ -4530,6 +4530,7 @@ fn catalog_thread_phase1(
     order: &str,
     limit: i64,
     cursor: Option<&str>,
+    ids_only: bool,
 ) -> OpResult<Option<CatalogPhase1Page>> {
     if !(1..=CATALOG_PAGE_MAX_LIMIT).contains(&limit) {
         return Ok(None);
@@ -4611,6 +4612,25 @@ fn catalog_thread_phase1(
     } else {
         format!("WHERE {}", conditions.join(" AND "))
     };
+    if ids_only {
+        // The inventory cursor only uses the id. Stay on the primary-key
+        // index and pack the escaped strings without the full row envelope.
+        let sql = format!(
+            "SELECT t.id, 0, '', '', 0, {}, {} FROM threads t {where_sql} ORDER BY t.id LIMIT ?",
+            guarded_escaped_bytes("t.id"),
+            guarded_escaped_code_points("t.id")
+        );
+        bind.push(bind_int(limit + 1));
+        let (mut rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+        for row in &mut rows {
+            row.bound_wire_bytes = row.lower_bound_wire_bytes + 3;
+        }
+        return Ok(Some(CatalogPhase1Page {
+            rows,
+            more_beyond_window,
+            frontier,
+        }));
+    }
     let sql = format!(
         "SELECT t.id, t.sort_order, t.updated_at, t.created_at, \
          {} AS bound_wire, {} AS lower_wire, {} AS lower_cps \
@@ -5126,7 +5146,9 @@ fn catalog_thread_page(
     let Some(summaries) = negotiation.get("summaries").and_then(Value::as_bool) else {
         return Ok(None);
     };
-    let Some(phase1) = catalog_thread_phase1(conn, mode, order, limit, cursor)? else {
+    let ids_only =
+        mode == "inventory" && negotiation.get("inventoryIds") == Some(&Value::Bool(true));
+    let Some(phase1) = catalog_thread_phase1(conn, mode, order, limit, cursor, ids_only)? else {
         return Ok(cursor.map(|_| catalog::cursor_error("thread")));
     };
     let (packed, pack_has_more) = pack_catalog_rows(&phase1.rows, limit, caps.soft_pack_wire);
@@ -5135,11 +5157,6 @@ fn catalog_thread_page(
         return Ok(Some(error));
     }
     let ids: Vec<String> = packed.iter().map(|row| row.id.clone()).collect();
-    let mut threads = catalog_threads_by_ids(conn, &ids)?;
-    if overlay_catalog_threads(&mut threads, projection).is_none() {
-        return Ok(None);
-    }
-    catalog::order_rows(&mut threads, false);
     let next_cursor = if has_more {
         match packed.last() {
             Some(last) => {
@@ -5158,6 +5175,30 @@ fn catalog_thread_page(
     } else {
         None
     };
+    if ids_only {
+        // The parallel manual-order walk owns row contents. Keep the same
+        // inventory frontier and cursor, without loading configs or Git state.
+        let mut page = serde_json::json!({
+            "reads": CATALOG_READS_CAPABILITY, "threads": [], "inventoryIds": ids,
+            "runtimeSummariesByThread": {}, "nextCursor": next_cursor,
+        });
+        if cursor.is_none()
+            && let Some(frontier) = phase1.frontier
+        {
+            page["inventoryFrontier"] = Value::String(frontier);
+        }
+        let raw = format!("{}\n", json_string(&page));
+        return Ok(Some(if catalog_body_fits(&raw, &caps) {
+            Value::String(raw)
+        } else {
+            refusal::exact_refusal("thread", None, &raw, &caps)
+        }));
+    }
+    let mut threads = catalog_threads_by_ids(conn, &ids)?;
+    if overlay_catalog_threads(&mut threads, projection).is_none() {
+        return Ok(None);
+    }
+    catalog::order_rows(&mut threads, false);
     let mut page = Map::new();
     page.insert("threads".into(), Value::Array(threads.clone()));
     page.insert(
@@ -5291,7 +5332,8 @@ fn catalog_shell_page_body(
     if git_summaries.is_none() && git_for_ids.is_none() {
         return Ok(None);
     }
-    let Some(thread_phase1) = catalog_thread_phase1(conn, "page", order, limit, None)? else {
+    let Some(thread_phase1) = catalog_thread_phase1(conn, "page", order, limit, None, false)?
+    else {
         return Ok(None);
     };
     let (thread_pack, thread_pack_more) =

@@ -187,6 +187,12 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
         json!({ "versions": [1] }),
     );
     capabilities.insert("threadForks".to_owned(), json!({ "versions": [1] }));
+    if ctx.db.is_some() && ctx.native_supervisor.is_some() {
+        capabilities.insert("crossHostReadRelay".to_owned(), json!({"versions":[1]}));
+        if ctx.native_requests.is_some() {
+            capabilities.insert("crossHostThreadReads".to_owned(), json!({"versions":[1]}));
+        }
+    }
     if ctx.supervisor_bridge.is_none() && crate::device_workspace::live_preview_available() {
         capabilities.insert(
             "deviceWorkspace".to_owned(),
@@ -278,8 +284,8 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
         },
         "capabilities": Value::Object(capabilities),
         "hostdCapabilities": crate::CAPABILITIES,
-        "eventEpoch": ctx.events.epoch(),
-        "eventSeq": ctx.events.current_seq(),
+        "eventEpoch": ctx.events.remote_epoch(),
+        "eventSeq": ctx.events.remote_seq(),
         "schemaVersion": schema_version,
     })
 }
@@ -660,8 +666,8 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             "projectLimit": project_limit,
             "summaries": summaries,
         });
-        let seq = i64::try_from(ctx.events.current_seq()).unwrap_or(i64::MAX);
-        let epoch = ctx.events.epoch();
+        let seq = i64::try_from(ctx.events.remote_seq()).unwrap_or(i64::MAX);
+        let epoch = ctx.events.remote_epoch();
         let projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
@@ -691,8 +697,8 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             }
         },
     };
-    let snapshot_seq = ctx.events.current_seq();
-    let snapshot_epoch = ctx.events.epoch();
+    let snapshot_seq = ctx.events.remote_seq();
+    let snapshot_epoch = ctx.events.remote_epoch();
     let query = match thread_list_limit {
         Some(limit) => json!({ "threadListLimit": limit }),
         None => json!({}),

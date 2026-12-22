@@ -236,8 +236,9 @@ describe("remote v3 native binding generator", () => {
         // WS client variant, one root, two structural types, and one Kotlin shard.
         // Optional usage balances and local activity add four structural types and one Kotlin shard.
         // Optional file sizes change three read results and add one Swift shard.
-        sourceHash: "sha256:46e1746148a1d7f528e6734feef21fab8c224243ea5cd20b5bcd202d664975a5",
-        manifestHash: "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
+        // Optional compact inventory and file revision batches add one structural type.
+        sourceHash: "sha256:2447bd4a0f7d1a49d9a90ad02cc28baaacfa4cafa0aad1d1104835a852f513eb",
+        manifestHash: "sha256:d721477f03bd5353a408c9ca88da4d597e67a25c24caa11f7b4e8f555a7bfa75",
         counts: {
           routes: 136,
           procedures: 195,
@@ -247,7 +248,7 @@ describe("remote v3 native binding generator", () => {
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 14,
           schemaRoots: 646,
-          structuralTypes: 1690,
+          structuralTypes: 1691,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.

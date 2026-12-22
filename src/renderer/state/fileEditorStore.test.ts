@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PoracodeBridge } from "@/shared/ipc";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
+import { sha256Hex } from "@/shared/remote/contract/sha256";
 import {
   useFileEditorStore,
   type FileEditorRootContext,
@@ -554,6 +555,62 @@ describe("fileEditorStore remote roots", () => {
       writable: true,
       value: originalPoracode,
     });
+  });
+
+  it("checks clean buffers together and reads only changed bodies, even with matching mtimes", async () => {
+    Object.defineProperty(window, "poracode", {
+      configurable: true,
+      writable: true,
+      value: { readProjectFile: vi.fn<PoracodeBridge["readProjectFile"]>() },
+    });
+    const projectFileRevisions = vi.fn<RemoteDesktopClient["projectFileRevisions"]>(async () => [
+      { path: "a.txt", modifiedAtMs: 1, sha256: sha256Hex("a.txt") },
+      { path: "b.txt", modifiedAtMs: 1, sha256: sha256Hex("changed") },
+    ]);
+    const callRemoteProcedure = vi.fn<RemoteDesktopClient["callRemoteProcedure"]>(async () => ({
+      ...makeBuffer("b.txt"),
+      content: "changed",
+    }));
+    useRemoteServersStore.setState({
+      servers: [
+        {
+          desktopId: "d1",
+          label: "Remote Desktop",
+          endpoint: "https://remote.example.test/",
+          accessToken: "token",
+          scopes: ["session:read", "session:operate"],
+        },
+      ],
+      runtime: { d1: { status: "online", projects: [], threads: [] } },
+      clientFactory: () =>
+        ({
+          projectFileRevisions,
+          callRemoteProcedure,
+          setTokenLifecycle: () => undefined,
+        }) as unknown as RemoteDesktopClient,
+    });
+    const location = { kind: "posix" as const, path: "/remote/project" };
+    useFileEditorStore.getState().setRootContext({
+      projectId: "p1",
+      projectName: "Remote Project",
+      projectLocation: location,
+      rootLabel: "Remote Project",
+      remoteServerId: "d1",
+    });
+    useFileEditorStore.setState({
+      buffers: {
+        "a.txt": makeBuffer("a.txt"),
+        "b.txt": makeBuffer("b.txt"),
+        "c.txt": { ...makeBuffer("c.txt"), isDirty: true },
+      },
+    });
+    await useFileEditorStore.getState().refreshOpenBuffers();
+    expect(projectFileRevisions).toHaveBeenCalledExactlyOnceWith(location, ["a.txt", "b.txt"]);
+    expect(callRemoteProcedure).toHaveBeenCalledExactlyOnceWith("readProjectFile", {
+      projectLocation: location,
+      path: "b.txt",
+    });
+    expect(useFileEditorStore.getState().buffers["b.txt"]?.content).toBe("changed");
   });
 
   it("saves project files through the remote bridge without local git side effects", async () => {

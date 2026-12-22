@@ -106,36 +106,36 @@ export function useConversationSearch(queryText: string, enabled: boolean) {
         };
       }),
     ];
-    const run = async (older: SourcePage[] | null) => {
+    let failed = sources.length === 0;
+    const run = async (older: SourcePage[] | null, indexingOnly = false) => {
       const responses = await Promise.allSettled(
-        sources.map(async (source) => ({
-          source: source.source,
-          label: source.label,
-          page: await (async () => {
-            const old = older?.find(
-              (page) => JSON.stringify(page.source) === JSON.stringify(source.source),
-            )?.page;
-            if (old && !old.nextCursor) return old;
-            const page = await source.read(old?.nextCursor ?? undefined);
-            return old ? { ...page, entries: [...old.entries, ...page.entries] } : page;
-          })(),
-        })),
+        sources.map(async (source) => {
+          const previous = older?.find(
+            (page) => JSON.stringify(page.source) === JSON.stringify(source.source),
+          );
+          const old = previous?.page;
+          if (indexingOnly ? !old?.indexing : old && !old.nextCursor) return previous;
+          const page = await source.read(indexingOnly ? undefined : (old?.nextCursor ?? undefined));
+          return {
+            source: source.source,
+            label: source.label,
+            page:
+              old && !indexingOnly ? { ...page, entries: [...old.entries, ...page.entries] } : page,
+          };
+        }),
       );
       if (controller.signal.aborted) return;
       const pages = responses.flatMap((result, index) => {
-        if (result.status === "fulfilled") return [result.value];
+        if (result.status === "fulfilled") return result.value ? [result.value] : [];
+        failed = true;
         const retained = older?.find(
           (page) => JSON.stringify(page.source) === JSON.stringify(sources[index]!.source),
         );
-        return retained ? [retained] : [];
+        return retained ? [{ ...retained, page: { ...retained.page, indexing: false } }] : [];
       });
-      setState({
-        key,
-        pageRequest,
-        pages,
-        failed: sources.length === 0 || responses.some((result) => result.status === "rejected"),
-      });
-      if (pages.some(({ page }) => page.indexing)) timer = setTimeout(() => void run(null), 150);
+      setState({ key, pageRequest, pages, failed });
+      if (pages.some(({ page }) => page.indexing))
+        timer = setTimeout(() => void run(pages, true), 150);
     };
     timer = setTimeout(() => void run(continuation), 150);
     return () => {

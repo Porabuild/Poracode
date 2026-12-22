@@ -13,7 +13,7 @@ mod probe;
 mod resume;
 mod sockets;
 mod websocket;
-mod ws;
+pub(crate) mod ws;
 use ingress::Ingress;
 use serde::Deserialize;
 use serde_json::{Value, json};

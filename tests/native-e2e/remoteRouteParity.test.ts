@@ -38,6 +38,7 @@ const covered = new Set<string>([
   "local-image-ticket",
   "thread-send",
   "thread-runtime-procedure",
+  "cross-host-read-relay-register",
   "pr-watch-upsert",
   "pr-watch-scoped-upsert",
   "file-media",
@@ -82,7 +83,6 @@ const methods: Record<string, string> = {
   "agent-slash-commands": "getAgentSlashCommands",
   "agent-statuses": "getAgentStatuses",
   "browser-command": "browserCommand",
-  "cross-host-read-relay-register": "registerCrossHostReadRelay",
   "mcp-settings-operation": "probeMcpServer",
   "provider-usage": "getProviderUsage",
   "thread-agent-vision": "readAgentVision",
@@ -122,7 +122,6 @@ replies.set("probeMcpServer", {
   status: "available",
   toolCount: 0,
 });
-replies.set("registerCrossHostReadRelay", { ok: true, reference: "xhost-thread-read:v2.fixture" });
 replies.set("startThread", { threadId: FIXTURE_THREAD_ID });
 replies.set("sendThreadInput", null);
 replies.set("readTerminalSnapshot", REMOTE_PROCEDURE_RESULT_FIXTURES.readTerminalSnapshot);
@@ -294,6 +293,12 @@ describe.each(["desktop", "helper"])("real %s HTTP contract", (mode) => {
       title: "blocked",
     });
     await check("/api/git/call", { procedure: "startThread", payload: launch });
+    await check(
+      "/api/git/call",
+      { procedure: "ensureThreadRunning", payload: { ...legacy, threadId: undefined } },
+      400,
+      "thread_id_required",
+    );
     await check("/api/v1/thread-runtime/procedure", { procedure: "startThread", payload: legacy });
     await check(
       "/api/v1/thread-runtime/procedure",
@@ -409,6 +414,34 @@ describe.each(["desktop", "helper"])("real %s HTTP contract", (mode) => {
     route.response.jsonSchema.parse(value);
     return value;
   }
+
+  it("registers a cross-host read relay only for a matching paired socket", async () => {
+    const id = "cross-host-read-relay-register";
+    const socketNonce = randomUUID();
+    const input = { ...requestBody(fixture, id), socketNonce, targetThreadId: FIXTURE_THREAD_ID };
+    const start = fixture.calls.length;
+    await checkError(await send(id, input), 409, "relay_registration_refused");
+    const ticket = await issueTicket(fixture.host.httpBaseUrl, fixture.session.accessToken);
+    expect(ticket.status).toBe(200);
+    const { ws, next } = openBufferedSocket(fixture.host.wsBaseUrl, ticket.ticket, {
+      crossHostReadRelay: socketNonce,
+    });
+    try {
+      expect(remoteWebSocketServerMessageSchema.parse(await next()).type).toBe("ready");
+      await checkError(
+        await send(id, { ...input, socketNonce: randomUUID() }),
+        409,
+        "relay_registration_refused",
+      );
+      expect(await json(id, input)).toEqual({
+        ok: true,
+        reference: expect.stringMatching(/^xhost-thread-read:v2\./),
+      });
+      expect(fixture.calls).toHaveLength(start);
+    } finally {
+      ws.close();
+    }
+  });
 
   it("replays the thread send receipt without resending input", async () => {
     const commandId = randomUUID();
