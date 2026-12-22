@@ -452,6 +452,31 @@ impl GitWorkspaceService {
 
         let meta = self.read_checkpoint_for_item(&location, thread_id, checkpoint_item_id)?;
         exec_git(&location, &["clean", "-fd"])?;
+        // A checkpoint of a project inside a larger repository covers only the
+        // project folder, so nothing outside it may be put back.
+        let prefix = exec_git(&location, &["rev-parse", "--show-prefix"])?;
+        if !prefix.trim().is_empty() {
+            let saved = exec_git(
+                &location,
+                &["ls-tree", "--name-only", &meta.ref_name, "--", "."],
+            )?;
+            if saved.trim().is_empty() {
+                exec_git(
+                    &location,
+                    &["rm", "-r", "-f", "--quiet", "--ignore-unmatch", "--", "."],
+                )?;
+            } else {
+                let source = format!("--source={}", meta.ref_name);
+                exec_git(
+                    &location,
+                    &["restore", &source, "--staged", "--worktree", "--", "."],
+                )?;
+            }
+            if self.resolve_commit_oid(&location, "HEAD").is_some() {
+                exec_git(&location, &["reset", "--quiet", "HEAD", "--", "."])?;
+            }
+            return Ok(Value::Null);
+        }
         exec_git(&location, &["read-tree", "--reset", "-u", &meta.ref_name])?;
         if self.resolve_commit_oid(&location, "HEAD").is_some() {
             exec_git(&location, &["reset", "--mixed", "--quiet", "HEAD"])?;

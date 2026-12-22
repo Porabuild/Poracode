@@ -563,6 +563,8 @@ impl TerminalAndCoreService {
         session: &Arc<Mutex<LiveTerminalSession>>,
         workspace: bool,
     ) -> Result<bool, String> {
+        // Lets a shell whose executor was lost be confirmed and replaced.
+        let reconnected = self.execd.recover_lost_connection();
         let handle = {
             let mut state = lock_unpoisoned(&self.state);
             let mut shell = lock_unpoisoned(session);
@@ -586,6 +588,7 @@ impl TerminalAndCoreService {
             let Some(handle) = shell.handle.clone() else {
                 // Transport loss during startup can report exit before a handle
                 // is available. Only a retirement event releases this entry.
+                reconnected?;
                 return Ok(false);
             };
             handle
@@ -593,6 +596,9 @@ impl TerminalAndCoreService {
         // Exit callbacks also take the state lock. Keep the handle available
         // for retries until the process has confirmed retirement.
         let confirmed = handle.close()?;
+        if !confirmed {
+            reconnected?;
+        }
         if confirmed {
             let mut state = lock_unpoisoned(&self.state);
             if state
@@ -976,7 +982,7 @@ impl TerminalAndCoreService {
         let sb_exit = self.scrollback_persistence.clone();
         let execd_exit = Arc::clone(&self.execd);
         // A fast process can exit before open_execution returns its handle.
-        let managed = self.execd.is_execd_connected();
+        let managed = self.execd.uses_executor();
         let uncertain_state = Arc::clone(&self.state);
         let uncertain_id = thread_id.clone();
         let uncertain_session = Arc::clone(&session);

@@ -779,6 +779,7 @@ impl ThreadSessionService {
             last_completed_event_turn_id: None,
             pending_steer: None,
             interrupting: None,
+            stopped_turn_id: None,
             structured_handle: None,
             terminal: None,
             pending_requests: BTreeMap::new(),
@@ -1324,6 +1325,7 @@ impl ThreadSessionService {
             last_completed_event_turn_id: None,
             pending_steer: None,
             interrupting: None,
+            stopped_turn_id: None,
             structured_handle: None,
             terminal: Some(TerminalRuntimeState {
                 initial_submission,

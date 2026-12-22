@@ -403,6 +403,9 @@ impl ThreadSessionService {
             }
             let had_steer = session.pending_steer.take().is_some();
             let active_turn = session.active_turn_id.take();
+            if active_turn.is_some() {
+                session.stopped_turn_id.clone_from(&active_turn);
+            }
             let generation = session.generation;
             let structured = session.structured_handle.clone();
             let pty = session
