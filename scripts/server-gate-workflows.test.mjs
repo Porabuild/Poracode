@@ -573,32 +573,55 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
   }
 });
 
-void test("Windows fast builds report Cargo rebuild reasons and propagate a failed build", async () => {
+void test("Windows fast builds join execd and the server batch before building the web app", async () => {
   const { steps } = (await readWorkflow("_server-artifact.yml")).jobs.build_windows;
   const { run } = steps.find((step) => step.name === "Build and assemble the server artifact");
-  const beforeWebBuild = run.slice(0, run.indexOf("bun run build:web"));
-  const result = spawnSync(
-    "bash",
-    [
-      "-c",
-      `
+  const throughWebBuild = run.slice(0, run.indexOf("REQUIRE_ARGS=()"));
+  assert.match(throughWebBuild, /prepare-execd\.mjs --if-supported &\n/u);
+  const build = (batchStatus, execdStatus, profile = "ci-release") =>
+    spawnSync(
+      "bash",
+      [
+        "-c",
+        `
     RUNNER_OS=Windows
-    PORACODE_NATIVE_CARGO_PROFILE=ci-release
-    bun() { :; }
+    PORACODE_NATIVE_CARGO_PROFILE=$1
+    batch_status_stub=$2
+    execd_status_stub=$3
+    bun() { echo "$*"; }
     node() {
+      if [[ "$1" == scripts/prepare-execd.mjs ]]; then
+        echo "execd"
+        return "$execd_status_stub"
+      fi
       [[ "$CARGO_TERM_VERBOSE" == true && "$CARGO_TERM_COLOR" == never ]] || return 1
       echo '       Fresh unchanged'
       echo '       Dirty native-dep: the env variable CC changed' >&2
       echo '     Running \`rustc --crate-name native_dep\`' >&2
-      echo 'error: build failed' >&2
-      return 42
+      if [[ "$batch_status_stub" != 0 ]]; then echo 'error: build failed' >&2; fi
+      return "$batch_status_stub"
     }
-    ${beforeWebBuild}
+    ${throughWebBuild}
   `,
-    ],
-    { encoding: "utf8" },
-  );
+        "server-build",
+        profile,
+        String(batchStatus),
+        String(execdStatus),
+      ],
+      { encoding: "utf8" },
+    );
+  const success = build(0, 0);
+  assert.equal(success.status, 0, success.stderr);
+  assert.match(success.stdout, /execd[\s\S]*run build:web/u);
+  const launcher = build(0, 43);
+  assert.equal(launcher.status, 43, launcher.stderr);
+  assert.doesNotMatch(launcher.stdout, /run build:web/u);
+  const release = build(42, 43, "release");
+  assert.equal(release.status, 0, release.stderr);
+  assert.doesNotMatch(release.stdout, /execd|Dirty/u);
+  const result = build(42, 0);
   assert.equal(result.status, 42, result.stderr);
+  assert.doesNotMatch(result.stdout, /run build:web/u);
   assert.match(result.stdout, /Dirty native-dep: the env variable CC changed/u);
   assert.match(result.stdout, /error: build failed/u);
   assert.doesNotMatch(result.stdout, /Fresh|Running/u);
@@ -1571,7 +1594,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
       },
     ],
     ["release-mobile.yml", { android: readOnlyOffMaster }],
-    ["warm-ci-caches.yml", { warm_gradle: readOnlyOffMaster }],
+    ["warm-gradle.yml", { warm_gradle: readOnlyOffMaster }],
   ]) {
     const workflow = await readWorkflow(workflowName);
     const gradleSteps = Object.entries(workflow.jobs).flatMap(([id, job]) =>
@@ -1624,8 +1647,21 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   );
   assert.equal(serverRustCache.with["add-job-id-key"], false);
   const warmWorkflow = await readWorkflow("warm-ci-caches.yml");
+  const gradleWorkflow = await readWorkflow("warm-gradle.yml");
+  assert.deepEqual(gradleWorkflow.on.push.branches, ["master"]);
+  assert.ok("workflow_call" in gradleWorkflow.on);
+  assert.ok("schedule" in warmWorkflow.on && "workflow_dispatch" in warmWorkflow.on);
+  assert.equal(warmWorkflow.jobs.warm_gradle.if, "github.event_name != 'push'");
+  assert.equal(warmWorkflow.jobs.warm_gradle.uses, "./.github/workflows/warm-gradle.yml");
+  assert.deepEqual(gradleWorkflow.on.push.paths, [
+    ".github/workflows/warm-gradle.yml",
+    "android/settings.gradle.kts",
+    "android/build.gradle.kts",
+    "android/app/build.gradle.kts",
+  ]);
   assert.ok(!warmWorkflow.on.push.paths.includes("bun.lock"));
   const warms = (path) => warmWorkflow.on.push.paths.some((pattern) => matchesGlob(path, pattern));
+  for (const path of gradleWorkflow.on.push.paths) assert.ok(!warms(path), path);
   for (const path of [
     "native/Cargo.toml",
     "native/Cargo.lock",
@@ -1660,7 +1696,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     warmHelpers.run,
     /prebuild-native-workspace\.mjs --set server-host --target "\$TARGET"/u,
   );
-  const warmGradle = warmWorkflow.jobs.warm_gradle.steps.find((step) =>
+  const warmGradle = gradleWorkflow.jobs.warm_gradle.steps.find((step) =>
     step.run?.includes("./gradlew"),
   );
   assert.match(warmGradle.run, /\btestDebugUnitTest\b/u);

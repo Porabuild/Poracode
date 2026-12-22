@@ -355,10 +355,16 @@ jobs:
             if [ "$RUNNER_OS" = "macOS" ]; then
               node scripts/prebuild-native-workspace.mjs --set server-host --target aarch64-apple-darwin
             elif [ "$RUNNER_OS" = "Windows" ]; then
+              # Execd builds in its own temporary target. Join both builds before build:web stages it.
+              node scripts/prepare-execd.mjs --if-supported &
+              execd_pid=$!
+              batch_status=0
               # Keep Cargo's reasons for rebuilding dependencies after a cache hit.
               CARGO_TERM_VERBOSE=true CARGO_TERM_COLOR=never \
                 node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-pc-windows-msvc 2>&1 |
-                sed -E '/^[[:space:]]+(Fresh |Running `)/d'
+                sed -E '/^[[:space:]]+(Fresh |Running `)/d' || batch_status=$?
+              wait "$execd_pid"
+              if [ "$batch_status" -ne 0 ]; then exit "$batch_status"; fi
             else
               node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-unknown-linux-musl
             fi
