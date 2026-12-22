@@ -1000,3 +1000,34 @@ fn provider_summaries_omit_absent_fields_instead_of_sending_null() {
         })
     );
 }
+
+#[test]
+fn a_current_status_cache_file_is_read_without_discovery() {
+    use crate::native_supervisor::detection::status_cache::{
+        STATUS_CACHE_VERSION, status_cache_path_for,
+    };
+    let fix = make_fixture();
+    let path = status_cache_path_for(fix._dir.path());
+    std::fs::create_dir_all(path.parent().expect("cache dir")).expect("cache dir");
+    let env = if cfg!(windows) { "windows" } else { "posix" };
+    let cache = json!({
+        "version": STATUS_CACHE_VERSION,
+        "windows": [{
+            "kind": "codex", "label": "Codex", "installed": true,
+            "authState": "authenticated", "envKind": env,
+        }],
+        "wsl": [],
+    });
+    std::fs::write(&path, cache.to_string()).expect("cache file");
+
+    let inventory = exec_ok(
+        &fix.service,
+        17,
+        json!({ "action": "providers-inventory", "refresh": false }),
+    );
+    assert_eq!(
+        inventory["observation"],
+        json!({ "source": "saved-cache", "state": "available", "version": STATUS_CACHE_VERSION })
+    );
+    assert_eq!(inventory["providers"][0]["kind"], "codex");
+}
