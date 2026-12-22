@@ -3,16 +3,13 @@
 //! `session/set_model` sweep -> `session/delete`/`close`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use super::binary::{build_probe_command, kill_and_wait};
+use super::binary::{build_probe_command, spawn_interactive_probe};
 use super::capabilities::{
     build_context_size_capabilities, canonicalize_effort_id, humanize_acp_mode_name,
     humanize_model_id, make_model_option, sort_efforts_canonical,
@@ -118,26 +115,14 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<Value>();
-    let _reader = thread::Builder::new()
-        .name("acp-probe-stdout".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                let trimmed = line.trim();
-                if trimmed.starts_with('{')
-                    && let Ok(val) = serde_json::from_str::<Value>(trimmed)
-                {
-                    let _ = tx.send(val);
-                }
-                line.clear();
-            }
-        });
+    let probe = spawn_interactive_probe(cmd, "acp-probe-stdout", |line| {
+        if line.starts_with('{') {
+            serde_json::from_str::<Value>(line).ok()
+        } else {
+            None
+        }
+    })?;
+    let rx = &probe.rx;
 
     let deadline = Instant::now() + opts.timeout;
     let mut next_id: u64 = 1;
@@ -154,8 +139,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
             "params": params,
         }))
         .ok()?;
-        writeln!(stdin, "{payload}").ok()?;
-        stdin.flush().ok()?;
+        probe.send(&payload)?;
         Some(id)
     };
 
@@ -217,32 +201,22 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         obj.insert("_meta".into(), meta.clone());
     }
 
-    let Some(init_id) = send_req(
+    let init_id = send_req(
         "initialize",
         json!({
             "protocolVersion": 1,
             "clientCapabilities": client_caps,
             "clientInfo": { "name": "poracode", "version": env!("CARGO_PKG_VERSION") },
         }),
-    ) else {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    };
+    )?;
 
-    let Some(init_msg) = wait_resp(
+    let init_msg = wait_resp(
         init_id,
         deadline,
         &mut slash_commands,
         &mut latest_config_options,
-    ) else {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    };
+    )?;
     if init_msg.get("error").is_some_and(|e| !e.is_null()) {
-        drop(stdin);
-        kill_and_wait(&mut child);
         return None;
     }
 
@@ -590,8 +564,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
             &mut latest_config_options,
         );
     }
-    drop(stdin);
-    kill_and_wait(&mut child);
+    drop(probe);
 
     // Aggregate swept efforts, thinking, fast, context
     let mut all_efforts: Vec<String> = Vec::new();

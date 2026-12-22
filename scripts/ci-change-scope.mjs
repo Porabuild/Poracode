@@ -11,7 +11,7 @@ const KNOWN_PATH =
 const JS_TOOLCHAIN_PATH =
   /^(?:package\.json|bun\.lock|bunfig\.toml|patches\/|vitest\.config\.ts|scripts\/renderer-fast-test-files\.(?:mjs|d\.mts)$|\.github\/actions\/setup-bun\/)/u;
 const RUST_SHARED_BUILD_PATH =
-  /^(?:native\/(?:[^/]+$|\.cargo\/|crates\/|[^/]+\/(?:Cargo\.toml$|\.cargo\/))|scripts\/lib\/native-helper-prepare\.mjs$)/u;
+  /^(?:native\/(?!quality\/)(?:[^/]+$|\.cargo\/|crates\/|[^/]+\/(?:Cargo\.toml$|\.cargo\/))|scripts\/lib\/native-helper-prepare\.mjs$)/u;
 const RUST_HELPER_PATH =
   /^(?:native\/(?:computer-use-helper|execd|locked-computer-use|pty-job-owner|server-service-launcher|wslfs|wslexec)\/|scripts\/(?:prepare-computer-use-helper|prepare-execd|prepare-locked-computer-use|locked-computer-use-installer)|src\/build\/nativeLauncherIdentity\.ts$|src\/shared\/(?:contracts\/execd(?:Artifact)?|execdArtifact)\.ts$|\.github\/workflows\/ci\.yml$)/u;
 const MCP_RELAY_PATH =
@@ -19,7 +19,7 @@ const MCP_RELAY_PATH =
 const GIT_HELPER_PATH =
   /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcher(?:Client|Filters|Worker)?)\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
 const HOST_SERVICES_PATH =
-  /^(?:native\/(?:hostdb-writer|hostd|usage-scanner)\/|src\/shared\/host\/db\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd|usage-scanner)|generate-hostdb-usage-pricing)|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/(?:hostdb-writer|hostd|usage-scanner)\/|src\/shared\/host\/db\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd|usage-scanner)|generate-hostdb-usage-pricing|rust-idle-qualify)|\.github\/workflows\/ci\.yml$)/u;
 // Pure renderer utilities housed under `src/shared/` solely because shared
 // contract/dedup files reference their TypeScript types (`import type`). They
 // never enter server bundles, hostd, or remote-v3 contracts at runtime; the
@@ -58,6 +58,7 @@ function classifyKnownChanges(changed) {
     changed.some(
       (path) =>
         HOST_SERVICES_PATH.test(path) ||
+        path === "native/quality/src/bin/macos-counters.rs" ||
         path === "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json" ||
         /^src\/shared\/(?:sshRemoteShell\.ts|sshRemoteScripts\.ts|remote\/protocol\/core\.ts)$/u.test(
           path,
@@ -154,6 +155,7 @@ function writeOutputs(scope) {
       `mcp_relay=${scope.mcpRelay}`,
       `git_helper=${scope.gitHelper}`,
       `host_services=${scope.hostServices}`,
+      `rust_quality=${scope.rustQuality}`,
       `rust_helper_runners=${JSON.stringify(scope.rustHelperRunners)}`,
       `mcp_relay_runners=${JSON.stringify(scope.mcpRelayRunners)}`,
       `git_helper_runners=${JSON.stringify(scope.gitHelperRunners)}`,
@@ -208,6 +210,8 @@ function helperRunners(changed, crateDirectories) {
   // also need the native compiler and crate tests on Windows and macOS.
   return !changed ||
     changed.includes(".github/workflows/ci.yml") ||
+    (crates.includes("hostd") &&
+      changed.some((path) => path.startsWith("scripts/rust-idle-qualify"))) ||
     (crates.includes("locked-computer-use") &&
       changed.some((path) => /^scripts\/(?:prepare-)?locked-computer-use/u.test(path))) ||
     changed.some((path) => RUST_SHARED_BUILD_PATH.test(path)) ||
@@ -296,7 +300,14 @@ function checkScope(changed, preflight) {
     scope.testPerf = false;
     scope.testProjects = renderer ? "renderer" : host ? "node" : "all";
   }
-  return { ...scope, website, preflight: quick };
+  const rustQuality =
+    !changed ||
+    changed.some((path) =>
+      /^(?:native\/(?:quality\/|crates\/poracode-framing\/|hostd\/src\/native_supervisor\/execd_client[./]|rust-toolchain\.toml$|Cargo\.toml$)|\.github\/workflows\/(?:ci|rust-quality)\.yml$)/u.test(
+        path,
+      ),
+    );
+  return { ...scope, website, preflight: quick, rustQuality };
 }
 
 export function pullRequestScope(paths, preflight = false) {

@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
@@ -21,8 +22,10 @@ import { fileURLToPath } from "node:url";
 import {
   NATIVE_HELPER_TARGETS,
   UnsupportedArchError,
+  builtBinary,
   cargoBuildEnv,
   cargoTargetDirectory,
+  copyBuiltBinary,
   isCurrent,
   nativeSourceFingerprint,
   parseArgs,
@@ -66,6 +69,23 @@ function stubHello(dir, payload, name = "stub-helper") {
 }
 
 void describe("workspace helper freshness", () => {
+  void it("preserves identical staged executables and replaces same-size changes", () => {
+    const root = tempDir();
+    const source = join(root, "built");
+    const destination = join(root, "staged");
+    const bytes = Buffer.alloc(256 * 1024 + 1, 42);
+    writeFileSync(source, bytes);
+    copyBuiltBinary(source, destination);
+    utimesSync(destination, 1, 1);
+    const original = statSync(destination).mtimeMs;
+    copyBuiltBinary(source, destination);
+    assert.equal(statSync(destination).mtimeMs, original);
+    bytes[bytes.length - 1] = 43;
+    writeFileSync(source, bytes);
+    copyBuiltBinary(source, destination);
+    assert.deepEqual(readFileSync(destination), bytes);
+  });
+
   void it("invalidates artifacts for workspace input and binary changes, even with old mtimes", () => {
     const root = tempDir();
     const workspace = join(root, "native");
@@ -91,6 +111,11 @@ void describe("workspace helper freshness", () => {
     const fingerprint = nativeSourceFingerprint(workspace);
     assert.equal(isCurrent(binary, fingerprint, target, "release"), false);
     recordFreshness(binary, fingerprint, target, "release");
+    assert.equal(nativeSourceFingerprint(workspace), fingerprint);
+    const corpus = join(workspace, "quality", "fuzz", "corpus");
+    mkdirSync(corpus, { recursive: true });
+    writeFileSync(join(workspace, "quality", "Cargo.toml"), "[workspace]\n");
+    writeFileSync(join(corpus, "seed"), "local fuzz input");
     assert.equal(nativeSourceFingerprint(workspace), fingerprint);
     assert.equal(isCurrent(binary, fingerprint, target, "release"), true);
     assert.equal(isCurrent(binary, fingerprint, target, "dev"), false);
@@ -255,6 +280,22 @@ void describe("workspace helper freshness", () => {
         true,
       );
       assert.equal(execFileSync(binary, { encoding: "utf8" }), "new two two");
+      const debugBinary = builtBinary(
+        targetDirectory,
+        triple,
+        ctx.profile,
+        ctx.binaryName,
+        process.platform === "win32" ? ".exe" : "",
+      );
+      prepareWindowsOrLinux(
+        { ...ctx, profile: "release" },
+        process.platform === "win32" ? "win" : "linux",
+        [target],
+        third,
+        false,
+        targetDirectory,
+      );
+      assert.equal(execFileSync(debugBinary, { encoding: "utf8" }), "new two two");
     } finally {
       if (previousTarget === undefined) delete process.env.CARGO_TARGET_DIR;
       else process.env.CARGO_TARGET_DIR = previousTarget;

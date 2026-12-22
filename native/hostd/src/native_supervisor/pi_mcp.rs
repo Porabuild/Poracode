@@ -13,11 +13,7 @@ fn helper_path() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .or_else(|| {
             let exe = std::env::current_exe().ok()?;
-            let target = exe.parent()?;
-            let hostd = target.parent()?;
-            let resources = hostd.parent()?;
-            (hostd.file_name()? == "hostd" && resources.file_name()? == "resources")
-                .then(|| resources.join("wsl-helpers"))
+            crate::packaged_assets::helpers_dir(Some(&exe), None)
         });
     let path = root.map(|root| root.join("pi-mcp-extension.mjs"));
     path.filter(|path| path.is_absolute() && path.is_file())

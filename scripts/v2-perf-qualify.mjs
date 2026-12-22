@@ -157,6 +157,10 @@ export const MEMORY_BUDGETS = Object.freeze({
   maxRendererRssMb: 768,
   maxRendererHeapGrowthMbPerMin: 4,
   maxNodeHostsRssMb: 512,
+  // Initial sustained limits. Allow a quarter of the backend ceiling in
+  // post-warmup growth and four cores on average across the entire app tree.
+  maxSettledBackendGrowthMb: 128,
+  maxProcessTreeCpuPercent: 400,
 });
 
 /** Renderer-retention workloads added to the sustained cell (plan Phase 0.6). */

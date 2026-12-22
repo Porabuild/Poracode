@@ -907,8 +907,10 @@ fn azure_patch(
     let new = dir.path().join("new");
     fs::write(&old, before.unwrap_or_default()).map_err(|e| e.to_string())?;
     fs::write(&new, after.unwrap_or_default()).map_err(|e| e.to_string())?;
+    // Even --no-index discovers the cwd's Git metadata. A linked worktree's
+    // .git file can point to a path only the other OS understands.
     let (mut cmd, old, new) = if cfg!(windows)
-        && let Some((distro, linux_cwd)) = azure_wsl_location(cwd)
+        && let Some((distro, _)) = azure_wsl_location(cwd)
     {
         let distro = super::wsl::validate_distro_name(&distro)?;
         let mut convert = super::binary_exec::hidden_command("wsl.exe");
@@ -925,7 +927,7 @@ fn azure_patch(
             return Err("Invalid WSL patch directory.".into());
         }
         let mut cmd = super::binary_exec::hidden_command("wsl.exe");
-        cmd.args(["-d", distro, "--cd", &linux_cwd, "--exec", "git"]);
+        cmd.args(["-d", distro, "--cd", linux_dir, "--exec", "git"]);
         (
             cmd,
             format!("{linux_dir}/old").into(),
@@ -934,7 +936,7 @@ fn azure_patch(
     } else {
         let git = resolve_binary("git").ok_or("Git is required to generate Azure patches.")?;
         let mut cmd = super::binary_exec::hidden_command(git);
-        cmd.current_dir(cwd);
+        cmd.current_dir(dir.path());
         (cmd, old.into_os_string(), new.into_os_string())
     };
     cmd.args([
@@ -2725,6 +2727,19 @@ mod tests {
             Some(("Debian".into(), "/".into()))
         );
         assert!(azure_wsl_location(Path::new(r"\\server\share\repo")).is_none());
+    }
+
+    #[test]
+    fn azure_patch_does_not_depend_on_the_project_gitdir() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(
+            project.path().join(".git"),
+            "gitdir: unavailable/other-os\n",
+        )
+        .unwrap();
+        let patch =
+            azure_patch(project.path(), "a.ts", "a.ts", Some("old\n"), Some("new\n")).unwrap();
+        assert!(patch.contains("-old\n+new\n"));
     }
 
     #[test]

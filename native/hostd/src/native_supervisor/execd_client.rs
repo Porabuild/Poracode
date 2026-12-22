@@ -35,6 +35,10 @@ use uuid::Uuid;
 
 mod lifecycle;
 mod recovery;
+mod transport;
+
+use tokio::sync::Semaphore;
+use transport::IoCommand;
 
 pub trait ExecdRecovery: std::fmt::Debug + Send + Sync {
     fn migration_id(&self) -> &str;
@@ -50,6 +54,9 @@ pub const MAX_EXECD_FRAME_BYTES: usize = 1024 * 1024;
 /// Maximum input bytes sent in one `input` frame (48 KiB, within the 64 KiB cap).
 pub const MAX_EXECD_INPUT_CHUNK_BYTES: usize = 48 * 1024;
 
+const MAX_EXECD_COMMANDS: usize = 4096;
+const MAX_EXECD_QUEUED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EXECD_EXECUTION_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(MAX_EXECD_FRAME_BYTES);
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1527,7 +1534,8 @@ struct ExecdManagedExecution {
     scope_key: String,
     mode: StartMode,
     pid: AtomicU64,
-    next_input_seq: AtomicU64,
+    next_input_seq: Mutex<u64>,
+    input_budget: Arc<Semaphore>,
     acknowledged: AtomicU64,
     exited: AtomicBool,
     retired: AtomicBool,
@@ -1591,16 +1599,27 @@ impl ExecdManagedExecution {
         if self.exited.load(Ordering::Acquire) || self.retired.load(Ordering::Acquire) {
             return Err("Execution has already exited.".to_owned());
         }
-        for chunk in data.chunks(MAX_EXECD_INPUT_CHUNK_BYTES) {
-            let seq = self.next_input_seq.fetch_add(1, Ordering::AcqRel);
-            let mut frame = self.execution_fields();
-            if let Some(obj) = frame.as_object_mut() {
-                obj.insert("type".to_owned(), json!("input"));
-                obj.insert("inputSeq".to_owned(), json!(seq));
-                obj.insert("data".to_owned(), json!(STANDARD.encode(chunk)));
-            }
-            self.client.send_json_line(&frame)?;
+        if data.len() > MAX_EXECD_EXECUTION_INPUT_BYTES {
+            return Err("Executor input exceeds queue limit.".to_owned());
         }
+        // Number and admit the complete write together, including all its chunks.
+        let mut next = lock_unpoisoned(&self.next_input_seq);
+        let mut sequence = *next;
+        let mut batch = Vec::with_capacity(data.len().div_ceil(3) * 4 + 512);
+        for chunk in data.chunks(MAX_EXECD_INPUT_CHUNK_BYTES) {
+            let mut frame = self.execution_fields();
+            frame["type"] = json!("input");
+            frame["inputSeq"] = json!(sequence);
+            frame["data"] = Value::String(STANDARD.encode(chunk));
+            serde_json::to_writer(&mut batch, &frame)
+                .map_err(|e| format!("Failed to serialize execd input: {e}"))?;
+            batch.push(b'\n');
+            sequence = sequence
+                .checked_add(1)
+                .ok_or("Executor input sequence exhausted.")?;
+        }
+        self.client.enqueue(batch, Some(&self.input_budget))?;
+        *next = sequence;
         Ok(())
     }
 
@@ -1734,11 +1753,6 @@ impl ExecdManagedExecution {
     }
 }
 
-enum IoCommand {
-    SendFrame(String),
-    Shutdown,
-}
-
 struct PendingReply {
     expected_type: &'static str,
     tx: mpsc::Sender<Result<Value, String>>,
@@ -1764,7 +1778,9 @@ struct ExecdConnection {
     next_op_seq: AtomicU64,
     admission_order: Mutex<()>,
     pipe_custody: AtomicBool,
-    cmd_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<IoCommand>>>,
+    cmd_tx: Mutex<Option<tokio::sync::mpsc::Sender<IoCommand>>>,
+    queue_budget: Arc<Semaphore>,
+    stop_writer: tokio::sync::Notify,
     pending_global: Mutex<Option<PendingReply>>,
     executions: Mutex<HashMap<String, ExecutionSlot>>,
     retired_acks: Mutex<HashMap<String, (Value, u64, Instant)>>,
@@ -1825,24 +1841,6 @@ impl ExecdConnection {
         for exec in active {
             let _ = exec.send_renew();
         }
-    }
-
-    fn send_json_line(&self, value: &Value) -> Result<(), String> {
-        if self.failed.load(Ordering::Acquire) {
-            return Err("Executor service connection is closed.".to_owned());
-        }
-        let mut line = serde_json::to_string(value)
-            .map_err(|e| format!("Failed to serialize execd request: {e}"))?;
-        line.push('\n');
-        if line.len() > MAX_EXECD_FRAME_BYTES {
-            return Err("Executor control frame exceeds maximum size.".to_owned());
-        }
-        let guard = lock_unpoisoned(&self.cmd_tx);
-        let Some(tx) = guard.as_ref() else {
-            return Err("Executor service transport is not connected.".to_owned());
-        };
-        tx.send(IoCommand::SendFrame(line))
-            .map_err(|_| "Executor service transport closed.".to_owned())
     }
 
     fn cancel_pending_global(&self, reason: &str) {
@@ -2749,7 +2747,8 @@ impl ExecdClient {
                     scope_key: params.scope_key.clone(),
                     mode: params.mode,
                     pid: AtomicU64::new(0),
-                    next_input_seq: AtomicU64::new(1),
+                    next_input_seq: Mutex::new(1),
+                    input_budget: Arc::new(Semaphore::new(MAX_EXECD_EXECUTION_INPUT_BYTES)),
                     acknowledged: AtomicU64::new(0),
                     exited: AtomicBool::new(false),
                     retired: AtomicBool::new(false),
@@ -2908,7 +2907,8 @@ impl ExecdClient {
             scope_key: item.scope_key.clone(),
             mode: StartMode::Pty,
             pid: AtomicU64::new(u64::from(pid)),
-            next_input_seq: AtomicU64::new(1),
+            next_input_seq: Mutex::new(1),
+            input_budget: Arc::new(Semaphore::new(MAX_EXECD_EXECUTION_INPUT_BYTES)),
             acknowledged: AtomicU64::new(0),
             exited: AtomicBool::new(false),
             retired: AtomicBool::new(false),
@@ -3008,10 +3008,7 @@ impl ExecdClient {
             }
             drop(outcome);
         }
-        managed.next_input_seq.store(
-            parsed.highest_input_seq.saturating_add(1),
-            Ordering::Release,
-        );
+        *lock_unpoisoned(&managed.next_input_seq) = parsed.highest_input_seq.saturating_add(1);
         Ok((
             parsed,
             Arc::new(ExecdExecutionHandle {
@@ -3133,9 +3130,8 @@ impl ExecdClient {
                         "Managed executor connection failed before shutdown.".to_owned()
                     });
                 }
-                if let Some(tx) = lock_unpoisoned(&conn.cmd_tx).take() {
-                    let _ = tx.send(IoCommand::Shutdown);
-                }
+                conn.stop_writer.notify_one();
+                lock_unpoisoned(&conn.cmd_tx).take();
                 if let Some(handle) = lock_unpoisoned(&conn.worker).take() {
                     let _ = handle.join();
                 }
@@ -3483,7 +3479,7 @@ fn establish_pipe_connection(
         root_epoch: config.root_epoch,
         authority_instance_id: config.authority_instance_id.clone(),
     };
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(MAX_EXECD_COMMANDS);
     let conn = Arc::new(ExecdConnection {
         recovery: config.recovery.clone(),
         recovery_receipt: Mutex::new(None),
@@ -3495,6 +3491,8 @@ fn establish_pipe_connection(
         next_op_seq: AtomicU64::new(identity.highest_admitted_operation_seq.saturating_add(1)),
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
+        queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
+        stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(Some(cmd_tx)),
         pending_global: Mutex::new(None),
         executions: Mutex::new(HashMap::new()),
@@ -3588,7 +3586,7 @@ async fn run_execd_io_loop(
     conn: Arc<ExecdConnection>,
     incarnation: u64,
     expected: Option<ExpectedExecdIdentity>,
-    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<IoCommand>,
+    cmd_rx: tokio::sync::mpsc::Receiver<IoCommand>,
     init_tx: mpsc::Sender<Result<(), String>>,
 ) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3822,47 +3820,10 @@ async fn run_execd_io_loop(
     }
 
     let (writer_done_tx, mut writer_done_rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let writer_conn = Arc::clone(&conn);
     let writer_task = tokio::spawn(async move {
-        while let Some(cmd) = cmd_rx.recv().await {
-            match cmd {
-                IoCommand::SendFrame(line) => {
-                    if let Err(e) = writer.write_all(line.as_bytes()).await {
-                        let _ =
-                            writer_done_tx.send(Some(format!("Executor socket write failed: {e}")));
-                        return;
-                    }
-                    while let Ok(next_cmd) = cmd_rx.try_recv() {
-                        match next_cmd {
-                            IoCommand::SendFrame(next_line) => {
-                                if let Err(e) = writer.write_all(next_line.as_bytes()).await {
-                                    let _ = writer_done_tx
-                                        .send(Some(format!("Executor socket write failed: {e}")));
-                                    return;
-                                }
-                            }
-                            IoCommand::Shutdown => {
-                                let _ = writer.flush().await;
-                                let _ = writer.shutdown().await;
-                                let _ = writer_done_tx.send(None);
-                                return;
-                            }
-                        }
-                    }
-                    if let Err(e) = writer.flush().await {
-                        let _ =
-                            writer_done_tx.send(Some(format!("Executor socket flush failed: {e}")));
-                        return;
-                    }
-                }
-                IoCommand::Shutdown => {
-                    let _ = writer.shutdown().await;
-                    let _ = writer_done_tx.send(None);
-                    return;
-                }
-            }
-        }
-        let _ = writer.shutdown().await;
-        let _ = writer_done_tx.send(None);
+        let result = writer_conn.write_commands(cmd_rx, writer).await;
+        let _ = writer_done_tx.send(result.err());
     });
     let _writer_guard = AbortOnDrop(writer_task);
 
@@ -4579,23 +4540,29 @@ mod tests {
         assert!(!client.is_execd_connected());
 
         let output = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let exited = Arc::new((Mutex::new(Option::<Option<i32>>::None), Condvar::new()));
         let out_clone = Arc::clone(&output);
-        let exited_clone = Arc::clone(&exited);
-
-        let callbacks = ExecutionCallbacks::new(
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (exit_tx, exit_rx) = mpsc::sync_channel(1);
+        let error_tx = exit_tx.clone();
+        let mut callbacks = ExecutionCallbacks::new(
             move |chunk| {
-                lock_unpoisoned(&out_clone).extend_from_slice(chunk.data);
+                let mut bytes = lock_unpoisoned(&out_clone);
+                bytes.extend_from_slice(chunk.data);
+                if bytes.ends_with(b"PTY_READY> ") {
+                    let _ = ready_tx.try_send(());
+                }
             },
             move |code| {
-                let mut guard = lock_unpoisoned(&exited_clone.0);
-                *guard = Some(code);
-                exited_clone.1.notify_all();
+                let _ = exit_tx.try_send(Ok(code));
             },
         );
+        callbacks.on_error = Some(Arc::new(move |message| {
+            let _ = error_tx.try_send(Err(message.to_owned()));
+        }));
 
         let mut params =
             ExecdStartParams::new("shell:test-pty", "/bin/sh", temp.path().to_string_lossy());
+        params.env.insert("PS1".into(), "PTY_READY> ".into());
         params.mode = StartMode::Pty;
         params.cols = 80;
         params.rows = 24;
@@ -4612,23 +4579,20 @@ mod tests {
         assert!(!handle.is_execd_backed());
         assert!(handle.pid().is_some());
 
+        // A successful spawn can precede the shell's terminal initialization.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        ready_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("shell prompt");
         handle.resize(100, 32).expect("resize pty");
         handle
             .write_input(b"stty size; echo DIRECT_PTY_OK; exit 0\n")
             .expect("write input");
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut guard = lock_unpoisoned(&exited.0);
-        while guard.is_none() {
-            let now = Instant::now();
-            assert!(now < deadline, "timed out waiting for PTY exit");
-            let (next, _) = exited
-                .1
-                .wait_timeout(guard, deadline.saturating_duration_since(now))
-                .unwrap();
-            guard = next;
-        }
-        assert_eq!(*guard, Some(Some(0)));
+        let exit = exit_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("PTY exit");
+        assert_eq!(exit, Ok(Some(0)));
 
         let collected = String::from_utf8_lossy(&lock_unpoisoned(&output)).into_owned();
         assert!(
@@ -5219,6 +5183,8 @@ mod tests {
             next_op_seq: AtomicU64::new(1),
             admission_order: Mutex::new(()),
             pipe_custody: AtomicBool::new(false),
+            queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
+            stop_writer: tokio::sync::Notify::new(),
             cmd_tx: Mutex::new(None),
             pending_global: Mutex::new(None),
             executions: Mutex::new(HashMap::new()),
@@ -5228,7 +5194,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             failed: AtomicBool::new(false),
         });
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(MAX_EXECD_COMMANDS);
         *lock_unpoisoned(&conn.cmd_tx) = Some(tx);
         let client = Arc::new(ExecdClient {
             config: ExecdClientConfig::direct_only(Path::new(".")),
@@ -5270,13 +5236,8 @@ mod tests {
             let command = runtime
                 .block_on(async { tokio::time::timeout(Duration::from_secs(5), rx.recv()).await })
                 .expect("start deadline");
-            let frame = command
-                .and_then(|command| match command {
-                    IoCommand::SendFrame(frame) => Some(frame),
-                    IoCommand::Shutdown => None,
-                })
-                .expect("missing start");
-            let frame: Value = serde_json::from_str(&frame).unwrap();
+            let frame = command.map(|command| command.bytes).expect("missing start");
+            let frame: Value = serde_json::from_slice(&frame).unwrap();
             assert_eq!(frame["type"], "start");
             assert_eq!(frame["operationSeq"], seq);
             conn.handle_json_value(&json!({
@@ -5304,7 +5265,7 @@ mod tests {
                 assert!(uncertain.load(Ordering::Acquire));
             })
         };
-        assert!(matches!(rx.blocking_recv(), Some(IoCommand::SendFrame(_))));
+        assert!(rx.blocking_recv().is_some());
         conn.fail_all("disconnected before started");
         pending.join().unwrap();
         client.closed.store(true, Ordering::Release);
@@ -5312,10 +5273,8 @@ mod tests {
         lock_unpoisoned(&conn.executions).clear();
     }
 
-    fn managed_test_connection() -> (
-        Arc<ExecdConnection>,
-        tokio::sync::mpsc::UnboundedReceiver<IoCommand>,
-    ) {
+    pub(super) fn managed_test_connection()
+    -> (Arc<ExecdConnection>, tokio::sync::mpsc::Receiver<IoCommand>) {
         let conn = Arc::new(ExecdConnection {
             recovery: None,
             recovery_receipt: Mutex::new(None),
@@ -5342,6 +5301,8 @@ mod tests {
             next_op_seq: AtomicU64::new(1),
             admission_order: Mutex::new(()),
             pipe_custody: AtomicBool::new(false),
+            queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
+            stop_writer: tokio::sync::Notify::new(),
             cmd_tx: Mutex::new(None),
             pending_global: Mutex::new(None),
             executions: Mutex::new(HashMap::new()),
@@ -5351,7 +5312,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             failed: AtomicBool::new(false),
         });
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = tokio::sync::mpsc::channel(MAX_EXECD_COMMANDS);
         *lock_unpoisoned(&conn.cmd_tx) = Some(tx);
         (conn, rx)
     }
@@ -5518,7 +5479,10 @@ mod tests {
         assert!(decode_inventory(&conn, extra).is_err());
     }
 
-    fn managed_test_execution(conn: &Arc<ExecdConnection>, i: u64) -> Arc<ExecdManagedExecution> {
+    pub(super) fn managed_test_execution(
+        conn: &Arc<ExecdConnection>,
+        i: u64,
+    ) -> Arc<ExecdManagedExecution> {
         let key = i.to_string();
         Arc::new(ExecdManagedExecution {
             client: Arc::clone(conn),
@@ -5534,7 +5498,8 @@ mod tests {
             scope_key: "scope".to_owned(),
             mode: StartMode::Pipe,
             pid: AtomicU64::new(1),
-            next_input_seq: AtomicU64::new(1),
+            next_input_seq: Mutex::new(1),
+            input_budget: Arc::new(Semaphore::new(MAX_EXECD_EXECUTION_INPUT_BYTES)),
             acknowledged: AtomicU64::new(0),
             exited: AtomicBool::new(false),
             retired: AtomicBool::new(false),
@@ -5569,13 +5534,10 @@ mod tests {
         let worker = thread::spawn(move || client.clean_shutdown());
         let frame = rx
             .blocking_recv()
-            .and_then(|command| match command {
-                IoCommand::SendFrame(frame) => Some(frame),
-                IoCommand::Shutdown => None,
-            })
+            .map(|command| command.bytes)
             .expect("missing shutdown");
         assert_eq!(
-            serde_json::from_str::<Value>(&frame).unwrap()["type"],
+            serde_json::from_slice::<Value>(&frame).unwrap()["type"],
             "shutdown"
         );
         conn.handle_json_value(&json!({"type":"shutdown-complete"}))
@@ -5593,10 +5555,10 @@ mod tests {
         assert!(!execution.close_requested.load(Ordering::Acquire));
         assert!(lock_unpoisoned(&execution.retired_cv.0).is_none());
 
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(MAX_EXECD_COMMANDS);
         *lock_unpoisoned(&conn.cmd_tx) = Some(tx);
         execution.request_close().expect("retry close");
-        assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
+        assert!(rx.try_recv().is_ok());
         execution.mark_retired();
         assert!(execution.close().expect("confirmed close"));
     }
@@ -5610,7 +5572,7 @@ mod tests {
         };
         handle.request_close().unwrap();
         handle.request_close().unwrap();
-        assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
+        assert!(rx.try_recv().is_ok());
         assert!(rx.try_recv().is_err());
         assert!(!execution.retired.load(Ordering::Acquire));
         execution.mark_retired();
@@ -5637,12 +5599,9 @@ mod tests {
                 let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
                     .await
                     .unwrap()
-                    .and_then(|command| match command {
-                        IoCommand::SendFrame(frame) => Some(frame),
-                        IoCommand::Shutdown => None,
-                    })
+                    .map(|command| command.bytes)
                     .expect("missing close");
-                let value: Value = serde_json::from_str(&frame).unwrap();
+                let value: Value = serde_json::from_slice(&frame).unwrap();
                 assert_eq!(value["type"], "close");
                 assert_eq!(value["executionGenerationId"], exec.execution_generation_id);
             }
@@ -5691,12 +5650,8 @@ mod tests {
             }
         });
         for i in 0..1000 {
-            let frame = match rx.try_recv().expect("missing output ack") {
-                IoCommand::SendFrame(frame) => Some(frame),
-                IoCommand::Shutdown => None,
-            }
-            .expect("expected output ack");
-            let frame: Value = serde_json::from_str(&frame).unwrap();
+            let frame = rx.try_recv().expect("missing output ack").bytes;
+            let frame: Value = serde_json::from_slice(&frame).unwrap();
             assert_eq!(frame["type"], "output-ack");
             assert_eq!(frame["executionGenerationId"], i.to_string());
         }
@@ -5730,12 +5685,9 @@ mod tests {
             let frame = rx
                 .try_recv()
                 .ok()
-                .and_then(|command| match command {
-                    IoCommand::SendFrame(frame) => Some(frame),
-                    IoCommand::Shutdown => None,
-                })
+                .map(|command| command.bytes)
                 .expect("late ack frame");
-            let frame: Value = serde_json::from_str(&frame).expect("ack frame");
+            let frame: Value = serde_json::from_slice(&frame).expect("ack frame");
             assert_eq!(frame["type"], "output-ack");
             assert_eq!(frame["executionGenerationId"], key);
             assert_eq!(frame["committedHighWaterByte"], high_water);
@@ -5806,19 +5758,15 @@ mod tests {
                 conn.handle_json_value(&response).unwrap();
                 assert!(reply.try_recv().unwrap().is_ok());
                 conn.renew_leases();
-                let frame = match rx.try_recv().unwrap() {
-                    IoCommand::SendFrame(frame) => Some(frame),
-                    IoCommand::Shutdown => None,
-                }
-                .expect("expected renewal");
+                let frame = rx.try_recv().unwrap().bytes;
                 assert_eq!(
-                    serde_json::from_str::<Value>(&frame).unwrap()["type"],
+                    serde_json::from_slice::<Value>(&frame).unwrap()["type"],
                     "renew"
                 );
             }
             if i != 0 {
                 execution.send_output_ack(1).unwrap();
-                assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
+                assert!(rx.try_recv().is_ok());
             }
             conn.handle_json_value(
                 &json!({"type": "exited", "executionGenerationId": key, "exitCode": 0}),
@@ -5843,12 +5791,9 @@ mod tests {
                 let frame = rx
                     .try_recv()
                     .ok()
-                    .and_then(|command| match command {
-                        IoCommand::SendFrame(frame) => Some(frame),
-                        IoCommand::Shutdown => None,
-                    })
+                    .map(|command| command.bytes)
                     .expect("missing late ack");
-                let frame: Value = serde_json::from_str(&frame).unwrap();
+                let frame: Value = serde_json::from_slice(&frame).unwrap();
                 assert_eq!(frame["type"], "output-ack");
                 assert_eq!(frame["committedHighWaterByte"], 1);
             }
@@ -5885,6 +5830,8 @@ mod tests {
             next_op_seq: AtomicU64::new(1),
             admission_order: Mutex::new(()),
             pipe_custody: AtomicBool::new(false),
+            queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
+            stop_writer: tokio::sync::Notify::new(),
             cmd_tx: Mutex::new(None),
             pending_global: Mutex::new(None),
             executions: Mutex::new(HashMap::new()),
@@ -5894,7 +5841,7 @@ mod tests {
             stopping: AtomicBool::new(true),
             failed: AtomicBool::new(false),
         });
-        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(MAX_EXECD_COMMANDS);
         *lock_unpoisoned(&conn.cmd_tx) = Some(cmd_tx);
         let waiter = Arc::clone(&conn);
         let started = Instant::now();
@@ -5952,6 +5899,8 @@ mod tests {
             admission_order: Mutex::new(()),
             pipe_custody: AtomicBool::new(false),
             retired_acks: Mutex::new(HashMap::new()),
+            queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
+            stop_writer: tokio::sync::Notify::new(),
             cmd_tx: Mutex::new(None),
             pending_global: Mutex::new(None),
             executions: Mutex::new(HashMap::new()),
@@ -5960,7 +5909,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             failed: AtomicBool::new(false),
         });
-        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(MAX_EXECD_COMMANDS);
         *lock_unpoisoned(&conn.cmd_tx) = Some(cmd_tx);
         let gen_id = "00000000-0000-4000-8000-000000000001".to_owned();
         let exec = Arc::new(ExecdManagedExecution {
@@ -5977,7 +5926,8 @@ mod tests {
             scope_key: "scope".to_owned(),
             mode: StartMode::Pty,
             pid: AtomicU64::new(42),
-            next_input_seq: AtomicU64::new(1),
+            next_input_seq: Mutex::new(1),
+            input_budget: Arc::new(Semaphore::new(MAX_EXECD_EXECUTION_INPUT_BYTES)),
             acknowledged: AtomicU64::new(0),
             exited: AtomicBool::new(false),
             retired: AtomicBool::new(false),

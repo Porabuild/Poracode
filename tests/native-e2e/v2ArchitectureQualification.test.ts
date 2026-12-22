@@ -1,3 +1,4 @@
+import { evaluateMemoryBudgets, type MemoryBudgetMeasurements } from "./helpers/resourceBudgets.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, cpus, freemem, homedir, loadavg, platform, release, totalmem } from "node:os";
@@ -17,7 +18,7 @@ import { classifyServerFrame, FrameClassAccounting } from "./helpers/frameClassi
 import { summarizeNodePerfDirectory } from "./helpers/nodePerfSummary.ts";
 import { HostLoadSampler } from "./helpers/hostLoadSampler.ts";
 import { ProcessCpuSampler } from "./helpers/processCpuSampler.ts";
-import { ProcessMemorySampler } from "./helpers/processMemorySampler.ts";
+import { ProcessMemorySampler, type ProcessMemorySummary } from "./helpers/processMemorySampler.ts";
 import { buildMetricsArtifact } from "./helpers/profileMetrics.ts";
 import {
   ManagedCdpClient,
@@ -41,7 +42,6 @@ import {
   waitForVisiblePanes,
   type ProducerStartEvidence,
   type QualificationFixture,
-  type QualificationMemoryBudgets,
   type QualificationRetentionScenarios,
 } from "./helpers/qualificationCell.ts";
 import {
@@ -229,60 +229,24 @@ function readRendererHeapBytes(cdp: ManagedCdpClient): Promise<number | null> {
   );
 }
 
-interface MemoryBudgetMeasurements {
-  readonly rendererRssMb: number | null;
-  readonly rendererHeapGrowthMbPerMin: number | null;
-  readonly rendererHeapWindowMs: number | null;
-  readonly nodeHostsRssMb: number | null;
-  /** Aggregate ProcessMemorySampler evidence; it tracks the whole app tree, not roles. */
-  readonly processMemorySampler: {
-    readonly samples: number;
-    readonly peakOwnRssMb: number | null;
-    readonly peakTotalRssMb: number | null;
-  } | null;
-}
-
-interface MemoryBudgetVerdicts {
-  readonly configured: QualificationMemoryBudgets | null;
-  readonly measured: MemoryBudgetMeasurements;
-  readonly maxRendererRssMb: boolean | null;
-  readonly maxRendererHeapGrowthMbPerMin: boolean | null;
-  readonly maxNodeHostsRssMb: boolean | null;
-  readonly unmeasuredBudgets: readonly string[];
-  /** True only when every measured configured budget passes; null when none was measured. */
-  readonly passed: boolean | null;
-}
-
 /**
- * Memory budget inputs. Renderer working set and Node host RSS come from the
- * desktop-main `appMetrics` NDJSON merged by `summarizeNodePerfDirectory`;
- * Windows also measures the Rust backend process tree when the Node roles are absent.
+ * Renderer working set comes from desktop-main app metrics. The process
+ * sampler measures the Rust backend on each supported platform.
  * Renderer heap growth is the first-to-last `performance.memory` sample inside
  * the steady window. Missing measurements stay null and never pass a budget.
  */
 function measureMemoryBudgetInputs(input: {
   readonly nodePerf: ReturnType<typeof summarizeNodePerfDirectory>;
   readonly heapSamples: readonly RendererHeapSample[];
-  readonly sampler: {
-    readonly samples: number;
-    readonly peakOwnRssKb: number | null;
-    readonly peakTotalRssKb: number | null;
-    readonly peakBackendRssKb: number | null;
-  } | null;
+  readonly sampler: ProcessMemorySummary | null;
 }): MemoryBudgetMeasurements {
   const chromium = input.nodePerf.find(
     (role) => role.chromiumProcesses !== undefined,
   )?.chromiumProcesses;
   const renderer = chromium?.Tab ?? chromium?.renderer ?? null;
   const rendererRssMb = renderer ? renderer.workingSetKiBMax / 1024 : null;
-  const nodeHostRoles = input.nodePerf.filter(
-    (role) => role.role === "backend" || role.role === "supervisor",
-  );
-  const nodeHostsRssMb = nodeHostRoles.some((role) => role.rssBytesMax !== null)
-    ? nodeHostRoles.reduce((sum, role) => sum + (role.rssBytesMax ?? 0), 0) / (1024 * 1024)
-    : input.sampler?.peakBackendRssKb != null
-      ? input.sampler.peakBackendRssKb / 1024
-      : null;
+  const nodeHostsRssMb =
+    input.sampler?.peakBackendRssKb != null ? input.sampler.peakBackendRssKb / 1024 : null;
   const heap = input.heapSamples.filter(
     (sample): sample is RendererHeapSample & { usedJSHeapSizeBytes: number } =>
       typeof sample.usedJSHeapSizeBytes === "number",
@@ -307,50 +271,23 @@ function measureMemoryBudgetInputs(input: {
     processMemorySampler: input.sampler
       ? {
           samples: input.sampler.samples,
+          backendSamples: input.sampler.backendSamples,
+          probeFailures: input.sampler.probeFailures,
+          rootReplaced: input.sampler.rootReplaced,
+          settledBackendGrowthMb:
+            input.sampler.settledBackendGrowthKb === null
+              ? null
+              : input.sampler.settledBackendGrowthKb / 1024,
+          peakProviderRssMb:
+            input.sampler.peakProviderRssKb === null
+              ? null
+              : input.sampler.peakProviderRssKb / 1024,
           peakOwnRssMb:
             input.sampler.peakOwnRssKb === null ? null : input.sampler.peakOwnRssKb / 1024,
           peakTotalRssMb:
             input.sampler.peakTotalRssKb === null ? null : input.sampler.peakTotalRssKb / 1024,
         }
       : null,
-  };
-}
-
-function evaluateMemoryBudgets(
-  configured: QualificationMemoryBudgets | undefined,
-  measurements: MemoryBudgetMeasurements,
-): MemoryBudgetVerdicts {
-  const verdict = (budget: number | undefined, measured: number | null): boolean | null =>
-    budget === undefined || measured === null ? null : measured <= budget;
-  const renderer = verdict(configured?.maxRendererRssMb, measurements.rendererRssMb);
-  const heapGrowth = verdict(
-    configured?.maxRendererHeapGrowthMbPerMin,
-    measurements.rendererHeapGrowthMbPerMin,
-  );
-  const nodeHosts = verdict(configured?.maxNodeHostsRssMb, measurements.nodeHostsRssMb);
-  const unmeasuredBudgets = [
-    ...(configured?.maxRendererRssMb !== undefined && renderer === null
-      ? ["maxRendererRssMb"]
-      : []),
-    ...(configured?.maxRendererHeapGrowthMbPerMin !== undefined && heapGrowth === null
-      ? ["maxRendererHeapGrowthMbPerMin"]
-      : []),
-    ...(configured?.maxNodeHostsRssMb !== undefined && nodeHosts === null
-      ? ["maxNodeHostsRssMb"]
-      : []),
-  ];
-  const measuredVerdicts = [renderer, heapGrowth, nodeHosts].filter(
-    (value): value is boolean => value !== null,
-  );
-  return {
-    configured: configured ?? null,
-    measured: measurements,
-    maxRendererRssMb: renderer,
-    maxRendererHeapGrowthMbPerMin: heapGrowth,
-    maxNodeHostsRssMb: nodeHosts,
-    unmeasuredBudgets,
-    passed:
-      measuredVerdicts.length === 0 ? null : measuredVerdicts.every((value) => value === true),
   };
 }
 
@@ -2381,6 +2318,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           heapSamples: rendererHeapSamples,
           sampler: memorySummary,
         }),
+        cpu?.summary() ?? null,
       );
       const budgetVerdicts = {
         latencyPopulation: latencyPopulation.population,
