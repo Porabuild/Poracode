@@ -436,6 +436,8 @@ struct AuthorityState {
     subject_counters: HashMap<String, u64>,
     /// Subjects changed on disk by something else, not yet reported.
     adopted_subjects: Vec<SettingsSubject>,
+    /// The settings before the first of those edits.
+    before_adoption: Option<Map<String, Value>>,
 }
 
 /// Listener callback invoked after a settings commit with the authority mutex released.
@@ -510,6 +512,7 @@ impl SettingsAuthority {
                 document_version,
                 subject_counters: HashMap::new(),
                 adopted_subjects: Vec::new(),
+                before_adoption: None,
             }),
             commit_listeners: Mutex::new(Vec::new()),
         })
@@ -740,6 +743,27 @@ impl SettingsAuthority {
                     state.sequence
                 ),
             });
+        }
+
+        // A caller that names no sequence may not have seen an edit made to the
+        // file. It keeps each edited setting it did not change itself.
+        if expected_sequence.is_none()
+            && let Some(seen) = &state.before_adoption
+        {
+            for subject in diff_top_level_fields(seen, &state.settings) {
+                let SettingsSubject::Field { field } = subject else {
+                    continue;
+                };
+                if seen.contains_key(&field)
+                    && !canonical_option_eq(incoming.get(&field), seen.get(&field))
+                {
+                    continue;
+                }
+                match state.settings.get(&field) {
+                    Some(edited) => incoming.insert(field, edited.clone()),
+                    None => incoming.remove(&field),
+                };
+            }
         }
 
         // Enforce telemetry consent protection if `privacy` would be altered.
@@ -1085,6 +1109,9 @@ impl SettingsAuthority {
         );
         if !affected.is_empty() {
             state.sequence += 1;
+            if state.before_adoption.is_none() {
+                state.before_adoption = Some(state.settings.clone());
+            }
         }
         for subject in affected {
             if settings_subject_revision(&state.settings, &subject)
@@ -1163,6 +1190,7 @@ impl SettingsAuthority {
 
         // Increment monotonic per-subject counters for subjects whose revision changed.
         let mut revisions = BTreeMap::new();
+        state.before_adoption = None;
         for subject in std::mem::take(&mut state.adopted_subjects) {
             let revision = settings_subject_revision(&next_settings, &subject);
             revisions.insert(subject.id(), revision);

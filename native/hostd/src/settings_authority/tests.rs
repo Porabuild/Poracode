@@ -734,3 +734,69 @@ fn a_write_builds_on_an_edit_made_to_the_file() {
     assert_eq!(on_disk()["themeMode"], "light");
     assert_eq!(on_disk()["remoteAccessEnabled"], true);
 }
+
+#[test]
+fn a_whole_save_keeps_an_edit_the_caller_never_saw() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let document = |value: &Value| value.as_object().cloned().expect("object");
+    let first = auth
+        .update_full(
+            document(&json!({"themeMode": "dark", "locale": "en", "audio": {"volume": 1}})),
+            None,
+            true,
+        )
+        .expect("first save");
+    let held = document(&first.settings);
+    let on_disk = || -> Value {
+        serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("read"))
+            .expect("json")
+    };
+    let edit_file = |change: &dyn Fn(&mut Map<String, Value>)| {
+        let mut edited = document(&on_disk());
+        change(&mut edited);
+        fs::write(auth.settings_path(), Value::Object(edited).to_string()).expect("edit");
+    };
+
+    // Changed, added and removed by hand, while the caller changes another field.
+    edit_file(&|file| {
+        file.insert("themeMode".into(), json!("light"));
+        file.insert("remoteAccessEnabled".into(), json!(true));
+        file.remove("audio");
+    });
+    let mut save = held.clone();
+    save.insert("locale".into(), json!("de"));
+    let committed = auth.update_full(save, None, true).expect("save");
+    let expected = [
+        ("themeMode", json!("light")),
+        ("remoteAccessEnabled", json!(true)),
+        ("locale", json!("de")),
+    ];
+    for (field, value) in &expected {
+        assert_eq!(on_disk()[field], *value, "{field}");
+        assert_eq!(committed.settings[field], *value, "{field}");
+    }
+    assert!(on_disk()["audio"].is_null());
+    let published = committed.events.first().expect("event");
+    assert_eq!(published["settings"]["themeMode"], "light");
+
+    // The caller changed the same field, so its choice stands.
+    let held = document(&committed.settings);
+    edit_file(&|file| {
+        file.insert("themeMode".into(), json!("dark"));
+    });
+    let mut save = held.clone();
+    save.insert("themeMode".into(), json!("system"));
+    auth.update_full(save, None, true).expect("save");
+    assert_eq!(on_disk()["themeMode"], "system");
+
+    // A refused write takes the edit in; the next save still keeps it.
+    let held = auth.read_full().expect("read").settings;
+    edit_file(&|file| {
+        file.insert("themeMode".into(), json!("light"));
+    });
+    auth.update_full(held.clone(), Some(u64::MAX), true)
+        .expect_err("stale sequence");
+    auth.update_full(held, None, true).expect("save");
+    assert_eq!(on_disk()["themeMode"], "light");
+}
