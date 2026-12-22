@@ -20,10 +20,9 @@ use poracode_hostdb_writer::migrations::transforms::sqlite_value_to_json;
 use poracode_hostdb_writer::writer::{OpError, RuntimeEpoch, execute_op};
 
 use crate::events::EventBus;
+use crate::host_memory::MemorySettings;
+use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 
-/// Default row cap applied to each conversation-search query. Bounded so a
-/// broad term cannot materialize the whole database per request.
-pub const SEARCH_LIMIT: usize = 50;
 /// Estimated read payload threshold (256 KiB) above which SQLite page cache
 /// and OS heap pages are trimmed after a read completes.
 const LARGE_READ_SHRINK_THRESHOLD_BYTES: usize = 256 * 1024;
@@ -343,6 +342,8 @@ pub struct EmbeddedDb {
     runtime: Mutex<RuntimeEvidence>,
     profile: Mutex<poracode_hostdb_writer::reader::profile::Rollups>,
     unsaved_settlements: crate::command_receipts::UnsavedSettlements,
+    // Attached once the settings file is open; until then the database copy is read.
+    settings: std::sync::OnceLock<Arc<SettingsAuthority>>,
 }
 
 impl EmbeddedDb {
@@ -360,6 +361,7 @@ impl EmbeddedDb {
             runtime: Mutex::default(),
             profile: Mutex::default(),
             unsaved_settlements: Default::default(),
+            settings: Default::default(),
         })
     }
 
@@ -500,6 +502,15 @@ impl EmbeddedDb {
         Ok(())
     }
 
+    /// This process's runtime-persistence epoch, once armed.
+    pub(crate) fn runtime_epoch(&self) -> Option<i64> {
+        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        match runtime.owner {
+            RuntimeEpoch::Armed(epoch) => Some(epoch),
+            _ => None,
+        }
+    }
+
     /// Touch each durable thread before admitting its first event in this boot.
     pub(crate) fn touch_runtime_thread(&self, thread_id: &str) -> Result<(), String> {
         let conn = self.lock();
@@ -576,6 +587,16 @@ impl EmbeddedDb {
     /// `poracode-hostdb-writer` process exposes) against the embedded
     /// connection.
     pub fn execute_op(&self, op: &str, params: &Value) -> Result<Value, OpError> {
+        // Deleting threads copies their unread notes aside first, if the user
+        // asked for that. Settings are read before the connection is taken.
+        let spooled;
+        let params = match self.deletes_threads(op, params) {
+            true => {
+                spooled = self.with_memory_spool(params);
+                &spooled
+            }
+            false => params,
+        };
         let conn = self.lock();
         if matches!(
             op,
@@ -654,6 +675,51 @@ impl EmbeddedDb {
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         result
+    }
+
+    pub fn use_settings(&self, settings: Arc<SettingsAuthority>) {
+        // The first authority stays; a host root has exactly one.
+        let _ = self.settings.set(settings);
+    }
+
+    pub(crate) fn settings_authority(&self) -> Option<&SettingsAuthority> {
+        self.settings.get().map(Arc::as_ref)
+    }
+
+    /// Must not be called while the connection is held.
+    pub(crate) fn memory_settings(&self) -> Result<MemorySettings, String> {
+        let authority = self.settings_authority();
+        let shared = match authority.and_then(|a| a.persisted_settings_for_keys(&["memory"])) {
+            Some(shared) => shared,
+            None => read_compat_shared_object(authority, Some(self))?.0,
+        };
+        Ok(MemorySettings::from_shared(&shared))
+    }
+
+    fn deletes_threads(&self, op: &str, params: &Value) -> bool {
+        let listed = |key: &str| params[key].as_array().is_some_and(|ids| !ids.is_empty());
+        match op {
+            "delete_thread"
+            | "delete_thread_reviewed"
+            | "delete_project"
+            | "delete_project_reviewed"
+            | "sync_all" => true,
+            "sync_changes" => listed("deletedThreadIds") || listed("deletedProjectIds"),
+            "experiment_intent" => params["phase"] == "apply",
+            _ => false,
+        }
+    }
+
+    fn with_memory_spool(&self, params: &Value) -> Value {
+        let mut params = params.clone();
+        match self.memory_settings() {
+            Ok(memory) if memory.enabled && memory.learning && memory.spool_on_delete => {
+                params["memorySpoolAt"] = json!(poracode_hostdb_writer::writer::now_iso());
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("deleted chats were not kept for memory: {error}"),
+        }
+        params
     }
 
     fn forget_deleted_runtime_evidence(&self, conn: &Connection) {
@@ -2125,10 +2191,10 @@ impl EmbeddedDb {
         if project_id.trim().is_empty() {
             return Err("project id must be a non-empty string".to_owned());
         }
+        let params = self.with_memory_spool(&json!({ "projectId": project_id }));
         let conn = self.lock();
         let existed = project_row_exists_locked(&conn, project_id)?;
-        execute_op(&conn, "delete_project", &json!({ "projectId": project_id }))
-            .map_err(|error| error.message)?;
+        execute_op(&conn, "delete_project", &params).map_err(|error| error.message)?;
         self.forget_deleted_runtime_evidence(&conn);
         if existed {
             self.notice_generation
@@ -2467,10 +2533,10 @@ impl EmbeddedDb {
         if thread_id.trim().is_empty() {
             return Err("thread id must be a non-empty string".to_owned());
         }
+        let params = self.with_memory_spool(&json!({ "threadId": thread_id }));
         let conn = self.lock();
         let existed = thread_row_locked(&conn, thread_id)?.is_some();
-        execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }))
-            .map_err(|error| error.message)?;
+        execute_op(&conn, "delete_thread", &params).map_err(|error| error.message)?;
         self.forget_deleted_runtime_evidence(&conn);
         if existed {
             self.notice_generation
@@ -3031,109 +3097,6 @@ impl EmbeddedDb {
         ]))))
     }
 
-    /// Conversation search: thread titles, runtime item payloads, and the
-    /// FTS-backed conversation documents when that schema is present. An empty
-    /// query is refused (it would match every row); each source is capped at
-    /// [`SEARCH_LIMIT`] with deterministic ordering.
-    pub fn search_conversations(&self, query: &str) -> Result<Value, String> {
-        let query = query.trim();
-        if query.is_empty() {
-            return Err("conversation search requires a non-empty query".to_owned());
-        }
-        let conn = self.lock();
-        let pattern = format!("%{query}%");
-        let mut results: Vec<Value> = Vec::new();
-        let mut total_bytes = 0usize;
-        {
-            let (rows, bytes) = query_rows_opt_with_bytes(
-                &conn,
-                &format!(
-                    "SELECT id, title, project_id FROM threads WHERE title LIKE ? \
-                     ORDER BY id ASC LIMIT {SEARCH_LIMIT}"
-                ),
-                &[pattern.as_str()],
-            );
-            total_bytes = total_bytes.saturating_add(bytes);
-            for mut row in rows {
-                let map = row.as_object_mut();
-                let (thread_id_val, title_val, project_id_val) = match map {
-                    Some(m) => (
-                        m.remove("id").unwrap_or(Value::Null),
-                        m.remove("title").unwrap_or(Value::Null),
-                        m.remove("project_id").unwrap_or(Value::Null),
-                    ),
-                    None => (Value::Null, Value::Null, Value::Null),
-                };
-                results.push(json!({
-                    "type": "thread",
-                    "threadId": thread_id_val,
-                    "title": title_val.clone(),
-                    "projectId": project_id_val,
-                    "text": title_val,
-                }));
-            }
-        }
-        {
-            let (rows, bytes) = query_rows_opt_with_bytes(
-                &conn,
-                &format!(
-                    "SELECT thread_id, item_id, type, payload FROM thread_runtime_items \
-                     WHERE payload LIKE ? ORDER BY thread_id ASC, position ASC, item_id ASC \
-                     LIMIT {SEARCH_LIMIT}"
-                ),
-                &[pattern.as_str()],
-            );
-            total_bytes = total_bytes.saturating_add(bytes);
-            for mut row in rows {
-                let (thread_id_val, item_id_val, payload_val) = match row.as_object_mut() {
-                    Some(m) => (
-                        m.remove("thread_id").unwrap_or(Value::Null),
-                        m.remove("item_id").unwrap_or(Value::Null),
-                        m.remove("payload").unwrap_or(Value::Null),
-                    ),
-                    None => (Value::Null, Value::Null, Value::Null),
-                };
-                results.push(json!({
-                    "type": "runtime_item",
-                    "threadId": thread_id_val,
-                    "itemId": item_id_val,
-                    "text": payload_val,
-                }));
-            }
-        }
-        {
-            let (rows, bytes) = query_rows_opt_with_bytes(
-                &conn,
-                &format!(
-                    "SELECT thread_id, item_id, text FROM conversation_search_documents \
-                     WHERE text LIKE ? ORDER BY thread_id ASC, item_id ASC LIMIT {SEARCH_LIMIT}"
-                ),
-                &[pattern.as_str()],
-            );
-            total_bytes = total_bytes.saturating_add(bytes);
-            for mut row in rows {
-                let (thread_id_val, item_id_val, text_val) = match row.as_object_mut() {
-                    Some(m) => (
-                        m.remove("thread_id").unwrap_or(Value::Null),
-                        m.remove("item_id").unwrap_or(Value::Null),
-                        m.remove("text").unwrap_or(Value::Null),
-                    ),
-                    None => (Value::Null, Value::Null, Value::Null),
-                };
-                results.push(json!({
-                    "type": "conversation",
-                    "threadId": thread_id_val,
-                    "itemId": item_id_val,
-                    "text": text_val,
-                }));
-            }
-        }
-        drop(conn);
-        trim_allocator_after_large_read(total_bytes);
-        let count = results.len();
-        Ok(json!({ "query": query, "results": results, "count": count }))
-    }
-
     /// Core usage aggregates from `usage_events`.
     pub fn core_stats(&self) -> Result<Value, String> {
         let conn = self.lock();
@@ -3418,16 +3381,6 @@ fn query_rows(conn: &Connection, sql: &str, params: &[&str]) -> Result<Vec<Value
 /// empty instead of failing the whole request.
 fn query_rows_opt(conn: &Connection, sql: &str, params: &[&str]) -> Vec<Value> {
     query_rows(conn, sql, params).unwrap_or_default()
-}
-
-fn query_rows_opt_with_bytes(conn: &Connection, sql: &str, params: &[&str]) -> (Vec<Value>, usize) {
-    match query_rows_with_bytes(conn, sql, params) {
-        Ok((rows, estimated_bytes)) => {
-            shrink_sqlite_memory_locked(conn, estimated_bytes);
-            (rows, estimated_bytes)
-        }
-        Err(_) => (Vec::new(), 0),
-    }
 }
 
 /// `app_state` settings-version read on the caller's locked connection.

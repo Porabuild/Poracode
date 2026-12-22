@@ -57,6 +57,7 @@ mod controlled;
 mod follow_ups;
 mod input;
 mod launch;
+mod launch_instructions;
 mod launch_mcp;
 mod launch_profile;
 mod provider_sink;
@@ -266,6 +267,7 @@ struct LiveThreadSession {
     session_config_options: Option<Value>,
     thread_mention_tools_available: bool,
     mcp_title: Option<String>,
+    launch_instructions: Option<launch_instructions::LaunchInstructions>,
     computer_use_access: Option<ComputerUseSessionAccess>,
     app_controls_access: Option<AppControlsSessionAccess>,
     crossagent_access: Option<CrossagentSessionAccess>,

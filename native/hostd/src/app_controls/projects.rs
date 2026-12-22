@@ -337,7 +337,7 @@ impl AppControlsMcpServer {
         Ok(result)
     }
 
-    fn require_project(&self, id: &str) -> Result<Value, String> {
+    pub(super) fn require_project(&self, id: &str) -> Result<Value, String> {
         let project = self
             .db
             .execute_op("read_project", &json!({ "id": id }))
@@ -348,7 +348,10 @@ impl AppControlsMcpServer {
         Ok(project)
     }
 
-    fn caller_thread(&self, identity: &McpThreadIdentity) -> Result<Option<Value>, String> {
+    pub(super) fn caller_thread(
+        &self,
+        identity: &McpThreadIdentity,
+    ) -> Result<Option<Value>, String> {
         let Some(id) = identity.thread_id.as_deref() else {
             return Ok(None);
         };

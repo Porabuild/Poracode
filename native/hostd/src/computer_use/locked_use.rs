@@ -1606,7 +1606,7 @@ mod tests {
         end_error: Mutex<Option<ComputerUseDriverError>>,
         status_calls: AtomicUsize,
         begin_gate: Mutex<Option<BeginGate>>,
-        end_delay: Mutex<Option<Duration>>,
+        end_gate: Mutex<Option<mpsc::Receiver<()>>>,
     }
 
     impl FakeDriver {
@@ -1622,7 +1622,7 @@ mod tests {
                 end_error: Mutex::new(None),
                 status_calls: AtomicUsize::new(0),
                 begin_gate: Mutex::new(None),
-                end_delay: Mutex::new(None),
+                end_gate: Mutex::new(None),
             }
         }
 
@@ -1743,8 +1743,9 @@ mod tests {
                 .lock()
                 .expect("end_calls")
                 .push(input.clone());
-            if let Some(delay) = *self.end_delay.lock().expect("end_delay") {
-                thread::sleep(delay);
+            let gate = self.end_gate.lock().expect("end_gate").take();
+            if let Some(gate) = gate {
+                let _ = gate.recv_timeout(Duration::from_secs(30));
             }
             if let Some(err) = self.end_error.lock().expect("end_error").take() {
                 return Err(err);
@@ -2237,7 +2238,8 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let state_dir = temp.path().join("computer-use");
         let driver = Arc::new(FakeDriver::new());
-        *driver.end_delay.lock().expect("end_delay") = Some(Duration::from_millis(250));
+        let (release, held) = mpsc::channel();
+        *driver.end_gate.lock().expect("end_gate") = Some(held);
         let probe = Arc::new(FakeProbe::new_installed());
         let coordinator = LockedUseCoordinator::new_for_test_with_shutdown_timeout(
             Arc::clone(&driver) as Arc<dyn ComputerUseDriver>,
@@ -2255,15 +2257,14 @@ mod tests {
         coordinator.set_session_enabled("t1", true);
         assert_eq!(coordinator.prepare("t1", "click"), None);
 
-        let started = Instant::now();
+        // The relock hangs until released, so only a timeout lets this return.
         coordinator.shutdown();
-        assert!(started.elapsed() < Duration::from_millis(200));
-
         let text = fs::read_to_string(state_dir.join(LOCKED_USE_AUDIT_FILE_NAME)).expect("audit");
         let last: Value =
             serde_json::from_str(text.lines().last().expect("last line")).expect("json");
         assert_eq!(last["outcome"], "timeout");
         assert_eq!(last["reason"], "shutdown");
+        drop(release);
     }
 
     #[test]
@@ -2522,21 +2523,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn os_system_probe_timeout_kills_and_reaps_slow_installer() {
-        use std::os::unix::fs::PermissionsExt;
-
         let temp = tempfile::tempdir().expect("tempdir");
 
         // Fast script outputting JSON.
         let fast = temp.path().join("fast-installer");
-        fs::write(&fast, "#!/bin/sh\nprintf '{\"installed\":true}'\n").expect("write fast");
-        fs::set_permissions(&fast, fs::Permissions::from_mode(0o700)).expect("chmod fast");
+        crate::test_script::write_executable(&fast, "#!/bin/sh\nprintf '{\"installed\":true}'\n");
         let out = OsSystemProbe::run_installer_status_with_timeout(&fast, Duration::from_secs(1));
         assert_eq!(out.as_deref(), Some("{\"installed\":true}"));
 
         // Non-zero exit returns None.
         let failing = temp.path().join("fail-installer");
-        fs::write(&failing, "#!/bin/sh\nexit 1\n").expect("write fail");
-        fs::set_permissions(&failing, fs::Permissions::from_mode(0o700)).expect("chmod fail");
+        crate::test_script::write_executable(&failing, "#!/bin/sh\nexit 1\n");
         assert_eq!(
             OsSystemProbe::run_installer_status_with_timeout(&failing, Duration::from_secs(1)),
             None
@@ -2544,8 +2541,7 @@ mod tests {
 
         // Hanging script is killed and reaped on timeout.
         let slow = temp.path().join("slow-installer");
-        fs::write(&slow, "#!/bin/sh\nexec sleep 10\n").expect("write slow");
-        fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).expect("chmod slow");
+        crate::test_script::write_executable(&slow, "#!/bin/sh\nexec sleep 10\n");
         let started = Instant::now();
         let res =
             OsSystemProbe::run_installer_status_with_timeout(&slow, Duration::from_millis(60));

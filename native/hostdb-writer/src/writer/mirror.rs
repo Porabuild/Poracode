@@ -285,9 +285,7 @@ pub(super) fn delete(
         }
         return Ok(json!({"blockedIds":blocked,"operationKeys":keys}));
     }
-    if reviewed {
-        super::cluster3::spool_deletions(&tx, input, &deleted)?;
-    }
+    super::cluster3::spool_deletions(&tx, input, &deleted)?;
     match target {
         Target::Thread(id) => {
             tx.execute("DELETE FROM threads WHERE id = ?", [id])

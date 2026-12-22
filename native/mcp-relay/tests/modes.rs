@@ -68,12 +68,15 @@ fn launch_fixture() -> std::path::PathBuf {
     let root = std::env::temp_dir()
         .canonicalize()
         .expect("temporary directory");
+    // Tests that start in the same clock tick still need their own folder.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
     let dir = root.join(format!(
-        "poracode-mcp-launch-{}-{nonce}",
+        "poracode-mcp-launch-{}-{nonce}-{serial}",
         std::process::id()
     ));
     std::fs::create_dir(&dir).expect("create fixture");

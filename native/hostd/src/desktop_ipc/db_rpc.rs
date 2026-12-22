@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
+use crate::host_memory;
+use crate::settings_authority::SettingsAuthority;
 
 /// All 27 client/main database procedure names (`BACKEND_DATABASE_PROCEDURE_NAMES`).
 pub const BACKEND_DATABASE_PROCEDURE_NAMES: [&str; 27] = [
@@ -123,8 +125,6 @@ pub struct DbRpcOptions {
     ///
     /// Production desktop IPC keeps this `false`, matching `src/backend/index.ts`.
     pub allow_wholesale_runtime_replace: bool,
-    /// Optional ISO timestamp passed as `memorySpoolAt` for reviewed deletes/syncs.
-    pub memory_spool_at: Option<String>,
 }
 
 /// Result of a database RPC dispatch, plus whether main should receive a
@@ -222,15 +222,6 @@ fn check_blocked_receipt(receipt: &Value) -> Result<(), DbRpcError> {
         });
     }
     Ok(())
-}
-
-fn with_memory_spool_at(payload: &Value, spool_at: Option<&str>) -> Value {
-    let mut map = payload.as_object().cloned().unwrap_or_default();
-    if let Some(ts) = spool_at {
-        map.entry("memorySpoolAt".to_owned())
-            .or_insert_with(|| Value::String(ts.to_owned()));
-    }
-    Value::Object(map)
 }
 
 fn sync_changes_affects_projection(payload: &Value) -> (bool, bool, bool) {
@@ -341,11 +332,8 @@ pub fn dispatch_db_rpc(
         }
         "dbDeleteThread" => {
             let thread_id = require_str(payload, "threadId")?;
-            let mut params = json!({ "threadId": thread_id });
-            if let Some(spool) = options.memory_spool_at.as_deref() {
-                params["memorySpoolAt"] = Value::String(spool.to_owned());
-            }
-            let receipt = db.execute_op("delete_thread_reviewed", &params)?;
+            let receipt =
+                db.execute_op("delete_thread_reviewed", &json!({ "threadId": thread_id }))?;
             check_blocked_receipt(&receipt)?;
             events.publish(json!({
                 "type": "remote-threads-changed",
@@ -355,11 +343,10 @@ pub fn dispatch_db_rpc(
         }
         "dbDeleteProject" => {
             let project_id = require_str(payload, "projectId")?;
-            let mut params = json!({ "projectId": project_id });
-            if let Some(spool) = options.memory_spool_at.as_deref() {
-                params["memorySpoolAt"] = Value::String(spool.to_owned());
-            }
-            let receipt = db.execute_op("delete_project_reviewed", &params)?;
+            let receipt = db.execute_op(
+                "delete_project_reviewed",
+                &json!({ "projectId": project_id }),
+            )?;
             check_blocked_receipt(&receipt)?;
             events.publish(json!({
                 "type": "remote-projects-changed",
@@ -368,8 +355,7 @@ pub fn dispatch_db_rpc(
             Ok(ok_with_projection(Value::Null, true))
         }
         "dbSyncAll" => {
-            let params = with_memory_spool_at(payload, options.memory_spool_at.as_deref());
-            let receipt = db.execute_op("sync_all", &params)?;
+            let receipt = db.execute_op("sync_all", payload)?;
             check_blocked_receipt(&receipt)?;
             events.publish(json!({
                 "type": "remote-projects-changed",
@@ -383,8 +369,7 @@ pub fn dispatch_db_rpc(
             Ok(ok_with_projection(repaired, true))
         }
         "dbSyncChanges" => {
-            let params = with_memory_spool_at(payload, options.memory_spool_at.as_deref());
-            let receipt = db.execute_op("sync_changes", &params)?;
+            let receipt = db.execute_op("sync_changes", payload)?;
             check_blocked_receipt(&receipt)?;
             let (projects_changed, threads_changed, any_changed) =
                 sync_changes_affects_projection(payload);
@@ -627,50 +612,15 @@ fn dispatch_memory_command(
         }
         "suggestions" => Ok(ok(db.execute_op("read_memory_suggestions", payload)?)),
         "suggestion" => {
-            let id = require_str(payload, "id")?;
-            let decision = require_str(payload, "decision")?;
-            if decision == "dismiss" {
-                db.execute_op("delete_memory_suggestion", &json!({ "id": id }))?;
-                Ok(ok(json!({ "ok": true })))
-            } else if decision == "approve" {
-                let existing = db
-                    .execute_op("read_memory_suggestions", &json!({ "id": id }))?
-                    .as_array()
-                    .and_then(|arr| arr.first())
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .ok_or_else(|| {
-                        DbRpcError::InvalidPayload(format!(
-                            "Memory skill suggestion not found: {id}"
-                        ))
-                    })?;
-                let mut suggestion = existing;
-                for field in [
-                    "name",
-                    "description",
-                    "body",
-                    "scope",
-                    "availability",
-                    "projectId",
-                ] {
-                    if let Some(val) = payload.get(field) {
-                        suggestion.insert(field.to_owned(), val.clone());
-                    }
-                }
-                suggestion.insert("status".to_owned(), json!("approved"));
-                suggestion.insert("updatedAt".to_owned(), json!(now));
-                db.execute_op(
-                    "upsert_memory_suggestion",
-                    &json!({ "suggestion": Value::Object(suggestion.clone()) }),
-                )?;
-                Ok(ok(
-                    json!({ "ok": true, "suggestion": Value::Object(suggestion) }),
-                ))
-            } else {
-                Err(DbRpcError::InvalidPayload(format!(
-                    "unsupported memory suggestion decision: {decision}"
-                )))
-            }
+            let data_root = db
+                .settings_authority()
+                .map(SettingsAuthority::root)
+                .ok_or_else(|| {
+                    DbRpcError::InvalidPayload("memory suggestions need the host settings".into())
+                })?;
+            host_memory::decide_suggestion(db, data_root, payload)
+                .map(ok)
+                .map_err(DbRpcError::InvalidPayload)
         }
         "undo" => {
             let id = payload
@@ -691,38 +641,11 @@ fn dispatch_memory_command(
                 &json!({ "id": id, "now": now_val }),
             )?))
         }
-        "dream" => {
-            let mut params = payload.as_object().cloned().unwrap_or_default();
-            params
-                .entry("runId".to_owned())
-                .or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
-            params.entry("now".to_owned()).or_insert_with(|| json!(now));
-            params
-                .entry("projectRepoKeys".to_owned())
-                .or_insert_with(|| json!({}));
-            params
-                .entry("consolidated".to_owned())
-                .or_insert_with(|| json!([]));
-            params
-                .entry("retireIds".to_owned())
-                .or_insert_with(|| json!([]));
-            params
-                .entry("reviewedCandidateIds".to_owned())
-                .or_insert_with(|| json!([]));
-            params
-                .entry("suggestSkills".to_owned())
-                .or_insert_with(|| json!(true));
-            params
-                .entry("skillThreshold".to_owned())
-                .or_insert_with(|| json!(3));
-            params
-                .entry("archiveUnusedDays".to_owned())
-                .or_insert_with(|| json!(90));
-            Ok(ok(db.execute_op(
-                "consolidate_memory",
-                &Value::Object(params),
-            )?))
-        }
+        "dream" => db
+            .memory_settings()
+            .and_then(|settings| host_memory::dream(db, &settings))
+            .map(ok)
+            .map_err(DbRpcError::InvalidPayload),
         "sync-export" => {
             let repo_keys = payload
                 .get("projectRepoKeys")
@@ -1237,5 +1160,53 @@ mod tests {
         )
         .expect("dbDeleteProject");
         assert!(del_p.emit_projection_changed);
+    }
+
+    #[test]
+    fn a_dismissed_suggestion_stays_and_an_approved_one_becomes_a_skill() {
+        let (dir, db, events) = test_db();
+        db.use_settings(std::sync::Arc::new(
+            SettingsAuthority::open(dir.path()).expect("settings"),
+        ));
+        for name in ["run-tests", "small-diffs"] {
+            db.execute_op(
+                "upsert_memory_suggestion",
+                &json!({"suggestion": {
+                    "id": name, "projectId": null, "name": name, "description": "d",
+                    "body": "---\nname: other\n---\nDo it.", "scope": "global",
+                    "availability": "poracode", "why": "w", "status": "suggested",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z"
+                }}),
+            )
+            .expect("seed");
+        }
+        let decide = |id: &str, decision: &str| {
+            dispatch_db_rpc(
+                &db,
+                &events,
+                "memoryCommand",
+                &json!({"action": "suggestion", "id": id, "decision": decision}),
+                &DbRpcOptions::default(),
+                None,
+            )
+            .expect(decision);
+        };
+        decide("run-tests", "approve");
+        decide("small-diffs", "dismiss");
+
+        let skill = std::fs::read_to_string(dir.path().join("skills/run-tests/SKILL.md"))
+            .expect("skill file");
+        assert!(skill.starts_with("---\nname: run-tests\n"), "{skill}");
+        // Dream skips any stored name, so the row has to stay.
+        let status: String = rusqlite::Connection::open(dir.path().join("state.sqlite"))
+            .expect("reader")
+            .query_row(
+                "SELECT status FROM memory_skill_suggestions WHERE id='small-diffs'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("row");
+        assert_eq!(status, "dismissed");
     }
 }

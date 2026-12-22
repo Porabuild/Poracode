@@ -894,7 +894,7 @@ fn codex_initial_text_and_mcp_search_payloads_are_preserved() {
         .iter()
         .find(|e| e["itemType"] == "web_search")
         .expect("web start");
-    assert_eq!(web["payload"]["query"], "one В· two");
+    assert_eq!(web["payload"]["query"], "one · two");
     assert_eq!(web["payload"]["action"], "search");
 }
 
@@ -2130,14 +2130,7 @@ impl ProviderEventSink for CollectingSink {
 #[cfg(unix)]
 fn write_exec_script(dir: &TempDir, name: &str, body: &str) -> String {
     let path = dir.path().join(name);
-    fs::write(&path, body).expect("write test script");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&path).expect("metadata").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&path, perms).expect("chmod");
-    }
+    crate::test_script::write_executable(&path, body);
     path.to_string_lossy().into_owned()
 }
 

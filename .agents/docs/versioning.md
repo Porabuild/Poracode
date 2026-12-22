@@ -121,6 +121,17 @@ beside the file named earlier in the same row.
 
 ### Persisted state
 
+Scheduled task ids are bare UUIDs, as the client schemas require. Early native
+hosts stored `sched_<uuid>`; `normalize_schedule_ids` strips the prefix from
+`scheduled_tasks.id` and `scheduled_task_runs.schedule_id` when the host starts
+its background services. It is idempotent and needs no schema version bump. A
+one-time schedule whose `lastRunAt` is at or after its `runAt` has already fired
+and is disabled instead of launched.
+
+Those hosts also stored a run `result` of only `version`, `unread` and
+`archivedAt` from the moment the run started. The run reader completes such a
+row from its status (a running one reads as no result), so no rows are rewritten.
+
 Native terminal font selection uses the device-local UserDefaults string slot
 `poracode.terminal-font.v1` (`TerminalFontPreference.swift`). Empty or absent names
 retain the system monospaced default. Missing or malformed names fall back
@@ -291,8 +302,8 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Remote push schema, native clients, `website/src/lib/push/`
   - Old artifacts: Reads legacy and older formats; never overwrites unknown future formats.
 - **Remote audit log**
-  - Version constant: `src/host/remote/server/auditLog.ts` `REMOTE_AUDIT_LOG_VERSION`
-  - Mirrored copies / consumers: —
+  - Version constant: line field `v: 1` in `native/hostd/src/remote_audit.rs` and `managed_audit.rs` (`remote-audit.jsonl`)
+  - Mirrored copies / consumers: `src/shared/remote/auditKinds.ts`; `native/hostd/src/remote_audit_routes.json` (checked by `src/shared/remote/auditRoutes.test.ts`)
   - Old artifacts: Readers tolerate a torn trailing line and unknown kinds or fields.
 - **Remote access port memory**
   - Version constant: `src/host/remote/remoteAccessPortMemory.ts` `REMOTE_ACCESS_PORT_MEMORY_VERSION` (`remote-access-port.json`)

@@ -8,17 +8,71 @@ type Targets = HashMap<Target, ProjectLocation>;
 
 #[derive(Default)]
 pub(super) struct Watches {
-    pub(super) local: HashMap<String, ProjectLocation>,
-    pub(super) local_paths: HashMap<String, Vec<String>>,
+    pub(super) local: HashMap<String, LocalWatch>,
     pub(super) remote: Targets,
     pub(super) registered: HashMap<String, String>,
 }
 
+/// What HTTP clients and the host itself watch in one project. Each owner
+/// changes only its own share, so one client cannot silence another.
+#[derive(Default)]
+pub(super) struct LocalWatch {
+    pub(super) location: Option<ProjectLocation>,
+    pub(super) roots: HashSet<String>,
+    pub(super) paths: HashMap<String, Vec<String>>,
+}
+
 impl Watches {
+    /// Drops the shares of every owner that `keep` refuses.
+    pub(super) fn retain_owners(
+        &mut self,
+        watcher: &Arc<WatcherCoordinator>,
+        keep: impl Fn(&str, &str) -> bool,
+    ) {
+        let ids: Vec<String> = self.local.keys().cloned().collect();
+        for id in ids {
+            let Some(watch) = self.local.get_mut(&id) else {
+                continue;
+            };
+            let held = watch.roots.len() + watch.paths.len();
+            watch.roots.retain(|owner| keep(&id, owner));
+            watch.paths.retain(|owner, _| keep(&id, owner));
+            if held == watch.roots.len() + watch.paths.len() {
+                continue;
+            }
+            if watch.roots.is_empty() && watch.paths.is_empty() {
+                self.local.remove(&id);
+            }
+            self.apply(watcher, &id);
+        }
+    }
+
+    pub(super) fn forget_path(&mut self, watcher: &Arc<WatcherCoordinator>, path: &str) {
+        let mut changed = Vec::new();
+        for (id, watch) in &mut self.local {
+            if watch
+                .paths
+                .values()
+                .flatten()
+                .any(|watched| watched == path)
+            {
+                for paths in watch.paths.values_mut() {
+                    paths.retain(|watched| watched != path);
+                }
+                changed.push(id.clone());
+            }
+        }
+        for id in changed {
+            self.apply_paths(watcher, &id);
+        }
+    }
+
     pub(super) fn apply(&mut self, watcher: &Arc<WatcherCoordinator>, id: &str) -> bool {
         let Some(location) = self
             .local
             .get(id)
+            .filter(|watch| !watch.roots.is_empty())
+            .and_then(|watch| watch.location.as_ref())
             .or_else(|| self.remote.get(&(id.into(), None)))
         else {
             self.registered.remove(id);
@@ -38,7 +92,12 @@ impl Watches {
     }
 
     pub(super) fn apply_paths(&self, watcher: &Arc<WatcherCoordinator>, id: &str) {
-        let mut paths = self.local_paths.get(id).cloned().unwrap_or_default();
+        let mut paths: Vec<String> = self
+            .local
+            .get(id)
+            .into_iter()
+            .flat_map(|watch| watch.paths.values().flatten().cloned())
+            .collect();
         paths.extend(
             self.remote
                 .keys()

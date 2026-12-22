@@ -108,6 +108,7 @@ fn remove_host_only_env(
 
 /// Embedded native Rust supervisor runtime hosted inside `poracode-hostd`.
 pub struct NativeSupervisor {
+    db: Arc<EmbeddedDb>,
     execd: Arc<ExecdClient>,
     sidecar: Arc<SidecarManager>,
     executor: Arc<ProviderExecutor>,
@@ -316,11 +317,12 @@ impl NativeSupervisor {
         sessions_service.set_mcp(Arc::clone(&mcp));
         sessions_service.set_plugins(Arc::clone(&skills_plugins));
         let generation_service = GenerationService::new(Arc::clone(&executor), scrollback)
-            .with_db(generation_db)
+            .with_db(Arc::clone(&generation_db))
             .with_settings(generation_settings)
             .with_settings_events(generation_events);
 
         Self {
+            db: Arc::clone(&generation_db),
             execd,
             sidecar,
             executor,
@@ -464,6 +466,11 @@ impl NativeSupervisor {
         if self.terminal.handles_method(method) {
             return Some(self.terminal.dispatch(method, payload));
         }
+        if method == "createExperimentWorktrees"
+            && let Err(error) = crate::experiment_guard::check_preparation(&self.db, payload)
+        {
+            return Some(Err(error.message));
+        }
         if self.git_workspace.handles_method(method) {
             return Some(self.git_workspace.dispatch(method, payload));
         }
@@ -570,6 +577,10 @@ impl NativeSupervisor {
     /// Reset Computer Use turn/vision tracking across all threads.
     pub fn reset_computer_use_turns(&self) {
         self.sessions_service.reset_computer_use_turns();
+    }
+
+    pub(crate) fn git_workspace(&self) -> &GitWorkspaceService {
+        &self.git_workspace
     }
 
     /// Borrow the terminal & core service.

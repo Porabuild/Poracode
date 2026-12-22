@@ -9,6 +9,7 @@ pub mod app_controls;
 pub mod attachments;
 pub mod auth;
 pub mod child_media;
+pub mod command;
 mod command_receipts;
 pub mod computer_use;
 mod cross_host;
@@ -22,6 +23,7 @@ pub mod device_launch;
 pub mod device_preview;
 pub mod durable;
 pub mod events;
+mod experiment_guard;
 pub mod forward_auth;
 pub mod forward_gateway;
 pub mod forward_http;
@@ -29,6 +31,7 @@ pub mod forward_registry;
 pub mod framed_ipc;
 pub mod helpers;
 pub mod host_admin;
+mod host_memory;
 pub mod http;
 #[cfg(test)]
 mod http_fixture;
@@ -59,10 +62,12 @@ pub mod project_commands;
 pub mod promotion;
 pub mod provider_registry;
 pub mod provider_store;
+pub mod push_coordinator;
 pub mod push_gateway;
 pub mod queue_spill;
 pub mod relay_binding;
 pub mod relay_client;
+mod remote_audit;
 pub mod remote_http_bridge;
 pub mod remote_profile;
 pub mod runtime_download;
@@ -74,6 +79,7 @@ pub mod sqlite_ops;
 pub mod standalone_ssh;
 pub mod static_web;
 pub mod supervisor_bridge;
+pub mod thread_notifications;
 pub mod upgrade_backup;
 pub mod usage_http;
 #[cfg(windows)]
@@ -279,9 +285,13 @@ mod tests {
 }
 
 mod private_file;
+#[cfg(all(test, unix))]
+mod test_script;
 
 pub mod device_workspace;
 pub mod environment_proxy;
 pub mod managed_push;
+pub mod thread_commands;
+mod thread_title;
 pub mod thread_transfer;
 pub mod web_push;

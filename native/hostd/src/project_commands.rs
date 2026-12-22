@@ -11,6 +11,8 @@ use poracode_hostdb_writer::writer::now_iso;
 use serde_json::{Map, Value, json};
 
 use crate::app_controls::{contains_mcp_redaction, restore_redacted_mcp_transport};
+use crate::command::Outcome;
+pub use crate::command::{CommandError as ProjectCommandError, SupervisorCall};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::native_supervisor::wsl::parse_wsl_unc_path;
@@ -22,29 +24,6 @@ mod tests;
 const MAX_NAME_UNITS: usize = 255;
 const EXPERIMENT_REMOVAL_ATTEMPTS: usize = 3;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectCommandError {
-    pub status: u16,
-    pub code: String,
-    pub message: String,
-}
-
-impl ProjectCommandError {
-    pub fn new(status: u16, code: &str, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            code: code.to_owned(),
-            message: message.into(),
-        }
-    }
-
-    fn database(message: impl Into<String>) -> Self {
-        Self::new(500, "database_error", message)
-    }
-}
-
-type Outcome<T> = Result<T, ProjectCommandError>;
-
 /// The affected row as stored. Callers that answer a client must drop the MCP
 /// definitions first, since those can contain credentials.
 #[derive(Debug, Default)]
@@ -52,9 +31,6 @@ pub struct ProjectCommandResult {
     pub project: Option<Value>,
     pub created: Option<bool>,
 }
-
-/// Runs a supervisor procedure. `None` means this host has no supervisor.
-pub type SupervisorCall<'a> = dyn Fn(&str, Value) -> Option<Outcome<Value>> + 'a;
 
 pub struct ProjectCommands<'a> {
     db: &'a EmbeddedDb,

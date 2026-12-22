@@ -1,5 +1,5 @@
 //! Native Rust provider session executors and canonical `RuntimeEvent`
-//! adapters for `poracode-hostd` (performance-plan Phases 6.4вЂ“6.6).
+//! adapters for `poracode-hostd` (performance-plan Phases 6.4-6.6).
 //!
 //! Wires every [`RuntimeLane`] resolved by [`ProviderRuntimeDispatcher`]:
 //! - `Acp` (all 10 Class 1 ACP manifests) -> [`AcpClient`] over [`ExecdPipeIo`]

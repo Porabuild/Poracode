@@ -28,7 +28,7 @@ impl GitWorkspaceService {
                     &cand.branch,
                     root_override,
                     omit_repo_dir,
-                );
+                )?;
                 prepared_paths.push(p);
             }
             if let Some(first) = prepared_paths.first() {

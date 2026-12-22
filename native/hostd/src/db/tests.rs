@@ -225,8 +225,6 @@ fn embedded_round_trip_through_writer_ops() {
     assert_eq!(snapshot["projects"][0]["name"], "P");
     assert_eq!(snapshot["threads"][0]["title"], "Needle thread");
     assert_eq!(snapshot["threads"][0]["projectId"], "p1");
-    let found = db.search_conversations("Needle").expect("search");
-    assert_eq!(found["count"], 1);
     assert!(db.thread_exists("t1"));
     let history = db
         .thread_history("t1")
@@ -238,52 +236,6 @@ fn embedded_round_trip_through_writer_ops() {
             .expect("missing history")
             .is_none()
     );
-    db.clean_shutdown();
-}
-
-#[test]
-fn search_requires_a_query_and_applies_a_bounded_limit() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
-    db.execute_op(
-        "upsert_project",
-        &json!({ "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0 }),
-    )
-    .expect("upsert project");
-    for index in 0..55 {
-        db.execute_op(
-            "upsert_thread",
-            &json!({
-                "thread": {
-                    "id": format!("t{index:03}"),
-                    "projectId": "p1",
-                    "title": format!("Needle {index}"),
-                    "agentKind": "claude",
-                    "config": {"model": "m"},
-                    "status": "inactive",
-                    "attention": "none",
-                    "createdAt": "2026-01-01T00:00:00.000Z",
-                    "updatedAt": "2026-01-01T00:00:00.000Z",
-                },
-                "sortOrder": index,
-            }),
-        )
-        .expect("upsert thread");
-    }
-    // Empty and whitespace-only queries never dump the database.
-    assert!(db.search_conversations("").is_err());
-    assert!(db.search_conversations("   ").is_err());
-    let found = db.search_conversations("Needle").expect("search");
-    let results = found["results"].as_array().expect("results");
-    assert_eq!(results.len(), SEARCH_LIMIT);
-    assert_eq!(found["count"], SEARCH_LIMIT);
-    let ids: Vec<&str> = results
-        .iter()
-        .map(|hit| hit["threadId"].as_str().expect("thread id"))
-        .collect();
-    assert_eq!(ids.first().copied(), Some("t000"));
-    assert_eq!(ids.last().copied(), Some("t049"));
-    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
     db.clean_shutdown();
 }
 
@@ -545,7 +497,7 @@ fn due_schedules_only_decode_selected_tasks_in_creation_order() {
             &json!({
                 "id": id, "name": id, "enabled": enabled, "prompt": "status",
                 "agentKind": "codex", "config": {},
-                "recurrence": {"kind": "interval", "everyMinutes": 60},
+                "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
                 "nextRunAt": next, "createdAt": due, "updatedAt": due
             }),
             &bus,
@@ -2087,4 +2039,68 @@ fn history_page_does_not_materialize_the_extra_row() {
     assert_eq!(rows, vec![json!({"payload": "small"})]);
     assert_eq!(bytes, "payload".len() + "small".len());
     assert!(has_more);
+}
+
+#[test]
+fn deleting_a_chat_keeps_its_unread_notes_only_when_the_user_asked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open");
+    let events = EventBus::new();
+    db.upsert_project(
+        &json!({"id":"p","name":"P","location":{"kind":"posix","path":"/tmp/p"}}),
+        0,
+        &events,
+    )
+    .expect("project");
+    let chat = |id: &str| {
+        db.upsert_thread(
+            &json!({
+                "id": id, "projectId": "p", "title": "T", "agentKind": "codex", "config": {},
+                "status": "idle", "attention": "none",
+                "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("thread");
+        db.execute_op(
+            "replace_thread_runtime_items",
+            &json!({"threadId": id, "items": [{
+                "id": format!("{id}-u"), "position": 1, "type": "user_message",
+                "state": "completed", "payload": {"text": "Always run the formatter first"}
+            }]}),
+        )
+        .expect("item");
+    };
+    let spooled = || {
+        db.execute_op("read_memory_spool", &json!({}))
+            .expect("spool")
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["threadId"].as_str().expect("thread").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let settings = |memory: serde_json::Value| {
+        db.update_shared_settings(&json!({ "memory": memory }), None, &events)
+            .expect("settings");
+    };
+
+    chat("off");
+    db.delete_thread("off", &events).expect("delete");
+    settings(json!({"enabled": true, "deletePolicy": "forget"}));
+    chat("forgotten");
+    db.delete_thread("forgotten", &events).expect("delete");
+    assert!(spooled().is_empty());
+
+    // `spool` is the schema default.
+    settings(json!({"enabled": true}));
+    chat("single");
+    db.delete_thread("single", &events).expect("delete");
+    chat("reviewed");
+    db.execute_op("delete_thread_reviewed", &json!({"threadId": "reviewed"}))
+        .expect("delete");
+    chat("with-project");
+    db.delete_project("p", &events).expect("delete");
+    assert_eq!(spooled(), ["single", "reviewed", "with-project"]);
 }

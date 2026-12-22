@@ -2957,7 +2957,6 @@ fn is_legacy_non_v1_api_route(method: &str, route_path: &str) -> bool {
             | ("GET", ["api", "settings"])
             | ("GET", ["api", "schedules"])
             | ("GET", ["api", "pr-watches"])
-            | ("GET", ["api", "search", "conversations"])
             | ("GET", ["api", "threads", _, "items"])
             | ("GET", ["api", "threads", _, "history", "item", _])
             | ("GET", ["api", "threads", _, "history", "turns"])
@@ -3300,13 +3299,6 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 .query_i64("todayIndex")
                 .unwrap_or_else(|| current_day_index(offset));
             db.usage_summary(offset, today_index)
-        }
-        ("GET", ["api", "search", "conversations"]) => {
-            let query = request.query_param("q").unwrap_or("").trim();
-            if query.is_empty() {
-                return Response::error(400, "invalid_search_query");
-            }
-            db.search_conversations(query)
         }
 
         ("GET", ["api", "threads", thread_id, "items"]) => match db.thread_items(thread_id) {

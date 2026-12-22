@@ -263,7 +263,7 @@ fn required_json_column(raw: &str, column: &str) -> OpResult<Value> {
 /// closely enough for the read projection: strict keys, literal
 /// version/kind, owner shape, nonempty model, and a nonempty carrier map with
 /// exact value types.
-pub(crate) fn is_recognized_selection_binding(value: &Value) -> bool {
+pub fn is_recognized_selection_binding(value: &Value) -> bool {
     let Some(record) = value.as_object() else {
         return false;
     };
@@ -1413,7 +1413,7 @@ ORDER BY position DESC
 LIMIT ?"#;
 
 pub(crate) mod schedule_runs;
-pub use schedule_runs::op_read_schedule_runs;
+pub use schedule_runs::{op_read_schedule_runs, schedule_run_result};
 
 // ── Thread pages, runtime history, and legacy thread catalog ─────────
 

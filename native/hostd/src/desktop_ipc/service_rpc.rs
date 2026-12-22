@@ -128,6 +128,15 @@ impl fmt::Display for ServiceRpcError {
 
 impl std::error::Error for ServiceRpcError {}
 
+impl From<crate::durable::ScheduleError> for ServiceRpcError {
+    fn from(error: crate::durable::ScheduleError) -> Self {
+        match error {
+            crate::durable::ScheduleError::Invalid(message) => Self::InvalidPayload(message),
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
 /// Authority/service seam implemented by the host composition for `call-service`.
 pub trait DesktopHostContext: Send + Sync {
     // ── Settings ──────────────────────────────────────────────────────
@@ -1683,142 +1692,19 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn create_schedule(&self, input: &Value) -> Result<Value, ServiceRpcError> {
-        let Some(mut obj) = input.as_object().cloned() else {
-            return Err(ServiceRpcError::InvalidPayload(
-                "schedule payload must be an object".into(),
-            ));
-        };
-        if obj
-            .get("id")
-            .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            obj.insert(
-                "id".to_owned(),
-                json!(format!("sched_{}", uuid::Uuid::new_v4())),
-            );
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let now_iso = crate::durable::format_iso_ms(now);
-        if obj.get("createdAt").is_none_or(Value::is_null) {
-            obj.insert("createdAt".to_owned(), json!(now_iso));
-        }
-        if obj.get("updatedAt").is_none_or(Value::is_null) {
-            obj.insert("updatedAt".to_owned(), json!(now_iso));
-        }
-        if obj.get("lastStatus").is_none_or(Value::is_null) {
-            obj.insert("lastStatus".to_owned(), json!("never"));
-        }
-        if obj.get("nextRunAt").is_none_or(Value::is_null) {
-            let next = crate::durable::compute_next_run_iso(&Value::Object(obj.clone()), now);
-            obj.insert("nextRunAt".to_owned(), next);
-        }
-        let stored = self
-            .support
-            .db
-            .upsert_schedule(&Value::Object(obj), &self.support.events)
-            .map_err(ServiceRpcError::Failed)?;
-        self.support
-            .events
-            .publish(json!({ "type": "schedule-updated", "schedule": stored }));
-        Ok(stored)
+        self.durable.create_schedule(input).map_err(Into::into)
     }
 
     fn update_schedule(&self, id: &str, task: &Value) -> Result<Value, ServiceRpcError> {
-        let Some(mut obj) = task.as_object().cloned() else {
-            return Err(ServiceRpcError::InvalidPayload(
-                "schedule update payload must be an object".into(),
-            ));
-        };
-        obj.insert("id".to_owned(), json!(id));
-        let existing = self.support.db.schedules().ok().and_then(|val| {
-            val.get("schedules")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
-                        .cloned()
-                })
-        });
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let now_iso = crate::durable::format_iso_ms(now);
-        if obj.get("createdAt").is_none_or(Value::is_null) {
-            let created = existing
-                .as_ref()
-                .and_then(|e| e.get("createdAt"))
-                .filter(|v| !v.is_null())
-                .cloned()
-                .unwrap_or_else(|| json!(now_iso));
-            obj.insert("createdAt".to_owned(), created);
-        }
-        obj.insert("updatedAt".to_owned(), json!(now_iso));
-        if obj.get("lastStatus").is_none_or(Value::is_null) {
-            let status = existing
-                .as_ref()
-                .and_then(|e| e.get("lastStatus"))
-                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-                .cloned()
-                .unwrap_or_else(|| json!("never"));
-            obj.insert("lastStatus".to_owned(), status);
-        }
-        for field in [
-            "lastRunAt",
-            "lastCompletedAt",
-            "lastResult",
-            "lastError",
-            "iterationCount",
-        ] {
-            if !obj.contains_key(field)
-                && let Some(val) = existing.as_ref().and_then(|e| e.get(field))
-            {
-                obj.insert(field.to_owned(), val.clone());
-            }
-        }
-        if obj.get("nextRunAt").is_none_or(Value::is_null) {
-            let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            let next = if !enabled {
-                Value::Null
-            } else {
-                existing
-                    .as_ref()
-                    .and_then(|e| e.get("nextRunAt"))
-                    .filter(|v| !v.is_null())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        crate::durable::compute_next_run_iso(&Value::Object(obj.clone()), now)
-                    })
-            };
-            obj.insert("nextRunAt".to_owned(), next);
-        }
-        let stored = self
-            .support
-            .db
-            .upsert_schedule(&Value::Object(obj), &self.support.events)
-            .map_err(ServiceRpcError::Failed)?;
-        self.support
-            .events
-            .publish(json!({ "type": "schedule-updated", "schedule": stored }));
-        Ok(stored)
+        self.durable.update_schedule(id, task).map_err(Into::into)
     }
 
     fn delete_schedule(&self, id: &str) -> Result<(), ServiceRpcError> {
-        self.support
-            .db
-            .delete_schedule(id, &self.support.events)
-            .map(|_| ())
-            .map_err(ServiceRpcError::Failed)
+        self.durable.delete_schedule(id).map_err(Into::into)
     }
 
     fn run_schedule_now(&self, id: &str) -> Result<Value, ServiceRpcError> {
-        let outcome = self
-            .durable
-            .run_schedule_now(id)
-            .map_err(ServiceRpcError::Failed)?;
-        Ok(outcome.get("schedule").cloned().unwrap_or(outcome))
+        self.durable.run_schedule_now(id).map_err(Into::into)
     }
 
     fn get_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<Value, ServiceRpcError> {

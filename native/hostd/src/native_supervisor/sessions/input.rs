@@ -582,7 +582,7 @@ impl ThreadSessionService {
 }
 
 impl ThreadSessionInner {
-    pub(super) fn start_structured_turn(
+    pub(super) fn submit_structured_turn(
         &self,
         handle: &Arc<dyn ProviderSessionHandle>,
         thread_id: &str,

@@ -8,6 +8,9 @@ pub struct McpThreadIdentity {
     pub thread_id: Option<String>,
     pub title: Option<String>,
     pub disabled_tools: Vec<String>,
+    /// The thread is bound to the caller's session token, not merely claimed
+    /// in the request URL.
+    pub verified: bool,
 }
 
 pub(super) struct AppControlsScope {
@@ -302,6 +305,7 @@ impl AppControlsMcpServer {
                 thread_id: Some(thread_id.to_owned()),
                 title: title.map(str::to_owned),
                 disabled_tools: tools,
+                verified: true,
             }),
             revoked: Mutex::new(Arc::new(AtomicBool::new(false))),
             role,
