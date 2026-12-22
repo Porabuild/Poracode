@@ -40,6 +40,23 @@ identities, and transport metadata.
   shipped skill. For large read results, offer a bounded page and preserve the
   existing response when callers omit the new inputs.
 
+## Rust host
+
+The tools live in `native/hostd/src/app_controls/`, one module per group. The
+Node paths and helpers named above are history there: add the spec and handler
+to the group's module, its effect to `annotations.rs`, and the module to the
+source list in `mcpServer.test.ts`.
+
+Thread and app tools not offered by the Rust host:
+
+- `open_thread`, `notify_user`: no route from the host to the desktop window.
+- `thread_transfer`: needs the desktop client's paired connections.
+- `handoff_thread`: the handoff strategy and context formatting are not ported.
+- `project_action`: the host has no saved-script run service.
+- `manage_experiment` offers reads, rename, winner selection and judge
+  cancellation. Its workflows belong to the desktop client.
+- `thread_context` has no pending-request or transcript actions.
+
 ## Thread entry points
 
 | App action                                                    | MCP entry point                                        | Shared boundary                                                                                                                     |
