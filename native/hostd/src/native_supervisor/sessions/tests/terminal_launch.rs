@@ -26,13 +26,10 @@ impl FakeCli {
             cmd,
         );
         let path = dir.path().join(name);
+        #[cfg(windows)]
         std::fs::write(&path, body).expect("fake CLI");
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("executable");
-        }
+        crate::test_script::write_executable(&path, &body);
         Self { path, _dir: dir }
     }
 

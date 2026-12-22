@@ -284,13 +284,10 @@ mod tests {
             #[cfg(unix)]
             let (name, body) = ("fake.sh", format!("#!/bin/sh\necho '  {help}'\n"));
             let cli = dir.path().join(name);
+            #[cfg(windows)]
             std::fs::write(&cli, body).expect("fake CLI");
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
-                    .expect("executable");
-            }
+            crate::test_script::write_executable(&cli, &body);
             let builtin = McpServer::Http {
                 name: "poracode".to_owned(),
                 url: "http://127.0.0.1/mcp".to_owned(),
