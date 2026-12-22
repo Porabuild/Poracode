@@ -447,6 +447,11 @@ struct SessionsState {
     message_boundaries: HashSet<String>,
     /// Threads stopped while their session was still opening.
     stopped_starts: HashSet<String>,
+    /// The model that answered each thread's latest chat turn. It outlives the
+    /// session, so a switch made while the thread was stopped is noticed too.
+    last_turn_model: HashMap<String, String>,
+    /// The id a client already gave the divider it painted for a model switch.
+    model_switch_items: HashMap<String, String>,
     /// Replaces the default wait for an interrupt to be confirmed.
     interrupt_deadline: Option<Duration>,
 }

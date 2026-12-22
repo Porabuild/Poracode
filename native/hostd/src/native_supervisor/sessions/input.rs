@@ -82,6 +82,7 @@ impl ThreadSessionService {
                 .submit(composer, &formatted, attachment_count(segments.as_ref()))
                 .map_err(Into::into);
         }
+        self.inner.expect_model_switch(thread_id, payload);
 
         let handle = structured_handle
             .ok_or_else(|| format!("Thread {thread_id} has no live structured session."))?;

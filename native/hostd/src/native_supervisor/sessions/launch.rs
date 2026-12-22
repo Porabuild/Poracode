@@ -802,6 +802,15 @@ impl ThreadSessionService {
             self.inner.publish_thread_state(&ev);
         }
 
+        // The divider goes above the prompt that the new provider or model answers.
+        let switch = &payload["providerSwitch"];
+        if switch.is_object() {
+            self.inner
+                .emit_provider_handoff(&thread_id, switch, &agent_label);
+        } else {
+            self.inner.expect_model_switch(&thread_id, payload);
+        }
+
         let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
         let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
         if has_sendable {

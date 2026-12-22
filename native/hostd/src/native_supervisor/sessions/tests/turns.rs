@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// A GUI thread with a stored row, so its transcript is persisted.
-pub(super) fn chat(h: &Harness, id: &str) -> Arc<MockProviderHandle> {
+/// A stored thread row, so the transcript is persisted.
+fn stored_thread(h: &Harness, id: &str) {
     h.db.upsert_project(
         &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
         0, &h.events,
@@ -12,6 +12,11 @@ pub(super) fn chat(h: &Harness, id: &str) -> Arc<MockProviderHandle> {
         &json!({"id":id, "projectId":"p", "title":"Thread", "agentKind":"mock-acp", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
         0, &h.events,
     ).expect("thread");
+}
+
+/// A GUI thread with a stored row and one running turn.
+pub(super) fn chat(h: &Harness, id: &str) -> Arc<MockProviderHandle> {
+    stored_thread(h, id);
     h.service
         .dispatch("startThread", &gui_start_payload(id, "mock-acp", "first"))
         .expect("start");
@@ -443,6 +448,79 @@ fn switch_payload(id: &str) -> Value {
     payload["providerSwitch"] =
         json!({"fromAgentKind":"other-agent", "contextStrategy":"thread-transcript"});
     payload
+}
+
+/// The transcript without message texts: dividers keep their item id.
+fn rows(h: &Harness, id: &str) -> Vec<String> {
+    transcript(h, id)
+        .into_iter()
+        .map(|(kind, text)| format!("{kind}:{text}"))
+        .collect()
+}
+
+#[test]
+fn a_changed_model_is_recorded_above_the_prompt_it_answers() {
+    let h = harness();
+    stored_thread(&h, "t");
+    let send = |prompt: &str, model: &str, item: Option<&str>| {
+        let mut payload = json!({"threadId":"t", "prompt":prompt, "config":{"model":model}});
+        if let Some(item) = item {
+            payload["modelSwitchItemId"] = json!(item);
+        }
+        h.service
+            .dispatch("sendThreadInput", &payload)
+            .expect("send");
+        let handle = h.backend.latest_handle();
+        let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+            .active_turn_id
+            .clone()
+            .expect("turn");
+        handle.sink.on_turn_completed(&turn, None);
+    };
+    // The host has not run this thread since it started; the client has.
+    let mut start = gui_start_payload("t", "mock-acp", "one");
+    start["config"]["model"] = json!("b");
+    start["previousTurnModel"] = json!("a");
+    start["modelSwitchItemId"] = json!("painted-1");
+    h.service.dispatch("startThread", &start).expect("start");
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("turn");
+    h.backend
+        .latest_handle()
+        .sink
+        .on_turn_completed(&turn, None);
+    send("two", "b", None);
+    send("three", "c", Some("painted-2"));
+    assert_eq!(
+        rows(&h, "t"),
+        [
+            "model_switch:painted-1",
+            "user_message:one",
+            "user_message:two",
+            "model_switch:painted-2",
+            "user_message:three",
+        ]
+    );
+}
+
+#[test]
+fn a_provider_switch_is_recorded_instead_of_a_model_switch() {
+    let h = harness();
+    chat(&h, "t");
+    lock_unpoisoned(&h.service.inner.state)
+        .last_turn_model
+        .insert("t".to_owned(), "old-model".to_owned());
+    let mut payload = switch_payload("t");
+    payload["providerSwitch"]["handoffItemId"] = json!("painted");
+    payload["config"]["model"] = json!("new-model");
+    h.service.dispatch("startThread", &payload).expect("switch");
+    let after_first: Vec<String> = rows(&h, "t").split_off(1);
+    assert_eq!(
+        after_first,
+        ["provider_handoff:painted", "user_message:carry on"]
+    );
 }
 
 #[test]
