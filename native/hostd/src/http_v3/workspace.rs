@@ -1703,8 +1703,13 @@ fn handle_schedules_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     }
 }
 
-fn compute_next_schedule_run_at(task: &Map<String, Value>, now: u64) -> Value {
-    crate::durable::compute_next_run_iso(&Value::Object(task.clone()), now)
+/// Set `enabled` and `nextRunAt` from the task's recurrence.
+fn apply_schedule_enablement(task: &mut Map<String, Value>, now: u64) -> Result<(), V3Response> {
+    let (enabled, next) = crate::durable::resolve_enablement(&Value::Object(task.clone()), now)
+        .map_err(|msg| V3Response::error(400, "invalid_schedule", &msg))?;
+    task.insert("enabled".to_owned(), json!(enabled));
+    task.insert("nextRunAt".to_owned(), next);
+    Ok(())
 }
 
 fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1761,9 +1766,10 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
             if task_obj.get("lastStatus").is_none_or(Value::is_null) {
                 task_obj.insert("lastStatus".to_owned(), json!("never"));
             }
-            if task_obj.get("nextRunAt").is_none_or(Value::is_null) {
-                let next_run_at = compute_next_schedule_run_at(&task_obj, now);
-                task_obj.insert("nextRunAt".to_owned(), next_run_at);
+            if task_obj.get("nextRunAt").is_none_or(Value::is_null)
+                && let Err(resp) = apply_schedule_enablement(&mut task_obj, now)
+            {
+                return resp;
             }
             let task_val = Value::Object(task_obj);
             let stored = match db.upsert_schedule(&task_val, ctx.events) {
@@ -1848,19 +1854,17 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let next_run_at = if !enabled {
-                    Value::Null
-                } else {
-                    existing
-                        .as_ref()
-                        .and_then(|e| e.get("nextRunAt"))
-                        .filter(|v| !v.is_null())
-                        .cloned()
-                        .unwrap_or_else(|| compute_next_schedule_run_at(&task_obj, now))
-                };
-                task_obj.insert("nextRunAt".to_owned(), next_run_at);
+                let kept = existing
+                    .as_ref()
+                    .and_then(|e| e.get("nextRunAt"))
+                    .filter(|v| enabled && !v.is_null())
+                    .cloned();
+                if let Some(next) = kept {
+                    task_obj.insert("nextRunAt".to_owned(), next);
+                } else if let Err(resp) = apply_schedule_enablement(&mut task_obj, now) {
+                    return resp;
+                }
             }
-
             let task_val = Value::Object(task_obj);
             let stored = match db.upsert_schedule(&task_val, ctx.events) {
                 Ok(s) => s,

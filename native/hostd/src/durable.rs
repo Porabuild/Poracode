@@ -39,6 +39,7 @@ mod control;
 mod git_state;
 mod memory_capture;
 mod pr_watch;
+mod recurrence;
 mod schedules;
 
 pub use control::*;

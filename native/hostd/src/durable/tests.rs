@@ -3,7 +3,7 @@
 use super::*;
 use crate::ownership::OwnerLease;
 
-fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
+pub(super) fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
     test_services_with_options(dir, false)
 }
 
@@ -49,7 +49,7 @@ fn schedule_timer_wakes_for_committed_due_task_and_shutdown() {
             &json!({
                 "id": "wake-test", "name": "Wake test", "enabled": true,
                 "prompt": "Check status", "agentKind": "codex", "config": {},
-                "recurrence": { "kind": "interval", "everyMinutes": 60 },
+                "recurrence": { "kind": "interval", "every": 60, "unit": "minutes" },
                 "nextRunAt": "2020-01-01T00:00:00.000Z",
                 "createdAt": "2020-01-01T00:00:00.000Z", "updatedAt": "2020-01-01T00:00:00.000Z"
             }),
@@ -89,7 +89,7 @@ fn schedule_deadline_projection_omits_disabled_tasks_and_payloads() {
                 &json!({
                     "id": id, "name": id, "enabled": enabled, "prompt": "large prompt",
                     "agentKind": "codex", "config": {"model": "test"},
-                    "recurrence": {"kind": "interval", "everyMinutes": 60},
+                    "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
                     "nextRunAt": due, "createdAt": due, "updatedAt": due
                 }),
                 &svc.events,
@@ -499,7 +499,7 @@ fn schedule_advances_before_fast_completion() {
         .upsert_schedule(
             &json!({
                 "id": "fast", "name": "Fast", "prompt": "Run", "agentKind": "codex",
-                "config": {}, "recurrence": {"kind": "interval", "everyMinutes": 60},
+                "config": {}, "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
                 "enabled": true, "nextRunAt": due, "createdAt": due, "updatedAt": due
             }),
             &svc.events,
@@ -535,7 +535,7 @@ fn a_refused_schedule_outcome_is_retried_before_it_is_announced() {
         .upsert_schedule(
             &json!({
                 "id": "s", "name": "S", "prompt": "Run", "agentKind": "codex",
-                "config": {}, "recurrence": {"kind": "interval", "everyMinutes": 60},
+                "config": {}, "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
                 "enabled": true, "nextRunAt": due, "createdAt": due, "updatedAt": due
             }),
             &svc.events,
@@ -607,7 +607,7 @@ fn schedule_tick_creates_durable_run_before_supervisor_failure() {
                 "prompt": "Check status",
                 "agentKind": "codex",
                 "config": {},
-                "recurrence": { "kind": "interval", "everyMinutes": 60 },
+                "recurrence": { "kind": "interval", "every": 60, "unit": "minutes" },
                 "enabled": true,
                 "nextRunAt": "2020-01-01T00:00:00.000Z",
                 "createdAt": "2020-01-01T00:00:00.000Z",
@@ -1040,61 +1040,6 @@ fn host_control_server_staging_admit_lifecycle() {
 }
 
 #[test]
-fn compute_next_run_iso_handles_hourly_daily_weekly_interval_once_and_disabled() {
-    let disabled =
-        json!({ "enabled": false, "recurrence": { "kind": "interval", "everyMinutes": 5 } });
-    assert_eq!(compute_next_run_iso(&disabled, 1_000_000), Value::Null);
-
-    let once = json!({ "enabled": true, "recurrence": { "kind": "once", "runAt": "2026-12-20T10:00:00.000Z" } });
-    assert_eq!(
-        compute_next_run_iso(&once, 1_000_000),
-        json!("2026-12-20T10:00:00.000Z")
-    );
-
-    // 2026-01-01T10:15:00.000Z -> hourly minute 45 stays in hour 10; hourly minute 10 advances to hour 11.
-    let base_ms = parse_iso_ms("2026-01-01T10:15:00.000Z").expect("parse base");
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "hourly", "minute": 45 } }),
-            base_ms
-        ),
-        json!("2026-01-01T10:45:00.000Z")
-    );
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "hourly", "minute": 10 } }),
-            base_ms
-        ),
-        json!("2026-01-01T11:10:00.000Z")
-    );
-
-    // Daily at 14:30 -> same day; Daily at 08:00 -> next day.
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "daily", "hour": 14, "minute": 30 } }),
-            base_ms
-        ),
-        json!("2026-01-01T14:30:00.000Z")
-    );
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "daily", "hour": 8, "minute": 0 } }),
-            base_ms
-        ),
-        json!("2026-01-02T08:00:00.000Z")
-    );
-
-    // 2026-01-01 is Thursday (weekday 4). Asking for Friday (5) picks 2026-01-02.
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "weekly", "daysOfWeek": [5], "hour": 9, "minute": 0 } }),
-            base_ms
-        ),
-        json!("2026-01-02T09:00:00.000Z")
-    );
-}
-
-#[test]
 fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (svc, mut lease) = test_services(tmp.path());
@@ -1106,7 +1051,7 @@ fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
                 "prompt": "Run task",
                 "agentKind": "codex",
                 "config": {},
-                "recurrence": { "kind": "interval", "everyMinutes": 60 },
+                "recurrence": { "kind": "interval", "every": 60, "unit": "minutes" },
                 "enabled": true,
                 "createdAt": "2026-01-01T00:00:00.000Z",
                 "updatedAt": "2026-01-01T00:00:00.000Z"

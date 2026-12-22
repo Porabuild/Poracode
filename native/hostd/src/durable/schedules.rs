@@ -1,6 +1,10 @@
 //! Schedule timing, runs and settlement.
 
+use super::recurrence::Recurrence;
 use super::*;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Debug)]
 pub(super) struct ActiveScheduleRun {
@@ -320,6 +324,20 @@ impl DurableServices {
         if admission.as_str() != Some("accepted") {
             return Ok(false);
         }
+        let recurrence = match Recurrence::parse(&task["recurrence"]) {
+            Ok(recurrence) => recurrence,
+            Err(error) => {
+                self.disable_schedule(task, schedule_id, Some(&error))?;
+                return Err(error);
+            }
+        };
+        let scheduled_ms = signed_ms(parse_iso_ms(scheduled_for).unwrap_or_default());
+        let last_run_ms = task["lastRunAt"].as_str().and_then(parse_iso_ms);
+        // Older hosts left a fired one-time schedule due; never run it again.
+        if scheduled && recurrence.has_fired(last_run_ms.map(signed_ms)) {
+            self.disable_schedule(task, schedule_id, None)?;
+            return Ok(false);
+        }
         let run_id = Uuid::new_v4().to_string();
         let thread_id = task
             .pointer("/automation/mode/threadId")
@@ -358,7 +376,17 @@ impl DurableServices {
         // invalidate the edit guard and leave this occurrence due.
         let advanced_ms = now_ms();
         let advanced_at = format_iso_ms(advanced_ms);
-        let next_run_at = compute_next_run_iso(task, advanced_ms);
+        let enabled = task["enabled"].as_bool().unwrap_or(false);
+        let next = if scheduled {
+            recurrence.advance(scheduled_ms, signed_ms(advanced_ms))
+        } else {
+            recurrence.next_after(signed_ms(advanced_ms))
+        };
+        let (next, next_error) = match next {
+            Ok(next) => (next.filter(|_| enabled), None),
+            Err(error) => (None, Some(error)),
+        };
+        let (still_enabled, next_run_at) = next_run_value(next);
         let advance = self.db.execute_op(
             "patch_schedule_runtime",
             &json!({
@@ -371,7 +399,8 @@ impl DurableServices {
                 "patch": {
                     "lastRunAt": started_at,
                     "lastStatus": "running",
-                    "lastError": null,
+                    "lastError": next_error,
+                    "enabled": still_enabled,
                     "nextRunAt": next_run_at,
                     "updatedAt": advanced_at,
                 }
@@ -500,7 +529,7 @@ impl DurableServices {
                         "id": schedule_id,
                         "expected": {
                             "nextRunAt": next_run_at,
-                            "enabled": task["enabled"],
+                            "enabled": still_enabled,
                             "updatedAt": advanced_at,
                         },
                         "patch": {
@@ -516,6 +545,38 @@ impl DurableServices {
             Ok(_) => Ok(true),
             Err(err) => Err(err),
         }
+    }
+
+    /// Stop a schedule that must not run again, unless it was edited meanwhile.
+    fn disable_schedule(
+        &self,
+        task: &Value,
+        schedule_id: &str,
+        error: Option<&str>,
+    ) -> Result<(), String> {
+        let mut patch = json!({
+            "enabled": false,
+            "nextRunAt": null,
+            "updatedAt": format_iso_ms(now_ms()),
+        });
+        if let Some(error) = error {
+            patch["lastError"] = json!(error);
+        }
+        self.db
+            .execute_op(
+                "patch_schedule_runtime",
+                &json!({
+                    "id": schedule_id,
+                    "expected": {
+                        "nextRunAt": task["nextRunAt"],
+                        "enabled": task["enabled"],
+                        "updatedAt": task["updatedAt"],
+                    },
+                    "patch": patch,
+                }),
+            )
+            .map_err(|e| e.message)?;
+        Ok(())
     }
 }
 
@@ -723,106 +784,25 @@ pub(super) fn extract_thread_completion(event: &Value) -> Option<(String, bool, 
     }
 }
 
-/// Compute the next scheduled execution timestamp in ISO-8601 UTC format.
-pub(crate) fn compute_next_run_iso(task: &Value, now_ms_val: u64) -> Value {
-    let enabled = task.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-    if !enabled {
-        return Value::Null;
+/// `enabled` and `nextRunAt` for a schedule computed from `now`. A schedule with
+/// nothing left to run is disabled.
+pub(crate) fn resolve_enablement(task: &Value, now_ms_val: u64) -> Result<(bool, Value), String> {
+    let recurrence = Recurrence::parse(&task["recurrence"])?;
+    if !task.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+        return Ok((false, Value::Null));
     }
-    let rec = &task["recurrence"];
-    let target_ms: Option<u64> = match rec.get("kind").and_then(Value::as_str) {
-        Some("once") => {
-            return rec
-                .get("runAt")
-                .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-                .cloned()
-                .unwrap_or(Value::Null);
-        }
-        Some("interval") => {
-            let interval_ms = if let Some(mins) = rec.get("everyMinutes").and_then(Value::as_u64) {
-                mins.max(1).saturating_mul(60_000)
-            } else if let Some(every) = rec.get("every").and_then(Value::as_u64) {
-                let unit_ms = match rec.get("unit").and_then(Value::as_str) {
-                    Some("hours") => 3_600_000,
-                    Some("days") => 86_400_000,
-                    _ => 60_000,
-                };
-                every.max(1).saturating_mul(unit_ms)
-            } else {
-                60_000
-            };
-            Some(now_ms_val.saturating_add(interval_ms))
-        }
-        Some("hourly") => {
-            let minute = rec
-                .get("minute")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .min(59);
-            let hour_start = (now_ms_val / 3_600_000).saturating_mul(3_600_000);
-            let candidate = hour_start.saturating_add(minute.saturating_mul(60_000));
-            Some(if candidate > now_ms_val {
-                candidate
-            } else {
-                candidate.saturating_add(3_600_000)
-            })
-        }
-        Some("daily") => {
-            let hour = rec.get("hour").and_then(Value::as_u64).unwrap_or(9).min(23);
-            let minute = rec
-                .get("minute")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .min(59);
-            let day_start = (now_ms_val / 86_400_000).saturating_mul(86_400_000);
-            let candidate = day_start
-                .saturating_add(hour.saturating_mul(3_600_000))
-                .saturating_add(minute.saturating_mul(60_000));
-            Some(if candidate > now_ms_val {
-                candidate
-            } else {
-                candidate.saturating_add(86_400_000)
-            })
-        }
-        Some("weekly") => {
-            let hour = rec.get("hour").and_then(Value::as_u64).unwrap_or(9).min(23);
-            let minute = rec
-                .get("minute")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .min(59);
-            let days: Vec<u64> = rec
-                .get("daysOfWeek")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_u64().filter(|d| *d < 7))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let day_num = now_ms_val / 86_400_000;
-            let day_offset_ms = hour
-                .saturating_mul(3_600_000)
-                .saturating_add(minute.saturating_mul(60_000));
-            let mut found = None;
-            for delta in 0..=7_u64 {
-                let d = day_num.saturating_add(delta);
-                let weekday = (d + 4) % 7; // 1970-01-01 was Thursday (4); 0 = Sunday.
-                if !days.is_empty() && !days.contains(&weekday) {
-                    continue;
-                }
-                let candidate = d.saturating_mul(86_400_000).saturating_add(day_offset_ms);
-                if candidate > now_ms_val {
-                    found = Some(candidate);
-                    break;
-                }
-            }
-            Some(found.unwrap_or_else(|| now_ms_val.saturating_add(7 * 86_400_000)))
-        }
-        _ => Some(now_ms_val.saturating_add(3_600_000)),
-    };
-    match target_ms {
-        Some(ms) => json!(format_iso_ms(ms)),
-        None => Value::Null,
+    Ok(next_run_value(
+        recurrence.next_after(signed_ms(now_ms_val))?,
+    ))
+}
+
+fn signed_ms(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
+}
+
+fn next_run_value(next: Option<i64>) -> (bool, Value) {
+    match next.and_then(|ms| u64::try_from(ms).ok()) {
+        Some(ms) => (true, json!(format_iso_ms(ms))),
+        None => (false, Value::Null),
     }
 }

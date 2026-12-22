@@ -545,7 +545,7 @@ fn due_schedules_only_decode_selected_tasks_in_creation_order() {
             &json!({
                 "id": id, "name": id, "enabled": enabled, "prompt": "status",
                 "agentKind": "codex", "config": {},
-                "recurrence": {"kind": "interval", "everyMinutes": 60},
+                "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
                 "nextRunAt": next, "createdAt": due, "updatedAt": due
             }),
             &bus,

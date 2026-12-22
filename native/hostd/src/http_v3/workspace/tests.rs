@@ -286,7 +286,7 @@ fn schedules_command_create_without_id_update_and_delete() {
             "prompt": "Summarize overnight changes",
             "agentKind": "codex",
             "config": { "model": "gpt-5" },
-            "recurrence": { "kind": "interval", "everyMinutes": 30 },
+            "recurrence": { "kind": "interval", "every": 30, "unit": "minutes" },
             "enabled": true
         }
     }))
@@ -335,7 +335,7 @@ fn schedules_command_create_without_id_update_and_delete() {
             "prompt": "Summarize overnight changes",
             "agentKind": "codex",
             "config": { "model": "gpt-5" },
-            "recurrence": { "kind": "interval", "everyMinutes": 30 },
+            "recurrence": { "kind": "interval", "every": 30, "unit": "minutes" },
             "enabled": false
         }
     }))

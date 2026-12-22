@@ -1712,7 +1712,10 @@ impl DesktopHostContext for HostdServiceContext {
             obj.insert("lastStatus".to_owned(), json!("never"));
         }
         if obj.get("nextRunAt").is_none_or(Value::is_null) {
-            let next = crate::durable::compute_next_run_iso(&Value::Object(obj.clone()), now);
+            let (enabled, next) =
+                crate::durable::resolve_enablement(&Value::Object(obj.clone()), now)
+                    .map_err(ServiceRpcError::InvalidPayload)?;
+            obj.insert("enabled".to_owned(), json!(enabled));
             obj.insert("nextRunAt".to_owned(), next);
         }
         let stored = self
@@ -1780,18 +1783,17 @@ impl DesktopHostContext for HostdServiceContext {
         }
         if obj.get("nextRunAt").is_none_or(Value::is_null) {
             let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            let next = if !enabled {
-                Value::Null
-            } else {
-                existing
-                    .as_ref()
-                    .and_then(|e| e.get("nextRunAt"))
-                    .filter(|v| !v.is_null())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        crate::durable::compute_next_run_iso(&Value::Object(obj.clone()), now)
-                    })
+            let kept = existing
+                .as_ref()
+                .and_then(|e| e.get("nextRunAt"))
+                .filter(|v| enabled && !v.is_null())
+                .cloned();
+            let (enabled, next) = match kept {
+                Some(next) => (true, next),
+                None => crate::durable::resolve_enablement(&Value::Object(obj.clone()), now)
+                    .map_err(ServiceRpcError::InvalidPayload)?,
             };
+            obj.insert("enabled".to_owned(), json!(enabled));
             obj.insert("nextRunAt".to_owned(), next);
         }
         let stored = self
