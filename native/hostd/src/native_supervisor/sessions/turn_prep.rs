@@ -16,9 +16,16 @@ impl ProviderInput {
         }
     }
 
+    /// Appended text would become the arguments of a provider command.
+    pub(super) fn append_unless_command(&mut self, note: &str) {
+        if !leads_with_command(&self.prompt) {
+            self.append(note);
+        }
+    }
+
     /// Adds a block after the user's text, in the flat prompt and in the
     /// segments of providers that build their input from those.
-    pub(super) fn append(&mut self, note: &str) {
+    fn append(&mut self, note: &str) {
         self.prompt = format!("{}\n\n{note}", self.prompt);
         if let Some(Value::Array(segments)) = &mut self.segments {
             segments.push(json!({"kind": "text", "content": format!("\n\n{note}")}));
@@ -31,14 +38,46 @@ pub(super) fn prepare(
     segments: Option<&Value>,
     client_context: Option<&Value>,
 ) -> ProviderInput {
-    let mut input = ProviderInput::new(prompt, segments);
-    // Appended text would become the arguments of a provider command.
-    if !leads_with_command(prompt)
-        && let Some(context) = client_context.and_then(client_context_text)
-    {
-        input.append(&context);
+    let mut input = match segments.and_then(with_mention_instructions) {
+        Some(resolved) => ProviderInput::new(
+            &format_prompt_from_segments(Some(&resolved), prompt),
+            Some(&resolved),
+        ),
+        None => ProviderInput::new(prompt, segments),
+    };
+    if let Some(context) = client_context.and_then(client_context_text) {
+        input.append_unless_command(&context);
     }
     input
+}
+
+/// An agent cannot follow `@thread:<id>`; it needs to be told how to read it.
+fn with_mention_instructions(segments: &Value) -> Option<Value> {
+    let segments = segments.as_array()?;
+    if !segments.iter().any(|segment| segment["kind"] == "thread") {
+        return None;
+    }
+    let resolved = segments.iter().map(|segment| {
+        match (segment["kind"].as_str(), segment["threadId"].as_str()) {
+            (Some("thread"), Some(thread_id)) => json!({
+                "kind": "text",
+                "content": format!(
+                    "[thread mention] The user referenced another Poracode thread (thread_id: {}). Read its conversation with the poracode MCP tool read_thread using this thread_id (get_thread returns metadata). Fetch additional pages only if needed.",
+                    Value::from(thread_id)
+                ),
+            }),
+            _ => segment.clone(),
+        }
+    });
+    Some(Value::Array(resolved.collect()))
+}
+
+/// What a provider taking over a thread in place is told.
+pub(super) fn provider_handoff_note(thread_id: &str, from_agent_kind: &str) -> String {
+    format!(
+        "[provider handoff] This thread was being handled by {from_agent_kind} and has just been handed off to you. It is the same conversation and it keeps its full transcript (thread_id: {}). Before answering, read the prior conversation with the poracode MCP tool read_thread using this thread_id, paging back with the returned nextCursor until you have the context you need. Treat that transcript as the prior turns of this conversation, then continue the user's task from where it left off.",
+        Value::from(thread_id)
+    )
 }
 
 fn leads_with_command(prompt: &str) -> bool {

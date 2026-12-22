@@ -642,7 +642,7 @@ impl ThreadSessionService {
             .and_then(Value::as_str)
             .map(str::to_owned);
 
-        let record = LiveThreadSession {
+        let mut record = LiveThreadSession {
             cwd: cwd.clone(),
             wsl_distro: (cfg!(windows) && supports_wsl_relay(launch_plan.lane, &provider_id))
                 .then(|| {
@@ -670,6 +670,7 @@ impl ThreadSessionService {
             slash_commands: None,
             session_config_options: None,
             thread_mention_tools_available: false,
+            handoff_note: None,
             mcp_title,
             launch_instructions,
             computer_use_access,
@@ -688,6 +689,20 @@ impl ThreadSessionService {
             voice_connection: None,
             background_tasks: Vec::new(),
         };
+
+        record.thread_mention_tools_available = record.cross_host_thread_reads_available();
+        // A switch within a chat keeps the transcript; the new provider reads it.
+        let handoff_from = payload["providerSwitch"]
+            .as_object()
+            .filter(|switch| switch.get("contextStrategy") == Some(&json!("thread-transcript")))
+            .and_then(|switch| switch.get("fromAgentKind"))
+            .and_then(Value::as_str);
+        let transcript_unreadable =
+            handoff_from.is_some() && !record.thread_mention_tools_available;
+        record.handoff_note = handoff_from
+            .filter(|_| record.thread_mention_tools_available)
+            .map(|from| turn_prep::provider_handoff_note(&thread_id, from));
+        let agent_label = record.agent_kind.clone();
 
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
@@ -819,6 +834,17 @@ impl ThreadSessionService {
                 automatic,
                 false,
             )?;
+        }
+
+        if transcript_unreadable {
+            self.inner.emit_runtime_event(
+                &thread_id,
+                json!({
+                    "type": "warning",
+                    "threadId": thread_id,
+                    "message": format!("This thread switched provider without transferring context: {agent_label} started without Poracode's read_thread tool, so it cannot read the earlier conversation. Re-enable the app-controls MCP tool, or summarize what it needs."),
+                }),
+            );
         }
 
         Ok(json!({ "threadId": thread_id }))
@@ -1137,6 +1163,7 @@ impl ThreadSessionService {
             slash_commands: None,
             session_config_options: None,
             thread_mention_tools_available: false,
+            handoff_note: None,
             mcp_title: first_line_trimmed(&prompt),
             launch_instructions: None,
             computer_use_access,

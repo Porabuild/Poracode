@@ -279,7 +279,14 @@ impl ThreadSessionService {
             }));
         }
 
-        let input = turn_prep::prepare(prompt, segments, client_context);
+        let mut input = turn_prep::prepare(prompt, segments, client_context);
+        let handoff = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .get_mut(thread_id)
+            .and_then(|session| session.handoff_note.take());
+        if let Some(note) = handoff {
+            input.append_unless_command(&note);
+        }
         if let Err(err) = self.inner.start_structured_turn(
             &handle,
             thread_id,

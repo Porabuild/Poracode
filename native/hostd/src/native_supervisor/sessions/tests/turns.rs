@@ -403,3 +403,93 @@ fn stop_while_the_session_opens_withholds_the_first_prompt() {
     assert!(error.contains("stopped before the prompt"), "{error}");
     assert!(started(&h.backend.latest_handle()).is_empty());
 }
+
+fn prompts(handle: &MockProviderHandle) -> Vec<String> {
+    handle
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_thread_mention_tells_the_agent_how_to_read_it() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "state":"completed"}));
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId":"t", "prompt":"see @thread:other", "config":{}, "segments":[
+                {"kind":"text", "content":"see "},
+                {"kind":"thread", "threadId":"other"}
+            ]}),
+        )
+        .expect("send");
+    let sent = prompts(&handle).pop().expect("turn");
+    assert!(sent.starts_with("see [thread mention]"), "{sent}");
+    assert!(sent.contains("read_thread using this thread_id"), "{sent}");
+    assert!(sent.contains("\"other\""), "{sent}");
+    assert!(!sent.contains("@thread:"), "{sent}");
+}
+
+fn switch_payload(id: &str) -> Value {
+    let mut payload = gui_start_payload(id, "mock-acp", "carry on");
+    payload["providerSwitch"] =
+        json!({"fromAgentKind":"other-agent", "contextStrategy":"thread-transcript"});
+    payload
+}
+
+#[test]
+fn a_provider_switch_tells_the_new_agent_to_read_the_transcript() {
+    let h = harness();
+    let server = Arc::new(AppControlsMcpServer::new(
+        "test-token".into(),
+        "test".into(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::new(
+            crate::settings_authority::SettingsAuthority::open(h._dir.path()).expect("settings"),
+        ),
+        None,
+    ));
+    h.service.set_app_controls(Arc::clone(&server));
+    h.service
+        .dispatch("startThread", &switch_payload("t"))
+        .expect("switch");
+    let sent = prompts(&h.backend.latest_handle()).pop().expect("turn");
+    assert!(sent.starts_with("carry on\n\n[provider handoff]"), "{sent}");
+    assert!(sent.contains("other-agent"), "{sent}");
+    let state = h
+        .service
+        .dispatch("getThreadSnapshots", &json!({}))
+        .expect("snapshots");
+    assert!(
+        state
+            .to_string()
+            .contains("\"threadMentionToolsAvailable\":true"),
+        "{state}"
+    );
+    server.stop();
+}
+
+#[test]
+fn a_provider_switch_without_read_thread_says_the_context_is_lost() {
+    let h = harness();
+    h.drain_events();
+    h.service
+        .dispatch("startThread", &switch_payload("t"))
+        .expect("switch");
+    assert_eq!(prompts(&h.backend.latest_handle()), ["carry on"]);
+    h.service.flush_runtime_events("t");
+    let warned = h
+        .drain_events()
+        .iter()
+        .any(|event| event.to_string().contains("without transferring context"));
+    assert!(warned);
+}

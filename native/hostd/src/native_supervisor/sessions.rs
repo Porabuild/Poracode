@@ -275,6 +275,8 @@ struct LiveThreadSession {
     slash_commands: Option<Value>,
     session_config_options: Option<Value>,
     thread_mention_tools_available: bool,
+    /// Told to the agent with the next prompt, never shown in the transcript.
+    handoff_note: Option<String>,
     mcp_title: Option<String>,
     launch_instructions: Option<launch_instructions::LaunchInstructions>,
     computer_use_access: Option<ComputerUseSessionAccess>,
