@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn user_message_preserves_image_attachments_and_file_mentions() {
+    let path = r"C:\attachments\draft-123\Image 1.png";
+    let segments = json!([
+        {"kind":"attachment","path":path,"mimeType":"image/png"},
+        {"kind":"text","content":"Compare with "},
+        {"kind":"file","path":"reference.png"}
+    ]);
+    assert_eq!(
+        build_user_message_blocks("", Some(&segments)),
+        vec![
+            json!({"kind":"file","path":path,"mimeType":"image/png","source":"attachment"}),
+            json!({"kind":"text","text":"Compare with "}),
+            json!({"kind":"file","path":"reference.png","source":"mention"}),
+        ]
+    );
+}
+
+#[test]
 fn crossagent_grant_is_revoked_when_leaving_wsl_execution() {
     use std::sync::atomic::Ordering;
 

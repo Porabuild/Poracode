@@ -1844,7 +1844,22 @@ fn runtime_item_value(
         "state".into(),
         Value::String(runtime_item_state(&row.state).to_string()),
     );
-    if let Some(payload) = parsed_payload(row.payload.as_deref()) {
+    if let Some(mut payload) = parsed_payload(row.payload.as_deref()) {
+        // Older hosts dropped the source. Only attachment segments carried a MIME type.
+        if row.item_type == "user_message"
+            && let Some(blocks) = payload.get_mut("content").and_then(Value::as_array_mut)
+        {
+            for block in blocks {
+                if block["kind"] == "file"
+                    && block.get("source").is_none()
+                    && block["mimeType"]
+                        .as_str()
+                        .is_some_and(|mime| mime.starts_with("image/"))
+                {
+                    block["source"] = Value::from("attachment");
+                }
+            }
+        }
         item.insert("payload".into(), payload);
     }
     if let Some(streams) = streams {
@@ -7944,6 +7959,36 @@ mod tests {
             "a malformed cursor is refused"
         );
         assert!(read_op(&conn, "read_threads_page", json!({})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn read_user_message_recovers_legacy_image_attachments() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let payload = json!({"content":[
+            {"kind":"file","path":r"C:\attachments\draft-123\Image 1.png","mimeType":"image/png"},
+            {"kind":"file","path":"reference.png"},
+            {"kind":"file","path":"explicit.png","mimeType":"image/png","source":"mention"}
+        ]});
+        insert_runtime_item(
+            &conn,
+            "u1",
+            0,
+            "user_message",
+            "completed",
+            Some(&payload.to_string()),
+            "{}",
+            None,
+        )?;
+        let items = read_op(
+            &conn,
+            "read_thread_runtime_items",
+            json!({"threadId": "t1"}),
+        )?;
+        let mut expected = payload;
+        expected["content"][0]["source"] = json!("attachment");
+        assert_eq!(items[0]["payload"], expected);
         Ok(())
     }
 

@@ -909,9 +909,15 @@ pub(super) fn build_user_message_blocks(prompt: &str, segments: Option<&Value>) 
                 }
                 "file" | "attachment" => {
                     let path = seg.get("path").and_then(Value::as_str).unwrap_or("");
+                    let source = if kind == "attachment" {
+                        "attachment"
+                    } else {
+                        "mention"
+                    };
                     let mut block = Map::new();
                     block.insert("kind".to_owned(), json!("file"));
                     block.insert("path".to_owned(), json!(path));
+                    block.insert("source".to_owned(), json!(source));
                     if let Some(mime) = seg.get("mimeType").and_then(Value::as_str) {
                         block.insert("mimeType".to_owned(), json!(mime));
                     }
