@@ -687,7 +687,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
                 "id": "my-acp",
                 "displayName": "My ACP",
                 "definition": { "binary": "/usr/local/bin/my-acp", "cwd": "project", "authMode": "none" },
-                "environment": { "TOKEN": "abc" }
+                "environment": { "TOKEN": "fixture-token" }
             }
         }),
     );
@@ -706,7 +706,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
     assert_eq!(c_insp["scope"], "custom-native-acp");
     assert_eq!(c_insp["agent"]["kind"], "acp-generic:my-acp");
     assert_eq!(c_insp["agent"]["environmentNames"], json!(["TOKEN"]));
-    assert!(!c_insp.to_string().contains("abc"), "{c_insp}");
+    assert!(!c_insp.to_string().contains("fixture-token"), "{c_insp}");
     let saved = fix.service.read_settings_map().expect("settings");
     let instance = &saved["agentInstances"]["my-acp"];
     assert_eq!(instance["driver"], "acp-generic");
