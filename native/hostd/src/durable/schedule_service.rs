@@ -97,6 +97,8 @@ impl DurableServices {
     pub(crate) fn update_schedule(&self, id: &str, input: &Value) -> Result<Value, ScheduleError> {
         let input = ScheduleInput::parse(input).map_err(ScheduleError::Invalid)?;
         let _edit = lock_unpoisoned(&self.schedule_tick);
+        self.stored_schedule(id)?;
+        self.supersede_schedule_runs(id)?;
         let current = self.stored_schedule(id)?;
         let now = now_ms();
         let mut fields = input.fields;
@@ -148,6 +150,7 @@ impl DurableServices {
         let running = {
             let mut state = lock_unpoisoned(&self.schedule_state);
             state.unsaved.retain(|entry| entry.schedule_id != id);
+            state.retries.remove(id);
             state.in_flight.remove(id)
         };
         self.db
@@ -159,15 +162,23 @@ impl DurableServices {
         Ok(())
     }
 
+    /// An edit takes over from the runs of the earlier definition.
+    fn supersede_schedule_runs(&self, id: &str) -> Result<(), ScheduleError> {
+        let _settle = lock_unpoisoned(&self.schedule_settle);
+        self.cancel_schedule_retry(id)
+            .map_err(ScheduleError::Failed)?;
+        if let Some(run) = lock_unpoisoned(&self.schedule_state).in_flight.get_mut(id) {
+            run.edited = true;
+        }
+        Ok(())
+    }
+
     /// Start a schedule immediately. Its next scheduled run is unchanged, and
     /// a schedule that is already running is left alone.
     pub(crate) fn run_schedule_now(&self, id: &str) -> Result<Value, ScheduleError> {
         let _tick = lock_unpoisoned(&self.schedule_tick);
         let mut task = self.stored_schedule(id)?;
-        if lock_unpoisoned(&self.schedule_state)
-            .in_flight
-            .contains_key(id)
-        {
+        if self.is_schedule_busy(id) {
             return Ok(task);
         }
         let spent = Automation::parse(&task["automation"])

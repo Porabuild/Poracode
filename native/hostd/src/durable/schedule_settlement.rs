@@ -2,6 +2,8 @@
 
 use poracode_hostdb_writer::reader::schedule_run_result;
 
+use super::schedule_policy::{retry_delay, stops_schedule};
+use super::schedule_timers::PendingRetry;
 use super::schedule_turn::{Outcome, Signal, Step, Wait, thread_signals};
 use super::*;
 
@@ -22,7 +24,17 @@ impl DurableServices {
                 stored["status"].as_str(),
                 Some("running" | "waiting-for-approval")
             ) {
-                return Ok(false);
+                // A failed attempt can still be waiting to run again.
+                let schedule_id = stored["scheduleId"].as_str().unwrap_or_default();
+                let awaited = lock_unpoisoned(&self.schedule_state)
+                    .retries
+                    .get(schedule_id)
+                    .is_some_and(|retry| retry.run.run_id == run_id);
+                return if awaited {
+                    self.cancel_schedule_retry(schedule_id)
+                } else {
+                    Ok(false)
+                };
             }
             let cancelled = Outcome::new("cancelled", None, Some("cancelled"));
             match self.take_schedule_run(run_id) {
@@ -63,17 +75,18 @@ impl DurableServices {
         state.in_flight.remove_entry(&schedule_id)
     }
 
-    pub(super) fn interrupt_schedule_thread(&self, thread_id: &str) {
+    /// Returns false when the agent may still be working.
+    pub(super) fn interrupt_schedule_thread(&self, thread_id: &str) -> bool {
         if thread_id.is_empty()
             || (self.native_supervisor.is_none() && self.supervisor_bridge.is_none())
         {
-            return;
+            return true;
         }
-        if let Err(error) =
-            self.supervisor_request("interruptThread", json!({ "threadId": thread_id }))
-        {
-            eprintln!("poracode-hostd: could not interrupt scheduled run thread: {error}");
-        }
+        self.supervisor_request("interruptThread", json!({ "threadId": thread_id }))
+            .inspect_err(|error| {
+                eprintln!("poracode-hostd: could not interrupt scheduled run thread: {error}");
+            })
+            .is_ok()
     }
 
     #[cfg(test)]
@@ -113,7 +126,12 @@ impl DurableServices {
 
     /// Store the outcome of a run that just left `in_flight`, with what its
     /// thread produced. Callers hold `schedule_settle`.
-    fn finish_run(&self, schedule_id: String, run: ActiveScheduleRun, mut outcome: Outcome) {
+    pub(super) fn finish_run(
+        &self,
+        schedule_id: String,
+        run: ActiveScheduleRun,
+        mut outcome: Outcome,
+    ) {
         if let Some(native) = &self.native_supervisor {
             native.flush_runtime_events(&run.thread_id);
         }
@@ -130,7 +148,48 @@ impl DurableServices {
                 }
                 Value::Null
             });
-        self.settle_schedule_run(ended_run(schedule_id, run, &outcome, &items));
+        self.conclude_run(schedule_id, run, outcome, &items, Value::Null);
+    }
+
+    /// Store how a run ended, then retry it or apply its schedule's stop rules.
+    /// A non-null `expected` guards the schedule update. Callers hold
+    /// `schedule_settle`.
+    pub(super) fn conclude_run(
+        &self,
+        schedule_id: String,
+        run: ActiveScheduleRun,
+        outcome: Outcome,
+        items: &Value,
+        expected: Value,
+    ) {
+        let delay = if run.edited || self.shutdown.is_triggered() {
+            None
+        } else {
+            retry_delay(&run.automation.retry_policy, run.attempt, &outcome)
+        };
+        let mut settlement = ended_run(schedule_id.clone(), run.clone(), &outcome, items);
+        if delay.is_some() {
+            // The schedule shows the outcome once no attempt is left.
+            settlement.run_update["patch"]["result"]["stopReason"] = json!("retry-pending");
+            settlement.run_update["patch"]["result"]["unread"] = json!(false);
+            settlement.schedule_update = None;
+        } else if let Some(update) = &mut settlement.schedule_update {
+            if !expected.is_null() {
+                update["expected"] = expected;
+            }
+            if !run.edited && stops_schedule(&run.automation, run.iteration, outcome.status) {
+                update["patch"]["enabled"] = json!(false);
+                update["patch"]["nextRunAt"] = Value::Null;
+            }
+        }
+        self.settle_schedule_run(settlement);
+        if let Some(delay) = delay {
+            let due_ms = now_ms().saturating_add(u64::from(delay) * 1_000);
+            lock_unpoisoned(&self.schedule_state)
+                .retries
+                .insert(schedule_id, PendingRetry { run, due_ms });
+            self.db.wake_schedules();
+        }
     }
 
     fn show_wait(&self, schedule_id: String, run: ActiveScheduleRun, wait: Option<Wait>) {

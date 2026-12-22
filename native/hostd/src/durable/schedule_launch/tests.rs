@@ -28,7 +28,7 @@ fn write_frame(stream: &mut TcpStream, value: &Value) {
 }
 
 /// Services whose supervisor answers with `reply`, and the requests it got.
-fn launching(
+pub(in crate::durable) fn launching(
     dir: &Path,
     mut reply: impl FnMut(&str) -> Result<Value, &'static str> + Send + 'static,
 ) -> (
@@ -73,11 +73,11 @@ fn statuses() -> Value {
     json!({"windows": [agent], "wsl": []})
 }
 
-fn add_due(svc: &DurableServices, automation: Value) {
+pub(in crate::durable) fn add_due(svc: &DurableServices, automation: Value) {
     let mut task = json!({
         "id": "s", "name": "Nightly check", "prompt": "Check", "agentKind": "codex",
         "config": {"model": "m"},
-        "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
+        "recurrence": {"kind": "once", "runAt": AT},
         "enabled": true, "nextRunAt": AT, "createdAt": AT, "updatedAt": AT
     });
     if !automation.is_null() {

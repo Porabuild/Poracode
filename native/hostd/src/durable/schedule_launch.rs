@@ -14,6 +14,8 @@ const NO_SESSION: &str = "Unknown thread session: ";
 pub(super) struct LaunchError {
     pub(super) stop_reason: &'static str,
     pub(super) message: String,
+    /// The supervisor gave no answer, so the agent may be running anyway.
+    pub(super) unanswered: bool,
 }
 
 impl LaunchError {
@@ -21,6 +23,7 @@ impl LaunchError {
         Self {
             stop_reason: "configuration-error",
             message: message.into(),
+            unanswered: false,
         }
     }
 
@@ -28,6 +31,14 @@ impl LaunchError {
         Self {
             stop_reason: "launch-error",
             message: message.into(),
+            unanswered: false,
+        }
+    }
+
+    fn supervisor(error: SupervisorBridgeError) -> Self {
+        Self {
+            unanswered: !matches!(error, SupervisorBridgeError::Reply(_)),
+            ..Self::launch(error.to_string())
         }
     }
 }
@@ -109,7 +120,7 @@ impl DurableServices {
         );
         if let Err(error) = started {
             self.discard_schedule_thread(thread_id);
-            return Err(LaunchError::launch(error.to_string()));
+            return Err(LaunchError::supervisor(error));
         }
         Ok(())
     }
@@ -152,7 +163,7 @@ impl DurableServices {
         match self.supervisor_request("sendThreadInput", input.clone()) {
             Ok(_) => return Ok(()),
             Err(SupervisorBridgeError::Reply(message)) if message.starts_with(NO_SESSION) => {}
-            Err(error) => return Err(LaunchError::launch(error.to_string())),
+            Err(error) => return Err(LaunchError::supervisor(error)),
         }
 
         let target = self.heartbeat_target(task, project, thread_id)?;
@@ -164,7 +175,7 @@ impl DurableServices {
         let mut resume = start_payload(task, project, &location, thread_id, &config, &json!(""));
         resume["sessionRef"] = target["sessionRef"].clone();
         self.supervisor_request("startThread", resume)
-            .map_err(|error| LaunchError::launch(error.to_string()))?;
+            .map_err(LaunchError::supervisor)?;
         // The target may have changed, or the run been cancelled, while resuming.
         if thread_location(project, &self.heartbeat_target(task, project, thread_id)?) != location {
             return Err(LaunchError::configuration(
@@ -175,7 +186,7 @@ impl DurableServices {
             return Ok(());
         }
         self.supervisor_request("sendThreadInput", input)
-            .map_err(|error| LaunchError::launch(error.to_string()))?;
+            .map_err(LaunchError::supervisor)?;
         Ok(())
     }
 
@@ -283,4 +294,4 @@ fn start_payload(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

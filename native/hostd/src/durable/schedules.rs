@@ -1,9 +1,11 @@
 //! Schedule timing and run records.
 
 use super::recurrence::Recurrence;
-use super::schedule_input::{Automation, ExecutionMode};
+use super::schedule_input::{Automation, ExecutionMode, MisfirePolicy, RetryPolicy};
 use super::schedule_launch::LaunchError;
+use super::schedule_policy::missed;
 use super::schedule_settlement::ended_run;
+use super::schedule_timers::PendingRetry;
 use super::schedule_turn::{Outcome, TurnProgress};
 use super::*;
 
@@ -17,6 +19,15 @@ pub(super) struct ActiveScheduleRun {
     /// The thread's last runtime item before this run.
     pub(super) cursor: i64,
     pub(super) turn: TurnProgress,
+    pub(super) attempt: u32,
+    pub(super) iteration: i64,
+    pub(super) scheduled_for: String,
+    /// The settings the run started with.
+    pub(super) automation: Automation,
+    /// The schedule was edited since; this run no longer retries or stops it.
+    pub(super) edited: bool,
+    /// When the run exceeds its maximum runtime.
+    pub(super) deadline_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -24,6 +35,9 @@ pub(super) struct ScheduleLoopState {
     pub(super) in_flight: HashMap<String, ActiveScheduleRun>,
     /// Outcomes the database refused, oldest first. The timer retries them.
     pub(super) unsaved: Vec<ScheduleSettlement>,
+    pub(super) retries: HashMap<String, PendingRetry>,
+    /// The last tick's start and end; its launches delayed other due runs.
+    pub(super) busy: (u64, u64),
 }
 
 /// What one attempt to run a schedule did.
@@ -57,13 +71,13 @@ impl DurableServices {
         if self.shutdown.is_triggered() {
             return Ok(ScheduleTickStats::default());
         }
+        let mut stats = ScheduleTickStats::default();
+        self.expire_schedule_runs(now_ms_val);
+        self.start_due_retries(now_ms_val, &mut stats);
         let (evaluated, tasks) = self.db.due_schedules(|deadline| {
             parse_iso_ms(deadline).is_some_and(|due| due <= now_ms_val)
         })?;
-        let mut stats = ScheduleTickStats {
-            evaluated,
-            ..Default::default()
-        };
+        stats.evaluated = evaluated;
         let now_iso_str = format_iso_ms(now_ms_val);
         for task in &tasks {
             if self.shutdown.is_triggered() {
@@ -75,10 +89,7 @@ impl DurableServices {
             let Some(next_run_at) = task.get("nextRunAt").and_then(Value::as_str) else {
                 continue;
             };
-            if lock_unpoisoned(&self.schedule_state)
-                .in_flight
-                .contains_key(schedule_id)
-            {
+            if self.is_schedule_busy(schedule_id) {
                 stats.skipped += 1;
                 continue;
             }
@@ -89,7 +100,14 @@ impl DurableServices {
                 Ok(Attempt::Failed) | Err(_) => stats.failed += 1,
             }
         }
+        lock_unpoisoned(&self.schedule_state).busy = (now_ms_val, now_ms());
         Ok(stats)
+    }
+
+    /// Whether a run of the schedule is under way or waiting to be retried.
+    pub(super) fn is_schedule_busy(&self, schedule_id: &str) -> bool {
+        let state = lock_unpoisoned(&self.schedule_state);
+        state.in_flight.contains_key(schedule_id) || state.retries.contains_key(schedule_id)
     }
 
     pub(super) fn execute_schedule_attempt(
@@ -135,50 +153,23 @@ impl DurableServices {
                 }
             },
         };
-        let run_id = Uuid::new_v4().to_string();
-        let thread_id = match &automation.mode {
-            ExecutionMode::NewThread => Uuid::new_v4().to_string(),
-            ExecutionMode::Heartbeat { target_thread_id } => target_thread_id.clone(),
-        };
-
         let iteration = task["iterationCount"].as_i64().unwrap_or(0) + 1;
-        let cursor = self
-            .db
-            .execute_op(
-                "read_thread_runtime_cursor",
-                &json!({ "threadId": thread_id }),
+        let run = self.new_schedule_run(automation, scheduled_for, iteration, 1)?;
+        if scheduled
+            && run.automation.misfire_policy == MisfirePolicy::Skip
+            && missed(
+                parse_iso_ms(scheduled_for).unwrap_or_default(),
+                parse_iso_ms(started_at).unwrap_or_default(),
+                lock_unpoisoned(&self.schedule_state).busy,
             )
-            .map_err(|e| e.message)?
-            .as_i64()
-            .unwrap_or(-1);
-        let run = ActiveScheduleRun {
-            run_id: run_id.clone(),
-            thread_id: thread_id.clone(),
-            cursor,
-            turn: TurnProgress::default(),
-        };
+        {
+            self.skip_missed_run(task, schedule_id, &recurrence, run, started_at)?;
+            return Ok(Attempt::Skipped);
+        }
 
         // Step 1: Enforce durable run record BEFORE launching via supervisor.
-        let insert_res = self.db.execute_op(
-            "insert_schedule_run",
-            &json!({
-                "run": {
-                    "id": run_id,
-                    "scheduleId": schedule_id,
-                    "threadId": thread_id,
-                    "scheduledFor": scheduled_for,
-                    "trigger": if scheduled { "scheduled" } else { "manual" },
-                    "attempt": 1,
-                    "iteration": iteration,
-                    "startedAt": started_at,
-                    "status": "running",
-                    "automationSnapshot": automation,
-                }
-            }),
-        );
-        if let Err(err) = insert_res {
-            return Err(err.message);
-        }
+        let trigger = if scheduled { "scheduled" } else { "manual" };
+        self.record_schedule_run(schedule_id, &run, trigger, started_at)?;
 
         // Advance the schedule before dispatch so a fast completion cannot
         // invalidate the edit guard and leave this occurrence due.
@@ -189,7 +180,19 @@ impl DurableServices {
         let mut next_run_at = task["nextRunAt"].clone();
         let mut next_error = None;
         if scheduled {
-            let next = match recurrence.advance(scheduled_ms, signed_ms(advanced_ms)) {
+            // `run-latest` restarts a late interval from now.
+            let reanchor = run.automation.misfire_policy == MisfirePolicy::RunLatest
+                && missed(
+                    parse_iso_ms(scheduled_for).unwrap_or_default(),
+                    advanced_ms,
+                    (0, 0),
+                );
+            let next = if reanchor {
+                recurrence.next_after(signed_ms(advanced_ms))
+            } else {
+                recurrence.advance(scheduled_ms, signed_ms(advanced_ms))
+            };
+            let next = match next {
                 Ok(next) => next,
                 Err(error) => {
                     next_error = Some(error);
@@ -242,6 +245,93 @@ impl DurableServices {
             };
         }
 
+        self.launch_run(
+            task,
+            schedule_id,
+            run,
+            json!({
+                "nextRunAt": next_run_at,
+                "enabled": enabled,
+                "updatedAt": advanced_at,
+            }),
+        )
+    }
+
+    /// The identity of one attempt: its thread, and where its output begins.
+    fn new_schedule_run(
+        &self,
+        automation: Automation,
+        scheduled_for: &str,
+        iteration: i64,
+        attempt: u32,
+    ) -> Result<ActiveScheduleRun, String> {
+        let thread_id = match &automation.mode {
+            ExecutionMode::NewThread => Uuid::new_v4().to_string(),
+            ExecutionMode::Heartbeat { target_thread_id } => target_thread_id.clone(),
+        };
+        let cursor = self
+            .db
+            .execute_op(
+                "read_thread_runtime_cursor",
+                &json!({ "threadId": thread_id }),
+            )
+            .map_err(|e| e.message)?
+            .as_i64()
+            .unwrap_or(-1);
+        Ok(ActiveScheduleRun {
+            run_id: Uuid::new_v4().to_string(),
+            thread_id,
+            cursor,
+            attempt,
+            iteration,
+            scheduled_for: scheduled_for.to_owned(),
+            automation,
+            ..ActiveScheduleRun::default()
+        })
+    }
+
+    fn record_schedule_run(
+        &self,
+        schedule_id: &str,
+        run: &ActiveScheduleRun,
+        trigger: &str,
+        started_at: &str,
+    ) -> Result<(), String> {
+        self.db
+            .execute_op(
+                "insert_schedule_run",
+                &json!({
+                    "run": {
+                        "id": run.run_id,
+                        "scheduleId": schedule_id,
+                        "threadId": run.thread_id,
+                        "scheduledFor": run.scheduled_for,
+                        "trigger": trigger,
+                        "attempt": run.attempt,
+                        "iteration": run.iteration,
+                        "startedAt": started_at,
+                        "status": "running",
+                        "automationSnapshot": run.automation,
+                    }
+                }),
+            )
+            .map_err(|e| e.message)?;
+        Ok(())
+    }
+
+    /// Claim the run's conversation and launch it. A failed launch is settled
+    /// on the run; `expected` keeps it off a schedule edited meanwhile.
+    /// Callers hold `schedule_tick`.
+    fn launch_run(
+        &self,
+        task: &Value,
+        schedule_id: &str,
+        mut run: ActiveScheduleRun,
+        expected: Value,
+    ) -> Result<Attempt, String> {
+        let limit = u64::from(run.automation.max_runtime_seconds) * 1_000;
+        run.deadline_ms = Some(now_ms().saturating_add(limit));
+        let (run_id, thread_id) = (run.run_id.clone(), run.thread_id.clone());
         let target_busy = {
             let mut state = lock_unpoisoned(&self.schedule_state);
             for older in &mut state.unsaved {
@@ -259,6 +349,8 @@ impl DurableServices {
             }
             busy
         };
+        // The timer must learn of the new time limit.
+        self.db.wake_schedules();
 
         self.events.publish(json!({
             "type": "schedule-run-updated",
@@ -273,9 +365,10 @@ impl DurableServices {
             Err(LaunchError {
                 stop_reason: "target-busy",
                 message: "Another automation is already using this conversation.".to_owned(),
+                unanswered: false,
             })
         } else {
-            self.launch_schedule_run(task, &automation.mode, &run_id, &thread_id)
+            self.launch_schedule_run(task, &run.automation.mode, &run_id, &thread_id)
         };
 
         if let Err(error) = launched {
@@ -292,20 +385,12 @@ impl DurableServices {
                 live
             };
             if still_ours {
-                let mut failed = ended_run(
-                    schedule_id.to_owned(),
-                    run,
-                    &Outcome::new("failed", Some(&error.message), Some(error.stop_reason)),
-                    &Value::Null,
-                );
-                if let Some(update) = &mut failed.schedule_update {
-                    update["expected"] = json!({
-                        "nextRunAt": next_run_at,
-                        "enabled": enabled,
-                        "updatedAt": advanced_at,
-                    });
+                if error.unanswered {
+                    // Running it again could put a second agent beside the first.
+                    run.automation.retry_policy = RetryPolicy::None;
                 }
-                self.settle_schedule_run(failed);
+                let outcome = Outcome::new("failed", Some(&error.message), Some(error.stop_reason));
+                self.conclude_run(schedule_id.to_owned(), run, outcome, &Value::Null, expected);
             }
             return Ok(Attempt::Failed);
         }
@@ -318,6 +403,93 @@ impl DurableServices {
             self.interrupt_schedule_thread(&thread_id);
         }
         Ok(Attempt::Launched)
+    }
+
+    /// Run a failed attempt again. Callers hold `schedule_tick`.
+    pub(super) fn start_retry(
+        &self,
+        schedule_id: &str,
+        failed: ActiveScheduleRun,
+    ) -> Result<Attempt, String> {
+        let Some(task) = self.db.schedule(schedule_id)? else {
+            return Ok(Attempt::Skipped);
+        };
+        self.db
+            .execute_op(
+                "transition_schedule_retry",
+                &json!({ "id": failed.run_id, "phase": "retry-attempt" }),
+            )
+            .map_err(|e| e.message)?;
+        let admission = self
+            .db
+            .execute_op("admit_schedule_execution", &json!({ "task": task }))
+            .map_err(|e| e.message)?;
+        if admission.as_str() != Some("accepted") {
+            return Ok(Attempt::Skipped);
+        }
+        let run = self.new_schedule_run(
+            failed.automation,
+            &failed.scheduled_for,
+            failed.iteration,
+            failed.attempt + 1,
+        )?;
+        let now = format_iso_ms(now_ms());
+        self.record_schedule_run(schedule_id, &run, "retry", &now)?;
+        self.db
+            .execute_op(
+                "patch_schedule_runtime",
+                &json!({
+                    "id": schedule_id,
+                    "patch": {
+                        "lastRunAt": now,
+                        "lastCompletedAt": null,
+                        "lastStatus": "running",
+                        "lastResult": null,
+                        "lastError": null,
+                        "updatedAt": now,
+                    }
+                }),
+            )
+            .map_err(|e| e.message)?;
+        self.launch_run(&task, schedule_id, run, Value::Null)
+    }
+
+    /// Record a run the `skip` misfire policy drops, and move to the next one.
+    fn skip_missed_run(
+        &self,
+        task: &Value,
+        schedule_id: &str,
+        recurrence: &Recurrence,
+        mut run: ActiveScheduleRun,
+        now: &str,
+    ) -> Result<(), String> {
+        if matches!(run.automation.mode, ExecutionMode::NewThread) {
+            run.thread_id = format!("schedule:{schedule_id}");
+        }
+        self.record_schedule_run(schedule_id, &run, "scheduled", now)?;
+        let next = recurrence.advance(
+            signed_ms(parse_iso_ms(&run.scheduled_for).unwrap_or_default()),
+            signed_ms(parse_iso_ms(now).unwrap_or_default()),
+        )?;
+        let (enabled, next) = next_run_value(next);
+        let mut skipped = ended_run(
+            schedule_id.to_owned(),
+            run,
+            &Outcome::new("skipped", None, Some("misfire-policy")),
+            &Value::Null,
+        );
+        if let Some(update) = &mut skipped.schedule_update {
+            update["expected"] = json!({
+                "nextRunAt": task["nextRunAt"],
+                "enabled": task["enabled"],
+                "updatedAt": task["updatedAt"],
+            });
+            update["patch"]["lastRunAt"] = json!(now);
+            update["patch"]["enabled"] = json!(enabled);
+            update["patch"]["nextRunAt"] = next;
+        }
+        self.settle_schedule_run(skipped);
+        Ok(())
     }
 
     /// Stop a schedule that must not run again, unless it was edited meanwhile.
@@ -390,8 +562,11 @@ pub(super) fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHand
                         .ok()
                         .map(|rows| next_schedule_deadline(&rows, retry))
                 };
+                // Retries and time limits fall due alongside the schedules.
+                let with_timers =
+                    |due: Option<u64>| due.into_iter().chain(svc.next_schedule_timer()).min();
                 let deadline = match read_deadline(None) {
-                    Some(Some(due)) if due <= now_ms() => {
+                    Some(due) if with_timers(due).is_some_and(|due| due <= now_ms()) => {
                         let tick_at = now_ms();
                         if let Err(error) = svc.tick_schedules_once(tick_at) {
                             eprintln!("poracode-hostd: could not check schedules: {error}");
@@ -400,11 +575,11 @@ pub(super) fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHand
                         revision = svc.db.schedule_revision();
                         let retry_at = now_ms().saturating_add(SCHEDULE_RETRY_MS);
                         match read_deadline(Some((tick_at, retry_at))) {
-                            Some(next) => next,
+                            Some(next) => with_timers(next),
                             None => Some(now_ms().saturating_add(SCHEDULE_RETRY_MS)),
                         }
                     }
-                    Some(next) => next,
+                    Some(next) => with_timers(next),
                     None => Some(now_ms().saturating_add(SCHEDULE_RETRY_MS)),
                 };
                 let deadline = if svc.has_unsaved_schedule_runs() {

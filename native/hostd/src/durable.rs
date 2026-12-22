@@ -43,8 +43,11 @@ mod recurrence;
 mod schedule_input;
 mod schedule_launch;
 mod schedule_permissions;
+mod schedule_policy;
+mod schedule_recovery;
 mod schedule_service;
 mod schedule_settlement;
+mod schedule_timers;
 mod schedule_turn;
 mod schedules;
 pub(crate) use schedule_service::ScheduleError;
@@ -423,6 +426,7 @@ impl DurableServices {
         self.db
             .execute_op("normalize_schedule_ids", &json!({}))
             .map_err(|e| e.message)?;
+        self.recover_schedules()?;
         workers.push(spawn_schedule_observer(Arc::clone(self))?);
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
         workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
@@ -457,6 +461,7 @@ impl DurableServices {
         for handle in handles {
             let _ = handle.join();
         }
+        self.interrupt_active_schedule_runs();
         self.retry_unsaved_schedule_runs();
         if let Some(mut control) = lock_unpoisoned(&self.control).take() {
             control.stop();

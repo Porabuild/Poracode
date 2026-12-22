@@ -133,8 +133,15 @@ fn a_manual_run_counts_an_iteration_and_leaves_the_next_run_alone() {
     let mut counts = Vec::new();
     for _ in 0..3 {
         let after = svc.run_schedule_now(id(&task)).expect("run");
-        assert_eq!(after["nextRunAt"], task["nextRunAt"]);
-        assert_eq!(after["enabled"], true);
+        // Reaching the iteration limit stops the schedule, and a later manual
+        // run does not turn it back on.
+        if counts.is_empty() {
+            assert_eq!(after["nextRunAt"], task["nextRunAt"]);
+            assert_eq!(after["enabled"], true);
+        } else {
+            assert_eq!(after["nextRunAt"], Value::Null);
+            assert_eq!(after["enabled"], false);
+        }
         // No supervisor in this test: the launch failure is recorded.
         assert_eq!(after["lastStatus"], "failed");
         counts.push(after["iterationCount"].as_u64().expect("count"));
