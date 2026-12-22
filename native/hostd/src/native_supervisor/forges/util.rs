@@ -137,3 +137,10 @@ pub(super) fn iso_from_ms(ms: u128) -> String {
     let year = y + if m <= 2 { 1 } else { 0 };
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
 }
+
+pub(super) fn unsupported(repo: &ResolvedRepo) -> String {
+    format!(
+        "This operation is not supported for {} by this host.",
+        repo.forge.as_str()
+    )
+}

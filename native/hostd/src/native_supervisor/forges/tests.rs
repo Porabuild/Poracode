@@ -488,3 +488,199 @@ fn a_wsl_attachment_that_links_outside_the_checkout_is_refused() {
         .unwrap_err();
     assert!(pr_calls(&runtime).is_empty());
 }
+
+fn on_host(payload: Value) -> Value {
+    let mut payload = payload;
+    payload["projectLocation"] = wsl_project();
+    payload
+}
+
+#[test]
+fn details_carry_checks_and_queue_state() {
+    let (service, _runtime, _dir) = fake(|_, invocation| {
+        if invocation.args.first().is_some_and(|arg| arg == "pr") {
+            return ok(&json!({
+                "number": 7,
+                "state": "OPEN",
+                "headRefOid": "abc",
+                "baseRefName": "main",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "statusCheckRollup": [
+                    { "name": "unit", "status": "COMPLETED", "conclusion": "FAILURE" },
+                    { "context": "legacy", "state": "PENDING", "targetUrl": "https://ci" },
+                ],
+                "comments": [{ "id": "C1", "author": { "login": "you" }, "body": "hi" }],
+            })
+            .to_string());
+        }
+        if invocation.args.get(1).is_some_and(|arg| arg == "graphql") {
+            return ok(&json!({ "data": { "repository": { "pullRequest": {
+                "headRefOid": "abc",
+                "baseRefName": "main",
+                "isMergeQueueEnabled": true,
+                "isInMergeQueue": false,
+                "reactionGroups": [{ "content": "ROCKET", "viewerHasReacted": true,
+                    "reactors": { "totalCount": 2 } }],
+                "comments": { "nodes": [] },
+                "timelineItems": { "nodes": [
+                    { "__typename": "MergedEvent", "id": "M", "createdAt": "2026-01-02T00:00:00Z" },
+                    { "__typename": "ClosedEvent", "id": "X", "createdAt": "2026-01-02T00:00:00Z" },
+                ] },
+            } } } })
+            .to_string());
+        }
+        two_accounts(invocation)
+    });
+    let result = service
+        .dispatch("forgeGetPrDetails", &on_host(json!({ "prNumber": 7 })))
+        .unwrap();
+    assert_eq!(result["pr"]["checksStatus"], "FAILURE");
+    assert_eq!(result["details"]["checks"][1]["name"], "legacy");
+    assert_eq!(result["details"]["checks"][1]["url"], "https://ci");
+    assert_eq!(result["isInMergeQueue"], false);
+    assert_eq!(result["details"]["reactions"][0]["content"], "rocket");
+    let kinds: Vec<&str> = result["details"]["timeline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["opened", "merged"]);
+}
+
+#[test]
+fn resolved_review_threads_stay_resolved() {
+    let (service, _runtime, _dir) = fake(|_, invocation| {
+        if invocation.args.get(1).is_some_and(|arg| arg == "graphql") {
+            return ok(concat!(
+                r#"{"id":"T1","isResolved":true,"isOutdated":false,"path":"a.rs","line":3,"diffSide":"RIGHT","comments":{"nodes":[]}}"#,
+                "\n",
+                r#"{"id":"T2","isResolved":false,"isOutdated":true,"line":null,"comments":{"nodes":[]}}"#,
+                "\n",
+            ));
+        }
+        two_accounts(invocation)
+    });
+    let result = service
+        .dispatch(
+            "forgeGetPrReviewComments",
+            &on_host(json!({ "prNumber": 7 })),
+        )
+        .unwrap();
+    assert_eq!(result["threads"][0]["isResolved"], true);
+    assert_eq!(result["threads"][0]["side"], "RIGHT");
+    assert_eq!(result["threads"][1]["isResolved"], false);
+    assert!(result["threads"][1].get("line").is_none());
+}
+
+#[test]
+fn pending_checks_are_listed_and_failures_are_reported() {
+    let checks = on_host(json!({ "branch": "feature" }));
+    let run = |reply: fn() -> Result<ToolOutput, RunError>| {
+        let (service, _runtime, _dir) = fake(move |_, invocation| {
+            if invocation.args.first().is_some_and(|arg| arg == "pr") {
+                return reply();
+            }
+            two_accounts(invocation)
+        });
+        service.dispatch("forgeGetPrChecks", &checks)
+    };
+    let pending = run(|| {
+        Ok(ToolOutput {
+            code: Some(8),
+            stdout: r#"[{"name":"unit","state":"QUEUED","bucket":"pending"}]"#.to_owned(),
+            stderr: String::new(),
+        })
+    })
+    .unwrap();
+    assert_eq!(pending["checks"][0]["state"], "QUEUED");
+    let none = run(|| fail(1, "no checks reported on the 'feature' branch")).unwrap();
+    assert_eq!(none["checks"], json!([]));
+    run(|| fail(1, "HTTP 502")).unwrap_err();
+}
+
+#[test]
+fn only_your_own_unchanged_comment_can_be_edited() {
+    let (service, runtime, _dir) = fake(|_, invocation| {
+        if invocation.args.first().is_some_and(|arg| arg == "pr") {
+            return ok(&json!({ "number": 7, "comments": [
+                { "id": "MINE", "author": { "login": "me" }, "body": "old" },
+                { "id": "THEIRS", "author": { "login": "other" }, "body": "old" },
+            ] })
+            .to_string());
+        }
+        two_accounts(invocation)
+    });
+    let edit = |id: &str, expected: &str| {
+        service.dispatch(
+            "forgeEditPrComment",
+            &on_host(json!({
+                "prNumber": 7,
+                "commentId": id,
+                "body": "new",
+                "expectedBody": expected,
+            })),
+        )
+    };
+    let writes = || {
+        let calls = runtime.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(_, call)| call.input == b"new")
+            .count()
+    };
+    assert!(edit("THEIRS", "old").unwrap_err().contains("own comments"));
+    assert!(edit("MINE", "stale").unwrap_err().contains("changed"));
+    assert_eq!(writes(), 0);
+    edit("MINE", "old").unwrap();
+    assert_eq!(writes(), 1);
+}
+
+#[test]
+fn descriptions_go_through_stdin_and_auto_merge_guards_the_head() {
+    let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    service
+        .dispatch(
+            "forgeEditPr",
+            &on_host(json!({ "prNumber": 7, "body": "long text" })),
+        )
+        .unwrap();
+    service
+        .dispatch(
+            "forgeSetPrAutoMerge",
+            &on_host(json!({
+                "prNumber": 7,
+                "enabled": true,
+                "method": "squash",
+                "expectedHeadSha": "abc123",
+            })),
+        )
+        .unwrap();
+    service
+        .dispatch(
+            "forgeListPullRequestsInState",
+            &on_host(json!({ "state": "closed" })),
+        )
+        .unwrap();
+    let calls = pr_calls(&runtime);
+    assert_eq!(calls[0].input, b"long text");
+    assert!(!calls[0].args.iter().any(|arg| arg == "long text"));
+    assert_eq!(
+        calls[1].args,
+        [
+            "pr",
+            "merge",
+            "7",
+            "--auto",
+            "--squash",
+            "--match-head-commit",
+            "abc123"
+        ]
+    );
+    assert!(
+        calls[2]
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--search", "is:unmerged"])
+    );
+}

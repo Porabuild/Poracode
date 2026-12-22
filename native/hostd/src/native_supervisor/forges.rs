@@ -30,6 +30,7 @@ mod attachments;
 mod capabilities;
 mod credentials;
 mod gh;
+mod github;
 mod http;
 mod mappers;
 mod metadata;

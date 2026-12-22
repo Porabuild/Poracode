@@ -19,6 +19,7 @@ impl ForgeService {
             return self.api_create_pr(&repo, branch, base_branch, title, body, is_draft);
         }
 
+        // The description goes through stdin: command lines are short and visible.
         let mut args = vec![
             "pr",
             "create",
@@ -28,13 +29,13 @@ impl ForgeService {
             base_branch,
             "--title",
             title,
-            "--body",
-            body,
+            "--body-file",
+            "-",
         ];
         if is_draft {
             args.push("--draft");
         }
-        let url_out = self.run_gh(&repo, &args)?;
+        let url_out = self.run_gh_with_input(&repo, &args, body.as_bytes())?;
         let pr_url = url_out.trim();
         let pr_num = pr_url
             .rsplit('/')
@@ -86,7 +87,12 @@ impl ForgeService {
         let Some(repo) = self.resolve_repo(params)? else {
             return Ok(json!({ "prs": {} }));
         };
-        let summaries = self.fetch_pr_summaries(&repo, "all", None)?;
+        let summaries = match self.fetch_pr_summaries(&repo, "all", None) {
+            Ok(summaries) => summaries,
+            // A background read: without a usable `gh` there is nothing to show.
+            Err(error) if is_gh_unavailable(&error) => Vec::new(),
+            Err(error) => return Err(error),
+        };
         let mut prs: Map<String, Value> = Map::new();
         for item in summaries {
             let head = item["headBranch"].as_str().unwrap_or_default().to_owned();
@@ -226,10 +232,10 @@ impl ForgeService {
         if repo.forge != ForgeKind::GitHub {
             return self.api_list_prs(repo, state, branch);
         }
-        let limit = if matches!(state, "closed" | "merged") {
-            "100"
-        } else {
-            "1000"
+        let limit = match (branch, state) {
+            (Some(_), _) => "20",
+            (None, "open") => "1000",
+            _ => "100",
         };
         let fields = if matches!(state, "closed" | "merged") {
             "number,headRefName,headRefOid,url,state,title,baseRefName,isDraft,reviewDecision,updatedAt,isCrossRepository,author,additions,deletions,reviewRequests,labels"
@@ -239,6 +245,10 @@ impl ForgeService {
         let mut args = vec![
             "pr", "list", "--state", state, "--limit", limit, "--json", fields,
         ];
+        // `gh` counts merged reviews as closed ones.
+        if state == "closed" {
+            args.extend(["--search", "is:unmerged"]);
+        }
         if let Some(b) = branch {
             args.push("--head");
             args.push(b);
@@ -347,24 +357,9 @@ impl ForgeService {
             );
         }
         if repo.forge != ForgeKind::GitHub {
-            return Ok(json!({ "checks": [] }));
+            return Err(unsupported(&repo));
         }
-        let out = self.run_gh(
-            &repo,
-            &[
-                "pr",
-                "checks",
-                branch,
-                "--json",
-                "name,state,bucket,link,startedAt,completedAt,workflow",
-            ],
-        );
-        let raw: Vec<Value> = match out {
-            Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s).unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        let checks: Vec<Value> = raw.into_iter().map(|c| map_gh_pr_check(&c)).collect();
-        Ok(json!({ "checks": checks }))
+        self.gh_pr_checks(&repo, branch)
     }
 
     pub(super) fn get_pr_files(&self, params: &Value) -> Result<Value, String> {
@@ -419,16 +414,7 @@ impl ForgeService {
         if repo.forge != ForgeKind::GitHub {
             return self.api_get_pr_details(&repo, pr_number);
         }
-        let num_str = pr_number.to_string();
-        let fields = "number,url,state,title,body,author,baseRefName,headRefName,headRefOid,isDraft,reviewDecision,statusCheckRollup,updatedAt,mergeable,mergeStateStatus,isCrossRepository,additions,deletions,changedFiles,createdAt,mergedAt,mergedBy,closedAt,commits,comments,reviews,labels,reviewRequests";
-        let out = self.run_gh(&repo, &["pr", "view", &num_str, "--json", fields])?;
-        let raw: Value = serde_json::from_str(&out).map_err(|e| format!("Invalid PR JSON: {e}"))?;
-        let pr = map_gh_pr_data(&raw, Some(&repo), None);
-        let details = map_gh_pr_details(&raw, &repo);
-        Ok(json!({
-            "details": details,
-            "pr": pr,
-        }))
+        self.gh_pr_details(&repo, pr_number)
     }
 
     pub(super) fn get_pr_review_comments(&self, params: &Value) -> Result<Value, String> {
@@ -439,65 +425,7 @@ impl ForgeService {
         if repo.forge != ForgeKind::GitHub {
             return self.api_get_pr_review_threads(&repo, pr_number);
         }
-        let num_str = pr_number.to_string();
-        let out = self
-            .run_gh(
-                &repo,
-                &[
-                    "api",
-                    &format!("repos/{}/pulls/{num_str}/comments", repo.repository),
-                ],
-            )
-            .unwrap_or_else(|_| "[]".to_owned());
-        let raw_comments: Vec<Value> = serde_json::from_str(&out).unwrap_or_default();
-        let mut threads_by_root: BTreeMap<String, Value> = BTreeMap::new();
-        for c in raw_comments {
-            let id = c["id"]
-                .as_u64()
-                .map(|n| n.to_string())
-                .or_else(|| c["id"].as_str().map(str::to_owned))
-                .unwrap_or_default();
-            let root_id = c["in_reply_to_id"]
-                .as_u64()
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| id.clone());
-            let comment = json!({
-                "id": id,
-                "author": {
-                    "login": c["user"]["login"].as_str().unwrap_or("unknown"),
-                    "avatarUrl": c["user"]["avatar_url"].as_str(),
-                },
-                "body": c["body"].as_str().unwrap_or_default(),
-                "createdAt": c["created_at"].as_str().unwrap_or_default(),
-                "url": c["html_url"].as_str(),
-            });
-            let entry = threads_by_root.entry(root_id.clone()).or_insert_with(|| {
-                let side = match c["side"].as_str() {
-                    Some("LEFT") => "LEFT",
-                    _ => "RIGHT",
-                };
-                json!({
-                    "id": root_id,
-                    "isResolved": false,
-                    "isOutdated": c["position"].is_null(),
-                    "path": c["path"].as_str(),
-                    "line": c["line"].as_i64().or_else(|| c["original_line"].as_i64()),
-                    "side": side,
-                    "comments": [],
-                })
-            });
-            if let Some(arr) = entry["comments"].as_array_mut() {
-                arr.push(comment);
-            }
-        }
-        let threads: Vec<Value> = threads_by_root.into_values().collect();
-        let comments: Vec<Value> = threads
-            .iter()
-            .filter_map(|t| t["comments"].as_array())
-            .flatten()
-            .cloned()
-            .collect();
-        Ok(json!({ "comments": comments, "threads": threads }))
+        self.gh_review_threads(&repo, pr_number)
     }
 
     pub(super) fn post_pr_comment(&self, params: &Value) -> Result<Value, String> {
@@ -528,7 +456,8 @@ impl ForgeService {
         )?;
         let c: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({}));
         Ok(json!({
-            "id": c["id"].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "0".to_owned()),
+            // The node id is what threads, edits and reactions use.
+            "id": c["node_id"].as_str().unwrap_or_default(),
             "author": {
                 "login": c["user"]["login"].as_str().unwrap_or("viewer"),
                 "avatarUrl": c["user"]["avatar_url"].as_str(),
@@ -562,34 +491,36 @@ impl ForgeService {
         };
         let mut args = vec!["pr", "review", &num_str, flag];
         if !body.is_empty() {
-            args.push("--body");
-            args.push(body);
+            args.extend(["--body-file", "-"]);
         }
-        self.run_gh(&repo, &args)?;
+        self.run_gh_with_input(&repo, &args, body.as_bytes())?;
         Ok(Value::Null)
     }
 
     pub(super) fn set_pr_auto_merge(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
         if repo.forge != ForgeKind::GitHub {
-            return Err("Auto-merge via gh is only supported on GitHub".to_owned());
+            return Err(unsupported(&repo));
         }
         let pr_number = params["prNumber"]
             .as_u64()
-            .ok_or_else(|| "prNumber is required".to_owned())?;
-        let enabled = params["enabled"].as_bool().unwrap_or(false);
-        let method = params["method"].as_str().unwrap_or("merge");
-        let num_str = pr_number.to_string();
-        if enabled {
-            let flag = match method {
-                "squash" => "--squash",
-                "rebase" => "--rebase",
-                _ => "--merge",
-            };
-            self.run_gh(&repo, &["pr", "merge", &num_str, "--auto", flag])?;
-        } else {
-            self.run_gh(&repo, &["pr", "merge", &num_str, "--disable-auto"])?;
+            .ok_or_else(|| "prNumber is required".to_owned())?
+            .to_string();
+        let enabled = params["enabled"]
+            .as_bool()
+            .ok_or_else(|| "enabled is required".to_owned())?;
+        let method_flag = params["method"]
+            .as_str()
+            .filter(|_| enabled)
+            .map(merge_flag)
+            .transpose()?;
+        let toggle = if enabled { "--auto" } else { "--disable-auto" };
+        let mut args = vec!["pr", "merge", &pr_number, toggle];
+        args.extend(method_flag);
+        if let Some(sha) = params["expectedHeadSha"].as_str() {
+            args.extend(["--match-head-commit", sha]);
         }
+        self.run_gh(&repo, &args)?;
         Ok(Value::Null)
     }
 
@@ -607,16 +538,17 @@ impl ForgeService {
             args.push("--title".into());
             args.push(title.into());
         }
-        if let Some(body) = params["body"].as_str() {
-            args.push("--body".into());
-            args.push(body.into());
+        let body = params["body"].as_str();
+        if body.is_some() {
+            args.push("--body-file".into());
+            args.push("-".into());
         }
         if let Some(base) = params["baseBranch"].as_str() {
             args.push("--base".into());
             args.push(base.into());
         }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run_gh(&repo, &refs)?;
+        self.run_gh_with_input(&repo, &refs, body.unwrap_or_default().as_bytes())?;
         Ok(Value::Null)
     }
 
@@ -644,19 +576,42 @@ impl ForgeService {
             );
         }
         if repo.forge != ForgeKind::GitHub {
-            return Err("Comment editing is not implemented for this forge".to_owned());
+            return Err(unsupported(&repo));
         }
-        let endpoint = if params["threadId"].as_str().is_some() {
-            format!("repos/{}/pulls/comments/{comment_id}", repo.repository)
-        } else {
-            format!("repos/{}/issues/comments/{comment_id}", repo.repository)
+        let expected_body = params["expectedBody"]
+            .as_str()
+            .ok_or_else(|| "expectedBody is required".to_owned())?;
+        let thread = params["threadId"].as_str();
+        let comments = match thread {
+            Some(thread) => self.get_pr_review_comments(params)?["threads"]
+                .as_array()
+                .and_then(|threads| threads.iter().find(|t| t["id"] == thread))
+                .map(|thread| thread["comments"].clone()),
+            None => Some(self.get_pr_details(params)?["details"]["comments"].take()),
         };
-        let payload = json!({ "body": body }).to_string();
-        self.run_gh_with_input(
-            &repo,
-            &["api", "-X", "PATCH", &endpoint, "--input", "-"],
-            payload.as_bytes(),
-        )?;
+        let comment = comments
+            .as_ref()
+            .and_then(Value::as_array)
+            .and_then(|comments| comments.iter().find(|c| c["id"] == comment_id));
+        let mine = repo.account.as_ref().map(|account| account.login.as_str());
+        let Some(comment) = comment.filter(|comment| {
+            comment["author"]["login"]
+                .as_str()
+                .zip(mine)
+                .is_some_and(|(author, mine)| author.eq_ignore_ascii_case(mine))
+        }) else {
+            return Err("Only your own comments on this pull request can be edited.".to_owned());
+        };
+        // A retry after a lost response finds its own edit already applied.
+        if comment["body"] == body {
+            return Ok(Value::Null);
+        }
+        if comment["body"] != expected_body {
+            return Err(
+                "This comment changed while you were editing it. Refresh before saving.".to_owned(),
+            );
+        }
+        self.gh_edit_comment(&repo, comment_id, body, thread.is_some())?;
         Ok(Value::Null)
     }
 }

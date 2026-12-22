@@ -149,6 +149,19 @@ impl ForgeService {
 
 const GH_MISSING: &str =
     "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com";
+pub(super) fn is_gh_unavailable(error: &str) -> bool {
+    error == GH_MISSING || error == GH_UNAUTHENTICATED
+}
+
+pub(super) fn merge_flag(method: &str) -> Result<&'static str, String> {
+    match method {
+        "merge" => Ok("--merge"),
+        "squash" => Ok("--squash"),
+        "rebase" => Ok("--rebase"),
+        _ => Err("method is invalid".to_owned()),
+    }
+}
+
 pub(super) const GH_UNAUTHENTICATED: &str =
     "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal.";
 

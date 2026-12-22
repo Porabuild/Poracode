@@ -247,7 +247,7 @@ impl ForgeService {
             ));
         }
         if repo.forge != ForgeKind::GitHub {
-            return Ok(Value::Null);
+            return Err(unsupported(&repo));
         }
         let pr_number = params["prNumber"]
             .as_u64()
@@ -255,23 +255,16 @@ impl ForgeService {
         let content = params["content"]
             .as_str()
             .ok_or_else(|| "content is required".to_owned())?;
-        let reacted = params["reacted"].as_bool().unwrap_or(true);
-        let endpoint = if let Some(comment_id) = params["subjectId"].as_str() {
-            format!(
-                "repos/{}/issues/comments/{comment_id}/reactions",
-                repo.repository
-            )
-        } else {
-            format!("repos/{}/issues/{pr_number}/reactions", repo.repository)
-        };
-        if reacted {
-            let body = json!({ "content": content }).to_string();
-            self.run_gh_with_input(
-                &repo,
-                &["api", "-X", "POST", &endpoint, "--input", "-"],
-                body.as_bytes(),
-            )?;
-        }
+        let reacted = params["reacted"]
+            .as_bool()
+            .ok_or_else(|| "reacted is required".to_owned())?;
+        self.gh_react(
+            &repo,
+            pr_number,
+            params["subjectId"].as_str(),
+            content,
+            reacted,
+        )?;
         Ok(Value::Null)
     }
 
