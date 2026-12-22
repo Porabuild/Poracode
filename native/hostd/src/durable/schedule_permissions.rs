@@ -12,9 +12,7 @@ pub(super) fn unrestricted_permissions(
     location: &Value,
     runtime_variant: Option<&str>,
 ) -> Result<Map<String, Value>, String> {
-    let agent = project_statuses(statuses, location)
-        .into_iter()
-        .find(|status| status["kind"] == agent_kind);
+    let agent = agent_status(statuses, location, agent_kind);
     let capabilities = match runtime_variant {
         Some(variant) => agent
             .map(|status| &status["runtimeVariants"][variant])
@@ -30,6 +28,11 @@ pub(super) fn unrestricted_permissions(
             Value::Object(merged)
         }),
     };
+    Ok(unrestricted_from(&capabilities))
+}
+
+/// The most permissive posture that `capabilities` advertises.
+pub(crate) fn unrestricted_from(capabilities: &Value) -> Map<String, Value> {
     let declared = &capabilities["bypassPermissions"];
     let approval = choose(
         &capabilities["approvalPolicies"],
@@ -43,10 +46,21 @@ pub(super) fn unrestricted_permissions(
         &["danger-full-access", "yolo"],
         false,
     );
-    Ok([("approvalPolicy", approval), ("sandboxMode", sandbox)]
+    [("approvalPolicy", approval), ("sandboxMode", sandbox)]
         .into_iter()
         .filter_map(|(key, value)| Some((key.to_owned(), json!(value?))))
-        .collect())
+        .collect()
+}
+
+/// The status row of `agent_kind` in the environment `location` runs in.
+pub(crate) fn agent_status<'a>(
+    statuses: &'a Value,
+    location: &Value,
+    agent_kind: &str,
+) -> Option<&'a Value> {
+    project_statuses(statuses, location)
+        .into_iter()
+        .find(|status| status["kind"] == agent_kind)
 }
 
 /// The status rows for the environment `location` runs in.

@@ -33,6 +33,7 @@ mod memory;
 mod projects;
 mod schedules;
 mod search;
+mod thread_launch;
 mod thread_runtime;
 mod threads;
 

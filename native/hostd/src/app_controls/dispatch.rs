@@ -155,6 +155,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.thread_runtime_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.thread_launch_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.project_tool(name, args, identity) {
             return result;
         }
@@ -247,7 +250,6 @@ impl AppControlsMcpServer {
                 }
             }
             // Threads
-            "create_thread" => self.call_supervisor("startThread", args.clone()),
             // PR watches
             "pr_watch" => match args.get("action").and_then(Value::as_str) {
                 Some("list") | None => self.db.pr_watches(),

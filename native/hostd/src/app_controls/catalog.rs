@@ -81,14 +81,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         ),
         // Direct hot-path tools (matching DIRECT_TOOL_NAMES)
         tool(
-            "create_thread",
-            "threads",
-            "Create and launch a new thread.",
-            false,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
             "search",
             "settings",
             "Search across the app. 'threads' matches titles; 'messages' searches saved user text and final assistant replies, including archived and unopened chats (excludes delegated threads and subagent/tool/reasoning content). 'projects' matches names/paths; 'files' requires projectId. 'all' includes titles, messages, projects and optional files. Message pages contain excerpts and threadId/itemId, at most 50 hits; pass their nextCursor with the same query/filter and scope 'messages' or 'all'. A cursor returns only messages, without repeating other search results. indexing=true means saved text is still being indexed; repeat the first page to finish indexing.",
@@ -223,6 +215,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     ];
     tools.extend(threads::specs());
     tools.extend(thread_runtime::specs());
+    tools.extend(thread_launch::specs());
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());

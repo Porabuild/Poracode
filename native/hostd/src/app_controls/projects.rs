@@ -399,7 +399,10 @@ impl AppControlsMcpServer {
 
     /// The workspace the calling thread lives in, while it still exists. Home
     /// threads carry their own; project threads use their project's.
-    fn caller_workspace(&self, identity: &McpThreadIdentity) -> Result<Option<String>, String> {
+    pub(super) fn caller_workspace(
+        &self,
+        identity: &McpThreadIdentity,
+    ) -> Result<Option<String>, String> {
         let Some(thread) = self.caller_thread(identity)? else {
             return Ok(None);
         };

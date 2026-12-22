@@ -52,6 +52,7 @@ mod schedule_settlement;
 mod schedule_timers;
 mod schedule_turn;
 mod schedules;
+pub(crate) use schedule_permissions::{agent_status, unrestricted_from};
 pub(crate) use schedule_service::ScheduleError;
 
 pub use control::*;

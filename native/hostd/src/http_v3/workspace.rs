@@ -2623,7 +2623,7 @@ fn place_new_worktree(ctx: &V3DispatchContext<'_>, payload: &mut Value) {
 
 /// The worktree root, and whether the project folder already separates it from
 /// other projects. `None` leaves the built-in root.
-fn worktree_placement(
+pub(crate) fn worktree_placement(
     settings: &Value,
     project: &Value,
     location: &Value,
