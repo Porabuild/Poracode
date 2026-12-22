@@ -762,7 +762,9 @@ jobs:
           emulator-options: -no-window -gpu software -feature GLDirectMem,HasSharedSlotsHostMemoryAllocator -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           working-directory: android
-          script: node ../scripts/native-e2e.mjs android-real
+          script: |
+            bash ../scripts/ci-android-system-dialogs.sh
+            node ../scripts/native-e2e.mjs android-real
 
       - name: Upload Android 17 runtime evidence
         if: ${{ !cancelled() }}

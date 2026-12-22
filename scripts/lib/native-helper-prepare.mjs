@@ -118,6 +118,7 @@ export function nativeSourceFingerprint(
   additionalFiles = [],
   targetDirectory = join(workspaceRoot, "target"),
   env = process.env,
+  sourceDirectories = [workspaceRoot],
 ) {
   const digest = createHash("sha256");
   const targetPath = existsSync(targetDirectory)
@@ -150,7 +151,7 @@ export function nativeSourceFingerprint(
       }
     }
   };
-  visit(workspaceRoot);
+  for (const directory of sourceDirectories) visit(directory);
   for (const path of additionalFiles) {
     addFile(relative(workspaceRoot, path).split(sep).join("/"), path);
   }
