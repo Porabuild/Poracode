@@ -40,6 +40,14 @@ impl ProviderEventSink for SessionProviderSink {
             .publish(json!({ "type": "thread-voice", "threadId": self.thread_id, "event": event }));
     }
 
+    fn take_message_boundary(&self) -> bool {
+        self.inner.upgrade().is_some_and(|inner| {
+            lock_unpoisoned(&inner.state)
+                .message_boundaries
+                .remove(&self.thread_id)
+        })
+    }
+
     fn on_runtime_event(&self, mut event: Value) {
         let Some(inner) = self.inner.upgrade() else {
             return;

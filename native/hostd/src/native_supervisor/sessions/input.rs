@@ -105,18 +105,24 @@ impl ThreadSessionService {
             {
                 return Ok(());
             }
-            if let Some(turn_id) = active_turn_id.as_deref()
-                && handle
-                    .steer_segmented_turn(turn_id, &formatted, Some(&config), segments.as_ref())
-                    .is_ok()
-            {
-                return Ok(());
-            }
             let user_item_id = payload
                 .get("userMessageItemId")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
+            if let Some(turn_id) = active_turn_id.as_deref()
+                && self.inner.try_native_steer(
+                    thread_id,
+                    &handle,
+                    turn_id,
+                    &formatted,
+                    segments.as_ref(),
+                    &config,
+                    &user_item_id,
+                )
+            {
+                return Ok(());
+            }
             self.stage_pending_steer_slot(
                 thread_id,
                 generation,
@@ -246,37 +252,13 @@ impl ThreadSessionService {
         let item_id = user_item_id
             .map(str::to_owned)
             .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
-        let content_blocks = build_user_message_blocks(prompt, segments);
-        let mut msg_payload = Map::new();
-        msg_payload.insert("content".to_owned(), Value::Array(content_blocks));
-        if let Some(model) = config.get("model").and_then(Value::as_str)
-            && !model.is_empty()
-        {
-            msg_payload.insert("model".to_owned(), json!(model));
-        }
-        if automatic {
-            msg_payload.insert("automatic".to_owned(), json!(true));
-        }
-        let msg_payload_val = Value::Object(msg_payload);
-
-        self.inner.emit_runtime_event(
+        self.inner.emit_user_message(
             thread_id,
-            json!({
-                "type": "item.started",
-                "threadId": thread_id,
-                "itemId": item_id,
-                "itemType": "user_message",
-                "payload": msg_payload_val,
-            }),
-        );
-        self.inner.emit_runtime_event(
-            thread_id,
-            json!({
-                "type": "item.completed",
-                "threadId": thread_id,
-                "itemId": item_id,
-                "payload": msg_payload_val,
-            }),
+            &item_id,
+            prompt,
+            segments,
+            config.get("model").and_then(Value::as_str),
+            automatic,
         );
         self.inner.publish_thread_state(&state_event);
 
@@ -757,22 +739,14 @@ impl ThreadSessionInner {
         let item_id = user_item_id
             .map(str::to_owned)
             .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
-        let mut payload = json!({"content": build_user_message_blocks(prompt, segments)});
-        if let Some(model) = config.get("model").and_then(Value::as_str)
-            && !model.is_empty()
-        {
-            payload["model"] = json!(model);
-        }
-        self.emit_runtime_event(
+        self.emit_user_message(
             thread_id,
-            json!({
-                "type": "item.started", "threadId": thread_id, "itemId": item_id,
-                "itemType": "user_message", "payload": payload,
-            }),
+            &item_id,
+            prompt,
+            segments,
+            config.get("model").and_then(Value::as_str),
+            false,
         );
-        self.emit_runtime_event(thread_id, json!({
-            "type": "item.completed", "threadId": thread_id, "itemId": item_id, "payload": payload,
-        }));
         let error = if action == "compact" && active {
             Some("Codex can't compact the conversation while a turn is running. Send /compact again once it finishes.".to_owned())
         } else if action == "view" {

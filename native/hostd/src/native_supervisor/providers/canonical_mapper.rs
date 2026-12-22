@@ -62,6 +62,7 @@ impl CanonicalTurnMapper {
         if delta.is_empty() {
             return;
         }
+        self.split_after_user_message(sink);
         self.close_reasoning(sink);
         self.close_plan(sink);
         let item_id = match &self.open_assistant_item_id {
@@ -101,6 +102,7 @@ impl CanonicalTurnMapper {
         if delta.is_empty() && !replace {
             return;
         }
+        self.split_after_user_message(sink);
         self.close_assistant(sink);
         self.close_plan(sink);
         let item_id = match &self.open_reasoning_item_id {
@@ -135,6 +137,7 @@ impl CanonicalTurnMapper {
         if delta.is_empty() {
             return;
         }
+        self.split_after_user_message(sink);
         self.close_assistant(sink);
         self.close_reasoning(sink);
         let item_id = match &self.open_plan_item_id {
@@ -159,6 +162,14 @@ impl CanonicalTurnMapper {
             "stream": "plan_text",
             "delta": delta,
         }));
+    }
+
+    fn split_after_user_message(&mut self, sink: &dyn ProviderEventSink) {
+        if sink.take_message_boundary() {
+            self.close_assistant(sink);
+            self.close_reasoning(sink);
+            self.close_plan(sink);
+        }
     }
 
     pub(super) fn emit_tool_call(
@@ -362,4 +373,53 @@ pub(super) fn emit_session_exited_once(
     }
     sink.on_runtime_event(ev);
     sink.on_exit(None, reason);
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Sink {
+        steered: AtomicBool,
+        events: Mutex<Vec<Value>>,
+    }
+
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.events).push(event);
+        }
+
+        fn take_message_boundary(&self) -> bool {
+            self.steered.swap(false, Ordering::AcqRel)
+        }
+    }
+
+    #[test]
+    fn text_after_a_steer_opens_a_new_item_below_the_message() {
+        let sink = Sink::default();
+        let mut mapper = CanonicalTurnMapper::new("t");
+        mapper.emit_text_delta(&sink, "before");
+        sink.steered.store(true, Ordering::Release);
+        mapper.emit_text_delta(&sink, "after");
+        mapper.emit_text_delta(&sink, " more");
+        let events = lock_unpoisoned(&sink.events);
+        let kinds: Vec<_> = events
+            .iter()
+            .filter_map(|event| event["type"].as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "item.started",
+                "content.delta",
+                "item.completed",
+                "item.started",
+                "content.delta",
+                "content.delta"
+            ]
+        );
+        assert_ne!(events[0]["itemId"], events[3]["itemId"]);
+    }
 }

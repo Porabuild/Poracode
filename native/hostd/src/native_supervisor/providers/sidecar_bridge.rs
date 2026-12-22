@@ -334,6 +334,10 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         self.submit_prompt(turn_id, prompt, Some(mcp), Some(config))
     }
 
+    fn supports_native_steer(&self) -> bool {
+        true
+    }
+
     fn steer_turn(
         &self,
         turn_id: &str,

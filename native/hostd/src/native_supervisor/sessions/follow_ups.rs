@@ -154,7 +154,11 @@ impl ThreadSessionService {
         } else {
             format_prompt_from_segments(segments.as_ref(), prompt)
         };
-        let user_item_id = format!("user-{}", Uuid::new_v4());
+        let user_item_id = payload
+            .get("userMessageItemId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
 
         if status == ThreadStatus::Working
             && !has_existing_steer
@@ -178,9 +182,15 @@ impl ThreadSessionService {
         if status == ThreadStatus::Working
             && !has_existing_steer
             && let Some(turn_id) = active_turn_id.as_deref()
-            && handle
-                .steer_segmented_turn(turn_id, &formatted, Some(&config), segments.as_ref())
-                .is_ok()
+            && self.inner.try_native_steer(
+                thread_id,
+                &handle,
+                turn_id,
+                &formatted,
+                segments.as_ref(),
+                &config,
+                &user_item_id,
+            )
         {
             return Ok(());
         }
@@ -443,6 +453,10 @@ impl ThreadSessionService {
         steer_payload.insert("threadId".to_owned(), json!(thread_id));
         steer_payload.insert("prompt".to_owned(), json!(item.prompt));
         steer_payload.insert("config".to_owned(), item.config.clone());
+        steer_payload.insert(
+            "userMessageItemId".to_owned(),
+            json!(item.user_message_item_id),
+        );
         if let Some(segments) = item.segments {
             steer_payload.insert("segments".to_owned(), segments);
         }
@@ -605,33 +619,13 @@ impl ThreadSessionInner {
             return;
         }
 
-        let content_blocks = build_user_message_blocks(&slot.prompt, slot.segments.as_ref());
-        let mut msg_payload = Map::new();
-        msg_payload.insert("content".to_owned(), Value::Array(content_blocks));
-        if let Some(model) = slot.config.get("model").and_then(Value::as_str)
-            && !model.is_empty()
-        {
-            msg_payload.insert("model".to_owned(), json!(model));
-        }
-        let msg_payload_val = Value::Object(msg_payload);
-        self.emit_runtime_event(
+        self.emit_user_message(
             thread_id,
-            json!({
-                "type": "item.started",
-                "threadId": thread_id,
-                "itemId": slot.user_message_item_id,
-                "itemType": "user_message",
-                "payload": msg_payload_val,
-            }),
-        );
-        self.emit_runtime_event(
-            thread_id,
-            json!({
-                "type": "item.completed",
-                "threadId": thread_id,
-                "itemId": slot.user_message_item_id,
-                "payload": msg_payload_val,
-            }),
+            &slot.user_message_item_id,
+            &slot.prompt,
+            slot.segments.as_ref(),
+            slot.config.get("model").and_then(Value::as_str),
+            false,
         );
         self.publish_thread_state(&state_event);
 
@@ -747,33 +741,13 @@ impl ThreadSessionInner {
             });
             return;
         }
-        let content_blocks = build_user_message_blocks(&formatted, item.segments.as_ref());
-        let mut msg_payload = Map::new();
-        msg_payload.insert("content".to_owned(), Value::Array(content_blocks));
-        if let Some(model) = item.config.get("model").and_then(Value::as_str)
-            && !model.is_empty()
-        {
-            msg_payload.insert("model".to_owned(), json!(model));
-        }
-        let msg_payload_val = Value::Object(msg_payload);
-        self.emit_runtime_event(
+        self.emit_user_message(
             thread_id,
-            json!({
-                "type": "item.started",
-                "threadId": thread_id,
-                "itemId": item.user_message_item_id,
-                "itemType": "user_message",
-                "payload": msg_payload_val,
-            }),
-        );
-        self.emit_runtime_event(
-            thread_id,
-            json!({
-                "type": "item.completed",
-                "threadId": thread_id,
-                "itemId": item.user_message_item_id,
-                "payload": msg_payload_val,
-            }),
+            &item.user_message_item_id,
+            &formatted,
+            item.segments.as_ref(),
+            item.config.get("model").and_then(Value::as_str),
+            false,
         );
         self.publish_thread_state(&state_event);
 

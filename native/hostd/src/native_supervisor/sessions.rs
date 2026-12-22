@@ -68,6 +68,7 @@ mod terminal_io;
 mod terminal_session_ref;
 mod terminal_state;
 mod terminal_status;
+mod user_message;
 mod voice;
 
 use follow_ups::*;
@@ -436,6 +437,8 @@ struct SessionsState {
     controlled_owners: HashMap<String, String>,
     reservations: HashMap<String, ExecutionReservation>,
     subagents: SubagentSubscriptionState,
+    /// Threads whose running turn has a newly painted user message.
+    message_boundaries: HashSet<String>,
 }
 
 impl SessionsState {

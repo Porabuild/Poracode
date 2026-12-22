@@ -414,6 +414,10 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         self.start_turn(turn_id, prompt, None)
     }
 
+    fn supports_native_steer(&self) -> bool {
+        true
+    }
+
     fn steer_turn(
         &self,
         _turn_id: &str,

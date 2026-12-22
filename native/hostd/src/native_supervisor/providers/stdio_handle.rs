@@ -188,6 +188,10 @@ impl ProviderSessionHandle for StdioSessionHandle {
         self.enqueue_turn(turn_id, prompt, Some(config), Some(desired), None)
     }
 
+    fn supports_native_steer(&self) -> bool {
+        self.steer_fn.is_some()
+    }
+
     fn steer_turn(
         &self,
         turn_id: &str,

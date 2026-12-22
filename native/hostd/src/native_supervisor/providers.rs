@@ -397,6 +397,12 @@ pub trait ProviderEventSink: Send + Sync {
 
     fn on_voice_event(&self, _event: Value) {}
 
+    /// Whether a user message was painted into the running turn since the last
+    /// call, so the next text belongs in a new item below it.
+    fn take_message_boundary(&self) -> bool {
+        false
+    }
+
     /// Notify host session registry when a resumable provider session id is observed.
     fn on_session_ref(&self, _session_ref: &str) {}
 
@@ -445,6 +451,12 @@ pub trait ProviderSessionHandle: Send + Sync {
         _segments: Option<&Value>,
     ) -> Result<(), String> {
         self.start_turn(turn_id, prompt, config)
+    }
+
+    /// Whether [`Self::steer_turn`] can deliver into a running turn. Callers
+    /// paint the message before steering, so this must not be optimistic.
+    fn supports_native_steer(&self) -> bool {
+        false
     }
 
     /// Deliver a native mid-turn steer when the provider runtime supports it.

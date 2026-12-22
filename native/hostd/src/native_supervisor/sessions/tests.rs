@@ -393,6 +393,7 @@ use super::super::execd_client::ExecdClientConfig;
 use crate::events::BusMessage;
 
 mod terminal_launch;
+mod turns;
 
 fn fake_manifest(id: &str) -> AcpProviderManifest {
     AcpProviderManifest {
@@ -457,6 +458,7 @@ struct MockSessionState {
     actions: Vec<Value>,
     voice_answer_sdp: Option<String>,
     fail_start_turn: Option<String>,
+    fail_steer: Option<String>,
     fail_close: bool,
 }
 
@@ -473,6 +475,7 @@ impl Default for MockSessionState {
             ],
             voice_answer_sdp: Some("v=0\r\ns=mock-answer\r\n".to_owned()),
             fail_start_turn: None,
+            fail_steer: None,
             fail_close: false,
         }
     }
@@ -543,22 +546,33 @@ impl ProviderSessionHandle for MockProviderHandle {
         Ok(())
     }
 
+    fn supports_native_steer(&self) -> bool {
+        lock_unpoisoned(&self.state).supports_native_steer
+    }
+
     fn steer_turn(
         &self,
         turn_id: &str,
         prompt: &str,
         _config: Option<&Value>,
     ) -> Result<(), String> {
-        let mut st = lock_unpoisoned(&self.state);
-        st.calls.push(RecordedCall::SteerTurn {
-            turn_id: turn_id.to_owned(),
-            prompt: prompt.to_owned(),
-        });
-        if st.supports_native_steer {
-            Ok(())
-        } else {
-            Err("Native mid-turn steer is unsupported.".to_owned())
+        let rejected = {
+            let mut st = lock_unpoisoned(&self.state);
+            st.calls.push(RecordedCall::SteerTurn {
+                turn_id: turn_id.to_owned(),
+                prompt: prompt.to_owned(),
+            });
+            st.fail_steer.clone()
+        };
+        if let Some(error) = rejected {
+            return Err(error);
         }
+        // A provider streams the reply before it acknowledges the steer.
+        self.sink.on_runtime_event(json!({
+            "type": "item.started", "itemId": format!("reply-{prompt}"),
+            "itemType": "assistant_message",
+        }));
+        Ok(())
     }
 
     fn interrupt(&self, turn_id: Option<&str>) -> Result<(), String> {
@@ -737,6 +751,7 @@ impl ProviderBackend for MockBackend {
                 actions: st.actions.clone(),
                 voice_answer_sdp: st.voice_answer_sdp.clone(),
                 fail_start_turn: st.fail_start_turn.clone(),
+                fail_steer: st.fail_steer.clone(),
                 fail_close: st.fail_close,
             }
         };
