@@ -399,6 +399,15 @@ function brokenServerStub(policy: CandidateMigrationPolicy): string {
   ].join("\n");
 }
 
+// Keep real gzip framing but skip compressing the two disposable fixtures
+// with Windows bsdtar. The original release archive is always tested as built.
+const fixtureCompression =
+  runnable &&
+  process.platform === "win32" &&
+  runTar(["--version"], { encoding: "utf8" }).includes("bsdtar")
+    ? ["--options", "gzip:compression-level=0"]
+    : [];
+
 function buildBrokenTarball(
   sourceTarball: string,
   migrationPolicy: CandidateMigrationPolicy,
@@ -410,7 +419,7 @@ function buildBrokenTarball(
   const archiveDir = mkdtempSync(join(releaseScratchRoot(), "poracode-broken-artifact-"));
   dirs.push(archiveDir);
   const brokenTarball = join(archiveDir, "poracode-server-broken.tar.gz");
-  runTar(["-czf", brokenTarball, "-C", stage, "."], { stdio: "pipe" });
+  runTar(["-czf", brokenTarball, ...fixtureCompression, "-C", stage, "."], { stdio: "pipe" });
   return brokenTarball;
 }
 
@@ -432,7 +441,7 @@ function buildDistinctTarball(sourceTarball: string, version: string): string {
   const archiveDir = mkdtempSync(join(releaseScratchRoot(), "poracode-distinct-artifact-"));
   dirs.push(archiveDir);
   const distinct = join(archiveDir, `poracode-server-${version}.tar.gz`);
-  runTar(["-czf", distinct, "-C", stage, "."], { stdio: "pipe" });
+  runTar(["-czf", distinct, ...fixtureCompression, "-C", stage, "."], { stdio: "pipe" });
   return distinct;
 }
 

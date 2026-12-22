@@ -183,6 +183,23 @@ jobs:
           components: rustfmt, clippy
           targets: ${{ matrix.rust-targets }}
 
+      - name: Cache Windows WSL services
+        id: wsl-master
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &wsl-services
+          path: |
+            resources/wsl-helpers/wslfs
+            resources/wsl-helpers/wslexec
+            tmp/wsl-services.sha256
+          key: wsl-services-v1-${{ runner.arch }}-${{ env.PORACODE_RELEASE_CHANNEL || 'stable' }}-${{ hashFiles('native/**', '!native/target/**', 'native/**/.cargo/config.toml', 'scripts/prepare-wslfs.mjs', 'scripts/prepare-wslexec.mjs', 'scripts/lib/native-helper-prepare.mjs', 'scripts/lib/wslexec-prepare.mjs', 'scripts/ci-install-build-deps.sh') }}
+
+      - name: Restore Windows WSL services
+        id: wsl-restore
+        if: runner.os == 'Windows' && github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *wsl-services
+
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -262,6 +279,7 @@ jobs:
         run: bash scripts/ci-install-build-deps.sh desktop
         shell: bash
         env:
+          WSL_CACHE_HIT: ${{ steps.wsl-master.outputs.cache-hit || steps.wsl-restore.outputs.cache-hit }}
           # The packaging pipeline never launches Electron from the project's
           # node_modules: `bun run build` only bundles, and packaging runs
           # electron-builder in a clean staging dir that fetches its own Electron
@@ -780,31 +798,36 @@ jobs:
   package_mac:
     name: package (${{ matrix.artifact }})
     needs: mac_prepare
-    runs-on: macos-15
+    # Launch the signed Electron app on its native CPU, including the Intel updater.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - artifact: dist-mac-updater-arm64
+            os: macos-15
             target: zip
             arch: arm64
             expected_lipo_arch: arm64
             app_pattern: Lightcode
             expected_zips: 1
           - artifact: dist-mac-updater-x64
+            os: macos-15-intel
             target: zip
             arch: x64
             expected_lipo_arch: x86_64
             app_pattern: Lightcode
             expected_zips: 1
           - artifact: dist-mac-dmg-arm64
+            os: macos-15
             target: dmg
             arch: arm64
             expected_lipo_arch: arm64
             app_pattern: Poracode
             expected_zips: 0
           - artifact: dist-mac-dmg-x64
+            os: macos-15-intel
             target: dmg
             arch: x64
             expected_lipo_arch: x86_64
@@ -971,9 +994,8 @@ jobs:
             echo "::error::Expected one macOS app bundle for ${{ matrix.artifact }}, found ${#apps[@]}."
             exit 1
           fi
-          for app in "${apps[@]}"; do
-            verify_app "$app"
-          done
+          launch_app="${apps[0]}"
+          verify_app "$launch_app"
 
           zips=(release/Poracode-*.zip)
           if [ "${#zips[@]}" -ne "${{ matrix.expected_zips }}" ]; then
@@ -981,24 +1003,21 @@ jobs:
             exit 1
           fi
 
-          verify_root="$(mktemp -d "${RUNNER_TEMP}/poracode-update-verify.XXXXXX")"
-          trap 'rm -rf "$verify_root"' EXIT
-          zip_index=0
-          for zip in "${zips[@]}"; do
-            zip_index=$((zip_index + 1))
-            extract_dir="$verify_root/$zip_index"
-            mkdir -p "$extract_dir"
-            ditto -x -k "$zip" "$extract_dir"
-            zip_apps=("$extract_dir"/*.app)
+          # macOS Bash 3.2 aborts on an empty array expansion under nounset.
+          if [ "${#zips[@]}" -eq 1 ]; then
+            verify_root="$(mktemp -d "${RUNNER_TEMP}/poracode-update-verify.XXXXXX")"
+            trap 'rm -rf "$verify_root"' EXIT
+            ditto -x -k "${zips[0]}" "$verify_root"
+            zip_apps=("$verify_root"/*.app)
             if [ "${#zip_apps[@]}" -ne 1 ]; then
-              echo "::error file=$zip::Expected exactly one app bundle in updater ZIP, found ${#zip_apps[@]}."
+              echo "::error file=${zips[0]}::Expected exactly one app bundle in updater ZIP, found ${#zip_apps[@]}."
               exit 1
             fi
-            verify_app "${zip_apps[0]}"
-          done
-          # Reuse the extracted updater, or the signed app staged for the DMG.
+            launch_app="${zip_apps[0]}"
+            verify_app "$launch_app"
+          fi
           unset APPLE_TEAM_ID
-          node scripts/qualify-desktop-launch.mjs "${zip_apps[0]:-${apps[0]}}" "$PORACODE_CHANNEL" "$RELEASE_VERSION"
+          node scripts/qualify-desktop-launch.mjs "$launch_app" "$PORACODE_CHANNEL" "$RELEASE_VERSION"
         shell: bash
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

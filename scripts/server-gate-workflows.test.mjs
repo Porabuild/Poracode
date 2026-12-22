@@ -899,11 +899,53 @@ void test("the server artifact workflow carries no node-pty rebuild or cross-bui
   }
 });
 
+void test("macOS launch failures block both the signed DMG app and extracted updater", async (t) => {
+  const mac = (await readWorkflow("_build.yml")).jobs.package_mac;
+  const { run } = mac.steps.find(
+    (step) => step.name === "Verify macOS app bundles and updater ZIPs",
+  );
+  for (const entry of mac.strategy.matrix.include) {
+    const root = await mkdtemp(join(tmpdir(), "mac-launch-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const app = `${entry.app_pattern} Nightly.app`;
+    await mkdir(join(root, "release/mac", app), { recursive: true });
+    if (entry.target === "zip") await writeFile(join(root, "release/Poracode-test.zip"), "");
+    const script = run
+      .slice(run.indexOf("apps=("))
+      .replace(/\$\{\{ matrix\.(\w+) \}\}/gu, (_, key) => entry[key]);
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail
+        shopt -s nullglob
+        RUNNER_TEMP=.
+        PORACODE_CHANNEL=nightly
+        RELEASE_VERSION=2
+        verify_app() { test -d "$1"; }
+        ditto() { mkdir "$4/Lightcode Nightly.app"; }
+        node() { echo "$2"; return 42; }
+        ${script}`,
+      ],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(result.status, 42, result.stderr);
+    if (entry.target === "zip") {
+      assert.match(
+        result.stdout.trim(),
+        /^\.\/poracode-update-verify\.\w+\/Lightcode Nightly\.app$/u,
+      );
+    } else {
+      assert.equal(result.stdout.trim(), `release/mac/${app}`);
+    }
+  }
+});
+
 void test("macOS updater and DMG packaging run as independent single-arch legs and merge updater manifests", async () => {
   const build = await readWorkflow("_build.yml");
   assert.equal(build.jobs.mac_prepare["runs-on"], "macos-15");
   assert.equal(build.jobs.package_mac.needs, "mac_prepare");
-  assert.equal(build.jobs.package_mac["runs-on"], "macos-15");
+  assert.equal(build.jobs.package_mac["runs-on"], "${{ matrix.os }}");
   assert.equal(build.jobs.mac_updater_manifest.needs, "package_mac");
 
   const macLegs = build.jobs.package_mac.strategy.matrix.include;
@@ -916,6 +958,7 @@ void test("macOS updater and DMG packaging run as independent single-arch legs a
   for (const entry of macLegs) {
     assert.ok(["zip", "dmg"].includes(entry.target));
     assert.ok(["arm64", "x64"].includes(entry.arch));
+    assert.equal(entry.os, entry.arch === "x64" ? "macos-15-intel" : "macos-15");
     assert.equal(entry.expected_lipo_arch, entry.arch === "x64" ? "x86_64" : "arm64");
     assert.ok(entry.app_pattern);
     assert.equal(entry.expected_zips, entry.target === "zip" ? 1 : 0);
@@ -1052,6 +1095,7 @@ void test("Linux desktop releases build x64 and arm64 natively without colliding
 });
 
 void test("server and desktop stage WSL after Rust restore and before the build", async () => {
+  const caches = [];
   for (const [file, mode, build] of [
     ["_server-artifact.yml", "server", "Build and assemble the server artifact"],
     ["_build.yml", "desktop", "Build app"],
@@ -1065,12 +1109,47 @@ void test("server and desktop stage WSL after Rust restore and before the build"
       cache >= 0 && cache < install && install < steps.findIndex((step) => step.name === build),
     );
     assert.equal(steps[install].if, undefined);
+    const save = steps.find((step) => step.id === "wsl-master");
+    const restore = steps.find((step) => step.id === "wsl-restore");
+    assert.ok(steps.indexOf(save) < install && steps.indexOf(restore) < install);
+    assert.equal(save.if, "runner.os == 'Windows' && github.ref == 'refs/heads/master'");
+    assert.equal(restore.if, "runner.os == 'Windows' && github.ref != 'refs/heads/master'");
+    assert.ok(save.uses.startsWith("actions/cache@"));
+    assert.ok(restore.uses.startsWith("actions/cache/restore@"));
+    assert.deepEqual(restore.with, save.with);
+    assert.equal(save.with["restore-keys"], undefined);
+    assert.equal(
+      steps[install].env.WSL_CACHE_HIT,
+      "${{ steps.wsl-master.outputs.cache-hit || steps.wsl-restore.outputs.cache-hit }}",
+    );
+    caches.push(save.with);
   }
+  assert.deepEqual(caches[0], caches[1]);
+  for (const input of [
+    "native/**",
+    "PORACODE_RELEASE_CHANNEL",
+    "scripts/prepare-wslfs.mjs",
+    "scripts/prepare-wslexec.mjs",
+    "scripts/lib/wslexec-prepare.mjs",
+    "scripts/lib/native-helper-prepare.mjs",
+    "scripts/ci-install-build-deps.sh",
+  ])
+    assert.ok(caches[0].key.includes(input), input);
 });
 
-void test("Windows joins both required WSL builds and retries only dependency installation", async () => {
+void test("Windows joins both required WSL builds and retries only dependency installation", async (t) => {
   const script = await readFile(new URL("./ci-install-build-deps.sh", import.meta.url), "utf8");
-  const run = (os, mode, fail = "") =>
+  const root = await mkdtemp(join(tmpdir(), "wsl-staging-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const name of ["wslfs", "wslexec"]) {
+    const dir = join(root, "resources/wsl-helpers", name);
+    for (const target of ["linux-x64", "linux-arm64"]) {
+      await mkdir(join(dir, target), { recursive: true });
+      await writeFile(join(dir, target, `poracode-${name}`), target);
+    }
+    await writeFile(join(dir, "manifest.json"), name);
+  }
+  const run = (os, mode, fail = "", hit = false) =>
     spawnSync(
       "bash",
       [
@@ -1080,7 +1159,7 @@ void test("Windows joins both required WSL builds and retries only dependency in
       fail=$2
       shift 2
       bun() { echo "bun $*"; [[ "$fail" != bun ]]; }
-      node() { echo "node $*"; [[ "$fail" != "$1" ]]; }
+      node() { echo "node $*"; [[ "$fail" != "$1" && "$fail" != "\${2:-none}" ]]; }
       sleep() { :; }
       ${script}
     `,
@@ -1089,12 +1168,23 @@ void test("Windows joins both required WSL builds and retries only dependency in
         fail,
         mode,
       ],
-      { encoding: "utf8" },
+      { cwd: root, encoding: "utf8", env: { ...process.env, WSL_CACHE_HIT: String(hit) } },
     );
   const server = run("Windows", "server");
   assert.equal(server.status, 0, server.stderr);
   assert.match(server.stdout, /bun install --frozen-lockfile --ignore-scripts/u);
   assert.match(server.stdout, /node node_modules\/bun\/install\.js/u);
+  const cached = run("Windows", "server", "", true);
+  assert.equal(cached.status, 0, cached.stderr);
+  assert.match(cached.stdout, /prepare-wslexec\.mjs --check/u);
+  assert.doesNotMatch(cached.stdout, /--require/u);
+  const stale = run("Windows", "desktop", "--check", true);
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.equal(stale.stdout.match(/--require/gu)?.length, 2);
+  await writeFile(join(root, "resources/wsl-helpers/wslfs/linux-arm64/poracode-wslfs"), "bad");
+  const corrupt = run("Windows", "server", "", true);
+  assert.equal(corrupt.status, 0, corrupt.stderr);
+  assert.equal(corrupt.stdout.match(/--require/gu)?.length, 2);
   for (const helper of ["scripts/prepare-wslfs.mjs", "scripts/prepare-wslexec.mjs"]) {
     assert.ok(server.stdout.includes(`node ${helper} --require`));
     const failed = run("Windows", "desktop", helper);
