@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use poracode_supervisor::acp_client::{HttpHeader, McpServer};
 use serde_json::{Value, json};
+
+use poracode_supervisor::ThreadStatus;
 use tempfile::TempDir;
 
 use super::{
@@ -253,6 +255,10 @@ fn codex_forwards_sandbox_approval_and_context_window() {
             "approvals_reviewer=\"user\"",
             "-s",
             "read-only",
+            "-c",
+            "tui.notifications=true",
+            "-c",
+            "tui.notification_method=\"osc9\"",
         ]
     );
 }
@@ -531,5 +537,83 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
         } else {
             assert_eq!(header, "Bearer private", "{provider}");
         }
+    }
+}
+
+#[test]
+fn every_status_table_compiles_and_reads_its_screens() {
+    let read = |provider: &str, screen: &str| {
+        let rules = terminal_provider(provider).expect("provider").status.rules;
+        // The PTY owner takes the highest priority match across lines.
+        let rule = rules
+            .iter()
+            .filter(|rule| {
+                let pattern = regex::Regex::new(rule.pattern).expect("pattern compiles");
+                screen.lines().any(|line| pattern.is_match(line))
+            })
+            .max_by_key(|rule| rule.priority)?;
+        Some((rule.status, rule.attention))
+    };
+    let working = Some(("working", "working"));
+    let approval = Some(("needs_approval", "needs_approval"));
+    for (provider, screen, expected) in [
+        ("antigravity", "(esc to cancel, 3s)", working),
+        ("commandcode", "esc to interrupt", working),
+        ("copilot", "Permission request (shell)", approval),
+        ("devin", "Approve?", approval),
+        (
+            "kimi",
+            "Trust this folder?",
+            Some(("needs_reply", "needs_approval")),
+        ),
+        ("kimi", "context: 12.5% (", Some(("idle", "none"))),
+        ("muse", "◆ Working", working),
+        ("opencode", "esc interrupt", working),
+        ("pi", "esc to abort", working),
+    ] {
+        assert_eq!(read(provider, screen), expected, "{provider}: {screen}");
+    }
+}
+
+#[test]
+fn terminal_notifications_are_read_per_provider() {
+    let title = |text: &str| json!({"kind":"title", "code":0, "text":text});
+    let notify = |body: &str| json!({"kind":"notification", "code":9, "title":"", "body":body});
+    let shell = json!({"kind":"shell", "code":133, "event":{"kind":"command-pre-exec"}});
+    let read = |provider: &str, event: &Value| {
+        let osc = terminal_provider(provider).expect("provider").status.osc;
+        osc.and_then(|read| read(event)).map(|(status, _)| status)
+    };
+    for (provider, event, expected) in [
+        (
+            "claude",
+            title("\u{2802} Refactor"),
+            Some(ThreadStatus::Working),
+        ),
+        ("claude", title("\u{2733} Refactor"), None),
+        ("claude", notify("4;0;"), Some(ThreadStatus::Idle)),
+        ("qwen", notify("4;3"), Some(ThreadStatus::Working)),
+        ("codex", notify("All done."), Some(ThreadStatus::Idle)),
+        (
+            "codex",
+            notify("Plan mode prompt: implement?"),
+            Some(ThreadStatus::NeedsApproval),
+        ),
+        ("copilot", shell, Some(ThreadStatus::Working)),
+        ("gemini", title("✦  Working…"), Some(ThreadStatus::Working)),
+        (
+            "gemini",
+            title("✋  Action Required"),
+            Some(ThreadStatus::NeedsReply),
+        ),
+        ("gemini", title("◇  Ready"), Some(ThreadStatus::Idle)),
+        (
+            "opencode",
+            notify("Permission needed"),
+            Some(ThreadStatus::NeedsApproval),
+        ),
+        ("kimi", notify("4;3"), None),
+    ] {
+        assert_eq!(read(provider, &event), expected, "{provider}: {event}");
     }
 }

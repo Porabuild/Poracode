@@ -1215,6 +1215,7 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
         new_generation(),
         "codex-instance".to_owned(),
         codex.files,
+        None,
     );
     (callbacks.on_exit)(Some(0));
     assert!(!codex_path.exists());
@@ -1234,6 +1235,7 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
         new_generation(),
         "old-instance".to_owned(),
         claude.files,
+        None,
     );
     (callbacks.on_exit)(Some(0));
     assert!(!path.exists());

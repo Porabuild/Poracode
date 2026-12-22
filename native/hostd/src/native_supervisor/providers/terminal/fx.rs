@@ -1,4 +1,7 @@
-use super::{SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession};
+use super::{
+    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession,
+    TerminalStatus,
+};
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -6,6 +9,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["savedsessionnotfound"],
     mcp: None,
     executable: None,
+    status: TerminalStatus::NONE,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

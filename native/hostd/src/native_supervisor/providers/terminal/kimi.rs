@@ -1,7 +1,8 @@
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession,
+    TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule, status::approval,
+    status::idle, status::reply, status::rule, status::working,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -10,6 +11,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &[],
     mcp: None,
     executable: None,
+    status: TerminalStatus {
+        rules: STATUS,
+        ..TerminalStatus::NONE
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -63,3 +68,48 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
     cwd.is_none_or(|cwd| scope.is_cwd(cwd))
         .then(|| name(&session.path).to_owned())
 }
+
+const STATUS: &[StatusRule] = &[
+    reply(
+        "kimi-needs-reply-select",
+        40,
+        "(?i)Enter to select|Choose an option",
+    ),
+    rule(
+        "kimi-needs-reply-trust",
+        "needs_reply",
+        "needs_approval",
+        40,
+        r"(?i)Trust this folder\?",
+    ),
+    reply(
+        "kimi-needs-reply-cache",
+        40,
+        "(?i)Cache expired|This session has been idle for",
+    ),
+    approval(
+        "kimi-needs-approval",
+        40,
+        r"(?i)\[y/n\]|\(y/N\)|Allow\s+.*\?|Do you want to proceed|Continue\?|Approve\??",
+    ),
+    working(
+        "kimi-working-interrupt",
+        30,
+        r"(?i)\besc to interrupt\b|\besc to cancel\b",
+    ),
+    working(
+        "kimi-working-ellipsis",
+        30,
+        r"(?i)\b(?:thinking|working)\.{3}",
+    ),
+    idle(
+        "kimi-idle-shortcuts",
+        10,
+        r"(?i)\?\s+for shortcuts|/\s+for commands",
+    ),
+    idle(
+        "kimi-idle-context",
+        10,
+        r"(?i)\bcontext:\s*\d+(?:\.\d+)?%\s*\(",
+    ),
+];

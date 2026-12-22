@@ -16,6 +16,8 @@ pub(super) struct TerminalRuntimeState {
     /// Told about output while the CLI's session id is still unknown.
     pub(super) session_watch: Option<std::sync::mpsc::SyncSender<()>>,
     pub(super) resume: Option<super::ResumeAttempt>,
+    /// A prompt was already answered automatically.
+    pub(super) auto_answered: bool,
 }
 
 pub(super) struct PendingTerminalSubmission {

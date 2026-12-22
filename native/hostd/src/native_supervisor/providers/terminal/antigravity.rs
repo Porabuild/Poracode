@@ -1,7 +1,8 @@
 use super::session::{entries, name, read_prefix};
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession,
+    TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule, status::approval,
+    status::idle, status::reply, status::working,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -14,6 +15,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     ],
     mcp: None,
     executable: None,
+    status: TerminalStatus {
+        rules: STATUS,
+        ..TerminalStatus::NONE
+    },
 };
 
 /// Display names saved by older builds, with the slug `--model` expects.
@@ -145,3 +150,31 @@ fn workspace_uri(bytes: &[u8]) -> Option<String> {
     }
     unframed
 }
+
+const STATUS: &[StatusRule] = &[
+    reply(
+        "antigravity-action-required",
+        40,
+        r"(?i)✋\s+Action Required",
+    ),
+    reply("antigravity-needs-reply-select", 40, "(?i)Enter to select"),
+    approval(
+        "antigravity-needs-approval",
+        40,
+        r"(?i)\[y/n\]|\(y/N\)|Allow\s+.*\?|Do you want to proceed|Continue\?",
+    ),
+    working(
+        "antigravity-working-spinner",
+        30,
+        r"^[^\S\r\n]*[⣷⣯⣟⡿⢿⣻⣽⣾](?:\s|$)",
+    ),
+    working(
+        "antigravity-working-label",
+        30,
+        r"(?i)✦\s+Working|⚙\s+Working",
+    ),
+    working("antigravity-working-cancel", 30, r"(?i)\(esc to cancel"),
+    idle("antigravity-idle-ready", 10, r"(?i)◇\s+Ready"),
+    idle("antigravity-idle-prompt", 5, r"^\s*>\s*$"),
+    idle("antigravity-idle-shortcuts", 5, r"(?i)\?\s+for shortcuts"),
+];

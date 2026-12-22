@@ -981,6 +981,10 @@ impl ThreadSessionService {
             env.insert(key, value);
         }
         env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
+        if terminal.is_some_and(|terminal| terminal.status.announce_iterm2) {
+            env.insert("TERM_PROGRAM".to_owned(), "iTerm.app".to_owned());
+            env.insert("TERM_PROGRAM_VERSION".to_owned(), "3.6.6".to_owned());
+        }
         env.entry("TERM".to_owned())
             .or_insert_with(|| "xterm-256color".to_owned());
         env.entry("COLORTERM".to_owned())
@@ -1111,6 +1115,7 @@ impl ThreadSessionService {
             structured_handle: None,
             terminal: Some(TerminalRuntimeState {
                 initial_submission,
+                auto_answered: false,
                 session_watch,
                 resume,
                 instance_id: term_instance_id.clone(),
@@ -1143,12 +1148,16 @@ impl ThreadSessionService {
         params.cols = cols;
         params.rows = rows;
         params.mode = StartMode::Pty;
+        params.status_rules = terminal.and_then(|terminal| terminal.status.rule_specs());
+        params.auto_response_rules =
+            terminal.and_then(|terminal| terminal.status.auto_response_specs());
 
         let callbacks = self.build_terminal_callbacks(
             thread_id.clone(),
             generation,
             term_instance_id.clone(),
             files,
+            terminal.and_then(|terminal| terminal.status.osc),
         );
         let handle = match self.inner.backend.execd().open_execution(params, callbacks) {
             Ok(h) => h,
@@ -1262,6 +1271,7 @@ impl ThreadSessionService {
         generation: ExecutionGeneration,
         term_instance_id: String,
         files: Vec<super::super::private_mcp::PrivateMcpFile>,
+        read_osc: Option<super::super::providers::OscStatusFn>,
     ) -> ExecutionCallbacks {
         let inner_out = Arc::downgrade(&self.inner);
         let tid_out = thread_id.clone();
@@ -1392,6 +1402,9 @@ impl ThreadSessionService {
                 }
             }
             inner.events.publish(Value::Object(event));
+            if let Some(read) = read_osc {
+                apply_terminal_osc(&inner, &tid_osc, generation, read, frame);
+            }
         });
 
         let inner_status = Arc::downgrade(&self.inner);
@@ -1409,31 +1422,15 @@ impl ThreadSessionService {
                 .and_then(Value::as_str)
                 .and_then(parse_thread_attention);
 
-            let state_event = {
-                let mut guard = lock_unpoisoned(&inner.state);
-                let Some(session) = guard.sessions.get_mut(&tid_status) else {
-                    return;
-                };
-                if session.generation != generation {
-                    return;
-                }
-                if let (Some(st), Some(att)) = (parsed_status, parsed_attention) {
-                    session.status = st;
-                    session.attention = att;
-                    let _ = inner.sessions_registry.update_state(
-                        &tid_status,
-                        generation,
-                        st,
-                        att,
-                        now_ms(),
-                    );
-                    Some(session.thread_state_event(false))
-                } else {
-                    None
-                }
-            };
-            if let Some(ev) = state_event {
-                inner.publish_thread_state(&ev);
+            let current = lock_unpoisoned(&inner.state)
+                .sessions
+                .get(&tid_status)
+                .is_some_and(|session| session.generation == generation);
+            if !current {
+                return;
+            }
+            if let (Some(status), Some(attention)) = (parsed_status, parsed_attention) {
+                apply_terminal_state(&inner, &tid_status, generation, (status, attention));
             }
             let mut event = Map::new();
             event.insert("type".to_owned(), json!("terminal-status"));
@@ -1454,6 +1451,14 @@ impl ThreadSessionService {
                 }
             }
             inner.events.publish(Value::Object(event));
+        });
+
+        let inner_answer = Arc::downgrade(&self.inner);
+        let tid_answer = thread_id.clone();
+        let on_auto_response = Arc::new(move |frame: &Value| {
+            if let Some(inner) = inner_answer.upgrade() {
+                answer_terminal_prompt(&inner, &tid_answer, generation, frame);
+            }
         });
 
         let inner_exit = Arc::downgrade(&self.inner);
@@ -1576,7 +1581,7 @@ impl ThreadSessionService {
             on_output,
             on_osc: Some(on_osc),
             on_status: Some(on_status),
-            on_auto_response: None,
+            on_auto_response: Some(on_auto_response),
             on_exit,
             on_start_unconfirmed: None,
             on_retired: None,

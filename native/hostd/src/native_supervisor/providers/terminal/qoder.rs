@@ -1,5 +1,5 @@
 use super::{
-    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider,
+    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider, TerminalStatus,
     mcp::TerminalMcpArgs,
 };
 
@@ -9,6 +9,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["invalidsessionidentifier", "errorresumingsession"],
     mcp: Some(mcp),
     executable: None,
+    status: TerminalStatus::NONE,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

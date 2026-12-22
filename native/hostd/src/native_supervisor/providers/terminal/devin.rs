@@ -1,6 +1,7 @@
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession,
+    TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule, status::approval,
+    status::idle, status::working,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -9,6 +10,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["nosessionfoundmatching"],
     mcp: None,
     executable: None,
+    status: TerminalStatus {
+        rules: STATUS,
+        ..TerminalStatus::NONE
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -71,3 +76,21 @@ fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
 fn claim(_scope: &SessionScope, session: &StoredSession) -> Option<String> {
     Some(session.key.clone())
 }
+
+const STATUS: &[StatusRule] = &[
+    approval(
+        "devin-needs-approval",
+        40,
+        r"(?i)\[y/n\]|\(y/N\)|Allow\s+.*\?|Approve\?",
+    ),
+    working(
+        "devin-working",
+        30,
+        r"(?i)esc (?:again |twice )?to (?:interrupt|cancel)|(?:thinking|working)\.{3}",
+    ),
+    idle(
+        "devin-idle-hints",
+        10,
+        r"(?i)\?\s+for shortcuts|/\s+for commands|Ask Devin to build features, fix bugs, or work on your code|Alt\+Enter for multiline prompts|Use /help to see all available slash commands",
+    ),
+];

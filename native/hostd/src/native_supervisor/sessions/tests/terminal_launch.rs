@@ -226,3 +226,45 @@ fn saved_mcp_servers_reach_a_terminal_cli() {
     let args = cli.args();
     assert!(args.contains("--mcp-config"), "{args}");
 }
+
+#[test]
+fn status_reports_move_a_running_terminal_thread() {
+    let (h, _cli) = scripted_provider("gemini", "set /p WAIT=", "read WAIT");
+    create_thread(&h, "live", "gemini");
+    h.service
+        .dispatch("startThread", &start_payload("live", "gemini", json!({})))
+        .expect("start terminal thread");
+    let generation = lock_unpoisoned(&h.service.inner.state).sessions["live"].generation;
+    let status = || h.registry.get("live").expect("registered").status();
+    let callbacks = h.service.build_terminal_callbacks(
+        "live".to_owned(),
+        generation,
+        "instance".to_owned(),
+        Vec::new(),
+        super::super::super::providers::terminal_provider("gemini")
+            .expect("gemini")
+            .status
+            .osc,
+    );
+    let on_status = callbacks.on_status.expect("status");
+    on_status(&json!({"status":"needs_approval", "attention":"needs_approval"}));
+    assert_eq!(status(), ThreadStatus::NeedsApproval);
+    let on_osc = callbacks.on_osc.expect("osc");
+    on_osc(&json!({"events":[{"kind":"title", "code":0, "text":"◇  Ready"}]}));
+    assert_eq!(status(), ThreadStatus::Idle);
+
+    // Once the CLI reports through its hooks, its screen no longer decides.
+    h.service
+        .accept_hook_event(
+            json!({"protocolVersion":1, "agentKind":"gemini", "pluginVersion":"1.0.0",
+                "ts":1, "threadId":"live", "intent":"session.turn_started", "extra":{}})
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("hook event");
+    on_status(&json!({"status":"idle", "attention":"none"}));
+    assert_eq!(status(), ThreadStatus::Working);
+    h.service
+        .dispatch("closeThread", &json!({"threadId":"live"}))
+        .expect("stop");
+}

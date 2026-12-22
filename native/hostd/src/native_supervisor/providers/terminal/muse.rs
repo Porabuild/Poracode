@@ -8,7 +8,8 @@ use serde_json::json;
 use super::mcp::env_references;
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalMcp, TerminalProvider, TerminalSession, mcp::TerminalMcpArgs,
+    TerminalMcp, TerminalProvider, TerminalSession, TerminalStatus, mcp::TerminalMcpArgs,
+    status::StatusRule, status::approval, status::idle, status::reply, status::working,
 };
 use crate::native_supervisor::binary_exec::{
     command_for_binary, resolve_binary, run_command_with_timeout,
@@ -22,6 +23,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &[],
     mcp: Some(mcp),
     executable: Some(executable),
+    status: TerminalStatus {
+        rules: STATUS,
+        ..TerminalStatus::NONE
+    },
 };
 
 /// Models with a verified contributor (training-data) variant. The TUI cannot
@@ -168,6 +173,35 @@ fn executable(binary: PathBuf) -> PathBuf {
         .filter(|versioned| versioned.is_file());
     installed.unwrap_or(binary)
 }
+
+const STATUS: &[StatusRule] = &[
+    reply(
+        "muse-needs-reply-select",
+        40,
+        "(?i)Enter to select|Choose an option",
+    ),
+    approval(
+        "muse-needs-approval",
+        40,
+        r"(?i)\[y/n\]|\(y/N\)|Allow\s+.*\?|Do you want to proceed|Continue\?|Approve\??",
+    ),
+    working(
+        "muse-working-interrupt",
+        30,
+        r"(?i)\besc\s+to\s+interrupt\b",
+    ),
+    working(
+        "muse-working-state",
+        30,
+        r"(?i)[◆◇]\s*(?:Working|Finishing|Thinking|Double\s+checking)\b",
+    ),
+    idle(
+        "muse-idle-composer",
+        10,
+        r"(?i)Voice\s+input|@\s+to\s+search\s+and\s+insert",
+    ),
+    idle("muse-idle-header", 10, r"(?i)\bMuse\s+Code\b"),
+];
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]

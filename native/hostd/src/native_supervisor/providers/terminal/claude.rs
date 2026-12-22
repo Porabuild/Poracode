@@ -1,8 +1,8 @@
 use serde_json::json;
 
 use super::{
-    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider,
-    mcp::TerminalMcpArgs,
+    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider, TerminalStatus,
+    mcp::TerminalMcpArgs, status::progress_or_spinner,
 };
 use crate::native_supervisor::claude_mcp::ClaudeMcpConfig;
 use crate::native_supervisor::detection::providers::claude::{
@@ -16,6 +16,11 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["noconversationfoundwithsessionid"],
     mcp: Some(mcp),
     executable: None,
+    status: TerminalStatus {
+        osc: Some(progress_or_spinner),
+        announce_iterm2: true,
+        ..TerminalStatus::NONE
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

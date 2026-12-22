@@ -3,7 +3,8 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalMcp, TerminalProvider, TerminalSession, mcp::TerminalMcpArgs,
+    TerminalMcp, TerminalProvider, TerminalSession, TerminalStatus, mcp::TerminalMcpArgs,
+    status::StatusRule, status::approval, status::idle, status::reply, status::working,
 };
 use crate::native_supervisor::pi_mcp::helper_path;
 
@@ -23,6 +24,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     ],
     mcp: Some(mcp),
     executable: None,
+    status: TerminalStatus {
+        rules: STATUS,
+        ..TerminalStatus::NONE
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -114,3 +119,23 @@ fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
         [("PORACODE_COMMANDCODE_MCP".to_owned(), encoded)].into(),
     ))
 }
+
+const STATUS: &[StatusRule] = &[
+    reply(
+        "commandcode-needs-reply",
+        30,
+        "(?i)Enter to select|Choose an option",
+    ),
+    approval(
+        "commandcode-needs-approval",
+        30,
+        r"(?i)\[y/n\]|\(y/N\)|Allow\s+.*\?|Do you want to proceed|Continue\?|Approve\??|Trust this folder",
+    ),
+    working("commandcode-working", 20, r"(?i)\besc to interrupt\b"),
+    idle("commandcode-idle-question", 10, "(?i)Ask your question"),
+    idle(
+        "commandcode-idle-hints",
+        10,
+        r"(?i)\?\s+for shortcuts|/\s+for commands",
+    ),
+];

@@ -1,7 +1,8 @@
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalMcp, TerminalProvider, TerminalSession, mcp::TerminalMcpArgs,
+    TerminalMcp, TerminalProvider, TerminalSession, TerminalStatus, mcp::TerminalMcpArgs,
+    status::StatusRule, status::idle, status::working,
 };
 use crate::native_supervisor::pi_mcp::pi_mcp_launch;
 
@@ -11,6 +12,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &[],
     mcp: Some(mcp),
     executable: None,
+    status: TerminalStatus {
+        rules: STATUS,
+        ..TerminalStatus::NONE
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -55,3 +60,18 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
 fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
     pi_mcp_launch(launch.builtins, launch.users, launch.files)
 }
+
+const STATUS: &[StatusRule] = &[
+    idle("pi-aborted", 40, r"(?i)\b(?:aborted|cancelled)\b"),
+    idle("pi-error", 30, r"(?i)\b(?:error|failed)\b"),
+    working(
+        "pi-working",
+        20,
+        r"(?i)esc\s+to\s+(?:abort|cancel)|ctrl-c\s+to\s+(?:abort|cancel)",
+    ),
+    idle(
+        "pi-idle-metrics",
+        10,
+        r"(?i)\b(?:tokens?|cost)\b[^\n]*(?:/|\||\$)",
+    ),
+];

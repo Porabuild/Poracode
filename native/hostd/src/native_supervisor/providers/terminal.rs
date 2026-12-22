@@ -24,9 +24,12 @@ mod pi;
 mod qoder;
 mod qwen;
 mod session;
+mod status;
 
 pub(crate) use mcp::{TerminalMcp, TerminalMcpFn};
 pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
+
+pub(crate) use status::{OscStatusFn, TerminalState, TerminalStatus};
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
@@ -117,6 +120,7 @@ pub(crate) struct TerminalProvider {
     pub(crate) mcp: Option<TerminalMcpFn>,
     /// Replaces the resolved executable, for shims that damage arguments.
     pub(crate) executable: Option<fn(PathBuf) -> PathBuf>,
+    pub(crate) status: TerminalStatus,
 }
 
 impl TerminalProvider {

@@ -1,8 +1,8 @@
 use serde_json::json;
 
 use super::{
-    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider,
-    mcp::TerminalMcpArgs,
+    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider, TerminalStatus,
+    mcp::TerminalMcpArgs, status::iterm2_progress,
 };
 use crate::native_supervisor::user_mcp::UserMcpTransport;
 
@@ -12,6 +12,11 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["nosessionfoundwithid", "failedtoresumesession"],
     mcp: Some(mcp),
     executable: None,
+    status: TerminalStatus {
+        osc: Some(iterm2_progress),
+        announce_iterm2: true,
+        ..TerminalStatus::NONE
+    },
 };
 
 const DEFAULT_MODEL: &str = "qwen3.8-max";

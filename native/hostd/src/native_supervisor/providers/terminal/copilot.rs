@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::mcp::env_references;
 use super::{
     SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider,
-    TerminalSession, mcp::TerminalMcpArgs,
+    TerminalSession, TerminalState, TerminalStatus, mcp::TerminalMcpArgs, status::IDLE,
+    status::StatusRule, status::WORKING, status::approval, status::idle, status::iterm2_progress,
+    status::reply, status::working,
 };
 use crate::native_supervisor::user_mcp::UserMcpTransport;
 
@@ -15,6 +17,12 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["failedtoresumesession:", "sessionnotfound:"],
     mcp: Some(mcp),
     executable: None,
+    status: TerminalStatus {
+        rules: STATUS,
+        osc: Some(osc_status),
+        announce_iterm2: true,
+        ..TerminalStatus::NONE
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -95,4 +103,52 @@ fn mcp(mut launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
     let path = launch.stage(&json!({ "mcpServers": servers }).to_string())?;
     let args = vec!["--additional-mcp-config".to_owned(), format!("@{path}")];
     Ok((args, env))
+}
+
+const STATUS: &[StatusRule] = &[
+    approval(
+        "copilot-needs-approval",
+        40,
+        r"(?i)Permission request\s*\(|Path confirmation\s*\(|URL confirmation\s*\(",
+    ),
+    reply(
+        "copilot-needs-reply-request",
+        40,
+        r"(?i)Copilot is requesting information|Enter accept\s*[·•]\s*Tab next\s*[·•]\s*ctrl\+d decline",
+    ),
+    reply(
+        "copilot-needs-reply-plan",
+        40,
+        r"(?i)Plan Ready for Review|ctrl\+e to show full plan",
+    ),
+    reply(
+        "copilot-needs-reply-asking",
+        40,
+        r"(?i)[○◎◉●]\s*Asking user\b",
+    ),
+    reply(
+        "copilot-needs-reply-question",
+        40,
+        r"(?i)Question\s*\(|Enter to select|This folder is not trusted\. Please confirm folder trust to continue\.",
+    ),
+    working(
+        "copilot-working",
+        30,
+        r"(?i)\b(?:thinking|executing|cancelling)\b|\(Esc to cancel\)",
+    ),
+    idle("copilot-idle-autopilot", 10, r"(?i)\bautopilot\b"),
+    idle("copilot-idle-plan-mode", 10, r"(?i)\bplan mode\b"),
+    idle(
+        "copilot-idle-ready",
+        10,
+        r"(?i)Type @ to mention files, # for issues/PRs, / for commands, or \? for shortcuts",
+    ),
+];
+
+fn osc_status(event: &Value) -> Option<TerminalState> {
+    match event["event"]["kind"].as_str() {
+        Some("command-pre-exec") => Some(WORKING),
+        Some("command-finished") => Some(IDLE),
+        _ => iterm2_progress(event),
+    }
 }

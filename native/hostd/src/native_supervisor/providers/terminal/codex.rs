@@ -1,7 +1,11 @@
 use super::session::{entries_at_depth, name, read_text_prefix};
+use serde_json::Value;
+
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalMcp, TerminalProvider, TerminalSession, mcp::TerminalMcpArgs,
+    TerminalMcp, TerminalProvider, TerminalSession, TerminalState, TerminalStatus,
+    mcp::TerminalMcpArgs, status::AutoResponse, status::IDLE, status::NEEDS_APPROVAL,
+    status::spinner_title,
 };
 use crate::native_supervisor::providers::codex_context_tokens;
 use crate::native_supervisor::terminal_mcp;
@@ -12,6 +16,15 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &[],
     mcp: Some(mcp),
     executable: None,
+    status: TerminalStatus {
+        osc: Some(osc_status),
+        auto_response: Some(AutoResponse {
+            id: "codex-rate-limit-switch",
+            response: "2",
+            pattern: r"(?i)^\W*1\.\s+Switch\s+to\s+\S+",
+        }),
+        ..TerminalStatus::NONE
+    },
 };
 
 const DEFAULT_CONTEXT_WINDOW: u32 = 400_000;
@@ -49,6 +62,9 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         launch.push(&["-c", &format!("approvals_reviewer=\"{reviewer}\"")]);
     }
     launch.flag("-s", request.text("sandboxMode"));
+    // Turn-end and approval notifications are what report its status.
+    launch.push(&["-c", "tui.notifications=true"]);
+    launch.push(&["-c", "tui.notification_method=\"osc9\""]);
     launch
 }
 
@@ -83,4 +99,33 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
 
 fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
     terminal_mcp::prepare(launch.users, launch.builtins, launch.files)
+}
+
+/// Codex notifies when a turn ends or waits for approval; its title spins
+/// while it works.
+fn osc_status(event: &Value) -> Option<TerminalState> {
+    if event["kind"] != "notification" {
+        return spinner_title(event);
+    }
+    let text = format!(
+        "{}\n{}\n{}",
+        event["title"].as_str().unwrap_or_default(),
+        event["body"].as_str().unwrap_or_default(),
+        event["payload"].as_str().unwrap_or_default(),
+    )
+    .to_lowercase();
+    let waits = [
+        "approval",
+        "permission-requested",
+        "permission_requested",
+        "needs_approval",
+        "plan mode prompt",
+    ];
+    if waits.iter().any(|phrase| text.contains(phrase)) {
+        Some(NEEDS_APPROVAL)
+    } else if text.trim().is_empty() {
+        None
+    } else {
+        Some(IDLE)
+    }
 }

@@ -66,6 +66,7 @@ mod subagent_routing;
 mod terminal_io;
 mod terminal_session_ref;
 mod terminal_state;
+mod terminal_status;
 mod voice;
 
 use follow_ups::*;
@@ -76,6 +77,7 @@ use provider_sink::*;
 use subagent_routing::*;
 use terminal_session_ref::*;
 use terminal_state::*;
+use terminal_status::*;
 use voice::*;
 
 /// All 35 thread-session supervisor IPC procedure names handled by [`ThreadSessionService`].
