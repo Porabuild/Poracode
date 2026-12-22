@@ -1,0 +1,470 @@
+//! The MCP HTTP endpoint.
+
+use super::*;
+
+/// HTTP response produced by [`AppControlsMcpServer::handle_http_request`].
+#[derive(Clone, Debug)]
+pub struct McpHttpResponse {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl McpHttpResponse {
+    pub(super) fn json(status: u16, value: Value, extra_headers: Vec<(String, String)>) -> Self {
+        Self {
+            status,
+            content_type: "application/json",
+            headers: extra_headers,
+            body: value.to_string().into_bytes(),
+        }
+    }
+
+    pub(super) fn empty(status: u16, extra_headers: Vec<(String, String)>) -> Self {
+        Self {
+            status,
+            content_type: "application/json",
+            headers: extra_headers,
+            body: Vec::new(),
+        }
+    }
+}
+
+pub(super) fn serve_mcp_connection(
+    server: &AppControlsMcpServer,
+    mut stream: TcpStream,
+    slot: &crate::shutdown::IncomingSocket,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() >= MAX_MCP_HEAD_BYTES {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            return;
+        }
+        let Ok(n) = stream.read(&mut chunk) else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let (method, path, raw_query, headers, content_length) = {
+        let head_str = String::from_utf8_lossy(&buf[..head_end]);
+        let mut lines = head_str.lines();
+        let Some(req_line) = lines.next() else {
+            return;
+        };
+        let mut parts = req_line.split_whitespace();
+        let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+            return;
+        };
+        let (path, raw_query) = target.split_once('?').unwrap_or((target, ""));
+        let mut headers = Vec::new();
+        let mut content_length = 0usize;
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().to_owned();
+                if key == "content-length" {
+                    content_length = val.parse().unwrap_or(usize::MAX);
+                }
+                headers.push((key, val));
+            }
+        }
+        (
+            method.to_owned(),
+            path.to_owned(),
+            raw_query.to_owned(),
+            headers,
+            content_length,
+        )
+    };
+    if content_length > MAX_MCP_BODY_BYTES {
+        let _ = stream.write_all(
+            b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
+    let mut body = buf.split_off(head_end);
+    while body.len() < content_length {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            return;
+        }
+        let Ok(n) = stream.read(&mut chunk) else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(content_length);
+
+    if slot.is_closed() || server.stop.load(Ordering::SeqCst) {
+        return;
+    }
+    let loopback = stream.peer_addr().is_ok_and(|addr| addr.ip().is_loopback())
+        && stream
+            .local_addr()
+            .is_ok_and(|addr| addr.ip() == Ipv4Addr::LOCALHOST);
+    let resp = server
+        .handle_http_request_with_scope(&method, &path, &raw_query, &headers, &body, loopback);
+    let reason = match resp.status {
+        200 => "OK",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Internal Server Error",
+    };
+    let mut out = format!(
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n",
+        resp.status,
+        resp.content_type,
+        resp.body.len()
+    );
+    for (k, v) in &resp.headers {
+        out.push_str(&format!("{k}: {v}\r\n"));
+    }
+    out.push_str("\r\n");
+    let _ = stream.write_all(out.as_bytes());
+    if !resp.body.is_empty() {
+        let _ = stream.write_all(&resp.body);
+    }
+    let _ = stream.flush();
+}
+
+pub(super) fn tool_error_reply(id: Value, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "isError": true,
+            "content": [{ "type": "text", "text": message }]
+        }
+    })
+}
+
+impl AppControlsMcpServer {
+    /// Handle one Streamable HTTP `/mcp` request.
+    pub fn handle_http_request(
+        &self,
+        method: &str,
+        path: &str,
+        raw_query: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> McpHttpResponse {
+        self.handle_http_request_with_scope(method, path, raw_query, headers, body, false)
+    }
+
+    pub(super) fn handle_http_request_with_scope(
+        &self,
+        method: &str,
+        path: &str,
+        raw_query: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        allow_scope: bool,
+    ) -> McpHttpResponse {
+        if self.stop.load(Ordering::SeqCst) {
+            return McpHttpResponse::json(
+                503,
+                json!({ "error": "MCP ingress is shutting down." }),
+                Vec::new(),
+            );
+        }
+        if path != "/mcp" {
+            return McpHttpResponse::json(404, json!({ "error": "not found" }), Vec::new());
+        }
+        if method == "OPTIONS" {
+            return McpHttpResponse::empty(
+                204,
+                vec![
+                    (
+                        "Access-Control-Allow-Methods".to_owned(),
+                        "POST, GET, OPTIONS".to_owned(),
+                    ),
+                    (
+                        "Access-Control-Allow-Headers".to_owned(),
+                        "Authorization, X-Poracode-Token, Content-Type, Mcp-Session-Id".to_owned(),
+                    ),
+                ],
+            );
+        }
+        let Some(scope) = self.authorized_scope(headers, allow_scope) else {
+            return McpHttpResponse::json(401, json!({ "error": "unauthorized" }), Vec::new());
+        };
+        if method != "POST" {
+            return McpHttpResponse::empty(405, vec![("Allow".to_owned(), "POST".to_owned())]);
+        }
+        let session_id = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
+            .map(|(_, v)| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let resp_headers = vec![("Mcp-Session-Id".to_owned(), session_id)];
+
+        let parsed: Value = if body.is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(_) => {
+                    return McpHttpResponse::json(
+                        400,
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": { "code": -32700, "message": "Parse error" }
+                        }),
+                        resp_headers,
+                    );
+                }
+            }
+        };
+
+        let handle = |item: &Value| {
+            let identity = if let Some(scope) = &scope {
+                if scope.revocation().load(Ordering::SeqCst) {
+                    return Some(json!({
+                        "jsonrpc": "2.0", "id": item.get("id").cloned().unwrap_or(Value::Null),
+                        "error": {"code": -32000, "message": "App-controls session was revoked."}
+                    }));
+                }
+                scope
+                    .identity
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+            } else {
+                McpThreadIdentity::from_query(raw_query)
+            };
+            if let Some(scope) = scope
+                .as_ref()
+                .filter(|scope| scope.role == ScopeRole::Crossagents)
+            {
+                self.handle_crossagent_message(item, &identity, &scope.grant_id, scope.can_spawn)
+            } else {
+                self.handle_jsonrpc_message(item, &identity)
+            }
+        };
+        if let Some(batch) = parsed.as_array() {
+            let mut replies = Vec::new();
+            for item in batch {
+                if let Some(reply) = handle(item) {
+                    replies.push(reply);
+                }
+            }
+            return McpHttpResponse::json(200, Value::Array(replies), resp_headers);
+        }
+
+        match handle(&parsed) {
+            Some(reply) => McpHttpResponse::json(200, reply, resp_headers),
+            None => McpHttpResponse::empty(202, resp_headers),
+        }
+    }
+}
+
+impl AppControlsMcpServer {
+    pub(super) fn handle_crossagent_message(
+        &self,
+        message: &Value,
+        identity: &McpThreadIdentity,
+        grant_id: &str,
+        can_spawn: bool,
+    ) -> Option<Value> {
+        use crate::native_supervisor::crossagent_mcp;
+
+        let obj = message.as_object()?;
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return None;
+        }
+        let method = obj.get("method").and_then(Value::as_str)?;
+        let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "crossagents", "version": self.app_version }
+            }),
+            "notifications/initialized" | "initialized" => return None,
+            "ping" => json!({}),
+            "tools/list" => crossagent_mcp::tools_list(&identity.disabled_tools, can_spawn),
+            "tools/call" => {
+                let params = &message["params"];
+                let name = params["name"].as_str().unwrap_or("");
+                if !can_spawn
+                    && matches!(
+                        name,
+                        "spawn_agent" | "run_agent" | "spawn_agents" | "run_workflow"
+                    )
+                {
+                    return Some(tool_error_reply(
+                        id,
+                        "Delegation is unavailable for this parent.",
+                    ));
+                }
+                let Some(parent) = identity.thread_id.as_deref() else {
+                    return Some(tool_error_reply(id, "Crossagent session is unavailable."));
+                };
+                let Some(native) = self.native_supervisor.as_ref().and_then(Weak::upgrade) else {
+                    return Some(tool_error_reply(id, "Crossagent session is unavailable."));
+                };
+                let Some((policy, cwd)) = native.crossagent_parent(parent, grant_id) else {
+                    return Some(tool_error_reply(id, "Crossagent session is unavailable."));
+                };
+                if identity.disabled_tools.iter().any(|tool| tool == name) {
+                    return Some(tool_error_reply(id, "Tool disabled by Poracode."));
+                }
+                let registry = native.crossagent_registry();
+                let context = crossagent_mcp::CrossagentContext {
+                    registry: &registry,
+                    runs: Some(native.subagent_runs().as_ref()),
+                    policy,
+                    cwd: Some(&cwd),
+                };
+                crossagent_mcp::call(
+                    name,
+                    &params["arguments"],
+                    parent,
+                    &identity.disabled_tools,
+                    &context,
+                    || native.crossagent_snapshot(),
+                )
+            }
+            _ => {
+                return Some(json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32601, "message": "Method not found" }
+                }));
+            }
+        };
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    }
+
+    /// Dispatch one JSON-RPC 2.0 request or notification.
+    pub fn handle_jsonrpc_message(
+        &self,
+        message: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Option<Value> {
+        let obj = message.as_object()?;
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return None;
+        }
+        let method = obj.get("method").and_then(Value::as_str)?;
+        let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+
+        match method {
+            "initialize" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": {
+                        "name": "poracode-app-controls",
+                        "version": self.app_version,
+                    },
+                    "instructions": "Poracode app controls. Hot-path tools are direct; call poracode_discover, poracode_read, or poracode_run for extended operations."
+                }
+            })),
+            "notifications/initialized" | "initialized" => None,
+            "ping" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {}
+            })),
+            "tools/list" => {
+                let disabled: HashSet<&str> =
+                    identity.disabled_tools.iter().map(String::as_str).collect();
+                let listed: Vec<Value> = self
+                    .tools
+                    .iter()
+                    .filter(|spec| spec.direct && !disabled.contains(spec.name))
+                    .map(|spec| {
+                        json!({
+                            "name": spec.name,
+                            "description": spec.description,
+                            "inputSchema": spec.input_schema,
+                            "annotations": {
+                                "readOnlyHint": spec.read_only,
+                                "destructiveHint": !spec.read_only,
+                            }
+                        })
+                    })
+                    .collect();
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": listed }
+                }))
+            }
+            "tools/call" => {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                if identity.disabled_tools.iter().any(|d| d == name) {
+                    return Some(tool_error_reply(
+                        id,
+                        &format!("Tool disabled by Poracode: {name}"),
+                    ));
+                }
+                if !self
+                    .tools_by_name
+                    .get(name)
+                    .is_some_and(|index| self.tools[*index].direct)
+                {
+                    return Some(tool_error_reply(id, &format!("Unknown tool: {name}")));
+                }
+                match self.dispatch_tool(name, &args, identity) {
+                    Ok(result) => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": result.to_string(),
+                            }]
+                        }
+                    })),
+                    Err(err) => Some(tool_error_reply(id, &err)),
+                }
+            }
+            _ => Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {method}"),
+                }
+            })),
+        }
+    }
+}

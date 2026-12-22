@@ -1,0 +1,206 @@
+//! Pi sessions.
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// PiJsonl lane
+// ---------------------------------------------------------------------------
+
+pub(super) fn open_pi_session(
+    execd: &Arc<ExecdClient>,
+    config: &ProviderSessionConfig,
+    sink: Arc<dyn ProviderEventSink>,
+) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let command = config
+        .command_override
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("pi");
+    let mut args = config.args_override.clone().unwrap_or_else(|| {
+        let mut a = vec![
+            "--mode".to_owned(),
+            "rpc".to_owned(),
+            "--approve".to_owned(),
+        ];
+        if let Some(model) = &config.model
+            && !model.trim().is_empty()
+        {
+            a.push("--model".to_owned());
+            a.push(model.clone());
+        }
+        a
+    });
+    let mut mcp_files = Vec::new();
+    let (mcp_args, mcp_env) = super::super::pi_mcp::pi_mcp_launch(
+        &config.mcp_servers,
+        &config.user_mcp_servers,
+        &mut mcp_files,
+    )?;
+    args.extend(mcp_args);
+
+    let pipe = spawn_pipe_for_config(execd, "pi", command, args, config, mcp_env)?;
+    let (reader, writer) = pipe.split();
+    let writer_for_handle = writer.clone();
+
+    let mut client = PiClient::new(reader, writer);
+    let pi_oob_waiters = client.oob_waiters();
+    if let Some(session_path) = &config.resume_session_id {
+        client.switch_session(session_path).map_err(|err| {
+            let _ = writer_for_handle.close();
+            err.to_string()
+        })?;
+    }
+
+    let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    mapper.emit_session_started(sink.as_ref());
+
+    let (tx, rx) = mpsc::channel::<WorkerCommand>();
+    let exited_emitted = Arc::new(AtomicBool::new(false));
+    let cancel_requested = Arc::new(AtomicBool::new(false));
+    let worker_sink = Arc::clone(&sink);
+    let worker_thread_id = config.thread_id.clone();
+    let worker_exited = Arc::clone(&exited_emitted);
+    let worker_cancel = Arc::clone(&cancel_requested);
+
+    let worker = thread::Builder::new()
+        .name(format!("provider-pi-{}", config.thread_id))
+        .spawn(move || {
+            let _mcp_files = mcp_files;
+            let mut exit_reason: Option<String> = None;
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    WorkerCommand::Prompt {
+                        turn_id, prompt, ..
+                    } => {
+                        mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        let mut streamed_error = None;
+                        let mut on_event = |event: &PiEvent| match event {
+                            PiEvent::MessageUpdate(update) => {
+                                match &update.assistant_message_event {
+                                    PiAssistantMessageEvent::TextDelta { delta } => {
+                                        mapper.emit_text_delta(worker_sink.as_ref(), delta);
+                                    }
+                                    PiAssistantMessageEvent::ThinkingDelta { delta } => {
+                                        mapper.emit_reasoning_delta(worker_sink.as_ref(), delta);
+                                    }
+                                    PiAssistantMessageEvent::Error { message, .. } => {
+                                        streamed_error = Some(message.clone());
+                                        mapper.emit_error(worker_sink.as_ref(), message);
+                                    }
+                                    PiAssistantMessageEvent::Other { .. } => {}
+                                }
+                            }
+                            PiEvent::ToolExecutionStart(start) => {
+                                mapper.emit_tool_call(
+                                    worker_sink.as_ref(),
+                                    &start.tool_call_id,
+                                    &start.tool_name,
+                                    "running",
+                                    start.args.clone(),
+                                    None,
+                                );
+                            }
+                            PiEvent::ToolExecutionEnd(end) => {
+                                let status = if end.is_error { "error" } else { "success" };
+                                mapper.emit_tool_call(
+                                    worker_sink.as_ref(),
+                                    &end.tool_call_id,
+                                    &end.tool_name,
+                                    status,
+                                    None,
+                                    end.result.clone(),
+                                );
+                            }
+                            PiEvent::AgentEnd(_) | PiEvent::Other { .. } => {}
+                        };
+                        match client.prompt(&prompt, &mut on_event) {
+                            Ok(end) => {
+                                let state = if worker_cancel.load(Ordering::Acquire) {
+                                    "cancelled"
+                                } else if let Some(reason) =
+                                    end.final_error().or(streamed_error.as_deref())
+                                {
+                                    if streamed_error.is_none() {
+                                        mapper.emit_error(worker_sink.as_ref(), reason);
+                                    }
+                                    exit_reason = Some(reason.to_owned());
+                                    "failed"
+                                } else {
+                                    "completed"
+                                };
+                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                                if exit_reason.is_some() {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                exit_reason = Some(err.to_string());
+                                if streamed_error.is_none() {
+                                    mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                }
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    WorkerCommand::Rollback { reply, .. } => {
+                        let _ = reply.send(Err("Pi rollback is unsupported.".to_owned()));
+                    }
+                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => break,
+                }
+            }
+            emit_session_exited_once(
+                &worker_exited,
+                worker_sink.as_ref(),
+                &worker_thread_id,
+                exit_reason.as_deref(),
+            );
+        })
+        .map_err(|err| {
+            let _ = writer_for_handle.close();
+            format!("failed to spawn Pi worker thread: {err}")
+        })?;
+
+    let steer_fn: SteerSessionFn = Box::new(move |writer, _, _, prompt, _, _| {
+        let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+        let line = json!({
+            "id": steer_id,
+            "type": "steer",
+            "message": prompt,
+        })
+        .to_string();
+        send_oob_steer_line(writer, &pi_oob_waiters, &steer_id, &line)
+    });
+
+    Ok(Arc::new(StdioSessionHandle {
+        codex_turns: None,
+        provider_id: config.provider_id.clone(),
+        thread_id: config.thread_id.clone(),
+        session_id: Arc::new(Mutex::new(config.resume_session_id.clone())),
+        lane: RuntimeLane::PiJsonl,
+        tx: Mutex::new(Some(tx)),
+        worker: Mutex::new(Some(worker)),
+        broker: PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink)),
+        pipe_writer: writer_for_handle,
+        cancel_fn: Box::new(|writer, _, _| writer.write_line(r#"{"type":"abort"}"#)),
+        steer_fn: Some(steer_fn),
+        rollback_fn: None,
+        create_anchor_fn: None,
+        restore_anchor_fn: None,
+        goal_fn: None,
+        voice: None,
+        active_turn_id: Mutex::new(None),
+        cancel_requested,
+        acp_dispatch: None,
+        acp_terminals: None,
+        closed: AtomicBool::new(false),
+        exited_emitted,
+        sink,
+        on_close_hook: None,
+    }))
+}

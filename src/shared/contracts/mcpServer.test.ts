@@ -45,9 +45,11 @@ const CROSSAGENT_TOOL_NAMES = [
 ] as const;
 
 const RUST_NATIVE_MEMORY_ALIAS_TOOLS = new Set(["memory_list", "memory_save", "memory_delete"]);
-const rustAppControlsSource = readFileSync("native/hostd/src/app_controls.rs", "utf8");
+const rustAppControlsSource = ["catalog", "projects"]
+  .map((name) => readFileSync(`native/hostd/src/app_controls/${name}.rs`, "utf8"))
+  .join("\n");
 const rustAdvertisedAppControlsTools = [
-  ...rustAppControlsSource.matchAll(/tool\(\s*\n\s*"([^"]+)"/g),
+  ...rustAppControlsSource.matchAll(/(?:tool|write)\(\s*\n\s*"([^"]+)"/g),
 ]
   .map((match) => match[1]!)
   .filter((name) => !RUST_NATIVE_MEMORY_ALIAS_TOOLS.has(name));
