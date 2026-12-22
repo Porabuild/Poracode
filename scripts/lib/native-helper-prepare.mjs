@@ -26,6 +26,19 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Optional so isolated temp-dir unit tests that copy only this driver keep working.
+const heavyGateUrl = new URL("../heavy-run-gate.mjs", import.meta.url);
+const heavyGate = existsSync(heavyGateUrl) ? await import(heavyGateUrl.href) : null;
+
+export function nativeCargoEnv(env = process.env) {
+  return heavyGate ? heavyGate.localCargoEnv(env) : env;
+}
+
+export function withNativeBuildGateSync(fn, options = {}) {
+  if (!heavyGate) return fn({});
+  return heavyGate.withHeavyGateSync(fn, options);
+}
+
 export const NATIVE_HELPER_TARGETS = {
   win: [
     { arch: "x64", id: "win32-x64", triple: "x86_64-pc-windows-msvc" },
@@ -279,16 +292,24 @@ export function builtBinary(targetDirectory, triple, profile, binaryName, extens
 
 const ALLOWED_OVERRIDE_PROFILES = new Set(["release", "ci-release"]);
 
-export function resolveCargoProfile(baseProfile, env = process.env) {
+export function resolveCargoProfile(baseProfile, env = process.env, { hostOnly = false } = {}) {
   if (baseProfile !== "release") return baseProfile;
   const override = env.PORACODE_NATIVE_CARGO_PROFILE?.trim();
-  if (!override) return baseProfile;
-  if (!ALLOWED_OVERRIDE_PROFILES.has(override)) {
-    throw new Error(
-      `Unsupported PORACODE_NATIVE_CARGO_PROFILE "${override}". Expected one of: ${[...ALLOWED_OVERRIDE_PROFILES].join(", ")}.`,
-    );
+  if (override) {
+    if (!ALLOWED_OVERRIDE_PROFILES.has(override)) {
+      throw new Error(
+        `Unsupported PORACODE_NATIVE_CARGO_PROFILE "${override}". Expected one of: ${[...ALLOWED_OVERRIDE_PROFILES].join(", ")}.`,
+      );
+    }
+    return override;
   }
-  return override;
+  // Local host-only helper builds default to ci-release (no ThinLTO, fast
+  // codegen) so dev/smoke/check loops do not burn minutes of CPU. Packaging,
+  // CI, and explicit PORACODE_NATIVE_CARGO_PROFILE=release retain full release.
+  if (hostOnly && !env.CI && env.PORACODE_RELEASE_BUILD !== "1") {
+    return "ci-release";
+  }
+  return baseProfile;
 }
 
 function freshnessPath(targetDirectory, destination) {
@@ -425,7 +446,7 @@ export function prepareWindowsOrLinux(
           ? ["--features", "windows-desktop"]
           : []),
       ],
-      { env: cargoBuildEnv(platform, target, env) },
+      { env: nativeCargoEnv(cargoBuildEnv(platform, target, env)) },
     );
     for (const [index, binary] of binaries.entries()) {
       copyBuiltBinary(
@@ -487,7 +508,7 @@ export function prepareMac(
       ctx.crateRoot,
       "cargo",
       ["build", "--profile", ctx.profile, "--locked", "--target", triple],
-      { env },
+      { env: nativeCargoEnv(env) },
     );
   }
   mkdirSync(dirname(destination), { recursive: true });
@@ -627,7 +648,10 @@ export function verifyRequested(ctx, spec, expectedVersion, manifest, targets) {
  */
 export function runNativeHelperPrepare(spec, io = {}) {
   const options = parseArgs(io.argv ?? process.argv.slice(2), spec.extraFlags ?? {});
-  const profile = resolveCargoProfile(spec.cargoProfile(options), io.env ?? process.env);
+  const baseEnv = io.env ?? process.env;
+  const profile = resolveCargoProfile(spec.cargoProfile(options), baseEnv, {
+    hostOnly: options.hostOnly,
+  });
   const resourcesRoot = spec.resourcesRoot(options);
   const ctx = {
     repoRoot: spec.repoRoot,
@@ -684,23 +708,50 @@ export function runNativeHelperPrepare(spec, io = {}) {
     throw new Error("Rust cargo/rustup is required to build " + spec.binaryName);
   }
 
-  const env = io.env ?? process.env;
+  const env = baseEnv;
   const targetDirectory = cargoTargetDirectory(spec.crateRoot);
   const fingerprint = helperSourceFingerprint(ctx, targetDirectory, env);
   const skipClean = env.PORACODE_NATIVE_SKIP_CLEAN === "1";
   const macHostArchOnly = env.PORACODE_MAC_HOST_ARCH_ONLY === "1";
-  const built =
+  const allCurrent =
+    !options.force &&
+    (platform === "mac"
+      ? isCurrent(
+          stagedBinary(ctx.resourcesRoot, ctx.binaryName, "darwin-universal"),
+          fingerprint,
+          targetDirectory,
+          ctx.profile,
+          { macHostArchOnly },
+        )
+      : targets.every((target) =>
+          helperBinaries(ctx.binaryName, target.id).every((name) =>
+            isCurrent(
+              stagedBinary(ctx.resourcesRoot, name, target.id),
+              fingerprint,
+              targetDirectory,
+              ctx.profile,
+            ),
+          ),
+        ));
+  const runPrepareBuild = (buildEnv) =>
     platform === "mac"
       ? prepareMac(ctx, fingerprint, options.force, targetDirectory, {
           hostArch,
           macHostArchOnly,
           skipClean,
-          env,
+          env: buildEnv,
         })
       : prepareWindowsOrLinux(ctx, platform, targets, fingerprint, options.force, targetDirectory, {
           skipClean,
-          env,
+          env: buildEnv,
         });
+  // Avoid queuing on the heavy gate when every requested target is already up to date.
+  const built = allCurrent
+    ? runPrepareBuild(env)
+    : withNativeBuildGateSync(
+        (gateEnv) => runPrepareBuild(nativeCargoEnv({ ...env, ...gateEnv })),
+        { command: spec.scriptName, cwd: spec.repoRoot, env },
+      );
   const executable = runnableBinary(ctx, platform);
   if (!executable || !existsSync(executable)) {
     throw new Error(

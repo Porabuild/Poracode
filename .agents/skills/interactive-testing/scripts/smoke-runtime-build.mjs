@@ -1,9 +1,11 @@
-import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import { isBuiltin, createRequire } from "node:module";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { localCargoEnv } from "../../../../scripts/heavy-run-gate.mjs";
 import { resolveSmokeOptimizedHelpers } from "./smoke-runner-cli.mjs";
 import { copyTree, linkBuildDependencies } from "./smoke-runtime-files.mjs";
 
@@ -62,10 +64,11 @@ export async function buildSmokeRuntime({
   const mainBundleDir = join(appRoot, "dist", "main");
   process.chdir(appRoot); // This helper runs in its own managed build process.
   if (process.platform === "win32")
-    await runResourceScripts(appRoot, [
-      ["prepare-pty-job-owner.mjs", "--host-only"],
-      ["prepare-service-launcher.mjs"],
-    ]);
+    await runResourceScripts(
+      appRoot,
+      [["prepare-pty-job-owner.mjs", "--host-only"], ["prepare-service-launcher.mjs"]],
+      localCargoEnv(process.env),
+    );
   const { bundles } = await build({
     cwd: appRoot,
     config: join(appRoot, "tsdown.config.ts"),
@@ -110,6 +113,27 @@ export function smokeRuntimeDependencyRoots(packageManifest, bundles) {
   return [...dependencies];
 }
 
+/**
+ * Resolves a persistent Cargo target directory outside `appRoot` so managed
+ * smoke builds reuse warm dependency artifacts across sessions instead of
+ * cold-compiling every Rust helper into a throwaway directory and deleting it.
+ */
+export function resolveSmokeCargoTargetDir(repoRoot, env = process.env) {
+  const explicit = env.CARGO_TARGET_DIR?.trim();
+  if (explicit) return resolve(explicit);
+  try {
+    const common = execFileSync(
+      "git",
+      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+    ).trim();
+    if (common) return join(common, "poracode-smoke-cargo-target");
+  } catch {
+    // Non-git fixture or detached temp checkout: keep cache outside appRoot.
+  }
+  return join(tmpdir(), "poracode-smoke-cargo-target");
+}
+
 async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
   // Refresh generated resources against this source/build snapshot, never the checkout.
   // Device Hub has no native prepare script; its packaged resources are copied.
@@ -122,7 +146,17 @@ async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
     if (error.code !== "ENOENT") throw error;
   }
   await mkdir(join(appRoot, "resources"), { recursive: true });
-  const nativeBuildDir = join(appRoot, ".native-build");
+  const cargoTargetDir = resolveSmokeCargoTargetDir(repoRoot, process.env);
+  // The snapshot copied every source file freshly into appRoot with current
+  // mtimes, so Cargo rebuilds changed workspace crates accurately without
+  // cleaning shared workspace outputs between the 12 helper scripts.
+  const helperEnv = {
+    ...localCargoEnv(process.env),
+    CARGO_TARGET_DIR: cargoTargetDir,
+    PORACODE_NATIVE_CARGO_PROFILE:
+      process.env.PORACODE_NATIVE_CARGO_PROFILE || (optimizedHelpers ? "release" : "ci-release"),
+    PORACODE_NATIVE_SKIP_CLEAN: process.env.PORACODE_NATIVE_SKIP_CLEAN || "1",
+  };
   await runResourceScripts(
     appRoot,
     [
@@ -131,7 +165,7 @@ async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
         ? ["prepare-computer-use-helper.mjs", "--host-only", "--force"]
         : ["prepare-computer-use-helper.mjs", "--host-only", "--dev", "--force"],
     ],
-    { ...process.env, CARGO_TARGET_DIR: nativeBuildDir },
+    helperEnv,
   );
   if (optimizedHelpers) {
     // A managed Electron shell is a dev shell (VITE_DEV_SERVER_URL is set), so
@@ -141,7 +175,6 @@ async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
       join(appRoot, "resources", "computer-use-helper-dev"),
     );
   }
-  await rm(nativeBuildDir, { recursive: true, force: true });
 }
 
 async function runResourceScripts(appRoot, scripts, env = process.env) {

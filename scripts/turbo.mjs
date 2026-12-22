@@ -28,15 +28,20 @@ const [task, ...args] = process.argv.slice(2);
 const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
 process.env[pathKey] = `${dirname(process.execPath)}${delimiter}${process.env[pathKey] ?? ""}`;
 
+const FAST_TASKS = new Set(["fmt:check", "lint", "typecheck"]);
+
 if (Object.hasOwn(commands, task)) {
   if (process.env.TURBO_HASH) {
-    // Only a cache miss executes here, so cached runs never queue. The gate keeps
-    // parallel worktrees from running these heavy tasks all at once.
+    // Only a cache miss executes here, so cached runs never queue. Fast static
+    // checks use the dedicated fast lane so they never wait behind long builds
+    // or test suites, while full builds serialize on the heavy lane.
     const { runGated } = await import(
       pathToFileURL(join(import.meta.dirname, "heavy-run-gate.mjs")).href
     );
+    const lane = FAST_TASKS.has(task) ? "fast" : "heavy";
     for (const [executable, ...command] of commands[task]) {
       const status = await runGated(executable, [...command, ...args], {
+        lane,
         env: {
           ...process.env,
           ...(executable === process.execPath && command[0] !== "run"

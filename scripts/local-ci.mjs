@@ -8,6 +8,7 @@ import { parse } from "yaml";
 import { collectChanges } from "./test-local.mjs";
 import { pullRequestScope } from "./ci-change-scope.mjs";
 import { jobKey, runJobs } from "./local-ci-runner.mjs";
+import { resolveLockRoot } from "./heavy-run-gate.mjs";
 
 const workflows = ["ci", "native-ci", "browser-layout", "dependency-audit"];
 const setup = new Set([
@@ -260,7 +261,10 @@ async function main() {
         if (type !== "blob") throw new Error("Unsupported Git entry: " + line);
         return [line.slice(tab + 1), fileMode, hash];
       });
-    writeFileSync(`${dir}/plan.json`, JSON.stringify({ sha, jobs, entries }));
+    writeFileSync(
+      `${dir}/plan.json`,
+      JSON.stringify({ sha, jobs, entries, hostGateRoot: resolveLockRoot() }),
+    );
     git("archive", "--format=tar.gz", "-o", `${dir}/source.tar.gz`, sha);
     console.log(dir);
   } else
