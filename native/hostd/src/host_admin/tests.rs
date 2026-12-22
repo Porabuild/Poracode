@@ -1059,13 +1059,43 @@ fn mcp_definitions_apply_schema_defaults_and_refuse_private_fields() {
     assert!(exec_err(&fix.service, 7, add(reserved)).contains("Invalid MCP server name"));
 }
 
-/// A closed loopback port: discovery falls back without leaving the machine.
+/// An MCP server without sign-in metadata that registers any client.
+fn oauth_server_url() -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind MCP server");
+    let address = listener.local_addr().expect("address");
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            // The registration body is JSON and ends the request.
+            while !request.ends_with(b"\r\n\r\n") && !request.ends_with(b"}") {
+                match stream.read(&mut chunk) {
+                    Ok(read) if read > 0 => request.extend_from_slice(&chunk[..read]),
+                    _ => break,
+                }
+            }
+            let (status, body) = if request.starts_with(b"POST ") {
+                ("201 Created", r#"{"client_id":"client"}"#)
+            } else {
+                ("404 Not Found", "")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{address}/mcp")
+}
+
 fn save_oauth_server(fix: &TestFixture) -> String {
     exec_ok(
         &fix.service,
         7,
         json!({ "action": "mcp-add", "server": { "id": "srv", "name": "oauth",
-            "transport": { "type": "http", "url": "http://127.0.0.1:9/mcp" } } }),
+            "transport": { "type": "http", "url": oauth_server_url() } } }),
     );
     exec_ok(
         &fix.service,

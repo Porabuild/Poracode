@@ -1,6 +1,7 @@
 //! The authenticated local control endpoint.
 
 use super::*;
+use crate::socket::PrivateClone as _;
 
 #[derive(Debug)]
 pub(super) struct ControlReceiptSlot {
@@ -306,7 +307,7 @@ pub(super) fn handle_control_connection(
             false,
         )
     } else {
-        let watch = stream.try_clone().ok();
+        let watch = stream.try_clone_private().ok();
         dispatch_control_operation(
             &parsed,
             config,
