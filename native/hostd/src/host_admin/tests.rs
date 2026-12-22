@@ -714,7 +714,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
         instance["config"]["environmentCommands"]["native"],
         json!({ "binary": "/usr/local/bin/my-acp" })
     );
-    assert_ne!(instance["environment"]["TOKEN"]["value"], "abc");
+    assert_ne!(instance["environment"]["TOKEN"]["value"], "fixture-token");
     let configured = exec_ok(
         &fix.service,
         16,
