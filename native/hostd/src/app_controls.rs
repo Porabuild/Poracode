@@ -46,6 +46,7 @@ mod thread_runtime;
 mod threads;
 mod workspaces;
 mod worktrees;
+mod skills;
 
 mod access;
 mod annotations;

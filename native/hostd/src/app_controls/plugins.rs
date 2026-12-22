@@ -7,7 +7,8 @@ mod tests;
 
 use serde_json::{Map, Value, json};
 
-use self::state::{Plugin, merged_overrides};
+use self::state::Plugin;
+pub(super) use self::state::merged_overrides;
 use super::args::{choice, only, opt_bool, opt_str};
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;

@@ -17,7 +17,7 @@ fn allows(allowed: &Value, value: &str) -> bool {
 }
 
 /// Project switches beneath the thread's own choices.
-pub(super) fn merged_overrides(
+pub(in crate::app_controls) fn merged_overrides(
     project: Option<&Value>,
     thread: Option<&Value>,
 ) -> Map<String, Value> {
