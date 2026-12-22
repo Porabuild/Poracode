@@ -1,9 +1,10 @@
 # Standalone server: run, install, operate
 
-The standalone server (`dist/main/server.cjs`, built from `src/server/cli.ts`)
-owns one Poracode profile outside any Electron checkout. It serves the remote
-API and the bundled web client, and it is the artifact behind the `poracode`
-launcher. This runbook is the contract for **choosing a mode, installing the
+The standalone server is the native `poracode` CLI and the Rust host
+(`poracode-hostd`). It owns one Poracode profile outside any Electron checkout,
+and serves the remote API and the bundled web client. `dist/main/server.cjs`
+(built from `src/server/cli.ts`) holds the commands the native CLI does not
+implement. This runbook is the contract for **choosing a mode, installing the
 release artifact, running it as a service, and operating it**: configuration,
 service units, stop semantics, diagnostics, backup, and upgrades. Platform
 support and qualification status are in §10.
@@ -16,7 +17,7 @@ story is in [REMOTE_ARCHITECTURE.md](./REMOTE_ARCHITECTURE.md).
 
 | Mode                            | Use it for                                                                         | Section |
 | ------------------------------- | ---------------------------------------------------------------------------------- | ------- |
-| One-line installer              | quickest install; self-contained archive with its own Node, no npm or compiler     | §2.1    |
+| One-line installer              | quickest install; self-contained archive with the native CLI, no npm or compiler   | §2.1    |
 | `npx` launcher (`poracode`)     | try without installing; version-pinned self-contained runtime                      | §2.2    |
 | Release artifact service prefix | supported production deployment; immutable release directories, verified upgrades  | §3–§4   |
 | Container image                 | container hosts; built from the Linux tarball, no compiler                         | §5      |
@@ -32,16 +33,20 @@ namespace and the server owns its `<namespace>.host-v1` root (§3.1).
 Every release publishes one **self-contained archive** per target:
 `poracode-<version>-<target>.tar.gz` (`.zip` for Windows) for `darwin-arm64`,
 `darwin-x64`, `linux-x64`, `linux-arm64` and `win32-x64`, plus `SHA256SUMS`.
-Each archive is the qualified server tarball (§3.1) with its dependency closure
-already installed, the native overlay applied, the Claude Code platform
-binaries pruned (the server launches the user's own `claude`, as the desktop
-app does), a pinned Node.js under `runtime/`, a `bin/poracode` launcher and a
-`standalone.json` marker. `scripts/build-standalone-archive.mjs` derives it from
-the exact qualified tarball on a native runner for each target (npm optional
-dependencies and the overlay follow the build host); the release workflow then
-qualifies it with its own Node and no host Node or npm on PATH, and
-`standalone-<target>.json` records its provenance. Installing it needs no
-Node, npm, registry access or compiler. musl Linux is not published.
+Each archive is the qualified server tarball (§3.1) with the native CLI added as
+`bin/poracode` and a `standalone.json` marker (format 2). It ships no Node.js and
+no `node_modules`. `scripts/build-standalone-archive.mjs` derives it from the
+exact qualified tarball on a native runner for each target; the release workflow
+then qualifies it with no host Node on `PATH`, and `standalone-<target>.json`
+records its provenance. Installing it needs no Node, npm, registry access or
+compiler. musl Linux is not published.
+
+`serve`, `relay`, `service`, `stop`, `up`, `update`, `uninstall` and `upgrade`
+always run natively. Commands the native CLI does not implement, such as `run`,
+`-p`, `tui`, `sessions`, `projects`, `providers`, `auth`, `mcp`, `plugins`,
+`clients`, `pairings`, `configure` and `init-tls`, run in the bundled
+`lib/server.cjs`. They need Node.js at or above `engines.node` on `PATH`, or the
+one named by `PORACODE_NODE_PATH`.
 
 ### 2.1 One-line installer
 
@@ -50,9 +55,8 @@ curl -fsSL https://poracode.com/install.sh | sh   # macOS, Linux (glibc)
 irm https://poracode.com/install.ps1 | iex        # Windows PowerShell 5.1+
 ```
 
-On Linux the bundled Node.js needs glibc and the `libatomic1` package; minimal
-images such as `debian:bookworm-slim` lack it (`apt-get install libatomic1`),
-and the installer names a missing library in its failure message.
+Linux archives need glibc. The installer names a missing library in its failure
+message.
 
 Stable releases before 2.0.0 do not include these archives; until a 2.x stable
 release is out, install the nightly train:
@@ -104,7 +108,7 @@ drain, candidate admission and rollback rules apply. The side-by-side path
 keeps the previous release for a manual rollback and removes older
 self-contained releases (a release still in use is left in place); the
 `upgrade` path keeps every release, because a registered service may still
-launch an earlier release's Node.
+launch an earlier release.
 
 `poracode up [--tailnet | --lan | --local-only] [--relay-url URL]` makes such an
 install reachable from other devices in one step and keeps its server running
@@ -171,9 +175,10 @@ contains no server code and no native modules: it resolves the self-contained
 archive pinned to its own version in `runtime-manifest.json` (format 2), downloads
 it from the matching GitHub release, verifies its sha256, installs it atomically
 into a versioned cache through the archive's own installer, and then hands the
-terminal to the artifact's server CLI running on the archive's bundled Node. The
-launcher itself only needs Node.js 20.11 or newer. A format-1 manifest (the
-npm-installed tarball, run on the host Node) is still read.
+terminal to the archive's `bin/poracode`. The launcher itself only needs Node.js
+20.11 or newer; the commands listed in §2 that run in `lib/server.cjs` need the
+newer Node. A format-1 manifest (the npm-installed tarball, run on the host
+Node) is still read.
 
 ```sh
 npx poracode@<version>                 # TUI in a terminal; serve without opening when non-interactive
@@ -331,17 +336,16 @@ holds one immutable release directory per version plus a `current` symlink:
 │   ├── npm-shrinkwrap.json        frozen transitive dependency closure
 │   ├── lib/                       built CommonJS bundles for the release (immutable)
 │   │   ├── server.cjs             the server entry (CLI + headless host)
-│   │   ├── supervisor.cjs         the forked supervisor
-│   │   ├── *.cjs / *.mjs          shared chunks and worker entries
+│   │   ├── *.cjs / *.mjs          shared chunks, Node sidecar and worker entries
 │   │   └── *.ssh-runtime-manifest.json   build declarations the assembly unions
-│   ├── resources/                 read-only assets forwarded to supervisors
+│   ├── resources/                 native binaries and read-only assets
 │   │   ├── wsl-helpers/           required (SSH capability)
 │   │   ├── agent-plugins/         required (SSH capability)
 │   │   ├── computer-use-helper/   required (computer-use capability)
 │   │   ├── skills/                optional (absent = feature simply unavailable)
 │   │   └── plugins/               optional
 │   ├── renderer/                  bundled web client served at the same origin
-│   ├── native-overlay/            verified prebuilt native bindings (§3.4)
+│   ├── native-overlay/            verified overlay manifest (§3.4)
 │   ├── scripts/                   install-server-prefix.mjs, server-release-install.mjs,
 │   │                              server-native-overlay.mjs
 │   ├── packaging/systemd/         poracode-server.service (shipped unit, §4.1)
@@ -354,8 +358,7 @@ holds one immutable release directory per version plus a `current` symlink:
 `lib/` contents are exactly the files declared by the
 `*.ssh-runtime-manifest.json` build declarations (hash- and byte-verified
 during assembly), and `package.json` pins every runtime dependency to the
-version installed in the packaging checkout — plus `node-pty` and
-`better-sqlite3` unconditionally. Assembly also writes
+version installed in the packaging checkout. Assembly also writes
 `server-artifact.json` next to the tarball: version, source revision, platform,
 targets, dependency pins, native-overlay targets, web-client identity, and the
 tarball sha256. That file is the provenance record installers and qualification
@@ -400,12 +403,13 @@ this recipe per machine family:
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
-bash scripts/ci-rebuild-node-pty.sh                       # CI retries this 3x on flake
 bun run codex-protocol:gen
 bun run build:web                          # builds the web client and dist/main
 node scripts/prepare-server-native.mjs --require-target <target>  # repeat per target
-bun run prepare:package-assets             # wsl-helpers + agent-plugins + host PTY owner
+bun run prepare:package-assets             # wsl-helpers + agent-plugins + native helpers
 bun run prepare:computer-use-helper
+node scripts/prepare-cli.mjs --host-only --require
+node scripts/prepare-relay.mjs --host-only --require
 node scripts/assemble-server-tarball.mjs --target <target>
 ls -lh dist/poracode-server-*.tar.gz dist/server-artifact.json
 ```
@@ -417,12 +421,9 @@ asset preparation reuses matching bytes. Partial, future or changed cached
 artifacts are preserved and refused. Every advertised Windows target must have
 its matching PTY owner; the assembler does not substitute another architecture.
 
-`--require-target` fails the build when a staged native binding for an
-advertised target is missing, and the assembler fails when either native module
-(`node-pty`, `better-sqlite3`) does not cover every advertised target. Linux
-arm64 is cross-built in an emulated container in CI; a native arm64 build
-compiles the same binding locally. The tarball contains **no `node_modules`**:
-the frozen `npm-shrinkwrap.json` plus the shipped native overlay make a
+`--require-target` fails the build when the overlay manifest does not cover an
+advertised target. Linux arm64 helpers are cross-built in CI. The tarball
+contains **no `node_modules`**: the frozen `npm-shrinkwrap.json` makes a
 target-side install compiler-free. The staged tree also ships the thin prefix
 installer (`scripts/install-server-prefix.mjs` plus its two imports) and the
 unit at `packaging/systemd/poracode-server.service`, so §3.3 and §4 run from
@@ -434,7 +435,7 @@ rather than the web client, and the default artifact serves the bundled client.
 
 Requirements: Node.js >= 26.13 on PATH (or a known absolute path), `npm`, and
 `tar`. No C/C++ toolchain, Python, or `node-gyp` is needed — the artifact ships
-verified prebuilt bindings — and no repository checkout is needed: the artifact
+verified native binaries — and no repository checkout is needed: the artifact
 ships the installer and its imports under `scripts/`, and the unit under
 `packaging/systemd/`. The host needs access to the npm registry (or a mirror)
 for the frozen dependency closure.
@@ -475,9 +476,7 @@ the upgrade path, the qualification script, and the Dockerfile:
    safely;
 2. `npm install --omit=dev --ignore-scripts --no-audit --no-fund` against
    `npm-shrinkwrap.json` (no package install script ever runs);
-3. apply the verified `native-overlay/` for this host's platform-arch (each
-   copied binding is re-hashed; the overlay's wrapper versions must equal the
-   package pins);
+3. apply the verified `native-overlay/` manifest for this host's platform-arch;
 4. point `<prefix>/current` at the new `<prefix>/releases/<id>`.
 
 Verify the install without a checkout or ancestor `node_modules`:
@@ -488,10 +487,6 @@ node /opt/poracode/current/lib/server.cjs doctor --json
 
 `doctor` exits non-zero on any `error` check. If a layout is wrong, the server
 refuses to start with a `ServerLayoutError` naming the problem.
-
-A custom `better-sqlite3` N-API binary can be forced with
-`PORACODE_BETTER_SQLITE3_NATIVE_BINDING` (validated at open; a missing file
-fails loudly).
 
 #### Windows (win32-x64)
 
@@ -576,14 +571,10 @@ Notes:
 
 ### 3.4 Native closure
 
-The `native-overlay/` directory carries the bindings the install applies:
-`node-pty` (formatVersion 2 manifest: one staged target per machine shape) and
-`better-sqlite3` (wrapper-version manifest; better-sqlite3 13 ships its own
-N-API prebuilds, which the install validates). Overlay wrapper versions are
-checked against the stage `package.json` pins and mismatch fails closed. glibc
-and musl Linux are distinct target keys (`linux-*` vs `linuxmusl-*`), so a
-tarball that does not stage the host's shape fails at install instead of
-loading the wrong binding.
+The host and its helpers are Rust binaries under `resources/`, one directory per
+target; SQLite is compiled into them. There are no Node native modules. The
+`native-overlay/` manifest still records the covered targets. glibc and musl
+Linux are distinct target keys (`linux-*` vs `linuxmusl-*`).
 
 ## 4. systemd / launchd service
 
@@ -691,7 +682,7 @@ redacted recent-errors tail (systemd units can equivalently
 The default bind is loopback. A non-loopback bind is refused at startup unless
 the surface is encrypted or the exposure is explicitly acknowledged — the same
 rule applies to config resolution, `RemoteAccessServer` startup, and `doctor`
-(`src/host/remote/config.ts`). To serve LAN clients, configure TLS:
+(`src/shared/host/remote/config.ts`). To serve LAN clients, configure TLS:
 
 ```sh
 # Generate self-signed material under the owned profile (key 0600).
@@ -728,7 +719,9 @@ launchd's stop) is the external bound for that case, and a direct foreground
 `node …/server.cjs` run has no such watchdog. Connected remote clients receive
 a WebSocket going-away close (RFC 6455 1001) before the connection grace ends; a
 socket that ignores it is terminated at that grace, so the announcement never
-extends the stop budget.
+extends the stop budget. The drain deadline belongs to the `server.cjs` entry.
+Gap: native `poracode serve` has no in-process deadline, so only the service
+manager bounds it.
 
 **Stop by command.** `poracode-server stop` (`node lib/server.cjs stop`, or
 `poracode stop` through the launcher) finds the authenticated owner of the
@@ -1522,7 +1515,7 @@ effects; the CLI does not parse `launchctl print`. Native enablement overrides
 are reported as unknown, rather than inferred from the saved plist. The existing
 manual service recipes in section 4 are separate from this registration.
 
-The service runs verified Node from the selected `current` release, an explicit
+The service runs the verified release selected by `current`, with an explicit
 profile selection, and an optional absolute `--config` path supplied
 at installation. Run installation using native Node.js; an Electron-hosted CLI is
 refused before registration because its run-as-node mode is not persisted.
@@ -1578,6 +1571,12 @@ this workflow; do not use them to mutate a registered prefix.
 
 ## 8. Diagnostics and backup
 
+This section describes the `server.cjs` commands (`node lib/server.cjs doctor`,
+`backup`). The native `poracode doctor` and `poracode backup` are separate and
+smaller: native `backup` takes `--root`/`--out`, copies the state files byte for
+byte, and refuses a live owner without `--allow-live`
+(`native/poracode-cli/src/backup.rs`).
+
 ### 8.1 `doctor` (read-only)
 
 `doctor` never acquires the owner lease, never writes, and never opens the
@@ -1631,8 +1630,8 @@ Reading/output failures exit nonzero and report on stderr, including with
 Local administration also works with a running desktop owner. Select the
 app's exact profile namespace using `--base-dir`; provider configuration/auth,
 clients, independent pairing grants, plugin/MCP and session commands use the
-existing backend and stores. Main keeps the owner lease and native key
-adoption; its fenced backend serves the authenticated administration listener
+existing host and stores. Main keeps the owner lease and native key adoption;
+its host serves the authenticated administration listener
 and joins cancelled work before closing. No second database writer is opened.
 An older owner without administration refuses and stays running.
 

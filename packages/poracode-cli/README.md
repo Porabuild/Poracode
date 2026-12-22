@@ -85,15 +85,14 @@ download path.
   `runtime-manifest.json`, downloads it from the matching GitHub release,
   verifies its sha256, installs it atomically into a versioned cache through
   the archive's own installer (no npm install), and then executes the
-  artifact's server CLI on the archive's bundled Node. The launcher itself
-  needs only Node.js 20.11 or newer; nothing else is required on the host.
+  archive's native `bin/poracode`. The launcher itself needs Node.js 20.11 or
+  newer. The archive ships no Node.js: commands the native CLI does not
+  implement need a newer Node.js (`engines.node`) on the host.
 - Without installing anything permanent, `npx poracode@latest` runs the newest
-  release and `npx poracode@nightly` the nightly train. For a permanent command
-  without Node at all, use `curl -fsSL https://poracode.com/install.sh | sh`
+  release and `npx poracode@nightly` the nightly train. For a permanent command,
+  use `curl -fsSL https://poracode.com/install.sh | sh`
   (Windows: `irm https://poracode.com/install.ps1 | iex`). The downloaded
-  runtime is the same self-contained archive, so on Linux it needs glibc and
-  `libatomic1`; minimal images such as `debian:bookworm-slim` lack it
-  (`apt-get install libatomic1`).
+  runtime is the same self-contained archive, so on Linux it needs glibc.
 - The cache lives beside the install prefix at `<storage root>/runtime-cache/<version>/<target>`,
   separate from all profiles. A verified install is reused without network
   access. `PORACODE_RUNTIME_CACHE_DIR` overrides the cache root.
