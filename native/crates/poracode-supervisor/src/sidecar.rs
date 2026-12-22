@@ -12,8 +12,8 @@
 //! - [`SidecarRequest`] and [`SidecarEvent`] are the newline-delimited JSON
 //!   frames exchanged with the sidecar. Requests carry `hello`,
 //!   `start_session`, `send_prompt`, `cancel`, and `shutdown`; events stream
-//!   `hello`, `session_started`, `text_delta`, `tool_call`, `turn_completed`,
-//!   and `error`.
+//!   `hello`, `session_started`, `runtime_event`, `session_status`,
+//!   `turn_completed`, and `error`.
 //! - [`SidecarLifecycle`] is the state machine that enforces the ordering and
 //!   decides when an idle process is reaped.
 //!
@@ -28,8 +28,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Version of the request/event contract in this module.
-pub const SIDECAR_PROTOCOL_VERSION: u32 = 4;
+/// Version of the request/event contract in this module; keep equal to the
+/// TypeScript `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text,
+/// tool, request and warning events with `runtime_event` carrying any canonical
+/// `RuntimeEvent`, so neither side can read the other's version 4 stream.
+pub const SIDECAR_PROTOCOL_VERSION: u32 = 5;
 
 /// A validated WSL location for a provider launched inside a distribution.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -172,7 +175,7 @@ pub enum SidecarRequest {
         rpc_id: String,
         /// Session that owns the request.
         session_id: String,
-        /// Request identifier opened via `request_opened`.
+        /// Request identifier opened via `request.opened`.
         request_id: String,
         /// Normalized reply payload accepted by the provider handle.
         response: Value,
@@ -277,42 +280,13 @@ pub enum SidecarEvent {
         /// Session that is now live.
         session_id: String,
     },
-    /// Incremental assistant text for one turn.
-    TextDelta {
-        /// Session that produced the text.
-        session_id: String,
-        /// Turn the text belongs to.
-        turn_id: String,
-        /// Appended text.
-        delta: String,
-    },
-    /// A tool call started, completed, or failed.
-    ToolCall {
-        /// Session that produced the call.
-        session_id: String,
-        /// Turn the call belongs to.
-        turn_id: String,
-        /// Vendor tool-call id, stable across status updates.
-        tool_call_id: String,
-        /// Tool name as reported by the agent.
-        name: String,
-        /// Current phase of the call.
-        status: SidecarToolCallStatus,
-        /// Structured tool input, when the agent reports it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        input: Option<Value>,
-        /// Structured tool output, when reported.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        result: Option<Value>,
-    },
-    /// An allowlisted canonical runtime update for one turn.
+    /// One canonical `RuntimeEvent` (`src/shared/contracts/runtimeEvent.ts`),
+    /// inside a host turn or not.
     RuntimeEvent {
-        /// Session that produced the update.
+        /// Session that produced the event.
         session_id: String,
-        /// Turn that produced the update.
-        turn_id: String,
-        /// Only reasoning, consumption and context updates are accepted.
-        event: SidecarRuntimeEvent,
+        /// The event as the provider reported it.
+        event: Value,
     },
     /// A turn finished and the session is idle again.
     TurnCompleted {
@@ -323,24 +297,6 @@ pub enum SidecarEvent {
         /// Normalized stop reason, when the agent reports one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<String>,
-    },
-    /// An interactive request (approval, question, elicitation) opened on the session.
-    RequestOpened {
-        /// Session that opened the request.
-        session_id: String,
-        /// Provider request identifier used for `resolve_server_request`.
-        request_id: String,
-        /// Normalized request method/kind (e.g. `item/tool/requestUserInput`).
-        method: String,
-        /// Provider-supplied request parameters.
-        params: Value,
-    },
-    /// A previously opened interactive request resolved on the session.
-    RequestResolved {
-        /// Session that owned the request.
-        session_id: String,
-        /// Identifier of the resolved request.
-        request_id: String,
     },
     /// Session-level status, attention, or resume-reference update.
     SessionStatus {
@@ -354,15 +310,6 @@ pub enum SidecarEvent {
         /// Vendor session id when discovered or refreshed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_session_id: Option<String>,
-    },
-    /// An advisory that can arrive after the turn has completed.
-    SessionWarning {
-        /// Session that owns the warning.
-        session_id: String,
-        /// User-facing notice.
-        message: String,
-        /// Warning presentation requested by the sidecar.
-        presentation: String,
     },
     /// Correlated reply to an interactive or control RPC (`resolve_server_request`,
     /// `steer_turn`, `rollback`, `create_revert_anchor`, `restore_revert_anchor`).
@@ -395,38 +342,7 @@ pub enum SidecarEvent {
     },
 }
 
-/// Canonical runtime updates supported by the sidecar bridge.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type")]
-pub enum SidecarRuntimeEvent {
-    /// Incremental reasoning text.
-    #[serde(rename = "content.delta", rename_all = "camelCase")]
-    ContentDelta {
-        /// Provider item identifier.
-        item_id: String,
-        /// Content stream kind.
-        stream: String,
-        /// Reasoning text.
-        delta: String,
-        /// Whether the text replaces the previous snapshot.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        replace: Option<bool>,
-    },
-    /// Token consumption reported by the provider.
-    #[serde(rename = "usage.spent")]
-    UsageSpent {
-        /// Canonical consumption record.
-        usage: Box<SidecarUsage>,
-    },
-    /// Current context occupancy.
-    #[serde(rename = "context.updated")]
-    ContextUpdated {
-        /// Canonical context usage.
-        usage: SidecarContextUsage,
-    },
-}
-
-/// Provider-reported consumption for a sidecar turn.
+/// Shape a forwarded `usage.spent` record must have.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidecarUsage {
@@ -500,7 +416,7 @@ pub struct SidecarUsageHelper {
     pub crew_role_id: Option<String>,
 }
 
-/// Current context window occupancy.
+/// Shape a forwarded `context.updated` record must have.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidecarContextUsage {
@@ -536,18 +452,6 @@ impl SidecarEvent {
     pub fn to_line(&self) -> Result<String, SidecarWireError> {
         encode_line(self)
     }
-}
-
-/// Phase of one streamed tool call.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SidecarToolCallStatus {
-    /// The tool is still executing.
-    Running,
-    /// The tool returned successfully.
-    Completed,
-    /// The tool returned an error.
-    Failed,
 }
 
 /// A malformed line or an unencodable NDJSON frame.
@@ -1357,28 +1261,9 @@ mod tests {
             SidecarEvent::SessionStarted {
                 session_id: "session-1".to_owned(),
             },
-            SidecarEvent::TextDelta {
+            SidecarEvent::RuntimeEvent {
                 session_id: "session-1".to_owned(),
-                turn_id: "turn-1".to_owned(),
-                delta: "partial".to_owned(),
-            },
-            SidecarEvent::ToolCall {
-                session_id: "session-1".to_owned(),
-                turn_id: "turn-1".to_owned(),
-                tool_call_id: "call-1".to_owned(),
-                name: "read_file".to_owned(),
-                status: SidecarToolCallStatus::Running,
-                input: Some(json!({ "path": "src/lib.rs" })),
-                result: None,
-            },
-            SidecarEvent::ToolCall {
-                session_id: "session-1".to_owned(),
-                turn_id: "turn-1".to_owned(),
-                tool_call_id: "call-1".to_owned(),
-                name: "read_file".to_owned(),
-                status: SidecarToolCallStatus::Completed,
-                input: None,
-                result: None,
+                event: json!({"type":"content.delta","delta":"partial"}),
             },
             SidecarEvent::TurnCompleted {
                 session_id: "session-1".to_owned(),
@@ -1414,27 +1299,24 @@ mod tests {
     }
 
     #[test]
-    fn runtime_updates_accept_only_canonical_fields() {
-        let event = SidecarEvent::parse_line(
-            r#"{"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"usage.spent","threadId":"foreign","usage":{"counterKind":"per-call","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample","extra":"ignored"}}}"#,
-        )
-        .expect("decode usage");
-        let encoded: Value = serde_json::from_str(&event.to_line().expect("encode usage"))
-            .expect("decode encoded usage");
-        assert_eq!(encoded["event"]["usage"]["counter"], 7);
-        assert!(encoded["event"]["usage"].get("extra").is_none());
-        assert!(encoded["event"].get("threadId").is_none());
-        assert!(SidecarEvent::parse_line(
-            r#"{"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"turn.completed"}}"#
-        ).is_err());
-        let tool = SidecarEvent::parse_line(
-            r#"{"type":"tool_call","sessionId":"s","turnId":"t","toolCallId":"c","name":"read","status":"completed","result":{"ok":true}}"#,
-        ).expect("decode tool result");
+    fn runtime_events_pass_through_with_every_field() {
+        let line = r#"{"type":"runtime_event","sessionId":"s","event":{"type":"item.started","threadId":"t","itemId":"child","itemType":"file_change","parentItemId":"agent","payload":{"changes":[1]}}}"#;
+        let event = SidecarEvent::parse_line(line).expect("decode event");
         assert_eq!(
-            serde_json::from_str::<Value>(&tool.to_line().expect("encode tool")).expect("json")["result"]
-                ["ok"],
-            true
+            serde_json::from_str::<Value>(&event.to_line().expect("encode")).expect("json"),
+            serde_json::from_str::<Value>(line).expect("json")
         );
+    }
+
+    #[test]
+    fn version_4_event_frames_are_refused() {
+        for line in [
+            r#"{"type":"text_delta","sessionId":"s","turnId":"t","delta":"x"}"#,
+            r#"{"type":"tool_call","sessionId":"s","turnId":"t","toolCallId":"c","name":"n","status":"running"}"#,
+            r#"{"type":"request_opened","sessionId":"s","requestId":"r","method":"m","params":{}}"#,
+        ] {
+            assert!(SidecarEvent::parse_line(line).is_err(), "{line}");
+        }
     }
 
     #[test]
@@ -1511,25 +1393,17 @@ mod tests {
             })
         );
 
-        let event = SidecarEvent::ToolCall {
+        let event = SidecarEvent::RuntimeEvent {
             session_id: "session-1".to_owned(),
-            turn_id: "turn-1".to_owned(),
-            tool_call_id: "call-1".to_owned(),
-            name: "read_file".to_owned(),
-            status: SidecarToolCallStatus::Failed,
-            input: None,
-            result: None,
+            event: json!({"type":"turn.completed","turnId":"turn-1"}),
         };
         let encoded: Value = serde_json::from_str(&event.to_line().expect("encode")).expect("json");
         assert_eq!(
             encoded,
             json!({
-                "type": "tool_call",
+                "type": "runtime_event",
                 "sessionId": "session-1",
-                "turnId": "turn-1",
-                "toolCallId": "call-1",
-                "name": "read_file",
-                "status": "failed"
+                "event": {"type":"turn.completed","turnId":"turn-1"}
             })
         );
     }
@@ -1592,7 +1466,7 @@ mod tests {
             Err(SidecarWireError::MalformedJson { .. })
         ));
         assert!(matches!(
-            SidecarEvent::parse_line(r#"{"type":"text_delta","sessionId":"s"}"#),
+            SidecarEvent::parse_line(r#"{"type":"runtime_event","sessionId":"s"}"#),
             Err(SidecarWireError::MalformedJson { .. })
         ));
     }
@@ -1664,16 +1538,6 @@ mod tests {
         }
 
         let events = [
-            SidecarEvent::RequestOpened {
-                session_id: "s-1".into(),
-                request_id: "req-1".into(),
-                method: "item/tool/requestUserInput".into(),
-                params: json!({ "question": "Proceed?" }),
-            },
-            SidecarEvent::RequestResolved {
-                session_id: "s-1".into(),
-                request_id: "req-1".into(),
-            },
             SidecarEvent::SessionStatus {
                 session_id: "s-1".into(),
                 status: "working".into(),

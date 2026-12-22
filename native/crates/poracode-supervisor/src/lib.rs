@@ -126,7 +126,7 @@ pub use session_registry::{
 pub use sidecar::{
     DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_CONCURRENT_SESSIONS, SIDECAR_PROTOCOL_VERSION,
     SidecarEvent, SidecarLifecycle, SidecarLifecycleError, SidecarLifecycleState, SidecarPolicy,
-    SidecarRequest, SidecarToolCallStatus, SidecarWireError,
+    SidecarRequest, SidecarWireError,
 };
 pub use skills_scanner::{
     DiscoveredSkill, MAX_SKILL_FILE_BYTES, MAX_SKILL_SCAN_DEPTH, SKILL_FILE_NAME, scan_skills,

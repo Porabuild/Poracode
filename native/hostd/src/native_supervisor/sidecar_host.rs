@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use poracode_supervisor::sidecar::{
     SIDECAR_PROTOCOL_VERSION, SidecarEvent, SidecarLifecycle, SidecarLifecycleState, SidecarPolicy,
-    SidecarRequest, SidecarRuntimeEvent, SidecarToolCallStatus, SidecarWslLocation,
+    SidecarRequest, SidecarWslLocation,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -127,40 +127,11 @@ pub trait SidecarSessionSink: Send + Sync {
     /// The sidecar acknowledged `start_session`.
     fn on_session_started(&self, session_id: &str);
 
-    /// Incremental assistant text for `turn_id`.
-    fn on_text_delta(&self, session_id: &str, turn_id: &str, delta: &str);
-
-    /// A tool call started, completed, or failed.
-    #[allow(clippy::too_many_arguments)]
-    fn on_tool_call(
-        &self,
-        session_id: &str,
-        turn_id: &str,
-        tool_call_id: &str,
-        name: &str,
-        status: SidecarToolCallStatus,
-        input: Option<&Value>,
-        result: Option<&Value>,
-    );
-
-    /// An allowlisted reasoning, consumption or context update for a turn.
-    fn on_runtime_event(&self, _session_id: &str, _turn_id: &str, _event: &SidecarRuntimeEvent) {}
+    /// One canonical `RuntimeEvent`, inside a host turn or not.
+    fn on_runtime_event(&self, session_id: &str, event: Value);
 
     /// A turn completed and the session is idle again.
     fn on_turn_completed(&self, session_id: &str, turn_id: &str, stop_reason: Option<&str>);
-
-    /// An interactive request opened on the session (`request.opened`).
-    fn on_request_opened(
-        &self,
-        _session_id: &str,
-        _request_id: &str,
-        _method: &str,
-        _params: &Value,
-    ) {
-    }
-
-    /// A pending interactive request resolved on the session (`request.resolved`).
-    fn on_request_resolved(&self, _session_id: &str, _request_id: &str) {}
 
     /// Session status, attention, or vendor resume reference updated.
     fn on_session_status(
@@ -171,9 +142,6 @@ pub trait SidecarSessionSink: Send + Sync {
         _provider_session_id: Option<&str>,
     ) {
     }
-
-    /// A user-facing advisory, including one received after a turn ends.
-    fn on_session_warning(&self, _session_id: &str, _message: &str) {}
 
     /// A session-level or sidecar-level error arrived.
     fn on_error(&self, session_id: Option<&str>, code: &str, message: &str, fatal: bool);
@@ -1221,58 +1189,14 @@ fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarE
                 sink.on_session_started(&session_id);
             }
         }
-        SidecarEvent::TextDelta {
-            session_id,
-            turn_id,
-            delta,
-        } => {
+        SidecarEvent::RuntimeEvent { session_id, event } => {
             let Some(state) = event_state(inner, generation) else {
                 return;
             };
             let sink = state.sessions.get(&session_id).cloned();
             drop(state);
             if let Some(sink) = sink {
-                sink.on_text_delta(&session_id, &turn_id, &delta);
-            }
-        }
-        SidecarEvent::ToolCall {
-            session_id,
-            turn_id,
-            tool_call_id,
-            name,
-            status,
-            input,
-            result,
-        } => {
-            let Some(state) = event_state(inner, generation) else {
-                return;
-            };
-            let sink = state.sessions.get(&session_id).cloned();
-            drop(state);
-            if let Some(sink) = sink {
-                sink.on_tool_call(
-                    &session_id,
-                    &turn_id,
-                    &tool_call_id,
-                    &name,
-                    status,
-                    input.as_ref(),
-                    result.as_ref(),
-                );
-            }
-        }
-        SidecarEvent::RuntimeEvent {
-            session_id,
-            turn_id,
-            event,
-        } => {
-            let Some(state) = event_state(inner, generation) else {
-                return;
-            };
-            let sink = state.sessions.get(&session_id).cloned();
-            drop(state);
-            if let Some(sink) = sink {
-                sink.on_runtime_event(&session_id, &turn_id, &event);
+                sink.on_runtime_event(&session_id, event);
             }
         }
         SidecarEvent::TurnCompleted {
@@ -1287,34 +1211,6 @@ fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarE
             drop(state);
             if let Some(sink) = sink {
                 sink.on_turn_completed(&session_id, &turn_id, stop_reason.as_deref());
-            }
-        }
-        SidecarEvent::RequestOpened {
-            session_id,
-            request_id,
-            method,
-            params,
-        } => {
-            let Some(state) = event_state(inner, generation) else {
-                return;
-            };
-            let sink = state.sessions.get(&session_id).cloned();
-            drop(state);
-            if let Some(sink) = sink {
-                sink.on_request_opened(&session_id, &request_id, &method, &params);
-            }
-        }
-        SidecarEvent::RequestResolved {
-            session_id,
-            request_id,
-        } => {
-            let Some(state) = event_state(inner, generation) else {
-                return;
-            };
-            let sink = state.sessions.get(&session_id).cloned();
-            drop(state);
-            if let Some(sink) = sink {
-                sink.on_request_resolved(&session_id, &request_id);
             }
         }
         SidecarEvent::SessionStatus {
@@ -1335,23 +1231,6 @@ fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarE
                     attention.as_deref(),
                     provider_session_id.as_deref(),
                 );
-            }
-        }
-        SidecarEvent::SessionWarning {
-            session_id,
-            message,
-            presentation,
-        } => {
-            if presentation != "notice" || message.is_empty() || message.len() > 8192 {
-                return;
-            }
-            let Some(state) = event_state(inner, generation) else {
-                return;
-            };
-            let sink = state.sessions.get(&session_id).cloned();
-            drop(state);
-            if let Some(sink) = sink {
-                sink.on_session_warning(&session_id, &message);
             }
         }
         SidecarEvent::RpcResult {
@@ -1516,8 +1395,7 @@ mod tests {
     #[derive(Default)]
     struct RecordedEvents {
         started: Vec<String>,
-        deltas: Vec<(String, String, String)>,
-        tool_calls: Vec<(String, String, String, String, SidecarToolCallStatus)>,
+        runtime: Vec<(String, Value)>,
         completed: Vec<(String, String, Option<String>)>,
         errors: Vec<(Option<String>, String, String, bool)>,
     }
@@ -1562,32 +1440,10 @@ mod tests {
             self.cv.notify_all();
         }
 
-        fn on_text_delta(&self, session_id: &str, turn_id: &str, delta: &str) {
-            lock_unpoisoned(&self.events).deltas.push((
-                session_id.to_owned(),
-                turn_id.to_owned(),
-                delta.to_owned(),
-            ));
-            self.cv.notify_all();
-        }
-
-        fn on_tool_call(
-            &self,
-            session_id: &str,
-            turn_id: &str,
-            tool_call_id: &str,
-            name: &str,
-            status: SidecarToolCallStatus,
-            _input: Option<&Value>,
-            _result: Option<&Value>,
-        ) {
-            lock_unpoisoned(&self.events).tool_calls.push((
-                session_id.to_owned(),
-                turn_id.to_owned(),
-                tool_call_id.to_owned(),
-                name.to_owned(),
-                status,
-            ));
+        fn on_runtime_event(&self, session_id: &str, event: Value) {
+            lock_unpoisoned(&self.events)
+                .runtime
+                .push((session_id.to_owned(), event));
             self.cv.notify_all();
         }
 
@@ -1622,7 +1478,7 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "{log}"
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{{"type":"hello","protocolVersion":4,"sidecarVersion":"test-1.0"}}'
+      printf '%s\n' '{{"type":"hello","protocolVersion":5,"sidecarVersion":"test-1.0"}}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -1631,9 +1487,7 @@ while IFS= read -r line; do
     *'"type":"send_prompt"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       tid=$(printf '%s' "$line" | sed -n 's/.*"turnId":"\([^"]*\)".*/\1/p')
-      printf '{{"type":"text_delta","sessionId":"%s","turnId":"%s","delta":"hello "}}\n' "$sid" "$tid"
-      printf '{{"type":"tool_call","sessionId":"%s","turnId":"%s","toolCallId":"tc-1","name":"read_file","status":"running","input":{{"path":"a.txt"}}}}\n' "$sid" "$tid"
-      printf '{{"type":"tool_call","sessionId":"%s","turnId":"%s","toolCallId":"tc-1","name":"read_file","status":"completed"}}\n' "$sid" "$tid"
+      printf '{{"type":"runtime_event","sessionId":"%s","event":{{"type":"content.delta","itemId":"a","stream":"assistant_text","delta":"hello "}}}}\n' "$sid"
       printf '{{"type":"turn_completed","sessionId":"%s","turnId":"%s","stopReason":"end_turn"}}\n' "$sid" "$tid"
       ;;
     *'"type":"cancel"'*)
@@ -1654,6 +1508,41 @@ done
         );
         crate::test_script::write_executable(&script_path, &script);
         script_path
+    }
+
+    #[test]
+    fn a_version_4_sidecar_is_refused_at_hello() {
+        let dir = TempDir::new().expect("temp dir");
+        let script = dir.path().join("old-sidecar.cjs");
+        fs::write(
+            &script,
+            r#"console.log('{"type":"hello","protocolVersion":4,"sidecarVersion":"old"}');
+process.stdin.resume();"#,
+        )
+        .expect("write old sidecar");
+        let manager = SidecarManager::new(
+            SidecarHostConfig::new()
+                .with_script_path(&script)
+                .with_node_executable("node"),
+        );
+        let error = manager
+            .start_session(
+                "sess-1",
+                "thread-1",
+                "cursor",
+                dir.path().to_str().expect("utf8 path"),
+                None,
+                None,
+                &[],
+                RecordingSink::new(),
+            )
+            .expect_err("older sidecar");
+        assert!(
+            error.contains("sidecar protocol version mismatch: expected 5, got 4"),
+            "{error}"
+        );
+        assert_eq!(manager.active_session_count(), 0);
+        manager.clean_shutdown();
     }
 
     #[test]
@@ -2192,16 +2081,15 @@ done
             let recorded = lock_unpoisoned(&sink.events);
             assert_eq!(recorded.started, vec!["sess-1".to_owned()]);
             assert_eq!(
-                recorded.deltas,
+                recorded.runtime,
                 vec![(
                     "sess-1".to_owned(),
-                    "turn-1".to_owned(),
-                    "hello ".to_owned()
+                    serde_json::json!({
+                        "type":"content.delta","itemId":"a",
+                        "stream":"assistant_text","delta":"hello "
+                    })
                 )]
             );
-            assert_eq!(recorded.tool_calls.len(), 2);
-            assert_eq!(recorded.tool_calls[0].4, SidecarToolCallStatus::Running);
-            assert_eq!(recorded.tool_calls[1].4, SidecarToolCallStatus::Completed);
             assert_eq!(
                 recorded.completed[0],
                 (
@@ -2252,51 +2140,19 @@ done
     }
 
     #[test]
-    fn dispatches_request_lifecycle_session_status_and_correlated_rpc_results() {
+    fn dispatches_runtime_events_session_status_and_correlated_rpc_results() {
         type StatusRecord = (String, String, Option<String>, Option<String>);
         struct CaptureSink {
-            opened: Mutex<Vec<(String, String, String, Value)>>,
-            resolved: Mutex<Vec<(String, String)>>,
+            runtime: Mutex<Vec<(String, Value)>>,
             statuses: Mutex<Vec<StatusRecord>>,
-            warnings: Mutex<Vec<(String, String)>>,
         }
         impl SidecarSessionSink for CaptureSink {
             fn on_session_started(&self, _: &str) {}
-            fn on_text_delta(&self, _: &str, _: &str, _: &str) {}
-            fn on_tool_call(
-                &self,
-                _: &str,
-                _: &str,
-                _: &str,
-                _: &str,
-                _: SidecarToolCallStatus,
-                _: Option<&Value>,
-                _: Option<&Value>,
-            ) {
+            fn on_runtime_event(&self, session_id: &str, event: Value) {
+                lock_unpoisoned(&self.runtime).push((session_id.to_owned(), event));
             }
             fn on_turn_completed(&self, _: &str, _: &str, _: Option<&str>) {}
             fn on_error(&self, _: Option<&str>, _: &str, _: &str, _: bool) {}
-            fn on_session_warning(&self, session_id: &str, message: &str) {
-                lock_unpoisoned(&self.warnings).push((session_id.to_owned(), message.to_owned()));
-            }
-            fn on_request_opened(
-                &self,
-                session_id: &str,
-                request_id: &str,
-                method: &str,
-                params: &Value,
-            ) {
-                lock_unpoisoned(&self.opened).push((
-                    session_id.to_owned(),
-                    request_id.to_owned(),
-                    method.to_owned(),
-                    params.clone(),
-                ));
-            }
-            fn on_request_resolved(&self, session_id: &str, request_id: &str) {
-                lock_unpoisoned(&self.resolved)
-                    .push((session_id.to_owned(), request_id.to_owned()));
-            }
             fn on_session_status(
                 &self,
                 session_id: &str,
@@ -2315,10 +2171,8 @@ done
 
         let manager = SidecarManager::new(SidecarHostConfig::new());
         let sink = Arc::new(CaptureSink {
-            opened: Mutex::new(Vec::new()),
-            resolved: Mutex::new(Vec::new()),
+            runtime: Mutex::new(Vec::new()),
             statuses: Mutex::new(Vec::new()),
-            warnings: Mutex::new(Vec::new()),
         });
         let (rpc_tx, rpc_rx) = mpsc::channel();
         let (err_tx, err_rx) = mpsc::channel();
@@ -2334,22 +2188,13 @@ done
                 .insert("rpc-err".to_owned(), (Some("sess-1".to_owned()), err_tx));
         }
 
+        let resolved = serde_json::json!({ "type": "request.resolved", "requestId": "req-1" });
         dispatch_sidecar_event(
             &manager.inner,
             0,
-            SidecarEvent::RequestOpened {
+            SidecarEvent::RuntimeEvent {
                 session_id: "sess-1".to_owned(),
-                request_id: "req-1".to_owned(),
-                method: "item/tool/requestUserInput".to_owned(),
-                params: serde_json::json!({ "q": "y/n" }),
-            },
-        );
-        dispatch_sidecar_event(
-            &manager.inner,
-            0,
-            SidecarEvent::RequestResolved {
-                session_id: "sess-1".to_owned(),
-                request_id: "req-1".to_owned(),
+                event: resolved.clone(),
             },
         );
         dispatch_sidecar_event(
@@ -2370,26 +2215,6 @@ done
                 turn_id: "turn-1".to_owned(),
                 stop_reason: None,
             },
-        );
-        let warning = SidecarEvent::parse_line(
-            r#"{"type":"session_warning","sessionId":"sess-1","message":"Free space before resuming.","presentation":"notice"}"#,
-        ).expect("decode session warning");
-        dispatch_sidecar_event(&manager.inner, 0, warning);
-        dispatch_sidecar_event(
-            &manager.inner,
-            0,
-            SidecarEvent::SessionWarning {
-                session_id: "sess-1".to_owned(),
-                message: "hidden".to_owned(),
-                presentation: "unknown".to_owned(),
-            },
-        );
-        assert_eq!(
-            *lock_unpoisoned(&sink.warnings),
-            vec![(
-                "sess-1".to_owned(),
-                "Free space before resuming.".to_owned()
-            )]
         );
         dispatch_sidecar_event(
             &manager.inner,
@@ -2414,10 +2239,9 @@ done
             },
         );
 
-        assert_eq!(lock_unpoisoned(&sink.opened).len(), 1);
         assert_eq!(
-            *lock_unpoisoned(&sink.resolved),
-            vec![("sess-1".to_owned(), "req-1".to_owned())]
+            *lock_unpoisoned(&sink.runtime),
+            vec![("sess-1".to_owned(), resolved)]
         );
         assert_eq!(
             *lock_unpoisoned(&sink.statuses),

@@ -25,9 +25,15 @@ import {
   mcpServerSchema,
   type McpServer,
 } from "@/shared/contracts/mcpServer";
+import { runtimeEventLines } from "./runtimeEventFrames";
 
-/** Version of the request/event contract implemented here. */
-export const SIDECAR_PROTOCOL_VERSION = 4;
+/**
+ * Version of the request/event contract implemented here; keep equal to the
+ * Rust `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text, tool,
+ * request and warning events with `runtime_event` carrying any canonical
+ * `RuntimeEvent`, so neither side can read the other's version 4 stream.
+ */
+export const SIDECAR_PROTOCOL_VERSION = 5;
 
 /** Default sessions one sidecar process may serve at once. */
 export const DEFAULT_MAX_CONCURRENT_SESSIONS = 8;
@@ -217,38 +223,14 @@ export interface SidecarSessionStartedEvent {
   readonly sessionId: string;
 }
 
-/** Incremental assistant text for one turn. */
-export interface SidecarTextDeltaEvent {
-  readonly type: "text_delta";
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly delta: string;
-}
-
-/** Additional canonical streaming and accounting events for one turn. */
+/**
+ * One canonical runtime event, unchanged apart from turn ids. It is not tied to
+ * a host turn: providers also report between turns and start turns themselves.
+ */
 export interface SidecarRuntimeEvent {
   readonly type: "runtime_event";
   readonly sessionId: string;
-  readonly turnId: string;
-  readonly event: Extract<
-    RuntimeEvent,
-    { type: "content.delta" | "usage.spent" | "context.updated" }
-  >;
-}
-
-/** Phase of one streamed tool call. */
-export type SidecarToolCallStatus = "running" | "completed" | "failed";
-
-/** A tool call started, completed, or failed. */
-export interface SidecarToolCallEvent {
-  readonly type: "tool_call";
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly toolCallId: string;
-  readonly name: string;
-  readonly status: SidecarToolCallStatus;
-  readonly input?: unknown;
-  readonly result?: unknown;
+  readonly event: RuntimeEvent;
 }
 
 /** A turn finished and the session is idle again. */
@@ -257,30 +239,6 @@ export interface SidecarTurnCompletedEvent {
   readonly sessionId: string;
   readonly turnId: string;
   readonly stopReason?: string;
-}
-
-/** An interactive request (approval, question, elicitation) opened on a session. */
-export interface SidecarRequestOpenedEvent {
-  readonly type: "request_opened";
-  readonly sessionId: string;
-  readonly requestId: string;
-  readonly method: string;
-  readonly params: unknown;
-}
-
-/** A previously opened interactive request resolved on a session. */
-export interface SidecarRequestResolvedEvent {
-  readonly type: "request_resolved";
-  readonly sessionId: string;
-  readonly requestId: string;
-}
-
-/** A session notice that may arrive after the final turn result. */
-export interface SidecarSessionWarningEvent {
-  readonly type: "session_warning";
-  readonly sessionId: string;
-  readonly message: string;
-  readonly presentation: "notice";
 }
 
 /** Session-level status, attention, or resume-reference update. */
@@ -315,14 +273,9 @@ export interface SidecarErrorEvent {
 export type SidecarEvent =
   | SidecarHelloEvent
   | SidecarSessionStartedEvent
-  | SidecarTextDeltaEvent
   | SidecarRuntimeEvent
-  | SidecarToolCallEvent
   | SidecarTurnCompletedEvent
-  | SidecarRequestOpenedEvent
-  | SidecarRequestResolvedEvent
   | SidecarSessionStatusEvent
-  | SidecarSessionWarningEvent
   | SidecarRpcResultEvent
   | SidecarErrorEvent;
 
@@ -355,13 +308,13 @@ export interface SidecarTurnResult {
  * name.
  */
 export interface SidecarSessionDriver {
-  /** Register an out-of-band emitter for session-scoped events (`request_opened`, `session_status`, ...). */
+  /** Register an out-of-band emitter for session-scoped events (`runtime_event`, `session_status`, ...). */
   setEmitter?(emit: (event: SidecarEvent) => void): void;
   /** Start one session and resolve once it accepts prompts. */
   startSession(request: SidecarStartSessionRequest): void | Promise<void>;
   /**
-   * Run one turn, streaming `text_delta` and `tool_call` events through the
-   * turn context. The loop emits `turn_completed` when the returned promise
+   * Run one turn, streaming `runtime_event` frames to the host. The loop emits
+   * `turn_completed` when the returned promise
    * settles, or immediately with {@link SIDECAR_CANCELLED_STOP_REASON} when
    * the host cancels the turn.
    */
@@ -597,8 +550,12 @@ class NdjsonEventWriter {
 
   write(event: SidecarEvent): void {
     if (this.closed) return;
-    const line = `${JSON.stringify(event)}\n`;
-    this.queue = this.queue.then(() => this.writeLine(line));
+    const lines =
+      event.type === "runtime_event"
+        ? // The host's limit counts the newline.
+          runtimeEventLines(event, DEFAULT_MAX_FRAME_BYTES - 1)
+        : [JSON.stringify(event)];
+    for (const line of lines) this.queue = this.queue.then(() => this.writeLine(`${line}\n`));
   }
 
   async flush(): Promise<void> {
@@ -1026,9 +983,9 @@ export async function runSidecarLoop(
       });
       return;
     }
+    // Without a host turn the provider may still be running one it started itself.
     const activeTurn = session.activeTurn;
-    if (!activeTurn) return;
-    if (turnId.value !== undefined && activeTurn.turnId !== turnId.value) return;
+    if (activeTurn && turnId.value !== undefined && activeTurn.turnId !== turnId.value) return;
 
     const request: SidecarCancelRequest = {
       type: "cancel",
@@ -1057,6 +1014,7 @@ export async function runSidecarLoop(
         fatal: false,
       });
     }
+    if (!activeTurn) return;
     activeTurn.controller.abort();
     settleTurn(session, activeTurn, SIDECAR_CANCELLED_STOP_REASON);
   };

@@ -14,7 +14,7 @@
 //! - `ClaudeStreamJson` -> [`ClaudeStreamClient`] over [`ExecdPipeIo`] (Decision 9 spike)
 //! - `NodeSidecar` -> [`SidecarManager`]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -56,9 +56,7 @@ use poracode_supervisor::muse_client::{
 };
 use poracode_supervisor::opencode_client::{OpenCodeClient, OpenCodeCreateSession};
 use poracode_supervisor::pi_client::{PiAssistantMessageEvent, PiClient, PiClientError, PiEvent};
-use poracode_supervisor::sidecar::{
-    SidecarRuntimeEvent, SidecarToolCallStatus, SidecarWslLocation,
-};
+use poracode_supervisor::sidecar::SidecarWslLocation;
 use poracode_supervisor::{OobResponseWaiters, ThreadAttention, ThreadStatus};
 
 use serde_json::{Value, json};
@@ -105,6 +103,7 @@ mod pi;
 mod pipe_io;
 mod request_broker;
 mod sidecar_bridge;
+mod sidecar_events;
 mod stdio_handle;
 mod terminal;
 mod worker;
@@ -773,6 +772,8 @@ impl Drop for ProviderExecutor {
 #[derive(Default)]
 struct OneShotState {
     text: String,
+    /// Sub-agent items; their text is not part of the answer.
+    child_items: HashSet<String>,
     completed_state: Option<String>,
     error: Option<String>,
     exited: bool,
@@ -814,6 +815,13 @@ impl ProviderEventSink for OneShotSink {
             return;
         };
         match kind {
+            "item.started" if event.get("parentItemId").is_some() => {
+                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
+                    lock_unpoisoned(&self.state)
+                        .child_items
+                        .insert(id.to_owned());
+                }
+            }
             "content.delta" => {
                 if event.get("stream").and_then(Value::as_str) == Some("assistant_text")
                     && let Some(delta) = event.get("delta").and_then(Value::as_str)
@@ -823,6 +831,12 @@ impl ProviderEventSink for OneShotSink {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     let mut guard = lock_unpoisoned(&self.state);
+                    if event["itemId"]
+                        .as_str()
+                        .is_some_and(|id| guard.child_items.contains(id))
+                    {
+                        return;
+                    }
                     if replace {
                         guard.text.clear();
                     }

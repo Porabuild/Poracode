@@ -6,19 +6,22 @@ use super::*;
 // NodeSidecar lane (Class 3: cursor, claude)
 // ---------------------------------------------------------------------------
 
-pub(super) struct SidecarBridgeSink {
+pub(crate) struct SidecarBridgeSink {
     pub(super) thread_id: String,
     pub(super) mapper: Mutex<CanonicalTurnMapper>,
-    pub(super) reasoning_source: Mutex<Option<String>>,
+    /// Turn whose `turn.completed` the sidecar has already forwarded.
+    completed_turn: Mutex<Option<String>>,
+    open_items: Mutex<sidecar_events::OpenItems>,
     pub(super) sink: Arc<dyn ProviderEventSink>,
 }
 
 impl SidecarBridgeSink {
-    pub(super) fn new(thread_id: &str, sink: Arc<dyn ProviderEventSink>) -> Arc<Self> {
+    pub(crate) fn new(thread_id: &str, sink: Arc<dyn ProviderEventSink>) -> Arc<Self> {
         Arc::new(Self {
             thread_id: thread_id.to_owned(),
             mapper: Mutex::new(CanonicalTurnMapper::new(thread_id)),
-            reasoning_source: Mutex::new(None),
+            completed_turn: Mutex::new(None),
+            open_items: Mutex::default(),
             sink,
         })
     }
@@ -71,86 +74,15 @@ impl SidecarSessionSink for SidecarBridgeSink {
         mapper.emit_session_started(self.sink.as_ref());
     }
 
-    fn on_text_delta(&self, _session_id: &str, _turn_id: &str, delta: &str) {
-        let mut mapper = lock_unpoisoned(&self.mapper);
-        mapper.emit_text_delta(self.sink.as_ref(), delta);
-    }
-
-    fn on_tool_call(
-        &self,
-        _session_id: &str,
-        _turn_id: &str,
-        tool_call_id: &str,
-        name: &str,
-        status: SidecarToolCallStatus,
-        input: Option<&Value>,
-        result: Option<&Value>,
-    ) {
-        let status_str = match status {
-            SidecarToolCallStatus::Running => "running",
-            SidecarToolCallStatus::Completed => "success",
-            SidecarToolCallStatus::Failed => "error",
+    fn on_runtime_event(&self, _session_id: &str, event: Value) {
+        let Some(event) = sidecar_events::admit(&self.thread_id, event) else {
+            return;
         };
-        let mut mapper = lock_unpoisoned(&self.mapper);
-        mapper.emit_tool_call(
-            self.sink.as_ref(),
-            tool_call_id,
-            name,
-            status_str,
-            input.cloned(),
-            result.cloned(),
-        );
-    }
-
-    fn on_runtime_event(&self, _session_id: &str, turn_id: &str, event: &SidecarRuntimeEvent) {
-        let mut mapper = lock_unpoisoned(&self.mapper);
-        match event {
-            SidecarRuntimeEvent::ContentDelta {
-                item_id,
-                stream,
-                delta,
-                replace,
-            } if stream == "reasoning_text" && !item_id.is_empty() => {
-                let mut source = lock_unpoisoned(&self.reasoning_source);
-                if source.as_ref() != Some(item_id) {
-                    mapper.close_reasoning(self.sink.as_ref());
-                    *source = Some(item_id.clone());
-                }
-                mapper.emit_reasoning_update(self.sink.as_ref(), delta, replace.unwrap_or(false));
-            }
-            SidecarRuntimeEvent::UsageSpent { usage }
-                if matches!(usage.counter_kind.as_str(), "cumulative" | "per-call")
-                    && !usage.scope_id.is_empty()
-                    && !usage.sample_id.is_empty()
-                    && usage.counter <= 9_007_199_254_740_991
-                    && usage.cost.as_ref().is_none_or(|cost| {
-                        cost.amount.as_f64().is_some_and(|amount| amount >= 0.0)
-                            && cost.currency.len() == 3
-                            && cost.currency.bytes().all(|b| b.is_ascii_uppercase())
-                    }) =>
-            {
-                let mut usage = json!(usage);
-                if usage.get("turnId").is_some() {
-                    usage["turnId"] = json!(turn_id);
-                }
-                self.sink.on_runtime_event(json!({
-                    "type": "usage.spent", "threadId": mapper.thread_id, "usage": usage
-                }));
-            }
-            SidecarRuntimeEvent::ContextUpdated { usage }
-                if usage.max_tokens != Some(0)
-                    && usage.breakdown.as_ref().is_none_or(|entries| {
-                        entries
-                            .iter()
-                            .all(|entry| !entry.id.is_empty() && !entry.label.is_empty())
-                    }) =>
-            {
-                self.sink.on_runtime_event(json!({
-                    "type": "context.updated", "threadId": mapper.thread_id, "usage": usage
-                }));
-            }
-            _ => {}
+        lock_unpoisoned(&self.open_items).observe(&event);
+        if event["type"] == "turn.completed" {
+            *lock_unpoisoned(&self.completed_turn) = event["turnId"].as_str().map(str::to_owned);
         }
+        self.sink.on_runtime_event(event);
     }
 
     fn on_turn_completed(&self, _session_id: &str, turn_id: &str, stop_reason: Option<&str>) {
@@ -160,27 +92,12 @@ impl SidecarSessionSink for SidecarBridgeSink {
             Some("failed" | "error") => "failed",
             _ => "completed",
         };
-        lock_unpoisoned(&self.mapper).emit_turn_result(self.sink.as_ref(), turn_id, state);
+        // A cancelled or broken turn ends without the provider completing it.
+        if lock_unpoisoned(&self.completed_turn).as_deref() != Some(turn_id) {
+            lock_unpoisoned(&self.mapper).emit_turn_result(self.sink.as_ref(), turn_id, state);
+        }
         // Draining a queued prompt synchronously re-enters this mapper.
         self.sink.on_turn_completed(turn_id, Some(state));
-    }
-
-    fn on_request_opened(&self, _session_id: &str, request_id: &str, method: &str, params: &Value) {
-        self.sink.on_runtime_event(json!({
-            "type": "request.opened",
-            "threadId": self.thread_id,
-            "requestId": request_id,
-            "requestType": method,
-            "payload": params,
-        }));
-    }
-
-    fn on_request_resolved(&self, _session_id: &str, request_id: &str) {
-        self.sink.on_runtime_event(json!({
-            "type": "request.resolved",
-            "threadId": self.thread_id,
-            "requestId": request_id,
-        }));
     }
 
     fn on_session_status(
@@ -198,27 +115,16 @@ impl SidecarSessionSink for SidecarBridgeSink {
         self.sink.on_status_change(parsed_status, parsed_attention);
     }
 
-    fn on_session_warning(&self, _session_id: &str, message: &str) {
-        self.sink.on_runtime_event(json!({
-            "type": "warning",
-            "threadId": self.thread_id,
-            "message": message,
-            "presentation": "notice",
-        }));
-    }
-
     fn on_error(&self, _session_id: Option<&str>, code: &str, message: &str, fatal: bool) {
-        let mut mapper = lock_unpoisoned(&self.mapper);
         if fatal {
-            mapper.close_open_items(self.sink.as_ref(), true);
+            lock_unpoisoned(&self.open_items).fail(&self.thread_id, self.sink.as_ref());
         }
         let msg = if code.is_empty() {
             message.to_owned()
         } else {
             format!("{code}: {message}")
         };
-        mapper.emit_error(self.sink.as_ref(), &msg);
-        drop(mapper);
+        lock_unpoisoned(&self.mapper).emit_error(self.sink.as_ref(), &msg);
         if fatal {
             self.sink.on_exit(None, Some(&msg));
         }
@@ -261,7 +167,6 @@ pub(super) struct SidecarProviderSessionHandle {
     pub(super) session_id: String,
     pub(super) sidecar: Arc<SidecarManager>,
     pub(super) bridge: Arc<SidecarBridgeSink>,
-    pub(super) active_turn_id: Mutex<Option<String>>,
     pub(super) closed: AtomicBool,
     pub(super) exited_emitted: AtomicBool,
 }
@@ -278,7 +183,6 @@ impl SidecarProviderSessionHandle {
         if self.closed.load(Ordering::Acquire) {
             return Err("sidecar session is closed".to_owned());
         }
-        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
         {
             let mapper = lock_unpoisoned(&self.bridge.mapper);
             mapper.emit_turn_started(self.bridge.sink.as_ref(), turn_id);
@@ -378,9 +282,12 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
     }
 
     fn cancel(&self) -> Result<(), String> {
-        let active_turn = lock_unpoisoned(&self.active_turn_id).clone();
-        self.sidecar
-            .cancel(&self.session_id, active_turn.as_deref())
+        self.sidecar.cancel(&self.session_id, None)
+    }
+
+    /// The named turn may be one the provider started itself.
+    fn interrupt(&self, turn_id: Option<&str>) -> Result<(), String> {
+        self.sidecar.cancel(&self.session_id, turn_id)
     }
 
     fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
@@ -742,7 +649,6 @@ pub(super) fn open_sidecar_session(
         session_id,
         sidecar: Arc::clone(sidecar),
         bridge,
-        active_turn_id: Mutex::new(None),
         closed: AtomicBool::new(false),
         exited_emitted: AtomicBool::new(false),
     }))

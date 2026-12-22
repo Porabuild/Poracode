@@ -184,6 +184,22 @@ fn one_shot_result_moves_the_accumulated_stream() {
 }
 
 #[test]
+fn one_shot_answers_leave_sub_agent_text_out() {
+    use super::*;
+
+    let sink = OneShotSink::new();
+    for event in [
+        json!({"type":"item.started","itemId":"child","parentItemId":"agent"}),
+        json!({"type":"content.delta","itemId":"child","stream":"assistant_text","delta":"child prose"}),
+        json!({"type":"item.started","itemId":"answer"}),
+        json!({"type":"content.delta","itemId":"answer","stream":"assistant_text","delta":"answer"}),
+    ] {
+        sink.on_runtime_event(event);
+    }
+    assert_eq!(sink.take_result().expect("one-shot result"), "answer");
+}
+
+#[test]
 fn muse_interrupt_targets_native_turn_with_uuid_v7_command() {
     use super::*;
     let frame = muse_interrupt_frame("session", Some("native-turn"));
@@ -711,9 +727,7 @@ fn sidecar_wsl_location_preserves_distribution_and_rejects_conflicts() {
 }
 
 #[test]
-fn sidecar_maps_reasoning_usage_context_and_tool_results() {
-    use poracode_supervisor::sidecar::SidecarEvent;
-
+fn sidecar_events_reach_the_host_unchanged_but_for_the_thread() {
     struct Sink(Mutex<Vec<Value>>);
     impl ProviderEventSink for Sink {
         fn on_runtime_event(&self, event: Value) {
@@ -722,63 +736,31 @@ fn sidecar_maps_reasoning_usage_context_and_tool_results() {
     }
     let sink = Arc::new(Sink(Mutex::new(Vec::new())));
     let bridge = SidecarBridgeSink::new("host", sink.clone());
-    for frame in [
-        json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"content.delta","threadId":"foreign","itemId":"r1","stream":"reasoning_text","delta":"first"}}),
-        json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"content.delta","itemId":"r2","stream":"reasoning_text","delta":"second","replace":true}}),
-        json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"usage.spent","usage":{"counterKind":"per-call","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample"}}}),
-        json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"context.updated","usage":{"usedTokens":7,"maxTokens":100}}}),
-    ] {
-        let event: SidecarEvent = serde_json::from_value(frame).expect("decode sidecar event");
-        if let SidecarEvent::RuntimeEvent { event, .. } = event {
-            bridge.on_runtime_event("s", "t", &event);
-        }
+    let events = [
+        json!({"type":"content.delta","threadId":"foreign","itemId":"r","stream":"reasoning_text","delta":"second","replace":true}),
+        json!({"type":"item.updated","itemId":"call","payload":{"result":{"text":"ok"},"status":"success"}}),
+        json!({"type":"usage.spent","usage":{"counterKind":"per-call","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample"}}),
+        json!({"type":"context.updated","usage":{"usedTokens":7,"maxTokens":100}}),
+    ];
+    for event in &events {
+        bridge.on_runtime_event("s", event.clone());
     }
-    bridge.on_tool_call(
-        "s",
-        "t",
-        "call",
-        "read",
-        SidecarToolCallStatus::Running,
-        Some(&json!({"path":"a"})),
-        None,
-    );
-    bridge.on_tool_call(
-        "s",
-        "t",
-        "call",
-        "read",
-        SidecarToolCallStatus::Completed,
-        None,
-        Some(&json!({"text":"ok"})),
-    );
-    let events = lock_unpoisoned(&sink.0);
-    assert!(events.iter().all(|event| event["threadId"] == "host"));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event["type"] == "item.started" && event["itemType"] == "reasoning")
-            .count(),
-        2
-    );
-    assert!(events.iter().any(|event| event["type"] == "item.completed"));
-    assert!(
-        events
-            .iter()
-            .any(|event| event["replace"] == true && event["delta"] == "second")
-    );
-    assert!(
-        events
-            .iter()
-            .any(|event| event["type"] == "usage.spent" && event["usage"]["counter"] == 7)
-    );
-    assert!(
-        events
-            .iter()
-            .any(|event| event["type"] == "context.updated" && event["usage"]["usedTokens"] == 7)
-    );
-    assert!(events.iter().any(
-        |event| event["type"] == "item.completed" && event["payload"]["result"]["text"] == "ok"
-    ));
+    for malformed in [
+        json!({"itemId":"untyped"}),
+        json!({"type":"usage.spent","usage":{"counterKind":"other","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample"}}),
+        json!({"type":"context.updated","usage":{"usedTokens":7,"maxTokens":0}}),
+        json!({"type":"warning","message":""}),
+    ] {
+        bridge.on_runtime_event("s", malformed);
+    }
+    let expected: Vec<Value> = events
+        .into_iter()
+        .map(|mut event| {
+            event["threadId"] = json!("host");
+            event
+        })
+        .collect();
+    assert_eq!(*lock_unpoisoned(&sink.0), expected);
 }
 
 #[test]
@@ -2762,7 +2744,7 @@ set -eu
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{"type":"hello","protocolVersion":4,"sidecarVersion":"test"}'
+      printf '%s\n' '{"type":"hello","protocolVersion":5,"sidecarVersion":"test"}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -2779,7 +2761,7 @@ while IFS= read -r line; do
         *'"segments":[{"kind":"attachment"'*) ;;
         *) exit 1 ;;
       esac
-      printf '{"type":"text_delta","sessionId":"%s","turnId":"%s","delta":"sidecar ok"}\n' "$sid" "$tid"
+      printf '{"type":"runtime_event","sessionId":"%s","event":{"type":"content.delta","itemId":"a","stream":"assistant_text","delta":"sidecar ok"}}\n' "$sid"
       printf '{"type":"turn_completed","sessionId":"%s","turnId":"%s","stopReason":"end_turn"}\n' "$sid" "$tid"
       ;;
     *'"type":"shutdown"'*)
@@ -2885,26 +2867,21 @@ fn sidecar_bridge_sink_forwards_requests_status_and_session_ref() {
         statuses: Mutex::new(Vec::new()),
     });
     let bridge = SidecarBridgeSink::new("thread-sc", capture.clone());
-    bridge.on_request_opened("s-1", "req-1", "tool_user_input", &json!({ "k": 1 }));
-    bridge.on_request_resolved("s-1", "req-1");
+    let forwarded = [
+        json!({"type":"request.opened","requestId":"req-1","requestType":"tool_user_input","payload":{"k":1}}),
+        json!({"type":"request.resolved","requestId":"req-1","outcome":"accepted"}),
+    ];
+    for event in forwarded.clone() {
+        bridge.on_runtime_event("s-1", event);
+    }
     bridge.on_session_status("s-1", "working", Some("needs_approval"), Some("sdk-ref-1"));
-    bridge.on_session_warning("s-1", "Free space before resuming.");
 
     let events = lock_unpoisoned(&capture.events);
-    assert_eq!(events[0]["type"], "request.opened");
-    assert_eq!(events[0]["threadId"], "thread-sc");
-    assert_eq!(events[0]["requestId"], "req-1");
-    assert_eq!(events[0]["requestType"], "tool_user_input");
-    assert_eq!(events[0]["payload"], json!({ "k": 1 }));
-    assert_eq!(events[1]["type"], "request.resolved");
-    assert_eq!(events[1]["requestId"], "req-1");
-    assert_eq!(
-        events[2],
-        json!({
-            "type":"warning", "threadId":"thread-sc", "message":"Free space before resuming.",
-            "presentation":"notice"
-        })
-    );
+    assert_eq!(events.len(), 2);
+    for (event, mut sent) in events.iter().zip(forwarded) {
+        sent["threadId"] = json!("thread-sc");
+        assert_eq!(*event, sent);
+    }
     assert_eq!(
         *lock_unpoisoned(&capture.session_refs),
         vec!["sdk-ref-1".to_owned()]

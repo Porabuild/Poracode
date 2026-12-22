@@ -392,6 +392,7 @@ use tempfile::TempDir;
 use super::super::execd_client::ExecdClientConfig;
 use crate::events::BusMessage;
 
+mod sidecar_events;
 mod terminal_launch;
 mod turns;
 

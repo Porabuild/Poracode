@@ -3,7 +3,7 @@
 use super::*;
 
 /// A GUI thread with a stored row, so its transcript is persisted.
-fn chat(h: &Harness, id: &str) -> Arc<MockProviderHandle> {
+pub(super) fn chat(h: &Harness, id: &str) -> Arc<MockProviderHandle> {
     h.db.upsert_project(
         &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
         0, &h.events,
@@ -18,7 +18,7 @@ fn chat(h: &Harness, id: &str) -> Arc<MockProviderHandle> {
     h.backend.latest_handle()
 }
 
-fn harness() -> Harness {
+pub(super) fn harness() -> Harness {
     let h = Harness::new(vec![fake_manifest("mock-acp")]);
     lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::Acp;
     h
