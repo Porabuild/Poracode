@@ -24,13 +24,13 @@ pub(super) struct AuthSessionState {
 
 /// The supervisor handles a login needs after the request that made it ends.
 #[derive(Clone)]
-struct Supervisor {
+pub(super) struct Supervisor {
     native: Option<Arc<NativeSupervisor>>,
     bridge: Option<Arc<SupervisorBridgeClient>>,
 }
 
 impl Supervisor {
-    fn call(&self, method: &str, payload: Value) -> Result<Value, String> {
+    pub(super) fn call(&self, method: &str, payload: Value) -> Result<Value, String> {
         crate::native_supervisor::dispatch_native_or_bridge(
             self.native.as_deref(),
             self.bridge.as_deref(),
@@ -52,7 +52,7 @@ impl Supervisor {
 }
 
 impl HostAdminService {
-    fn supervisor(&self) -> Supervisor {
+    pub(super) fn supervisor(&self) -> Supervisor {
         Supervisor {
             native: self.native_supervisor.clone(),
             bridge: self.supervisor_bridge.clone(),

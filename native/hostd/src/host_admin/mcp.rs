@@ -2,6 +2,17 @@
 
 use super::*;
 
+const DEFAULT_MCP_TIMEOUT_MS: u64 = 30_000;
+const REDACTED_SECRET_VALUE: &str = "\u{ab}redacted\u{bb}";
+/// Names of the built-in servers (`BUILT_IN_MCP_SERVER_NAMES`).
+const RESERVED_MCP_SERVER_NAMES: [&str; 5] = [
+    "browser",
+    "crossagents",
+    "chrome",
+    "computer_use",
+    "poracode",
+];
+
 impl HostAdminService {
     pub(super) fn handle_mcp_list(&self) -> Result<Value, String> {
         let settings = self.read_settings_map()?;
@@ -22,25 +33,21 @@ impl HostAdminService {
 
     pub(super) fn handle_mcp_inspect(&self, command: &Map<String, Value>) -> Result<Value, String> {
         let server_id = req_nonempty_str(command, "serverId", 256)?;
-        let settings = self.read_settings_map()?;
-        let server = find_mcp_server(&settings, server_id)?;
+        let server = self.saved_mcp_server(server_id)?;
         let summary = summarize_mcp_server(&server)?;
         let mut obj = summary
             .as_object()
             .cloned()
             .ok_or_else(|| "Invalid MCP server summary.".to_owned())?;
-        let env_names = server
-            .get("transport")
-            .and_then(|t| t.get("env"))
-            .and_then(Value::as_object)
-            .map(|m| m.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
-        let header_names = server
-            .get("transport")
-            .and_then(|t| t.get("headers"))
-            .and_then(Value::as_object)
-            .map(|m| m.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+        let stdio = server["transport"]["type"] == "stdio";
+        let names = |field: &str| {
+            server["transport"][field]
+                .as_object()
+                .map(|values| values.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let env_names = if stdio { names("env") } else { Vec::new() };
+        let header_names = if stdio { Vec::new() } else { names("headers") };
         let disabled_tools = server
             .get("disabledTools")
             .and_then(Value::as_array)
@@ -66,21 +73,18 @@ impl HostAdminService {
         command: &Map<String, Value>,
     ) -> Result<Value, String> {
         let server_id = req_nonempty_str(command, "serverId", HOST_ADMIN_MAX_REQUEST_BYTES)?;
-        let name = req_nonempty_str(command, "name", 256)?;
+        let name = req_nonempty_str(command, "name", HOST_ADMIN_MAX_REQUEST_BYTES)?;
         validate_mcp_server_name(name)?;
         self.assert_can_persist_secrets()?;
-        let settings = self.read_settings_map()?;
-        if let Some(servers) = settings.get("mcpServers").and_then(Value::as_array) {
-            for s in servers {
-                let sid = s.get("id").and_then(Value::as_str).unwrap_or("");
-                let sname = s.get("name").and_then(Value::as_str).unwrap_or("");
-                if sid == server_id || sname.eq_ignore_ascii_case(name) {
-                    return Err(
-                        "A saved user MCP server already uses this ID or name. Use mcp configure for replacement; no values were collected or saved."
-                            .to_owned(),
-                    );
-                }
-            }
+        let servers = saved_mcp_servers(&self.read_settings_map()?);
+        if servers
+            .iter()
+            .any(|server| server["id"] == server_id || same_mcp_server_name(server, name))
+        {
+            return Err(
+                "A saved user MCP server already uses this ID or name. Use mcp configure for replacement; no values were collected or saved."
+                    .to_owned(),
+            );
         }
         Ok(json!({
             "formatVersion": HOST_ADMIN_INVENTORY_FORMAT_VERSION,
@@ -96,38 +100,21 @@ impl HostAdminService {
         command: &Map<String, Value>,
         is_active: ActiveGuard<'_>,
     ) -> Result<Value, String> {
-        let raw_server = command
-            .get("server")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "Missing server definition.".to_owned())?;
-        let sealed_server = self.validate_and_seal_mcp_server(raw_server)?;
-        let server_id = sealed_server
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Missing MCP server id.".to_owned())?
-            .to_owned();
-        let server_name = sealed_server
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Missing MCP server name.".to_owned())?
-            .to_owned();
-
+        let server = self.submitted_mcp_server(command)?;
+        let server_id = server["id"].clone();
+        let server_name = server["name"].as_str().unwrap_or_default().to_owned();
         self.edit_settings_field("mcpServers", is_active, |current| {
             let mut list = current.as_array().cloned().unwrap_or_default();
-            for existing in &list {
-                let eid = existing.get("id").and_then(Value::as_str).unwrap_or("");
-                let ename = existing.get("name").and_then(Value::as_str).unwrap_or("");
-                if eid == server_id || ename.eq_ignore_ascii_case(&server_name) {
-                    return Err(
-                        "A saved user MCP server already uses this ID or name. Use mcp configure for replacement."
-                            .to_owned(),
-                    );
-                }
+            if list.iter().any(|existing| existing["id"] == server_id) {
+                return Err(
+                    "A saved MCP server already uses this ID. Use mcp configure with its exact ID."
+                        .to_owned(),
+                );
             }
-            list.push(sealed_server.clone());
+            assert_unique_mcp_name(&list, &server_id, &server_name)?;
+            list.push(server.clone());
             Ok(Value::Array(list))
         })?;
-
         Ok(json!({
             "formatVersion": HOST_ADMIN_MCP_DEFINITION_FORMAT_VERSION,
             "scope": "saved-user",
@@ -141,17 +128,11 @@ impl HostAdminService {
         command: &Map<String, Value>,
     ) -> Result<Value, String> {
         let server_id = req_nonempty_str(command, "serverId", 256)?;
-        let settings = self.read_settings_map()?;
-        let server = find_mcp_server(&settings, server_id)?;
-        let mut summary = summarize_mcp_server(&server)?
-            .as_object()
-            .cloned()
-            .ok_or_else(|| "Invalid MCP server summary.".to_owned())?;
-        summary.insert(
-            "serverRevision".to_owned(),
-            json!(self.mcp_revision(&server)?),
-        );
-        Ok(Value::Object(summary))
+        self.assert_can_persist_secrets()?;
+        let server = self.saved_mcp_server(server_id)?;
+        let mut summary = summarize_mcp_server(&server)?;
+        summary["serverRevision"] = json!(self.mcp_revision(&server)?);
+        Ok(summary)
     }
 
     pub(super) fn handle_mcp_configure_checked(
@@ -159,49 +140,24 @@ impl HostAdminService {
         command: &Map<String, Value>,
         is_active: ActiveGuard<'_>,
     ) -> Result<Value, String> {
-        let raw_server = command
-            .get("server")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "Missing server definition.".to_owned())?;
-        let expected_rev = req_sha256_hex(command, "expectedServerRevision")?;
-        let sealed_server = self.validate_and_seal_mcp_server(raw_server)?;
-        let server_id = sealed_server
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Missing MCP server id.".to_owned())?
-            .to_owned();
-        let server_name = sealed_server
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Missing MCP server name.".to_owned())?
-            .to_owned();
-
+        let expected = req_sha256_hex(command, "expectedServerRevision")?;
+        let server = self.submitted_mcp_server(command)?;
+        let server_id = server["id"].clone();
+        let server_name = server["name"].as_str().unwrap_or_default().to_owned();
         self.edit_settings_field("mcpServers", is_active, |current| {
             let mut list = current.as_array().cloned().unwrap_or_default();
-            let pos = list
-                .iter()
-                .position(|item| item.get("id").and_then(Value::as_str) == Some(&server_id))
-                .ok_or_else(|| {
-                    "MCP server not found. Run mcp list to inspect saved user servers.".to_owned()
-                })?;
-            let actual_rev = self.mcp_revision(&list[pos])?;
-            if actual_rev != expected_rev {
-                return Err("MCP server configuration changed since preparation. Retry.".to_owned());
+            let position =
+                require_saved_mcp_server(&list, server_id.as_str().unwrap_or_default())?;
+            if self.mcp_revision(&list[position])? != expected {
+                return Err(
+                    "The selected MCP server changed. Nothing was saved; run mcp configure again and review its definition."
+                        .to_owned(),
+                );
             }
-            for (idx, other) in list.iter().enumerate() {
-                if idx != pos
-                    && other
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .is_some_and(|n| n.eq_ignore_ascii_case(&server_name))
-                {
-                    return Err("Another saved user MCP server already uses that name.".to_owned());
-                }
-            }
-            list[pos] = sealed_server.clone();
+            assert_unique_mcp_name(&list, &server_id, &server_name)?;
+            list[position] = server.clone();
             Ok(Value::Array(list))
         })?;
-
         Ok(json!({
             "formatVersion": HOST_ADMIN_MCP_DEFINITION_FORMAT_VERSION,
             "scope": "saved-user",
@@ -222,16 +178,8 @@ impl HostAdminService {
             .ok_or_else(|| "Missing enabled boolean.".to_owned())?;
         self.edit_settings_field("mcpServers", is_active, |current| {
             let mut list = current.as_array().cloned().unwrap_or_default();
-            let pos = list
-                .iter()
-                .position(|item| item.get("id").and_then(Value::as_str) == Some(server_id))
-                .ok_or_else(|| "MCP server not found. Run mcp list.".to_owned())?;
-            let mut obj = list[pos]
-                .as_object()
-                .cloned()
-                .ok_or_else(|| "Corrupted MCP server entry.".to_owned())?;
-            obj.insert("enabled".to_owned(), json!(enabled));
-            list[pos] = Value::Object(obj);
+            let position = require_saved_mcp_server(&list, server_id)?;
+            list[position]["enabled"] = json!(enabled);
             Ok(Value::Array(list))
         })?;
         Ok(json!({
@@ -251,11 +199,7 @@ impl HostAdminService {
         let server_id = req_nonempty_str(command, "serverId", 256)?;
         self.edit_settings_field("mcpServers", is_active, |current| {
             let mut list = current.as_array().cloned().unwrap_or_default();
-            let pos = list
-                .iter()
-                .position(|item| item.get("id").and_then(Value::as_str) == Some(server_id))
-                .ok_or_else(|| "MCP server not found. Run mcp list.".to_owned())?;
-            list.remove(pos);
+            list.remove(require_saved_mcp_server(&list, server_id)?);
             Ok(Value::Array(list))
         })?;
         Ok(json!({
@@ -266,64 +210,124 @@ impl HostAdminService {
         }))
     }
 
-    pub(super) fn validate_and_seal_mcp_server(
+    fn saved_mcp_server(&self, server_id: &str) -> Result<Value, String> {
+        let servers = saved_mcp_servers(&self.read_settings_map()?);
+        Ok(servers[require_saved_mcp_server(&servers, server_id)?].clone())
+    }
+
+    /// A complete submitted definition, with the schema defaults applied and
+    /// its values sealed. Only the public fields can be set.
+    pub(super) fn submitted_mcp_server(
         &self,
-        raw: &Map<String, Value>,
+        command: &Map<String, Value>,
     ) -> Result<Value, String> {
-        let id = req_nonempty_str(raw, "id", 256)?;
-        let name = req_nonempty_str(raw, "name", 256)?;
+        self.assert_can_persist_secrets()?;
+        let raw = command
+            .get("server")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "Missing server definition.".to_owned())?;
+        only_fields(
+            raw,
+            &[
+                "id",
+                "name",
+                "description",
+                "enabled",
+                "timeoutMs",
+                "disabledTools",
+                "transport",
+            ],
+        )?;
+        let id = req_nonempty_str(raw, "id", HOST_ADMIN_MAX_REQUEST_BYTES)?;
+        let name = req_nonempty_str(raw, "name", HOST_ADMIN_MAX_REQUEST_BYTES)?;
         validate_mcp_server_name(name)?;
+        let mut server = json!({
+            "id": id,
+            "name": name,
+            "description": typed_or(raw, "description", Value::is_string, json!(""))?,
+            "enabled": typed_or(raw, "enabled", Value::is_boolean, json!(true))?,
+            "timeoutMs": typed_or(
+                raw,
+                "timeoutMs",
+                |value| value.as_u64().is_some_and(|timeout| timeout > 0),
+                json!(DEFAULT_MCP_TIMEOUT_MS),
+            )?,
+        });
+        if let Some(disabled) = raw.get("disabledTools") {
+            if !disabled.as_array().is_some_and(|tools| {
+                tools
+                    .iter()
+                    .all(|tool| tool.as_str().is_some_and(|tool| !tool.is_empty()))
+            }) {
+                return Err("Invalid MCP definition field 'disabledTools'.".to_owned());
+            }
+            server["disabledTools"] = disabled.clone();
+        }
         let transport = raw
             .get("transport")
             .and_then(Value::as_object)
-            .cloned()
             .ok_or_else(|| "Missing MCP server transport.".to_owned())?;
-        let transport_type = req_nonempty_str(&transport, "type", 32)?;
-        let mut sealed_transport = transport.clone();
+        if json!(transport).to_string().contains(REDACTED_SECRET_VALUE) {
+            return Err(
+                "Full MCP definitions require explicit values, not redaction markers. No stored credentials were copied."
+                    .to_owned(),
+            );
+        }
+        server["transport"] = self.submitted_mcp_transport(transport)?;
+        Ok(server)
+    }
 
-        match transport_type {
-            "stdio" => {
-                let _ = req_nonempty_str(&transport, "command", 4096)?;
-                if let Some(env_map) = transport.get("env").and_then(Value::as_object) {
-                    let sealed_env = self.seal_mcp_kv(env_map)?;
-                    sealed_transport.insert("env".to_owned(), Value::Object(sealed_env));
-                }
+    fn submitted_mcp_transport(&self, raw: &Map<String, Value>) -> Result<Value, String> {
+        let values = |field: &str| -> Result<Value, String> {
+            match raw.get(field) {
+                None => Ok(json!({})),
+                Some(Value::Object(map)) => Ok(Value::Object(self.seal_mcp_kv(map)?)),
+                Some(_) => Err(format!("Invalid MCP definition field '{field}'.")),
             }
-            "http" | "sse" => {
-                let url = req_nonempty_str(&transport, "url", 4096)?;
-                if !crate::native_supervisor::user_mcp::valid_url(url) {
+        };
+        match req_nonempty_str(raw, "type", 32)? {
+            "stdio" => {
+                only_fields(raw, &["type", "command", "args", "env", "cwd"])?;
+                let strings = |value: &Value| {
+                    value
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(Value::is_string))
+                };
+                let mut transport = json!({
+                    "type": "stdio",
+                    "command": req_nonempty_str(raw, "command", HOST_ADMIN_MAX_REQUEST_BYTES)?,
+                    "args": typed_or(raw, "args", strings, json!([]))?,
+                    "env": values("env")?,
+                });
+                if raw.contains_key("cwd") {
+                    transport["cwd"] =
+                        json!(req_nonempty_str(raw, "cwd", HOST_ADMIN_MAX_REQUEST_BYTES)?);
+                }
+                Ok(transport)
+            }
+            kind @ ("http" | "sse") => {
+                only_fields(raw, &["type", "url", "headers"])?;
+                let url = req_nonempty_str(raw, "url", HOST_ADMIN_MAX_REQUEST_BYTES)?;
+                if !crate::native_supervisor::user_mcp::valid_url(url.trim()) {
                     return Err("Invalid MCP server URL.".to_owned());
                 }
-                if let Some(headers) = transport.get("headers") {
+                if let Some(headers) = raw.get("headers") {
                     let parsed: BTreeMap<String, String> = serde_json::from_value(headers.clone())
                         .map_err(|_| "Invalid MCP server headers.".to_owned())?;
                     if !crate::native_supervisor::user_mcp::valid_headers(&parsed) {
                         return Err("Invalid MCP server headers.".to_owned());
                     }
-                    let headers_map = headers
-                        .as_object()
-                        .ok_or_else(|| "Invalid MCP server headers.".to_owned())?;
-                    let sealed_headers = self.seal_mcp_kv(headers_map)?;
-                    sealed_transport.insert("headers".to_owned(), Value::Object(sealed_headers));
                 }
+                Ok(json!({ "type": kind, "url": url, "headers": values("headers")? }))
             }
-            other => return Err(format!("Unsupported MCP transport type '{other}'.")),
+            other => Err(format!("Unsupported MCP transport type '{other}'.")),
         }
-
-        let mut server = raw.clone();
-        server.insert("id".to_owned(), json!(id));
-        server.insert("name".to_owned(), json!(name));
-        server.insert("transport".to_owned(), Value::Object(sealed_transport));
-        Ok(Value::Object(server))
     }
 
     pub(super) fn seal_mcp_kv(
         &self,
         map: &Map<String, Value>,
     ) -> Result<Map<String, Value>, String> {
-        if !map.is_empty() {
-            self.assert_can_persist_secrets()?;
-        }
         let mut out = Map::new();
         for (k, v) in map {
             if k == "__proto__" || k.is_empty() {
@@ -351,29 +355,80 @@ impl HostAdminService {
     }
 }
 
-pub(super) fn find_mcp_server(
-    settings: &Map<String, Value>,
-    server_id: &str,
-) -> Result<Value, String> {
+pub(super) fn saved_mcp_servers(settings: &Map<String, Value>) -> Vec<Value> {
     settings
         .get("mcpServers")
         .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|s| s.get("id").and_then(Value::as_str) == Some(server_id))
-                .cloned()
-        })
-        .ok_or_else(|| {
-            "MCP server not found. Run mcp list to inspect saved user servers.".to_owned()
-        })
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Position of the one saved server with this id.
+pub(super) fn require_saved_mcp_server(
+    servers: &[Value],
+    server_id: &str,
+) -> Result<usize, String> {
+    let mut matches = servers
+        .iter()
+        .enumerate()
+        .filter(|(_, server)| server["id"] == server_id);
+    let (position, _) = matches.next().ok_or_else(|| {
+        "Saved MCP server not found. Run mcp list; use its exact ID, not its name.".to_owned()
+    })?;
+    if matches.next().is_some() {
+        return Err(
+            "More than one saved MCP server uses this ID. Repair duplicate IDs in the saved configuration; no server was selected."
+                .to_owned(),
+        );
+    }
+    Ok(position)
+}
+
+fn same_mcp_server_name(server: &Value, name: &str) -> bool {
+    server["name"]
+        .as_str()
+        .is_some_and(|other| other.trim().to_lowercase() == name.trim().to_lowercase())
+}
+
+fn assert_unique_mcp_name(servers: &[Value], server_id: &Value, name: &str) -> Result<(), String> {
+    if servers
+        .iter()
+        .any(|server| server["id"] != *server_id && same_mcp_server_name(server, name))
+    {
+        return Err(
+            "A saved MCP server already uses this name. Choose a unique name; no other server was replaced."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn only_fields(raw: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+    match raw.keys().find(|key| !allowed.contains(&key.as_str())) {
+        Some(key) => Err(format!("Unsupported MCP definition field '{key}'.")),
+        None => Ok(()),
+    }
+}
+
+fn typed_or(
+    raw: &Map<String, Value>,
+    field: &str,
+    accepts: impl Fn(&Value) -> bool,
+    default: Value,
+) -> Result<Value, String> {
+    match raw.get(field) {
+        None => Ok(default),
+        Some(value) if accepts(value) => Ok(value.clone()),
+        Some(_) => Err(format!("Invalid MCP definition field '{field}'.")),
+    }
 }
 
 pub(super) fn summarize_mcp_server(server: &Value) -> Result<Value, String> {
     let obj = server
         .as_object()
         .ok_or_else(|| "Corrupted MCP server entry.".to_owned())?;
-    let id = req_nonempty_str(obj, "id", 256)?;
-    let name = req_nonempty_str(obj, "name", 256)?;
+    let id = req_nonempty_str(obj, "id", HOST_ADMIN_MAX_REQUEST_BYTES)?;
+    let name = req_nonempty_str(obj, "name", HOST_ADMIN_MAX_REQUEST_BYTES)?;
     let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     let transport = obj
         .get("transport")
@@ -384,7 +439,7 @@ pub(super) fn summarize_mcp_server(server: &Value) -> Result<Value, String> {
         .get("timeoutMs")
         .and_then(Value::as_u64)
         .filter(|t| *t > 0)
-        .unwrap_or(30_000);
+        .unwrap_or(DEFAULT_MCP_TIMEOUT_MS);
     let disabled_tool_count = obj
         .get("disabledTools")
         .and_then(Value::as_array)
@@ -399,10 +454,15 @@ pub(super) fn summarize_mcp_server(server: &Value) -> Result<Value, String> {
     }))
 }
 
+/// `isValidMcpServerName`: the shared pattern, minus the built-in names.
 pub(super) fn validate_mcp_server_name(name: &str) -> Result<(), String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.len() > 120 || trimmed == "__proto__" || trimmed.contains('\0')
-    {
+    let mut bytes = name.bytes();
+    let valid = bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        && !RESERVED_MCP_SERVER_NAMES
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(name));
+    if !valid {
         return Err("Invalid MCP server name.".to_owned());
     }
     Ok(())

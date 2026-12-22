@@ -49,8 +49,6 @@ use auth::*;
 use envelope::*;
 pub use envelope::{is_readonly_admin_action, redact_diagnostic_line};
 use export::*;
-use integrations::*;
-use mcp::*;
 use projects::*;
 use runs::*;
 
@@ -111,7 +109,6 @@ pub struct HostAdminService {
     exports: Mutex<HashMap<String, Arc<ExportSessionState>>>,
     runs: Mutex<HashMap<String, Arc<Mutex<HostRunState>>>>,
     auth_sessions: Arc<Mutex<HashMap<String, AuthSessionState>>>,
-    integration_ops: Mutex<HashMap<String, IntegrationOpState>>,
     runtime_endpoint: Mutex<Option<String>>,
 }
 
@@ -145,7 +142,6 @@ impl HostAdminService {
             exports: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
             auth_sessions: Arc::default(),
-            integration_ops: Mutex::new(HashMap::new()),
             runtime_endpoint: Mutex::new(runtime_endpoint),
         }
     }
@@ -314,10 +310,10 @@ impl HostAdminService {
             "plugin-account-logout" => self.handle_plugin_account_logout(command),
             "mcp-auth-status" => self.handle_mcp_auth_status(command),
             "mcp-auth-logout" => self.handle_mcp_auth_logout(command),
-            "mcp-auth-start" => self.handle_mcp_auth_start(command),
-            "mcp-auth-wait" => self.handle_mcp_auth_wait(command),
-            "plugin-account-start" => self.handle_plugin_account_start(command),
-            "plugin-account-wait" => self.handle_plugin_account_wait(command),
+            "mcp-auth-start" => self.handle_mcp_auth_start(command, is_active),
+            "mcp-auth-wait" => self.handle_mcp_auth_wait(command, is_active),
+            "plugin-account-start" => self.handle_plugin_account_start(command, is_active),
+            "plugin-account-wait" => self.handle_plugin_account_wait(command, is_active),
             "integration-auth-cancel" => self.handle_integration_auth_cancel(command),
 
             // Plugins & MCP servers & catalogs

@@ -155,14 +155,14 @@ fn mcp_http_configuration_validates_url_and_headers_before_sealing() {
     for transport_type in ["http", "sse"] {
         let valid =
             server(json!({"type":transport_type, "url":"http://127.0.0.1:1234/mcp", "headers":{}}));
-        assert!(fix.service.validate_and_seal_mcp_server(&valid).is_ok());
+        assert!(seal_mcp(&fix.service, &valid).is_ok());
         for url in [
             "file:///tmp/mcp",
             "https://user:pass@example.com/mcp",
             "https://example.com/mcp#fragment",
         ] {
             let invalid = server(json!({"type":transport_type, "url":url}));
-            assert!(fix.service.validate_and_seal_mcp_server(&invalid).is_err());
+            assert!(seal_mcp(&fix.service, &invalid).is_err());
         }
         for headers in [
             json!({"Authorization":"one", "authorization":"two"}),
@@ -174,7 +174,7 @@ fn mcp_http_configuration_validates_url_and_headers_before_sealing() {
             let invalid = server(
                 json!({"type":transport_type, "url":"https://example.com/mcp", "headers":headers}),
             );
-            assert!(fix.service.validate_and_seal_mcp_server(&invalid).is_err());
+            assert!(seal_mcp(&fix.service, &invalid).is_err());
         }
     }
 }
@@ -289,6 +289,11 @@ struct TestFixture {
     db: Arc<EmbeddedDb>,
 }
 
+fn seal_mcp(service: &HostAdminService, server: &Map<String, Value>) -> Result<Value, String> {
+    let command = Map::from_iter([("server".to_owned(), Value::Object(server.clone()))]);
+    service.submitted_mcp_server(&command)
+}
+
 fn ok_guard() -> Result<(), String> {
     Ok(())
 }
@@ -361,15 +366,12 @@ fn commands_against_a_running_desktop_use_its_key_and_create_no_other() {
     let server = json!({"id": "docs", "name": "docs", "transport": {
         "type": "http", "url": "https://docs.test/mcp", "headers": {"X-Key": "secret"}}});
     let server = server.as_object().expect("server");
-    assert!(fix.service.validate_and_seal_mcp_server(server).is_err());
+    assert!(seal_mcp(&fix.service, server).is_err());
 
     keyring
         .set_key_base64(&STANDARD.encode([7u8; 32]))
         .expect("desktop key");
-    let sealed = fix
-        .service
-        .validate_and_seal_mcp_server(server)
-        .expect("seal");
+    let sealed = seal_mcp(&fix.service, server).expect("seal");
     let value = sealed["transport"]["headers"]["X-Key"]
         .as_str()
         .expect("header");
@@ -706,7 +708,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
     let chk = exec_ok(
         &fix.service,
         9,
-        json!({ "action": "mcp-check-add", "serverId": "srv-1", "name": "Demo MCP" }),
+        json!({ "action": "mcp-check-add", "serverId": "srv-1", "name": "demo-mcp" }),
     );
     assert_eq!(chk["checked"], json!(true));
     let _ = exec_ok(
@@ -716,7 +718,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
             "action": "mcp-add",
             "server": {
                 "id": "srv-1",
-                "name": "Demo MCP",
+                "name": "demo-mcp",
                 "enabled": true,
                 "timeoutMs": 5000,
                 "disabledTools": [],
@@ -738,7 +740,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
             "expectedServerRevision": m_rev,
             "server": {
                 "id": "srv-1",
-                "name": "Demo MCP v2",
+                "name": "demo-mcp-v2",
                 "enabled": true,
                 "timeoutMs": 6000,
                 "disabledTools": [],
@@ -1030,4 +1032,121 @@ fn a_current_status_cache_file_is_read_without_discovery() {
         json!({ "source": "saved-cache", "state": "available", "version": STATUS_CACHE_VERSION })
     );
     assert_eq!(inventory["providers"][0]["kind"], "codex");
+}
+
+fn native_supervisor_fixture() -> TestFixture {
+    let mut fix = make_fixture();
+    let base_dir = fix._dir.path().to_path_buf();
+    let events = Arc::new(EventBus::new());
+    let native = crate::native_supervisor::NativeSupervisor::new_direct(
+        base_dir.clone(),
+        Arc::clone(&fix.db),
+        Arc::clone(&events),
+        Arc::new(crate::scrollback::TerminalScrollbackPersistence::new(
+            Arc::clone(&fix.db),
+            crate::scrollback::TerminalScrollbackOptions::default(),
+        )),
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    fix.service = fix.service.with_native_supervisor(Arc::new(native));
+    fix
+}
+
+#[test]
+fn mcp_definitions_apply_schema_defaults_and_refuse_private_fields() {
+    let fix = make_fixture();
+    let add = |server: Value| json!({ "action": "mcp-add", "server": server });
+    let server = json!({ "id": "a", "name": "docs",
+        "transport": { "type": "stdio", "command": "docs-mcp" } });
+    exec_ok(&fix.service, 7, add(server.clone()));
+    let saved = fix.service.read_settings_map().expect("settings")["mcpServers"][0].clone();
+    assert_eq!(saved["description"], "");
+    assert_eq!(saved["enabled"], true);
+    assert_eq!(saved["timeoutMs"], 30_000);
+    assert_eq!(saved["transport"]["args"], json!([]));
+    assert_eq!(saved["transport"]["env"], json!({}));
+
+    assert!(exec_err(&fix.service, 7, add(server)).contains("already uses this ID"));
+    let same_name = json!({ "id": "b", "name": "DOCS",
+        "transport": { "type": "stdio", "command": "docs-mcp" } });
+    assert!(exec_err(&fix.service, 7, add(same_name)).contains("already uses this name"));
+    let redacted = json!({ "id": "c", "name": "masked", "transport": {
+        "type": "stdio", "command": "x", "env": { "KEY": "\u{ab}redacted\u{bb}" } } });
+    assert!(exec_err(&fix.service, 7, add(redacted)).contains("redaction markers"));
+    let private = json!({ "id": "d", "name": "private", "credentialRef": "x",
+        "transport": { "type": "stdio", "command": "x" } });
+    assert!(exec_err(&fix.service, 7, add(private)).contains("Unsupported MCP definition"));
+    let reserved = json!({ "id": "e", "name": "poracode",
+        "transport": { "type": "stdio", "command": "x" } });
+    assert!(exec_err(&fix.service, 7, add(reserved)).contains("Invalid MCP server name"));
+}
+
+/// A closed loopback port: discovery falls back without leaving the machine.
+fn save_oauth_server(fix: &TestFixture) -> String {
+    exec_ok(
+        &fix.service,
+        7,
+        json!({ "action": "mcp-add", "server": { "id": "srv", "name": "oauth",
+            "transport": { "type": "http", "url": "http://127.0.0.1:9/mcp" } } }),
+    );
+    exec_ok(
+        &fix.service,
+        10,
+        json!({ "action": "mcp-auth-status", "serverId": "srv" }),
+    )["serverRevision"]
+        .as_str()
+        .expect("revision")
+        .to_owned()
+}
+
+#[test]
+fn mcp_login_is_cancelled_when_the_caller_disconnects_or_cancels() {
+    let fix = native_supervisor_fixture();
+    let revision = save_oauth_server(&fix);
+    let command = |action: &str, operation: &str| {
+        json!({ "action": action, "operationId": operation, "serverId": "srv",
+            "expectedServerRevision": revision })
+    };
+
+    let gone = "11111111-1111-4111-8111-111111111111";
+    let started = exec_ok(&fix.service, 11, command("mcp-auth-start", gone));
+    assert_eq!(started["authorization"]["status"], "redirect", "{started}");
+    assert_eq!(
+        started["target"],
+        json!({ "scope": "saved-user", "serverId": "srv" })
+    );
+    let began = Instant::now();
+    let disconnects = || {
+        if began.elapsed() > Duration::from_millis(300) {
+            return Err("The caller disconnected.".to_owned());
+        }
+        Ok(())
+    };
+    let reply = fix.service.execute_request(
+        &json!({ "adminVersion": 11, "command": command("mcp-auth-wait", gone) }),
+        &disconnects,
+    );
+    let text = reply.map_or_else(|error| error, |reply| reply.to_string());
+    assert!(text.contains("The caller disconnected."), "{text}");
+    assert!(!text.contains("retirement was not confirmed"), "{text}");
+    assert!(began.elapsed() < Duration::from_secs(20));
+
+    let cancelled = "22222222-2222-4222-8222-222222222222";
+    exec_ok(&fix.service, 11, command("mcp-auth-start", cancelled));
+    let service = &fix.service;
+    let waited = thread::scope(|scope| {
+        let waiter = scope.spawn(|| exec_ok(service, 11, command("mcp-auth-wait", cancelled)));
+        thread::sleep(Duration::from_millis(300));
+        let receipt = exec_ok(
+            service,
+            11,
+            json!({ "action": "integration-auth-cancel", "operationId": cancelled }),
+        );
+        assert_eq!(receipt["cancelled"], true);
+        waiter.join().expect("waiter")
+    });
+    assert_eq!(
+        waited["authorization"],
+        json!({ "status": "error", "message": "Sign-in was canceled." })
+    );
 }

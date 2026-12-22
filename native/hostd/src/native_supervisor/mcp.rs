@@ -937,25 +937,41 @@ impl McpService {
                 let target_in = params
                     .get("target")
                     .ok_or_else(|| "target is required".to_owned())?;
-                let active_op = self
-                    .auth_active
-                    .lock()
-                    .ok()
-                    .and_then(|mut m| m.remove(operation_id));
-                if let Some(op) = active_op {
-                    let completion = if let Some(fid) = op.flow_id {
+                // The operation stays listed while the callback is awaited, so
+                // a concurrent cancel can still reach its flow.
+                let active_op = self.auth_active.lock().ok().and_then(|m| {
+                    m.get(operation_id).map(|op| {
+                        (
+                            op.target.clone(),
+                            Arc::clone(&op.cancelled),
+                            op.flow_id.clone(),
+                        )
+                    })
+                });
+                if let Some((target, cancelled, flow_id)) = active_op {
+                    let mut completion = if let Some(fid) = flow_id {
                         self.wait_mcp_server_oauth(&json!({ "flowId": fid }))
                             .unwrap_or_else(|e| json!({ "status": "error", "message": e }))
                     } else {
                         json!({ "status": "error", "message": "Sign-in flow missing." })
                     };
+                    let cancelled = cancelled.load(Ordering::Acquire);
+                    if cancelled {
+                        completion = json!({
+                            "status": "error",
+                            "message": "Sign-in was canceled."
+                        });
+                    }
+                    if let Ok(mut active) = self.auth_active.lock() {
+                        active.remove(operation_id);
+                    }
                     if let Ok(mut done) = self.auth_completed.lock() {
                         done.insert(
                             operation_id.to_owned(),
                             AuthOpReceipt {
-                                target: op.target.clone(),
+                                target: target.clone(),
                                 authorization: completion.clone(),
-                                cancelled: op.cancelled.load(Ordering::Acquire),
+                                cancelled,
                             },
                         );
                     }
@@ -963,7 +979,7 @@ impl McpService {
                         "version": 1,
                         "operationId": operation_id,
                         "action": "wait",
-                        "target": op.target,
+                        "target": target,
                         "authorization": completion,
                     }));
                 }
