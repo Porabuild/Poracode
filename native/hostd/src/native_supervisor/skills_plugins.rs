@@ -1983,7 +1983,7 @@ fn write_plugin_journal(path: &Path, value: &Value) -> Result<(), String> {
         if fs::symlink_metadata(path).is_ok() {
             return Err("Plugin recovery is already pending.".to_owned());
         }
-        fs::rename(&temp, path).map_err(|e| e.to_string())
+        crate::private_file::rename(&temp, path).map_err(|e| e.to_string())
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);

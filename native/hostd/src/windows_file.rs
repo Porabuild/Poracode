@@ -262,7 +262,7 @@ impl PrivateTempFile {
 
     /// Atomically replace the destination with this synced sibling file.
     pub(crate) fn replace(mut self, destination: &Path) -> io::Result<()> {
-        replace_private_temp(&self.file, destination)?;
+        crate::private_file::retry_locked(|| replace_private_temp(&self.file, destination))?;
         self.committed = true;
         Ok(())
     }
@@ -376,7 +376,8 @@ fn replace_private_temp(file: &File, destination: &Path) -> io::Result<()> {
             })?,
         )
     }
-    .map_err(io::Error::other)
+    // Keep the system code, which tells a brief lock from a real refusal.
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xFFFF))
 }
 
 fn windows_path_wide(path: &Path) -> io::Result<Vec<u16>> {
@@ -490,6 +491,46 @@ pub(crate) mod tests {
             .access_mode(READ_CONTROL.0)
             .open(&destination)?;
         assert_private_acl(&file)
+    }
+
+    #[test]
+    fn replacement_waits_for_a_brief_lock_and_reports_a_lasting_one() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let destination = directory.path().join("sessions.json");
+        let staged = directory.path().join("staged");
+        std::fs::write(&destination, "old")?;
+        // Shares reading and writing but not deletion, as a scanner may.
+        let lock = || {
+            OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .open(&destination)
+        };
+        let briefly = |held: File| {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                drop(held);
+            })
+        };
+
+        let held = briefly(lock()?);
+        crate::private_file::replace(&destination, "first")?;
+        assert_eq!(std::fs::read_to_string(&destination)?, "first");
+        held.join().expect("release");
+
+        std::fs::write(&staged, "second")?;
+        let held = briefly(lock()?);
+        crate::private_file::rename(&staged, &destination)?;
+        assert_eq!(std::fs::read_to_string(&destination)?, "second");
+        held.join().expect("release");
+
+        let held = lock()?;
+        let error = crate::private_file::replace(&destination, "third").expect_err("still locked");
+        assert!(matches!(error.raw_os_error(), Some(5 | 32)), "{error:?}");
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&destination)?, "second");
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+        Ok(())
     }
 
     pub(crate) fn assert_private_acl(file: &File) -> io::Result<()> {

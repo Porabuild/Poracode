@@ -1,6 +1,26 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+/// Replace `to` with `from`, waiting out a brief lock on either file.
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    retry_locked(|| std::fs::rename(from, to))
+}
+
+/// Antivirus and search indexing open a new file for a moment, and Windows
+/// refuses to replace a file that is open. Other systems have no such lock.
+pub(crate) fn retry_locked(mut replace: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for delay_ms in [10, 20, 40, 80, 160] {
+        match replace() {
+            // Access denied, sharing violation, lock violation.
+            Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            result => return result,
+        }
+    }
+    replace()
+}
+
 /// Publish a complete private record without ever opening the destination
 /// for writing. A failed write leaves the previous record intact.
 pub(crate) fn replace(path: &Path, text: &str) -> io::Result<()> {

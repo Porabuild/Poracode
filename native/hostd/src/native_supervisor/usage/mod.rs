@@ -485,7 +485,7 @@ impl UsageInner {
         if let Ok(encoded) = serde_json::to_string(&cache) {
             let tmp = path.with_extension("tmp");
             if fs::write(&tmp, &encoded).is_ok() {
-                let _ = fs::rename(&tmp, &path);
+                let _ = crate::private_file::rename(&tmp, &path);
             }
         }
     }
