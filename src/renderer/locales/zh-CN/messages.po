@@ -3611,6 +3611,8 @@ msgstr "检查所选设备的实时输入电平。"
 msgid "Check the supported languages before downloading."
 msgstr "下载前检查支持的语言。"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Checked"
 msgstr "已选中"
@@ -11794,10 +11796,12 @@ msgstr "模型界面"
 msgid "Model usage"
 msgstr "模型用量"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/buildItems.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/primaryModelRows.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "模型"
 
@@ -14160,6 +14164,8 @@ msgstr "此对话的部分历史记录已在服务器上丢失，无法显示。
 msgid "Partial"
 msgstr "部分"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Partially checked"
 msgstr "部分选中"
@@ -19456,7 +19462,7 @@ msgstr "支持："
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 msgid "Supports Fast mode"
 msgstr "支持快速模式"
 
@@ -22086,6 +22092,8 @@ msgstr "不可用的项目"
 msgid "Unavailable provider"
 msgstr "提供商不可用"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Unchecked"
 msgstr "未选中"

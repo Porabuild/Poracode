@@ -3611,6 +3611,8 @@ msgstr "Überprüfen Sie den Live-Eingangspegel des ausgewählten Geräts."
 msgid "Check the supported languages before downloading."
 msgstr "Überprüfen Sie vor dem Herunterladen die unterstützten Sprachen."
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Checked"
 msgstr "Aktiviert"
@@ -11795,10 +11797,12 @@ msgstr "Modelloberfläche"
 msgid "Model usage"
 msgstr "Modellnutzung"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/buildItems.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/primaryModelRows.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "Modelle"
 
@@ -14161,6 +14165,8 @@ msgstr "Ein Teil der Historie dieser Unterhaltung ging auf dem Server verloren u
 msgid "Partial"
 msgstr "Teilweise"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Partially checked"
 msgstr "Teilweise aktiviert"
@@ -19457,7 +19463,7 @@ msgstr "Unterstützung:"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 msgid "Supports Fast mode"
 msgstr "Unterstützt Schnellmodus"
 
@@ -22087,6 +22093,8 @@ msgstr "Nicht verfügbares Projekt"
 msgid "Unavailable provider"
 msgstr "Nicht verfügbarer Anbieter"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Unchecked"
 msgstr "Deaktiviert"

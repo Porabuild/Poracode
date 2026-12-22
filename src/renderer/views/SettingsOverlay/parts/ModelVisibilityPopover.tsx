@@ -18,7 +18,12 @@ import {
   headerGroupState,
   type ModelVisibilityCheckState as CheckState,
 } from "./modelVisibilityGroups";
-import { checkAria, CheckStateHint, VisibilityCheckIndicator } from "./VisibilityCheckIndicator";
+import {
+  checkAria,
+  CheckStateHint,
+  VisibilityCheckIndicator,
+  type CheckStateLabels,
+} from "./VisibilityCheckIndicator";
 
 /** Provider-level checkboxes: unchecked providers are skipped entirely. */
 export interface ModelVisibilityProviderToggle {
@@ -47,6 +52,13 @@ export function ModelVisibilityPopover(props: {
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
 
+  const checkStateLabels: CheckStateLabels = {
+    all: t`Checked`,
+    some: t`Partially checked`,
+    none: t`Unchecked`,
+  };
+  const fastModeLabel = t`Supports Fast mode`;
+
   const uncheckedKinds = new Set(props.providerToggle?.uncheckedKinds ?? []);
   // Counts track the projected picker list (one row per family relation), not
   // the raw compatible inventory the picker collapses.
@@ -62,8 +74,8 @@ export function ModelVisibilityPopover(props: {
     const hiddenCount = models.filter((model) => isRowHidden(model.id)).length;
     return { provider, key, hidden, models, hiddenCount, rowIds, isRowHidden };
   });
-  const totalCount = providerEntries.reduce((sum, entry) => sum + entry.models.length, 0);
-  const visibleCount = providerEntries.reduce(
+  const allTotalCount = providerEntries.reduce((sum, entry) => sum + entry.models.length, 0);
+  const allVisibleCount = providerEntries.reduce(
     (sum, entry) =>
       sum + (uncheckedKinds.has(entry.provider.kind) ? 0 : entry.models.length - entry.hiddenCount),
     0,
@@ -78,12 +90,31 @@ export function ModelVisibilityPopover(props: {
     if (!isOpen) setSearch("");
   }
 
+  const isSearching = isOpen && deferredSearch.trim().length > 0;
   const items = isOpen
     ? buildProviderModelItems({
         providers: props.providers,
         search: deferredSearch,
       }).filter((item) => !(item.type === "model" && item.modelId === "auto"))
     : [];
+
+  const matchingModels: Array<ProviderModelItem & { type: "model" }> = [];
+  if (isSearching) {
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (item.type !== "model") continue;
+      const dedupeKey = `${item.hiddenModelsKey}\n${item.modelId}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      matchingModels.push(item);
+    }
+  }
+
+  const totalCount = isSearching ? matchingModels.length : allTotalCount;
+  const visibleCount = isSearching
+    ? matchingModels.filter((item) => !uncheckedKinds.has(item.providerKind) && !rowHidden(item))
+        .length
+    : allVisibleCount;
 
   function isHidden(hiddenModelsKey: string, modelId: string): boolean {
     return hiddenByKey.get(hiddenModelsKey)?.has(modelId) ?? false;
@@ -132,10 +163,31 @@ export function ModelVisibilityPopover(props: {
     for (const [key, next] of updates) props.onHiddenIdsChange(key, next);
   }
 
-  // "Show all" and "Hide all" are inverses: both reset model visibility *and*
-  // provider checkboxes, so "Hide all" leaves nothing usable and "Show all"
-  // restores everything.
+  // When searching, "Show all" and "Hide all" act only on matching rows (and
+  // re-check matching providers when showing so shown models are usable).
+  // Without a search filter, they act as inverses across every provider/model.
   function setAllHidden(hideAll: boolean) {
+    if (isSearching) {
+      if (matchingModels.length === 0) return;
+      const targets = matchingModels.map((item) => ({
+        hiddenModelsKey: item.hiddenModelsKey,
+        modelIds: item.familyModelIds ?? [item.modelId],
+      }));
+      const updates = computeTargetToggleUpdates(targets, hideAll, hiddenByKey);
+      if (!hideAll && props.providerToggle) {
+        const seenKinds = new Set<string>();
+        for (const item of matchingModels) {
+          if (seenKinds.has(item.providerKind)) continue;
+          seenKinds.add(item.providerKind);
+          if (uncheckedKinds.has(item.providerKind)) {
+            props.providerToggle.onCheckedChange(item.providerKind, true);
+          }
+        }
+      }
+      for (const [key, next] of updates) props.onHiddenIdsChange(key, next);
+      return;
+    }
+
     const byKey = new Map<string, Set<string>>();
     for (const entry of providerEntries) {
       let set = byKey.get(entry.key);
@@ -186,8 +238,8 @@ export function ModelVisibilityPopover(props: {
           {props.triggerLabel ? <span>{props.triggerLabel}</span> : null}
           <span className="tabular-nums">
             {props.compactTriggerCount
-              ? `${visibleCount}/${totalCount}`
-              : `${visibleCount} / ${totalCount}`}
+              ? `${allVisibleCount}/${allTotalCount}`
+              : `${allVisibleCount} / ${allTotalCount}`}
           </span>
         </Button>
       </Popover.Trigger>
@@ -222,7 +274,8 @@ export function ModelVisibilityPopover(props: {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                className="text-foreground/70 hover:text-foreground"
+                disabled={totalCount === 0}
+                className="text-foreground/70 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
                 onClick={() => setAllHidden(false)}
               >
                 <Trans>Show all</Trans>
@@ -230,7 +283,8 @@ export function ModelVisibilityPopover(props: {
               <span className="text-muted/40">·</span>
               <button
                 type="button"
-                className="text-foreground/70 hover:text-foreground"
+                disabled={totalCount === 0}
+                className="text-foreground/70 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
                 onClick={() => setAllHidden(true)}
               >
                 <Trans>Hide all</Trans>
@@ -266,6 +320,8 @@ export function ModelVisibilityPopover(props: {
                         (item.type === "model" || item.type === "header-sub") &&
                         uncheckedKinds.has(item.providerKind)
                       }
+                      checkStateLabels={checkStateLabels}
+                      fastModeLabel={fastModeLabel}
                       {...(item.type === "header-sub"
                         ? { subGroupState: groupState(item.id) }
                         : {})}
@@ -307,8 +363,18 @@ function ModelVisibilityRow(props: {
   providerState?: CheckState;
   /** Model nested under a sub-provider header — indent to match the hierarchy. */
   indent?: boolean;
+  checkStateLabels: CheckStateLabels;
+  fastModeLabel: string;
 }) {
-  const { item, isVisible, isProviderUnchecked, subGroupState, providerState } = props;
+  const {
+    item,
+    isVisible,
+    isProviderUnchecked,
+    subGroupState,
+    providerState,
+    checkStateLabels,
+    fastModeLabel,
+  } = props;
   const { t } = useLingui();
   const uncheckedClass = isProviderUnchecked ? " opacity-40 data-[disabled=true]:opacity-40" : "";
 
@@ -324,7 +390,7 @@ function ModelVisibilityRow(props: {
       >
         <VisibilityCheckIndicator state={state} size="sm" />
         <span className="min-w-0 truncate">{item.label}</span>
-        <CheckStateHint state={state} />
+        <CheckStateHint state={state} labels={checkStateLabels} />
       </ListBox.Item>
     );
   }
@@ -357,7 +423,7 @@ function ModelVisibilityRow(props: {
           className="size-3.5"
         />
         <span className="min-w-0 truncate">{item.label}</span>
-        <CheckStateHint state={state} />
+        <CheckStateHint state={state} labels={checkStateLabels} />
       </ListBox.Item>
     );
   }
@@ -384,11 +450,7 @@ function ModelVisibilityRow(props: {
           {name}
         </span>
         {item.supportsFast ? (
-          <Zap
-            role="img"
-            aria-label={t`Supports Fast mode`}
-            className="size-3 shrink-0 text-muted/60"
-          />
+          <Zap role="img" aria-label={fastModeLabel} className="size-3 shrink-0 text-muted/60" />
         ) : null}
         {mutedHint ? (
           <span className="shrink-0 text-[10px] leading-none text-muted/60">· {mutedHint}</span>
@@ -399,7 +461,7 @@ function ModelVisibilityRow(props: {
           {item.subProviderLabel}
         </span>
       ) : null}
-      <CheckStateHint state={isVisible ? "all" : "none"} />
+      <CheckStateHint state={isVisible ? "all" : "none"} labels={checkStateLabels} />
     </ListBox.Item>
   );
 }

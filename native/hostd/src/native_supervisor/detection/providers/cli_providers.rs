@@ -26,9 +26,12 @@ use crate::native_supervisor::detection::capabilities::{
     sort_efforts_canonical, strip_ansi, strip_bracket_params,
 };
 
-// ── 1. Devin ────────────────────────────────────────────────────────────────
+use super::devin_models::{
+    DevinVariants, build_devin_sub_providers, devin_fast_capable_family_members, devin_gui_catalog,
+    devin_gui_family_selections, ensure_terminal_variant_families, parse_devin_models_json,
+};
 
-const DEVIN_EFFORT_ORDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+// ── 1. Devin ────────────────────────────────────────────────────────────────
 
 fn devin_credentials_path(extra: &BTreeMap<String, String>) -> Option<PathBuf> {
     #[cfg(windows)]
@@ -66,364 +69,6 @@ fn has_devin_credentials(content: &str) -> bool {
                 .and_then(|key| key.as_str())
                 .is_some_and(|key| !key.trim().is_empty())
         })
-}
-
-struct ParsedDevinVariantTail {
-    effort: Option<String>,
-    fast: bool,
-    thinking: bool,
-    context: Option<String>,
-    composite: Option<String>,
-}
-
-fn parse_devin_variant_tail(tail: &str) -> ParsedDevinVariantTail {
-    let mut work = tail.trim().to_owned();
-    let mut fast = false;
-    let mut context: Option<String> = None;
-
-    // Strip `Fast` and `1M` markers when not composite (`+`)
-    if !work.contains(" + ") {
-        let words: Vec<&str> = work.split_whitespace().collect();
-        let mut kept = Vec::new();
-        for w in words {
-            if w.eq_ignore_ascii_case("fast") {
-                fast = true;
-            } else if w.eq_ignore_ascii_case("1m") {
-                context = Some("1m".to_owned());
-            } else {
-                kept.push(w);
-            }
-        }
-        work = kept.join(" ");
-    }
-
-    if work.is_empty() {
-        return ParsedDevinVariantTail {
-            effort: None,
-            fast,
-            thinking: false,
-            context,
-            composite: None,
-        };
-    }
-    let lower = work.to_ascii_lowercase();
-    if lower == "thinking" {
-        return ParsedDevinVariantTail {
-            effort: None,
-            fast,
-            thinking: true,
-            context,
-            composite: None,
-        };
-    }
-    if lower == "no thinking" {
-        return ParsedDevinVariantTail {
-            effort: Some("none".to_owned()),
-            fast,
-            thinking: false,
-            context,
-            composite: None,
-        };
-    }
-    let trimmed_thinking = lower.strip_suffix(" thinking").unwrap_or(&lower).trim();
-    if DEVIN_EFFORT_ORDER.contains(&trimmed_thinking) {
-        return ParsedDevinVariantTail {
-            effort: Some(trimmed_thinking.to_owned()),
-            fast,
-            thinking: false,
-            context,
-            composite: None,
-        };
-    }
-    ParsedDevinVariantTail {
-        effort: None,
-        fast: false,
-        thinking: false,
-        context: None,
-        composite: Some(tail.trim().to_owned()),
-    }
-}
-
-fn parse_devin_slug_family(slug: &str) -> Option<(String, Vec<u32>)> {
-    let lower = slug.to_ascii_lowercase();
-    let prefixes = [
-        "claude-opus",
-        "claude-sonnet",
-        "claude-haiku",
-        "claude-fable",
-        "deepseek-v",
-        "kimi-k",
-        "gpt",
-        "glm",
-        "grok",
-        "gemini",
-        "swe",
-    ];
-    let matched_prefix = prefixes.iter().find(|p| lower.starts_with(*p))?;
-    let rest = lower[matched_prefix.len()..].trim_start_matches('-');
-    let mut ver_str = String::new();
-    let mut tier_str = "";
-    for (idx, ch) in rest.char_indices() {
-        if ch.is_ascii_digit() || ch == '.' {
-            ver_str.push(ch);
-        } else {
-            tier_str = rest[idx..].trim_start_matches('-');
-            break;
-        }
-    }
-    if ver_str.is_empty() {
-        return None;
-    }
-    let nums: Vec<u32> = ver_str
-        .split('.')
-        .filter_map(|s| s.parse::<u32>().ok())
-        .collect();
-    if nums.is_empty() {
-        return None;
-    }
-    let normalized_tier = if *matched_prefix == "swe" && tier_str == "fast" {
-        ""
-    } else {
-        tier_str
-    };
-    Some((format!("{matched_prefix}:{normalized_tier}"), nums))
-}
-
-#[derive(Default)]
-struct DevinVariants {
-    costs: HashMap<String, String>,
-    fast: HashSet<String>,
-    effortless: HashSet<String>,
-}
-
-fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, DevinVariants)> {
-    let val: Value = serde_json::from_str(raw).ok()?;
-    let families = val["families"].as_array()?;
-    if families.is_empty() {
-        return None;
-    }
-
-    let mut models = Vec::new();
-    let mut model_efforts = Map::new();
-    let mut model_default_efforts = Map::new();
-    let mut fast_models = Vec::new();
-    let mut thinking_models = Vec::new();
-    let mut model_context_sizes = Map::new();
-    let mut all_efforts = BTreeSet::new();
-    let mut gui = DevinVariants::default();
-    let mut family_slugs: Vec<(String, Vec<String>)> = Vec::new();
-
-    for fam in families {
-        let Some(fam_label) = fam["family_label"].as_str() else {
-            continue;
-        };
-        let fam_slug = fam["slug"].as_str().unwrap_or("");
-        let Some(variants) = fam["variants"].as_array() else {
-            continue;
-        };
-        let Some(first_uid) = variants.first().and_then(|v| v["model_uid"].as_str()) else {
-            continue;
-        };
-
-        let mut fam_uids = Vec::new();
-        let mut regular_efforts = Vec::new();
-        let mut has_fast = false;
-        let mut has_thinking = false;
-        let mut has_1m = false;
-        let mut has_default_ctx = false;
-        let mut unique_costs = Vec::new();
-        let mut composites = Vec::new();
-        let mut regular = Vec::new();
-        let mut pairs = Vec::new();
-        let mut fast_pairs = HashSet::new();
-
-        for v in variants {
-            let Some(uid) = v["model_uid"].as_str() else {
-                continue;
-            };
-            fam_uids.push(uid.to_owned());
-            if let Some(cost) = v["cost_summary"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                gui.costs.insert(uid.to_owned(), cost.to_owned());
-                if !unique_costs.contains(&cost.to_owned()) {
-                    unique_costs.push(cost.to_owned());
-                }
-            }
-            let vlabel = v["label"].as_str().unwrap_or(uid);
-            let tail = vlabel
-                .strip_prefix(fam_label)
-                .map(str::trim)
-                .unwrap_or(vlabel);
-            let parsed_tail = parse_devin_variant_tail(tail);
-            if let Some(comp) = parsed_tail.composite {
-                // The GUI exposes speed separately for matching Fusion pairs.
-                if comp.contains(" + ") {
-                    let mut fast = false;
-                    let key = comp
-                        .trim_start_matches('(')
-                        .trim_end_matches(')')
-                        .split_whitespace()
-                        .filter(|word| {
-                            if word.eq_ignore_ascii_case("fast") {
-                                fast = true;
-                                return false;
-                            }
-                            true
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    if fast {
-                        fast_pairs.insert(key.clone());
-                    }
-                    pairs.push((uid, key));
-                }
-                composites.push((uid.to_owned(), comp));
-            } else {
-                regular.push(uid);
-                if parsed_tail.fast {
-                    has_fast = true;
-                }
-                if parsed_tail.thinking {
-                    has_thinking = true;
-                }
-                if parsed_tail.context.as_deref() == Some("1m") {
-                    has_1m = true;
-                } else {
-                    has_default_ctx = true;
-                }
-                if let Some(eff) = parsed_tail.effort {
-                    if !regular_efforts.contains(&eff) {
-                        regular_efforts.push(eff.clone());
-                    }
-                    all_efforts.insert(eff);
-                }
-            }
-        }
-
-        for (uid, key) in pairs {
-            if fast_pairs.contains(&key) {
-                gui.fast.insert(uid.to_owned());
-            }
-        }
-        for uid in regular {
-            if has_fast {
-                gui.fast.insert(uid.to_owned());
-            }
-            if regular_efforts.is_empty() {
-                gui.effortless.insert(uid.to_owned());
-            }
-        }
-        if !fam_slug.is_empty() {
-            family_slugs.push((fam_slug.to_owned(), fam_uids));
-        }
-
-        if composites.len() == variants.len() && !composites.is_empty() {
-            model_efforts.insert(first_uid.to_owned(), json!([]));
-            for (uid, comp_label) in composites {
-                models.push(make_model_option(&uid, &comp_label, None, None));
-            }
-        } else {
-            let desc = (!unique_costs.is_empty()).then(|| unique_costs.join("\n"));
-            models.push(make_model_option(
-                first_uid,
-                fam_label,
-                desc.as_deref(),
-                None,
-            ));
-            let sorted_reg: Vec<String> = DEVIN_EFFORT_ORDER
-                .iter()
-                .filter(|e| regular_efforts.iter().any(|r| r == *e))
-                .map(|s| (*s).to_owned())
-                .collect();
-            model_efforts.insert(first_uid.to_owned(), json!(sorted_reg));
-            if let Some(first_eff) = sorted_reg.first() {
-                model_default_efforts.insert(first_uid.to_owned(), json!(first_eff));
-            }
-            if has_fast {
-                fast_models.push(first_uid.to_owned());
-            }
-            if has_thinking {
-                thinking_models.push(first_uid.to_owned());
-            }
-            if has_1m || has_default_ctx {
-                let mut ctxs = Vec::new();
-                if has_default_ctx {
-                    ctxs.push("default");
-                }
-                if has_1m {
-                    ctxs.push("1m");
-                }
-                if ctxs.len() > 1 {
-                    model_context_sizes.insert(first_uid.to_owned(), json!(ctxs));
-                }
-            }
-            for (uid, comp_label) in composites {
-                models.push(make_model_option(&uid, &comp_label, None, None));
-            }
-        }
-    }
-
-    // Slug-based defaultHiddenModels: hide older versions per line:tier
-    let mut newest_by_line: HashMap<String, Vec<u32>> = HashMap::new();
-    for (slug, _) in &family_slugs {
-        if let Some((line, ver)) = parse_devin_slug_family(slug) {
-            newest_by_line
-                .entry(line)
-                .and_modify(|cur| {
-                    if ver > *cur {
-                        *cur = ver.clone();
-                    }
-                })
-                .or_insert(ver);
-        }
-    }
-    let mut hidden = Vec::new();
-    for (slug, uids) in &family_slugs {
-        if let Some((line, ver)) = parse_devin_slug_family(slug)
-            && let Some(newest) = newest_by_line.get(&line)
-            && ver < *newest
-        {
-            hidden.extend(uids.iter().cloned());
-        }
-    }
-
-    let ordered_efforts: Vec<String> = DEVIN_EFFORT_ORDER
-        .iter()
-        .filter(|e| all_efforts.contains(**e))
-        .map(|s| (*s).to_owned())
-        .collect();
-
-    let caps = ProbedCapabilities {
-        models,
-        default_hidden_models: (!hidden.is_empty()).then_some(hidden),
-        efforts: (!ordered_efforts.is_empty()).then_some(ordered_efforts),
-        model_efforts: (!model_efforts.is_empty()).then_some(model_efforts),
-        model_default_efforts: (!model_default_efforts.is_empty()).then_some(model_default_efforts),
-        fast_models: (!fast_models.is_empty()).then_some(fast_models),
-        thinking_models: (!thinking_models.is_empty()).then_some(thinking_models),
-        context_sizes: (!model_context_sizes.is_empty()).then(|| {
-            vec![
-                json!({ "id": "default", "label": "Default" }),
-                json!({ "id": "1m", "label": "1M" }),
-            ]
-        }),
-        model_context_sizes: (!model_context_sizes.is_empty()).then_some(model_context_sizes),
-        ..ProbedCapabilities::default()
-    };
-    Some((caps, gui))
-}
-
-// Devin's ACP session reports current selections during discovery. They
-// belong to that temporary session and are not defaults for new threads.
-fn devin_gui_catalog(base: &ProbedCapabilities) -> ProbedCapabilities {
-    ProbedCapabilities {
-        default_effort: None,
-        model_default_efforts: None,
-        ..base.clone()
-    }
 }
 
 pub fn probe_devin(
@@ -483,6 +128,9 @@ pub fn probe_devin(
             caps.efforts = parsed.efforts;
             caps.model_efforts = parsed.model_efforts;
             caps.model_default_efforts = parsed.model_default_efforts;
+            caps.sub_providers = parsed.sub_providers;
+            caps.model_sub_provider = parsed.model_sub_provider;
+            caps.model_families = parsed.model_families;
             caps.fast_models = parsed.fast_models;
             caps.thinking_models = parsed.thinking_models;
             caps.context_sizes = parsed.context_sizes;
@@ -498,6 +146,7 @@ pub fn probe_devin(
         };
         if let Some(acp) = probe_acp_capabilities(exe, &acp_opts) {
             let mut gui_caps = devin_gui_catalog(&caps);
+            let mut fast_ids = variants.fast;
             if !acp.models.is_empty() {
                 gui_caps.models = acp
                     .models
@@ -513,15 +162,63 @@ pub fn probe_devin(
                         m
                     })
                     .collect();
+                let gui_families =
+                    devin_gui_family_selections(&gui_caps.models, &variants.families);
+                let mut terminal_families = caps.model_families.take().unwrap_or_default();
+                ensure_terminal_variant_families(
+                    &caps.models,
+                    &mut terminal_families,
+                    &gui_families,
+                );
+                caps.model_families = (!terminal_families.is_empty()).then_some(terminal_families);
+                let terminal_families_ref = caps.model_families.as_deref().unwrap_or(&[]);
+                fast_ids.extend(devin_fast_capable_family_members(
+                    &gui_families,
+                    terminal_families_ref,
+                ));
+                gui_caps.model_families = Some(gui_families);
+                let hidden_set: HashSet<&str> = caps
+                    .default_hidden_models
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                gui_caps.default_hidden_models = Some(
+                    gui_caps
+                        .models
+                        .iter()
+                        .filter_map(|model| model["id"].as_str())
+                        .filter(|id| hidden_set.contains(id))
+                        .map(str::to_owned)
+                        .collect(),
+                );
             }
-            if caps.sub_providers.is_none() {
-                caps.sub_providers = acp.sub_providers.clone();
+            if let Some((sps, msp)) =
+                build_devin_sub_providers(&caps.models, caps.model_families.as_deref())
+            {
+                caps.sub_providers = Some(sps);
+                caps.model_sub_provider = Some(msp);
             }
-            if caps.model_sub_provider.is_none() {
-                caps.model_sub_provider = acp.model_sub_provider.clone();
+            if let Some((gui_sps, gui_msp)) = build_devin_sub_providers(
+                &gui_caps.models,
+                gui_caps
+                    .model_families
+                    .as_deref()
+                    .or(caps.model_families.as_deref()),
+            ) {
+                gui_caps.sub_providers = Some(gui_sps);
+                gui_caps.model_sub_provider = Some(gui_msp);
+                if caps.sub_providers.is_none() {
+                    caps.sub_providers = gui_caps.sub_providers.clone();
+                }
+                if caps.model_sub_provider.is_none() {
+                    caps.model_sub_provider = gui_caps.model_sub_provider.clone();
+                }
+            } else {
+                gui_caps.sub_providers = None;
+                gui_caps.model_sub_provider = None;
             }
-            gui_caps.sub_providers = acp.sub_providers;
-            gui_caps.model_sub_provider = acp.model_sub_provider;
             if acp.efforts.is_some() {
                 gui_caps.efforts = acp.efforts;
             }
@@ -534,7 +231,6 @@ pub fn probe_devin(
                 }
             }
             gui_caps.model_efforts = (!efforts.is_empty()).then_some(efforts);
-            let mut fast_ids = variants.fast;
             fast_ids.extend(acp.fast_models.unwrap_or_default());
             gui_caps.fast_models = Some(
                 gui_caps
@@ -2118,129 +1814,11 @@ mod tests {
     }
 
     #[test]
-    fn devin_composite_choices_do_not_add_family_controls() {
-        let sample = json!({
-            "families": [{
-                "family_label": "Fusion",
-                "slug": "fusion",
-                "variants": [
-                    {"model_uid": "pair-one", "label": "Fusion Left + Right"},
-                    {"model_uid": "pair-two", "label": "Fusion Other + Right"}
-                ]
-            }]
-        })
-        .to_string();
-        let (caps, _) = parse_devin_models_json(&sample).expect("devin");
-        let efforts = caps.model_efforts.expect("family controls");
-        assert_eq!(efforts.get("pair-one"), Some(&json!([])));
-        assert!(!efforts.contains_key("pair-two"));
-        assert_eq!(caps.models.len(), 2);
-    }
-
-    #[test]
-    fn devin_gui_does_not_inherit_terminal_effort_defaults() {
-        let base = ProbedCapabilities {
-            default_effort: Some("max".into()),
-            model_default_efforts: Some(Map::from_iter([("model".into(), json!("max"))])),
-            efforts: Some(vec!["low".into(), "max".into()]),
-            ..Default::default()
-        };
-        let gui = base_cap_json(&devin_gui_catalog(&base));
-        assert!(gui.get("defaultEffort").is_none());
-        assert!(gui.get("modelDefaultEfforts").is_none());
-        assert_eq!(gui["efforts"], json!(["low", "max"]));
-        assert_eq!(base.default_effort.as_deref(), Some("max"));
-    }
-
-    #[test]
-    fn devin_gui_speed_is_scoped_to_matching_pairs_and_regular_variants() {
-        let raw = json!({"families":[
-            {"family_label":"Fusion", "variants":[
-                {"model_uid":"normal", "label":"Fusion (Left High + Right)"},
-                {"model_uid":"fast", "label":"Fusion (Left High Fast + Right)"},
-                {"model_uid":"other", "label":"Fusion (Left Medium + Right)"},
-                {"model_uid":"right", "label":"Fusion (Left + Special)"},
-                {"model_uid":"right-fast", "label":"Fusion (Left + Special Fast)"}
-            ]},
-            {"family_label":"Standalone", "variants":[
-                {"model_uid":"plain", "label":"Standalone"},
-                {"model_uid":"think", "label":"Standalone Thinking"}
-            ]}
-        ]});
-        let (_, gui) = parse_devin_models_json(&raw.to_string()).expect("catalog");
-        assert_eq!(
-            gui.fast,
-            HashSet::from([
-                "normal".to_owned(),
-                "fast".to_owned(),
-                "right".to_owned(),
-                "right-fast".to_owned()
-            ])
-        );
-        assert_eq!(
-            gui.effortless,
-            HashSet::from(["plain".to_owned(), "think".to_owned()])
-        );
-    }
-
-    #[test]
     fn devin_credentials_require_a_nonempty_toml_key() {
         assert!(has_devin_credentials("windsurf_api_key = ' token '"));
         assert!(!has_devin_credentials("windsurf_api_key = '  '"));
         assert!(!has_devin_credentials("other_key = 'token'"));
         assert!(!has_devin_credentials("windsurf_api_key = ["));
-    }
-
-    #[test]
-    fn parses_devin_models_json_families_and_hidden() {
-        let sample = json!({
-            "families": [
-                {
-                    "family_label": "Claude Opus 4.6",
-                    "slug": "claude-opus-4.6",
-                    "variants": [
-                        { "model_uid": "claude-opus-4-6-medium", "label": "Claude Opus 4.6 Medium", "cost_summary": "$5 / 1M" },
-                        { "model_uid": "claude-opus-4-6-high", "label": "Claude Opus 4.6 High", "cost_summary": "$5 / 1M" }
-                    ]
-                },
-                {
-                    "family_label": "Claude Opus 5",
-                    "slug": "claude-opus-5",
-                    "variants": [
-                        { "model_uid": "claude-opus-5-medium", "label": "Claude Opus 5 Medium" },
-                        { "model_uid": "claude-opus-5-medium-fast", "label": "Claude Opus 5 Medium Fast" },
-                        { "model_uid": "claude-opus-5-medium-1m", "label": "Claude Opus 5 Medium 1M" }
-                    ]
-                }
-            ]
-        })
-        .to_string();
-
-        let (caps, _) = parse_devin_models_json(&sample).expect("devin");
-        assert_eq!(caps.models.len(), 2);
-        assert_eq!(caps.models[0]["label"], "Claude Opus 4.6");
-        assert_eq!(caps.models[1]["label"], "Claude Opus 5");
-        assert_eq!(
-            caps.fast_models,
-            Some(vec!["claude-opus-5-medium".to_owned()])
-        );
-        assert_eq!(
-            caps.model_efforts
-                .as_ref()
-                .unwrap()
-                .get("claude-opus-4-6-medium"),
-            Some(&json!(["medium", "high"]))
-        );
-        assert_eq!(
-            caps.model_context_sizes
-                .as_ref()
-                .unwrap()
-                .get("claude-opus-5-medium"),
-            Some(&json!(["default", "1m"]))
-        );
-        let hidden = caps.default_hidden_models.unwrap();
-        assert!(hidden.contains(&"claude-opus-4-6-medium".to_owned()));
-        assert!(!hidden.contains(&"claude-opus-5-medium".to_owned()));
     }
 
     #[test]

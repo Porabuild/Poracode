@@ -20,7 +20,11 @@ describe("isAgentStatusCacheEntryCompatible", () => {
     expect(isAgentStatusCacheEntryCompatible("gemini:work", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("devin", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("devin", 93)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("devin", 94)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("devin", 94)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("devin", 95)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("devin", 96)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("devin:work", 95)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("devin:work", 96)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("grok", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("grok", 93)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("grok", 94)).toBe(true);

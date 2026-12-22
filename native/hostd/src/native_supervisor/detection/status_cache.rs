@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::native_supervisor::detection::providers::PROVIDER_STATUS_CACHE_POLICIES;
 
-pub const STATUS_CACHE_VERSION: u32 = 95;
+pub const STATUS_CACHE_VERSION: u32 = 96;
 pub const MIN_COMPAT_STATUS_CACHE_VERSION: u32 = 67;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -297,6 +297,18 @@ mod tests {
             assert!(is_status_cache_entry_compatible(kind, STATUS_CACHE_VERSION));
         }
         assert!(is_status_cache_entry_compatible("codex", 94));
+    }
+
+    #[test]
+    fn rechecks_devin_collapsed_families_and_grouping_from_v95() {
+        for kind in ["devin", "devin:work"] {
+            assert!(!is_status_cache_entry_compatible(kind, 94));
+            assert!(!is_status_cache_entry_compatible(kind, 95));
+            assert!(is_status_cache_entry_compatible(kind, STATUS_CACHE_VERSION));
+        }
+        assert!(is_status_cache_entry_compatible("claude", 94));
+        assert!(is_status_cache_entry_compatible("antigravity", 95));
+        assert!(is_status_cache_entry_compatible("copilot", 95));
     }
 
     #[test]

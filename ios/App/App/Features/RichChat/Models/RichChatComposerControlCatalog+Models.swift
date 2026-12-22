@@ -114,7 +114,12 @@ extension RichChatComposerControlCatalog {
     guard negotiated?.isCurrentModel(modelID) == true else {
       return staticEffortOptions(for: modelID)
     }
-    guard let live = negotiated?.effort else { return [] }
+    guard let live = negotiated?.effort else {
+      if ModelFamilies.family(for: modelID, in: capabilities, accepted: familyAcceptedIDs)?.bindings.effort == .model {
+        return staticEffortOptions(for: modelID)
+      }
+      return []
+    }
     var seen = Set<String>()
     var sources: [String: RichChatNegotiatedSelectValue] = [:]
     var canonicalIDs: [String] = []
@@ -322,6 +327,13 @@ extension RichChatComposerControlCatalog {
   }
 
   func supportsFast(_ modelID: String) -> Bool {
+    if ModelFamilies.family(for: modelID, in: capabilities, accepted: familyAcceptedIDs)?.bindings.fast == .model {
+      return ModelFamilies.fastAvailable(
+        capabilities,
+        config: ThreadConfig(model: modelID),
+        accepted: familyAcceptedIDs
+      )
+    }
     if let negotiated, negotiated.isCurrentModel(modelID) {
       return negotiated.hasFastSelect
     }

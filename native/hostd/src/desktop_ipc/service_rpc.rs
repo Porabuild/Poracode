@@ -150,6 +150,9 @@ pub trait DesktopHostContext: Send + Sync {
             .map(|_| crate::computer_use::extract_locked_use_flags(&settings)))
     }
     fn set_shared_settings(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
+    fn current_settings_sequence(&self) -> Option<u64> {
+        None
+    }
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
     fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError>;
     fn set_agent_secret_setting(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
@@ -1049,6 +1052,10 @@ impl DesktopHostContext for HostdServiceContext {
             .map_err(Self::map_settings_err)?;
         committed.publish_to(&self.support.events);
         Ok(committed.settings)
+    }
+
+    fn current_settings_sequence(&self) -> Option<u64> {
+        Some(self.settings.sequence())
     }
 
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
