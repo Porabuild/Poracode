@@ -270,3 +270,36 @@ fn pi_applies_a_changed_model_and_effort_before_the_prompt() {
         ]
     );
 }
+
+#[test]
+fn an_acp_agent_receives_attached_images_as_blocks() {
+    let cases = r#"
+    *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}' ;;
+    *'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+    *'"method":"session/prompt"'*) reply '"result":{"stopReason":"end_turn"}' ;;
+"#;
+    let agent = agent("qwen", cases, |_| {});
+    let image = agent._dir.path().join("shot.png");
+    fs::write(&image, [1, 2, 3]).expect("image");
+    let segments = json!([{"kind":"attachment", "path":image}]);
+    agent
+        .session
+        .start_segmented_turn("one", "hello", None, Some(&segments))
+        .expect("enqueue");
+    assert!(agent.sink.wait_until(WAIT, |events| {
+        events.iter().any(|event| event["type"] == "turn.completed")
+    }));
+
+    let prompt = agent
+        .received()
+        .into_iter()
+        .find(|line| line["method"] == "session/prompt")
+        .expect("prompt");
+    assert_eq!(
+        prompt["params"]["prompt"],
+        json!([
+            {"type":"image", "data":"AQID", "mimeType":"image/png"},
+            {"type":"text", "text":"hello"}
+        ])
+    );
+}

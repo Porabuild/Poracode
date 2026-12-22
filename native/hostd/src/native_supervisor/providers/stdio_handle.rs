@@ -87,7 +87,7 @@ impl StdioSessionHandle {
             turn_id: turn_id.to_owned(),
             prompt: prompt.to_owned(),
             segments: segments
-                .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
+                .filter(|_| self.lane == RuntimeLane::CodexJsonRpc || self.acp_dispatch.is_some())
                 .cloned(),
             settings,
             turn_config,

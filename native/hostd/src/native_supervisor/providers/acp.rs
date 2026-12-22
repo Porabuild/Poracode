@@ -497,7 +497,7 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
     pub(super) fn send_prompt_with_handler(
         &mut self,
         session_id: &str,
-        prompt: &str,
+        content: &[ContentBlock],
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
         on_sent: &mut dyn FnMut(),
@@ -507,13 +507,7 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
             Self::Antigravity(client) => client.acp_mut(),
             Self::Grok(client) => client.acp_mut(),
         };
-        client.session_prompt_with_handler_on_sent(
-            session_id,
-            &[ContentBlock::text(prompt)],
-            on_update,
-            handler,
-            on_sent,
-        )
+        client.session_prompt_with_handler_on_sent(session_id, content, on_update, handler, on_sent)
     }
 
     /// Selects a mode through its config option when the agent has one.
@@ -783,6 +777,8 @@ pub(super) fn open_acp_session(
         None
     };
 
+    let prompt_capabilities = init.agent_capabilities.prompt_capabilities.clone();
+    let prompt_cwd = config.cwd.clone();
     let acp_oob_waiters = backend.oob_waiters();
     let supports_steering = manifest.is_some_and(|m| m.supports_steering);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
@@ -809,6 +805,7 @@ pub(super) fn open_acp_session(
                     WorkerCommand::Prompt {
                         turn_id,
                         prompt,
+                        segments,
                         turn_config,
                         ..
                     } => {
@@ -978,9 +975,15 @@ pub(super) fn open_acp_session(
                                 &worker_terminals,
                             );
                         };
+                        let content = acp_content::prompt_blocks(
+                            &prompt,
+                            segments.as_ref(),
+                            &prompt_cwd,
+                            &prompt_capabilities,
+                        );
                         let result = backend.send_prompt_with_handler(
                             &worker_sid,
-                            &prompt,
+                            &content,
                             &mut on_update,
                             &mut handler,
                             &mut on_sent,

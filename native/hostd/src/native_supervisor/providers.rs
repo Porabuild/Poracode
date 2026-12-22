@@ -86,6 +86,7 @@ mod opencode_mcp;
 use codex_voice_transcript::CodexVoiceTranscript;
 
 mod acp;
+mod acp_content;
 mod acp_terminals;
 mod canonical_mapper;
 mod claude_stream;

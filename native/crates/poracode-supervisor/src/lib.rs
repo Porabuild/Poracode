@@ -52,8 +52,8 @@ pub use acp_client::PROTOCOL_VERSION as ACP_PROTOCOL_VERSION;
 pub use acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, AcpProcess,
     AgentCapabilities, AgentInfo, ClientInfo, ContentBlock, InitializeResponse, McpCapabilities,
-    McpServer, NoopHandler, PromptCapabilities, PromptResponse, RpcError, SessionCapabilities,
-    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    McpServer, NoopHandler, PromptCapabilities, PromptResponse, ResourceContents, RpcError,
+    SessionCapabilities, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 pub use acp_manifest::{AcpProviderManifest, ManifestError};
 pub use admission::{
