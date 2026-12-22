@@ -38,6 +38,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
     results,
     {
       core = true,
+      browserLayout = core,
       tui = true,
       website = false,
       testPerf = true,
@@ -52,6 +53,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
         ...process.env,
         JOB_RESULTS: JSON.stringify(results),
         CORE_REQUIRED: String(core),
+        BROWSER_LAYOUT_REQUIRED: String(browserLayout),
         TUI_REQUIRED: String(tui),
         WEBSITE_REQUIRED: String(website),
         TEST_PERF_REQUIRED: String(testPerf),
@@ -108,6 +110,19 @@ void test("core qualification has an unconditional gate covering every CI job", 
       gitHelper: false,
       hostServices: false,
     }),
+    0,
+  );
+  assert.equal(
+    evaluate(
+      { ...rendererOnlyCore, browser_layout: skipped },
+      {
+        core: true,
+        browserLayout: false,
+        tui: false,
+        testPerf: false,
+        ...skippedHelpers,
+      },
+    ),
     0,
   );
   const documentationOnly = Object.fromEntries(
