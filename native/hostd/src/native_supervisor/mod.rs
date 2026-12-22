@@ -37,6 +37,7 @@ mod private_mcp;
 pub mod providers;
 pub mod sessions;
 pub mod sidecar_host;
+mod skill_entries;
 pub mod skills_plugins;
 pub(crate) mod subagent_runs;
 pub mod terminal;
