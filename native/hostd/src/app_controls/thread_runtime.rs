@@ -36,6 +36,12 @@ impl AppControlsMcpServer {
             "read_thread_history" => Self::read_thread_history,
             _ => return None,
         };
+        // A paired host's thread takes the relay's arguments, not this schema's.
+        if name == "read_thread_history"
+            && let Some(result) = self.cross_host_read(args, identity)
+        {
+            return Some(result);
+        }
         Some(
             self.check_args(name, args)
                 .and_then(|()| run(self, args, identity)),

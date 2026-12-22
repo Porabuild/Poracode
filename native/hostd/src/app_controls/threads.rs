@@ -172,15 +172,35 @@ impl AppControlsMcpServer {
         Ok(view)
     }
 
-    fn read_thread(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+    /// A granted read of a thread on a paired host; `None` for a local id. It
+    /// is a `read_thread`, so disabling that tool refuses it under any name.
+    pub(super) fn cross_host_read(
+        &self,
+        args: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Option<Result<Value, String>> {
         let id = arg(args, "threadId");
-        if id.starts_with("xhost-thread-read:v2.") && !self.db.thread_exists(id) {
-            let target = identity
-                .thread_id
-                .as_deref()
-                .ok_or("Cross-host reads require a receiving thread.")?;
-            return self.events.relay.read(&self.db, target, args);
+        if !id.starts_with("xhost-thread-read:v2.") || self.db.thread_exists(id) {
+            return None;
         }
+        if identity
+            .disabled_tools
+            .iter()
+            .any(|tool| tool == "read_thread")
+        {
+            return Some(Err("Tool disabled: read_thread".to_owned()));
+        }
+        Some(match identity.thread_id.as_deref() {
+            Some(target) => self.events.relay.read(&self.db, target, args),
+            None => Err("Cross-host reads require a receiving thread.".to_owned()),
+        })
+    }
+
+    fn read_thread(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+        if let Some(result) = self.cross_host_read(args, identity) {
+            return result;
+        }
+        let id = arg(args, "threadId");
         let limit = args["limit"].as_u64().unwrap_or(READ_DEFAULT_LIMIT);
         let max_chars = args["maxChars"].as_u64().unwrap_or(READ_DEFAULT_CHARS);
         let max_chars = usize::try_from(max_chars).unwrap_or(usize::MAX);
