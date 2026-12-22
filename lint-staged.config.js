@@ -30,23 +30,17 @@ export default {
         .slice(i, i + batchSize)
         .map((f) => `"${f}"`)
         .join(" ");
-      // The pinned preview uses this context to bypass package-script shadowing.
-      commands.push(
-        `cross-env npm_lifecycle_event=lint bun lint --type-aware --fix --deny-warnings ${batch}`,
-      );
-      commands.push(
-        `cross-env npm_lifecycle_event=fmt bun fmt --no-error-on-unmatched-pattern ${batch}`,
-      );
+      // Use --no-script to bypass same-named package scripts.
+      commands.push(`bun lint --no-script --type-aware --fix --deny-warnings ${batch}`);
+      commands.push(`bun fmt --no-script --no-error-on-unmatched-pattern ${batch}`);
     }
     for (let i = 0; i < tuiFiles.length; i += batchSize) {
       const batch = tuiFiles
         .slice(i, i + batchSize)
         .map((f) => `"${f}"`)
         .join(" ");
-      commands.push(`cross-env npm_lifecycle_event=lint bun lint --fix --deny-warnings ${batch}`);
-      commands.push(
-        `cross-env npm_lifecycle_event=fmt bun fmt --no-error-on-unmatched-pattern ${batch}`,
-      );
+      commands.push(`bun lint --no-script --fix --deny-warnings ${batch}`);
+      commands.push(`bun fmt --no-script --no-error-on-unmatched-pattern ${batch}`);
     }
     return commands;
   },
@@ -59,9 +53,7 @@ export default {
         .slice(i, i + batchSize)
         .map((f) => `"${f}"`)
         .join(" ");
-      commands.push(
-        `cross-env npm_lifecycle_event=fmt bun fmt --no-error-on-unmatched-pattern ${batch}`,
-      );
+      commands.push(`bun fmt --no-script --no-error-on-unmatched-pattern ${batch}`);
     }
     return commands;
   },

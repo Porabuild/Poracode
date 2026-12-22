@@ -248,7 +248,7 @@ Before selecting a reference implementation, apply the [cross-provider integrati
 - Test the client and session mapping with `cargo test`; follow the
   [rust-development skill](../skills/rust-development/SKILL.md).
 - Run `bun run typecheck`, `bun run lint`, targeted `bun run vitest run`, and
-  `bun run cross-env npm_lifecycle_event=fmt bun fmt --check <changed paths>`.
+  `bun fmt --no-script --check <changed paths>`.
 
 ### Capability-specific
 
