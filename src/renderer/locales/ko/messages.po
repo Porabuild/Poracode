@@ -3611,6 +3611,8 @@ msgstr "선택한 장치의 실시간 입력 레벨을 확인하세요."
 msgid "Check the supported languages before downloading."
 msgstr "다운로드하기 전에 지원되는 언어를 확인하세요."
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Checked"
 msgstr "선택됨"
@@ -11795,10 +11797,12 @@ msgstr "모델 인터페이스"
 msgid "Model usage"
 msgstr "모델 사용량"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/buildItems.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/primaryModelRows.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "모델"
 
@@ -14161,6 +14165,8 @@ msgstr "이 대화 기록의 일부가 서버에서 손실되어 표시할 수 �
 msgid "Partial"
 msgstr "일부"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Partially checked"
 msgstr "일부 선택됨"
@@ -19457,7 +19463,7 @@ msgstr "지원:"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 msgid "Supports Fast mode"
 msgstr "고속 모드 지원"
 
@@ -22087,6 +22093,8 @@ msgstr "사용할 수 없는 프로젝트"
 msgid "Unavailable provider"
 msgstr "사용할 수 없는 제공자"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Unchecked"
 msgstr "선택 해제됨"

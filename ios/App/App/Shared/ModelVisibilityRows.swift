@@ -24,7 +24,7 @@ enum ModelVisibilityRows {
       let label = family?.label ?? model["label"]?.stringValue ?? modelID
       let detail = contextHint(model: representative, capabilities: capabilities)
       let group = subProvider(model: representative, capabilities: capabilities)
-      let fast = ids.contains { fastIDs.contains($0) } ? "fast" : ""
+      let fast = (family?.bindings.fast == .model || ids.contains { fastIDs.contains($0) }) ? "fast" : ""
       let search = [key, provider, surface, representative, label, detail ?? "", group?.label ?? "", model["description"]?.stringValue ?? "", fast] + ids
       return .init(id: "\(id):\(representative)", label: label, detail: detail,
         groupID: group?.id, groupLabel: group?.label, isFamily: family != nil, targets: [.init(key: key, modelIDs: ids)],

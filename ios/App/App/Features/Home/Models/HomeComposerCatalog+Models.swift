@@ -56,10 +56,13 @@ extension HomeComposerCatalog {
       capabilities: capability,
       acceptedIDs: visibleIDsSet
     )
-    guard projected.map(\.id) != visible.map(\.modelID) else { return visible }
-    let labels = Dictionary(uniqueKeysWithValues: raw.map { ($0.modelID, $0) })
     let familyRowIDs = Set(
       ModelFamilies.project(capability, accepted: visibleIDsSet).map(\.model))
+    guard !familyRowIDs.isEmpty
+      || projected.map(\.id) != visible.map(\.modelID)
+      || projected.map(\.label) != visible.map(\.label)
+    else { return visible }
+    let labels = Dictionary(uniqueKeysWithValues: raw.map { ($0.modelID, $0) })
     return projected.map { row in
       // A projected family row stands for all of its members: it never claims
       // the representative's cost as the family's price.

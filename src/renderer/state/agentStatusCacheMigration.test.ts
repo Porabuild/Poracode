@@ -27,6 +27,26 @@ describe("migrateAgentStatusCache", () => {
     expect(migrateAgentStatusCache(state, 89).agentStatuses).toEqual([stale, other]);
   });
 
+  it("re-probes v90 devin entries on v91 migration while keeping other providers", () => {
+    const devin = makeStatus({ kind: "devin", label: "Devin" });
+    const devinProfile = makeStatus({ kind: "devin:work", label: "Devin Work" });
+    const claude = makeStatus({ kind: "claude", label: "Claude" });
+    const antigravity = makeStatus({ kind: "antigravity", label: "Antigravity" });
+    const state = {
+      agentStatuses: [devin, devinProfile, claude, antigravity],
+      wslAgentStatuses: [{ ...devin, envKind: "wsl" as const, envDistro: "Ubuntu" }],
+    };
+    expect(migrateAgentStatusCache(state, 90)).toMatchObject({
+      agentStatuses: [claude, antigravity],
+      wslAgentStatuses: [],
+      hasCompletedDiscovery: true,
+    });
+    expect(migrateAgentStatusCache(state, 91)).toMatchObject({
+      agentStatuses: [devin, devinProfile, claude, antigravity],
+      wslAgentStatuses: [{ ...devin, envKind: "wsl", envDistro: "Ubuntu" }],
+    });
+  });
+
   it.each([36, 37, 43])(
     "invalidates v%i catalogs that omitted confirmed empty effort ladders",
     (version) => {

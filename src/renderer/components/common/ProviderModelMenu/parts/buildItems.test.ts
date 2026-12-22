@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { registerPrimaryModelChoices } from "@/renderer/components/providers/modelPickerLayout";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { dynamicActivate } from "@/renderer/i18n/i18n";
+import * as providerManifest from "@/renderer/components/providers/providerManifest";
 import type { ProviderModelMenuProvider } from "../ProviderModelMenu";
 import { registerModelDescriptionFormatter } from "@/renderer/components/providers/modelDescription";
 import type { ProviderModelItem } from "./types";
@@ -811,4 +812,69 @@ it("excludes defaultHiddenModels from shortcut sections until unhidden", () => {
   expect(unhiddenRows.some((row) => row.type === "model" && row.modelId === "hidden-default")).toBe(
     true,
   );
+});
+
+it("orders declared sub-providers before ungrouped models without duplicating the Models divider", () => {
+  registerPrimaryModelChoices("sub-first-fixture", () => ["primary-choice"]);
+  const spy = vi.spyOn(providerManifest, "getProviderManifest").mockReturnValue({
+    kind: "sub-first-fixture",
+    label: { id: "Sub First" },
+    order: 999,
+    showSubProvidersBeforeUngrouped: true,
+  });
+  try {
+    const provider = makeProvider(
+      "sub-first-fixture",
+      "Sub First",
+      [
+        { id: "primary-choice", label: "Primary Choice" },
+        { id: "group-a", label: "Group A" },
+        { id: "group-b", label: "Group B" },
+        { id: "ungrouped-1", label: "Ungrouped 1" },
+      ],
+      [{ id: "featured", label: "Featured" }],
+    );
+    provider.capabilities.modelSubProvider = { "group-a": "featured", "group-b": "featured" };
+    const rows = buildProviderModelItems({ providers: [provider], search: "" });
+    expect(rows.map((row) => row.id)).toEqual([
+      "model:sub-first-fixture:primary-choice",
+      "sub:sub-first-fixture:featured",
+      "model:sub-first-fixture:group-a",
+      "model:sub-first-fixture:group-b",
+      "models:sub-first-fixture",
+      "model:sub-first-fixture:ungrouped-1",
+    ]);
+
+    // When no ungrouped rows remain after extracting primaries, drop the trailing Models divider.
+    provider.capabilities = {
+      ...provider.capabilities,
+      models: provider.capabilities.models.filter((m) => m.id !== "ungrouped-1"),
+    };
+    const noUngrouped = buildProviderModelItems({ providers: [provider], search: "" });
+    expect(noUngrouped.map((row) => row.id)).toEqual([
+      "model:sub-first-fixture:primary-choice",
+      "models:sub-first-fixture",
+      "sub:sub-first-fixture:featured",
+      "model:sub-first-fixture:group-a",
+      "model:sub-first-fixture:group-b",
+    ]);
+
+    // When all grouped rows are absent, fall back to a single Models divider below primaries.
+    provider.capabilities = {
+      ...provider.capabilities,
+      models: [
+        { id: "primary-choice", label: "Primary Choice" },
+        { id: "ungrouped-1", label: "Ungrouped 1" },
+      ],
+      modelSubProvider: {},
+    };
+    const onlyUngrouped = buildProviderModelItems({ providers: [provider], search: "" });
+    expect(onlyUngrouped.map((row) => row.id)).toEqual([
+      "model:sub-first-fixture:primary-choice",
+      "models:sub-first-fixture",
+      "model:sub-first-fixture:ungrouped-1",
+    ]);
+  } finally {
+    spy.mockRestore();
+  }
 });

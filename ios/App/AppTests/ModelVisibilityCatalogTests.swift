@@ -162,6 +162,33 @@ import XCTest
     XCTAssertEqual(rows[0].badges, [])
   }
 
+  func testEmptyRowsStateIsNoneAndModelBoundFastIsSearchable() {
+    XCTAssertEqual(ModelVisibilityCatalog.state([], hidden: [:]), .none)
+    let caps: [String: JSONValue] = [
+      "models": .array([
+        .object(["id": .string("variant-reg"), "label": .string("Variant Medium")]),
+        .object(["id": .string("variant-prio"), "label": .string("Variant Priority")]),
+      ]),
+      "modelFamilies": .array([
+        .object([
+          "model": .string("variant-reg"),
+          "label": .string("Variant"),
+          "selectors": .array([]),
+          "bindings": .object(["effort": .string("config"), "fast": .string("model")]),
+          "members": .array([
+            .object(["model": .string("variant-reg"), "selections": .object([:]), "fast": .bool(false)]),
+            .object(["model": .string("variant-prio"), "selections": .object([:]), "fast": .bool(true)]),
+          ]),
+        ]),
+      ]),
+    ]
+    let rows = ModelVisibilityRows.surface(
+      id: "gui", key: "fixture", capabilities: caps, provider: "Fixture", surface: "Chat"
+    )
+    XCTAssertEqual(rows.count, 1)
+    XCTAssertTrue(rows[0].matches("fast"))
+  }
+
   private func selection(lease: SettingsHostLease = settingsLease(),
     capabilities: Set<SettingsCapability> = [.sessionRead, .sessionOperate]) -> SettingsHostSelection {
     .init(name: "Fixture", access: .init(lease: lease, protocolVersion: ProtocolConstants.remoteProtocolVersion,
