@@ -18,6 +18,7 @@ use crate::events::EventBus;
 use crate::native_supervisor::wsl::parse_wsl_unc_path;
 
 mod patch;
+pub(crate) use patch::{parse_mcp_server, reserved_mcp_name, valid_mcp_name};
 #[cfg(test)]
 mod tests;
 

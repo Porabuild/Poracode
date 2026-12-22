@@ -32,6 +32,7 @@ mod git;
 mod git_remote;
 mod git_text;
 mod host;
+mod mcp_servers;
 mod memory;
 mod pr_watches;
 mod projects;
@@ -47,6 +48,7 @@ mod worktrees;
 
 mod access;
 mod annotations;
+mod arg_values;
 mod args;
 mod catalog;
 mod catalog_order;
@@ -84,6 +86,7 @@ pub struct AppControlsMcpServer {
     native_supervisor: Option<Weak<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     durable: Option<Weak<crate::durable::DurableServices>>,
+    oauth_waits: Arc<mcp_servers::OauthWaits>,
     tools: Vec<ToolSpec>,
     tools_by_name: HashMap<&'static str, usize>,
     stop: Arc<AtomicBool>,
@@ -141,6 +144,7 @@ impl AppControlsMcpServer {
             native_supervisor: None,
             supervisor_bridge,
             durable: None,
+            oauth_waits: Arc::default(),
             tools,
             tools_by_name,
             stop: Arc::new(AtomicBool::new(false)),

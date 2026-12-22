@@ -322,7 +322,7 @@ impl AppControlsMcpServer {
         }))
     }
 
-    fn with_project_commands<T>(
+    pub(super) fn with_project_commands<T>(
         &self,
         run: impl FnOnce(&ProjectCommands<'_>) -> Result<T, ProjectCommandError>,
     ) -> Result<T, String> {
