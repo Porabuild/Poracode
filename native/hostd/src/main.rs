@@ -2710,6 +2710,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             scrollback_worker.stop();
             let drained = scrollback.drain(None);
             supervisor.shutdown(options.shutdown_drain_ms);
+            auth.flush_audit();
             // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
             db.clean_shutdown();
             drained
@@ -4030,6 +4031,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     push_coordinator.shutdown();
     scrollback_worker.stop();
     let drained = scrollback.drain(None);
+    auth.flush_audit();
     db.clean_shutdown();
     custody_holder.release();
     host_log.write("desktop-ipc shutdown");

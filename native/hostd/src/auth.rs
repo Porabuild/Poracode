@@ -12,6 +12,7 @@
 //! (its schema strips unknown keys). The file is written atomically with
 //! `0o600` permissions (same-directory temp file + rename).
 
+use crate::remote_audit::RemoteAudit;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -263,6 +264,7 @@ pub struct AuthStore {
     /// Live connections by session. Held here so that every way of revoking a
     /// session also ends its open WebSockets.
     connections: crate::ws::WsRevocationRegistry,
+    audit: RemoteAudit,
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -382,6 +384,7 @@ impl AuthStore {
                 media_lifetimes: HashMap::new(),
             }),
             connections: Default::default(),
+            audit: RemoteAudit::new(path.parent().unwrap_or(Path::new(".")).to_path_buf()),
         }
     }
 
@@ -389,6 +392,23 @@ impl AuthStore {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn audit(&self) -> &RemoteAudit {
+        &self.audit
+    }
+
+    /// Wait for queued audit lines before the process exits.
+    pub fn flush_audit(&self) {
+        self.audit.flush();
+    }
+
+    fn audit_pairing(&self, id: &str, scopes: &[String], label: Option<&str>) {
+        let mut detail = json!({ "pairingId": id, "scopes": scopes.join(" ") });
+        if let Some(label) = label {
+            detail["label"] = json!(label);
+        }
+        self.audit.record("pair", None, detail);
     }
 
     /// The auth file path.
@@ -593,6 +613,7 @@ impl AuthStore {
         {
             return Err(AuthError::invalid_pairing());
         }
+        self.audit_pairing(&id, &options.scopes, options.label.as_deref());
         state.file.pairing_credentials.push(PairingRecord {
             transient: true,
             id,
@@ -631,6 +652,7 @@ impl AuthStore {
         })?;
         let mut state = self.lock();
         Self::prune(&mut state, now);
+        let (scopes, label) = (options.scopes.clone(), options.label.clone());
         state.file.pairing_credentials.push(PairingRecord {
             transient,
             id: id.clone(),
@@ -644,6 +666,7 @@ impl AuthStore {
         if !transient && !options.ephemeral {
             Self::persist(&state, &self.path)?;
         }
+        self.audit_pairing(&id, &scopes, label.as_deref());
         Ok((credential, iso(expires_at_ms), id))
     }
 
@@ -756,6 +779,12 @@ impl AuthStore {
             session_ttl_ms,
         };
         let session_id = session.id.clone();
+        let mut exchange = json!({ "grant": "pairing-token", "scopes": scopes.join(" ") });
+        for (field, key) in [("label", "clientLabel"), ("deviceType", "deviceType")] {
+            if let Some(value) = session.client.as_ref().and_then(|c| c[field].as_str()) {
+                exchange[key] = json!(value);
+            }
+        }
         state.file.pairing_credentials.remove(index);
         state.file.access_sessions.push(session);
         if !grant.ephemeral
@@ -769,6 +798,8 @@ impl AuthStore {
             return Err(error);
         }
         drop(state);
+        self.audit
+            .record("token_exchange", Some(&session_id), exchange);
         Ok(token_result(
             &access_token,
             &refresh_token,
@@ -810,6 +841,11 @@ impl AuthStore {
                             .access_sessions
                             .iter()
                             .any(|session| session.id == session_id && session.ephemeral);
+                        self.audit.record(
+                            "refresh_reuse",
+                            Some(&session_id),
+                            json!({ "grant": "refresh_token" }),
+                        );
                         revoke_family(&mut state, &session_id);
                         crate::ws::revoke_ws_session(&self.connections, &session_id);
                         if !ephemeral && let Err(error) = Self::persist(&state, &self.path) {
@@ -951,6 +987,11 @@ impl AuthStore {
             return Err(error);
         }
         drop(state);
+        self.audit.record(
+            "token_exchange",
+            Some(&rotated.id),
+            json!({ "grant": "refresh_token", "scopes": rotated.scopes.join(" ") }),
+        );
         Ok(token_result(
             &access_token,
             &refresh_token,
@@ -1217,6 +1258,11 @@ impl AuthStore {
     pub fn revoke_session(&self, session_id: &str) -> Result<bool, AuthError> {
         let revoked = self.revoke_stored_session(session_id)?;
         if revoked {
+            self.audit.record(
+                "revoke",
+                Some(session_id),
+                json!({ "sessionId": session_id }),
+            );
             crate::ws::revoke_ws_session(&self.connections, session_id);
         }
         Ok(revoked)
@@ -1292,6 +1338,8 @@ impl AuthStore {
             state.file = prior_file;
             return Err(error);
         }
+        self.audit
+            .record("revoke", None, json!({ "pairingId": pairing_id }));
         Ok(true)
     }
 

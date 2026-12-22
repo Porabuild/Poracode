@@ -67,6 +67,7 @@ pub mod push_gateway;
 pub mod queue_spill;
 pub mod relay_binding;
 pub mod relay_client;
+mod remote_audit;
 pub mod remote_http_bridge;
 pub mod remote_profile;
 pub mod runtime_download;

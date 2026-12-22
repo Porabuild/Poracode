@@ -2047,6 +2047,27 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
         return Some(resp);
     }
 
+    // Recorded before the handler runs: a failed attempt is still an attempt.
+    if let Some(kind) = crate::remote_audit::route_kind(route.id)
+        && let Some(auth) = ctx.auth
+    {
+        let mut detail =
+            json!({ "route": route.id, "method": route.method, "path": route.template });
+        if route.procedure_defined_scopes
+            && let Some(procedure) = request
+                .json_body()
+                .ok()
+                .and_then(|body| body["procedure"].as_str().map(str::to_owned))
+        {
+            detail["procedure"] = json!(procedure);
+        }
+        auth.audit().record(
+            kind,
+            session.as_ref().map(|session| session.session_id.as_str()),
+            detail,
+        );
+    }
+
     let response = match route.group {
         RouteGroup::Session => session::handle(
             route.id,

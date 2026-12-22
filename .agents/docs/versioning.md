@@ -302,8 +302,8 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Remote push schema, native clients, `website/src/lib/push/`
   - Old artifacts: Reads legacy and older formats; never overwrites unknown future formats.
 - **Remote audit log**
-  - Version constant: `src/host/remote/server/auditLog.ts` `REMOTE_AUDIT_LOG_VERSION`
-  - Mirrored copies / consumers: —
+  - Version constant: line field `v: 1` in `native/hostd/src/remote_audit.rs` and `managed_audit.rs` (`remote-audit.jsonl`)
+  - Mirrored copies / consumers: `src/shared/remote/auditKinds.ts`; `native/hostd/src/remote_audit_routes.json` (checked by `src/shared/remote/auditRoutes.test.ts`)
   - Old artifacts: Readers tolerate a torn trailing line and unknown kinds or fields.
 - **Remote access port memory**
   - Version constant: `src/host/remote/remoteAccessPortMemory.ts` `REMOTE_ACCESS_PORT_MEMORY_VERSION` (`remote-access-port.json`)
