@@ -1,0 +1,1471 @@
+//! Starting and restoring thread sessions.
+
+use super::*;
+
+impl ThreadSessionService {
+    pub(super) fn ensure_thread_running(&self, payload: &Value) -> Result<Value, String> {
+        let thread_id = req_str(payload, "threadId")?;
+        if has_reopen_input_or_switch(payload) {
+            return Err(
+                "Thread reopen requires an existing id and no new input or provider switch."
+                    .to_owned(),
+            );
+        }
+
+        let already_live = {
+            let guard = lock_unpoisoned(&self.inner.state);
+            guard
+                .sessions
+                .get(thread_id)
+                .is_some_and(|s| s.status != ThreadStatus::Inactive)
+        };
+        if already_live {
+            return Ok(json!({ "threadId": thread_id }));
+        }
+
+        let needs_hydration = !payload.get("agentKind").is_some_and(|v| v.is_string())
+            || !payload.get("config").is_some_and(|v| v.is_object())
+            || !payload
+                .get("projectLocation")
+                .is_some_and(|v| v.is_object());
+        if !needs_hydration {
+            return self
+                .start_thread(payload, false)
+                .map_err(ThreadCommandError::into_message);
+        }
+
+        let persisted = self
+            .inner
+            .db
+            .execute_op("read_thread", &json!({ "id": thread_id }))
+            .map_err(|e| e.message)?;
+        if persisted.is_null() {
+            return Err(format!("Thread \"{thread_id}\" not found."));
+        }
+        let project_id = persisted
+            .get("projectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("Thread \"{thread_id}\" is missing projectId."))?;
+        let project = self
+            .inner
+            .db
+            .execute_op("read_project", &json!({ "id": project_id }))
+            .map_err(|e| e.message)?;
+        if project.is_null() {
+            return Err(format!("Project \"{project_id}\" not found."));
+        }
+
+        let mut hydrated = payload.as_object().cloned().unwrap_or_default();
+        hydrated
+            .entry("projectLocation".to_owned())
+            .or_insert_with(|| {
+                match persisted
+                    .get("worktreePath")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Some(wp) => apply_reopen_worktree_location(&project["location"], wp),
+                    None => project["location"].clone(),
+                }
+            });
+        hydrated.entry("agentKind".to_owned()).or_insert_with(|| {
+            persisted
+                .get("agentKind")
+                .cloned()
+                .unwrap_or_else(|| json!("claude"))
+        });
+        hydrated.entry("config".to_owned()).or_insert_with(|| {
+            persisted
+                .get("config")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+        });
+        if !hydrated.contains_key("agentInstanceId")
+            && let Some(inst) = persisted.get("agentInstanceId").filter(|v| !v.is_null())
+        {
+            hydrated.insert("agentInstanceId".to_owned(), inst.clone());
+        }
+        if !hydrated.contains_key("sessionRef")
+            && let Some(sref) = persisted.get("sessionRef").filter(|v| v.is_object())
+        {
+            hydrated.insert("sessionRef".to_owned(), sref.clone());
+        }
+        if !hydrated.contains_key("presentationMode")
+            && let Some(mode) = persisted.get("presentationMode").and_then(Value::as_str)
+        {
+            hydrated.insert("presentationMode".to_owned(), json!(mode));
+        }
+        if !hydrated.contains_key("canResumeWithConfig")
+            && let Some(can_resume) = persisted
+                .get("canResumeWithConfig")
+                .and_then(Value::as_bool)
+        {
+            hydrated.insert("canResumeWithConfig".to_owned(), json!(can_resume));
+        }
+        self.start_thread(&Value::Object(hydrated), false)
+            .map_err(ThreadCommandError::into_message)
+    }
+
+    pub(super) fn admit_agent_start(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+    ) -> Result<(AgentStartGuard<'_>, Value), String> {
+        let (document, _) = crate::settings_authority::read_compat_shared_object(
+            self.inner.settings.as_deref(),
+            Some(&self.inner.db),
+        )
+        .map_err(|_| "host_resource_policy_unavailable".to_owned())?;
+        let limit = super::super::generation::admission_limit(&document, "maxActiveAgentSessions")?;
+        let mut state = lock_unpoisoned(&self.inner.state);
+        if state.pending_starts.contains_key(thread_id) {
+            return Err("Agent session is already starting.".to_owned());
+        }
+        let pending = state
+            .pending_starts
+            .keys()
+            .filter(|id| !state.sessions.contains_key(*id))
+            .count();
+        let active = state
+            .sessions
+            .keys()
+            .filter(|id| id.as_str() != thread_id)
+            .count();
+        if limit != 0 && active + pending >= limit as usize {
+            return Err(format!(
+                "host_resource_busy: Active agent session limit ({limit}) reached."
+            ));
+        }
+        state
+            .pending_starts
+            .insert(thread_id.to_owned(), cwd.to_owned());
+        Ok((AgentStartGuard(&self.inner, thread_id.to_owned()), document))
+    }
+
+    pub(crate) fn dispatch_thread_command(
+        &self,
+        method: &str,
+        payload: &Value,
+    ) -> Result<Value, ThreadCommandError> {
+        if self.inner.disposed.load(Ordering::Acquire) {
+            return Err("Thread session service has shut down.".to_owned().into());
+        }
+        let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
+        let result = match method {
+            "startThread" => self.start_thread(payload, false),
+            "sendThreadInput" => self.send_thread_input(payload).map(|()| Value::Null),
+            _ => Err(format!("Unknown thread command: {method}").into()),
+        };
+        if let Some(grant_id) = grant {
+            let action = if result.is_ok() { "activate" } else { "revoke" };
+            self.inner
+                .db
+                .execute_op(
+                    "cross_host_grants",
+                    &json!({
+                        "action":action,"receivingThreadId":payload["threadId"],"grantId":grant_id
+                    }),
+                )
+                .map_err(|e| e.message)?;
+        }
+        result
+    }
+
+    pub(super) fn start_thread(
+        &self,
+        payload: &Value,
+        controlled: bool,
+    ) -> Result<Value, ThreadCommandError> {
+        let thread_id = payload
+            .get("threadId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        if !controlled {
+            self.assert_unowned(&thread_id)?;
+        }
+
+        let agent_kind = req_str(payload, "agentKind")?.trim().to_owned();
+        if agent_kind.is_empty() {
+            return Err("agentKind is required".to_owned().into());
+        }
+        let agent_instance_id = payload
+            .get("agentInstanceId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+
+        let presentation_mode = PresentationMode::parse(payload.get("presentationMode"))?;
+        let has_provider_switch = payload.get("providerSwitch").is_some_and(|v| !v.is_null());
+        let has_session_ref = payload.get("sessionRef").is_some_and(|v| !v.is_null());
+        if has_provider_switch {
+            if has_session_ref {
+                return Err(
+                    "A provider switch cannot resume the previous provider's session."
+                        .to_owned()
+                        .into(),
+                );
+            }
+            if presentation_mode != PresentationMode::Gui {
+                return Err("An in-place provider switch requires GUI presentation."
+                    .to_owned()
+                    .into());
+            }
+        }
+
+        let config = payload
+            .get("config")
+            .filter(|v| v.is_object())
+            .cloned()
+            .ok_or_else(|| "config must be an object".to_owned())?;
+        let prompt = payload
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let segments = payload.get("segments").filter(|v| v.is_array()).cloned();
+        let cwd = resolve_project_cwd(payload)?;
+        let (cols, rows) = parse_initial_size(payload.get("initialSize"))?;
+        let resume_session_id = payload
+            .pointer("/sessionRef/providerSessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let initial_session_ref = payload.get("sessionRef").filter(|v| v.is_object()).cloned();
+
+        let resolve_target = match agent_instance_id.as_deref() {
+            Some(instance_id) if !agent_kind.contains(':') => {
+                format!("{agent_kind}:{instance_id}")
+            }
+            _ => agent_kind.clone(),
+        };
+        let launch_plan = self
+            .inner
+            .backend
+            .dispatcher()
+            .resolve(&resolve_target)
+            .map_err(|err| err.to_string());
+        if launch_plan
+            .as_ref()
+            .is_ok_and(|plan| plan.provider_id == "codex")
+            && (payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl")
+        {
+            validate_codex_wsl_overrides(&parse_env_map(payload.get("env")))?;
+        }
+        if presentation_mode == PresentationMode::Gui
+            && let Err(err) = &launch_plan
+        {
+            return Err(ThreadCommandError::LaunchFailed(err.clone()));
+        }
+
+        // Validate the launch before retiring the incumbent session.
+        let (_admission, settings) = self.admit_agent_start(&thread_id, &cwd)?;
+        let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
+        let instance = if let Some(id) = instance_id
+            && (presentation_mode == PresentationMode::Gui || matches!(driver, "codex" | "claude"))
+        {
+            if matches!(driver, "codex" | "claude")
+                && (agent_instance_id
+                    .as_deref()
+                    .is_some_and(|explicit| explicit != id)
+                    || launch_plan.is_err())
+            {
+                return Err(ThreadCommandError::LaunchFailed(
+                    "The selected provider profile could not be resolved.".into(),
+                ));
+            }
+            let mut selected = self.resolve_agent_instance_launch(driver, id, &settings)?;
+            if let Some(instance) = &mut selected
+                && matches!(driver, "codex" | "claude")
+                && instance.codex_local.is_some()
+                && (!parse_string_array(payload.get("argsOverride")).is_empty()
+                    || !instance.args.is_empty())
+            {
+                return Err(ThreadCommandError::LaunchFailed(
+                    "Local profiles cannot override their launch arguments.".into(),
+                ));
+            }
+            if driver == "codex"
+                && let Some(instance) = &mut selected
+            {
+                if payload["projectLocation"]["kind"] == "wsl"
+                    || config["executionEnvironment"]["kind"] == "wsl"
+                {
+                    validate_codex_wsl_overrides(&instance.env)?;
+                }
+                instance.codex = Some(self.prepare_codex_profile(
+                    id,
+                    instance,
+                    &payload["projectLocation"],
+                    &config,
+                )?);
+            }
+            if driver == "claude"
+                && let Some(instance) = &mut selected
+            {
+                instance.claude = Some(super::super::claude_profile::claude_profile_launch(
+                    &self.inner.base_dir,
+                    id,
+                    &instance.claude_config,
+                    &instance.env,
+                    payload["projectLocation"]["kind"] == "wsl"
+                        || config["executionEnvironment"]["kind"] == "wsl",
+                )?);
+            }
+            selected
+        } else {
+            None
+        };
+        let policies = extract_mcp_policies(payload, &settings);
+        let mut mcp = LaunchMcp::default();
+        if let Ok(plan) = &launch_plan
+            && (presentation_mode == PresentationMode::Gui
+                || matches!(plan.provider_id.as_str(), "codex" | "claude" | "pi"))
+        {
+            let wsl = payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl";
+            let scope = if !wsl {
+                McpScope::Local
+            } else if cfg!(windows)
+                && presentation_mode.is_gui()
+                && supports_wsl_relay(plan.lane, &plan.provider_id)
+                && super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
+                    .is_some()
+            {
+                McpScope::WslRelay
+            } else {
+                McpScope::WslUnsupported
+            };
+            mcp.users = self
+                .inner
+                .resolve_mcp_servers(&settings, &thread_id, &config, scope)?;
+            if !wsl && (presentation_mode.is_gui() || plan.provider_id != "codex") {
+                super::super::user_mcp::prepare_relays(&mut mcp.users, plan.lane)?;
+            }
+            if scope != McpScope::WslUnsupported {
+                self.inner.add_missing_builtins(
+                    &mut mcp,
+                    &thread_id,
+                    first_line_trimmed(&prompt).as_deref(),
+                    &config,
+                    &policies,
+                    wsl,
+                )?;
+            }
+        }
+        let deepseek_settings = if launch_plan
+            .as_ref()
+            .is_ok_and(|plan| plan.provider_id == "deepseek")
+        {
+            settings
+                .pointer("/agentSettings/deepseek")
+                .cloned()
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let saved_sdk_key = if launch_plan
+            .as_ref()
+            .is_ok_and(|plan| plan.provider_id == "cursor")
+        {
+            self.saved_sdk_key(&settings, payload, &config, &cwd)?
+        } else {
+            None
+        };
+        drop(settings);
+
+        let generation = new_generation();
+        let session_id = Uuid::new_v4().to_string();
+        let started_at_ms = now_ms();
+
+        match presentation_mode {
+            PresentationMode::Gui => {
+                let replacing = self.has_session(&thread_id) || has_provider_switch;
+                if !self.retire_thread_runtime(&thread_id)? {
+                    return Err("Previous thread execution retirement was not confirmed."
+                        .to_owned()
+                        .into());
+                }
+                self.start_gui_session(
+                    replacing,
+                    thread_id,
+                    session_id,
+                    agent_kind,
+                    config,
+                    prompt,
+                    segments,
+                    cwd,
+                    resume_session_id,
+                    initial_session_ref,
+                    launch_plan?,
+                    instance,
+                    generation,
+                    started_at_ms,
+                    payload,
+                    deepseek_settings,
+                    saved_sdk_key,
+                    policies,
+                    mcp,
+                )
+            }
+            PresentationMode::Terminal => {
+                let resolved_plan = launch_plan.ok();
+                let provider = resolved_plan
+                    .as_ref()
+                    .map_or("", |plan| plan.provider_id.as_str());
+                let terminal_mcp = TerminalMcpLaunch::prepare(provider, mcp)?;
+                if !self.retire_thread_runtime(&thread_id)? {
+                    return Err("Previous thread execution retirement was not confirmed."
+                        .to_owned()
+                        .into());
+                }
+                self.start_terminal_session(
+                    thread_id,
+                    session_id,
+                    agent_kind,
+                    config,
+                    prompt,
+                    segments,
+                    cwd,
+                    cols,
+                    rows,
+                    initial_session_ref,
+                    resolved_plan,
+                    instance,
+                    generation,
+                    started_at_ms,
+                    payload,
+                    policies,
+                    terminal_mcp,
+                )
+                .map_err(Into::into)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_gui_session(
+        &self,
+        replacing: bool,
+        thread_id: String,
+        session_id: String,
+        agent_kind: String,
+        mut config: Value,
+        prompt: String,
+        segments: Option<Value>,
+        cwd: String,
+        resume_session_id: Option<String>,
+        initial_session_ref: Option<Value>,
+        launch_plan: RuntimeLaunchPlan,
+        instance: Option<AgentInstanceLaunch>,
+        generation: ExecutionGeneration,
+        started_at_ms: u64,
+        payload: &Value,
+        deepseek_settings: Value,
+        saved_sdk_key: Option<BTreeMap<String, String>>,
+        policies: ExtractedMcpPolicies,
+        mcp: LaunchMcp,
+    ) -> Result<Value, ThreadCommandError> {
+        let mut model = config
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let approval_policy = config
+            .get("approvalPolicy")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let sandbox_mode = config
+            .get("sandboxMode")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut command_override = payload
+            .get("commandOverride")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut args_override = parse_string_array(payload.get("argsOverride"));
+        let (disabled_servers, disabled_tools) = policies;
+        let mut env = self.inner.collect_mcp_env();
+        let mut profile_env = BTreeMap::new();
+        let mut local_profile = None;
+        let mut local_claude = false;
+        let mut sidecar_profile_env = None;
+        let LaunchMcp {
+            access: computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
+            builtins: mcp_servers,
+            users: user_mcp_servers,
+        } = mcp;
+        if let Some(inst) = instance {
+            if let Some(CodexProfileLaunch {
+                env: resolved_env,
+                args: profile_args,
+                model: profile_model,
+            }) = inst.codex
+            {
+                profile_env = resolved_env;
+                if !profile_args.is_empty() {
+                    if args_override.is_empty() && inst.args.is_empty() {
+                        args_override = vec![
+                            "-c".into(),
+                            "features.realtime_conversation=true".into(),
+                            "-c".into(),
+                            "features.goals=true".into(),
+                            "app-server".into(),
+                        ];
+                    } else if args_override.is_empty() {
+                        args_override = inst.args.clone();
+                    }
+                    args_override.splice(0..0, profile_args);
+                }
+                if let Some(pinned_model) = profile_model {
+                    if let Some(object) = config.as_object_mut() {
+                        for key in ["effort", "reasoningEffort", "fast", "contextSize"] {
+                            object.remove(key);
+                        }
+                        if let Some(length) = inst
+                            .codex_local
+                            .as_ref()
+                            .and_then(|route| route["contextLength"].as_u64())
+                        {
+                            let size = profile_context_size(length);
+                            object.insert("contextSize".into(), json!(size));
+                        }
+                    }
+                    config["model"] = json!(pinned_model);
+                    model = Some(pinned_model);
+                    local_profile = inst.codex_local.clone();
+                }
+            }
+            if launch_plan.provider_id == "cursor" && !inst.env.is_empty() {
+                sidecar_profile_env = Some(inst.env.clone());
+            }
+            if let Some(profile) = inst.claude {
+                if let Some(pinned) = profile.model {
+                    local_claude = true;
+                    model = Some(pinned.clone());
+                    config["model"] = json!(pinned);
+                    if let Some(fields) = config.as_object_mut() {
+                        for key in ["effort", "reasoningEffort", "fast"] {
+                            fields.remove(key);
+                        }
+                    }
+                    if let Some(length) = profile.context_length {
+                        config["contextSize"] = json!(profile_context_size(length));
+                    }
+                }
+                profile_env = profile.env;
+                if launch_plan.lane == RuntimeLane::NodeSidecar {
+                    sidecar_profile_env = Some(profile_env.clone());
+                }
+            }
+            if command_override.is_none() {
+                command_override = inst.binary;
+            }
+            if args_override.is_empty() && !inst.args.is_empty() {
+                args_override = inst.args;
+            }
+            env.extend(inst.env);
+        }
+        if launch_plan.provider_id == "cursor" && sidecar_profile_env.is_none() {
+            sidecar_profile_env = saved_sdk_key;
+        }
+        env.extend(parse_env_map(payload.get("env")));
+        for (key, value) in profile_env {
+            env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
+            env.insert(key, value);
+        }
+        env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
+
+        let provider_id = launch_plan.provider_id.clone();
+        let instance_id = launch_plan.instance_id.clone();
+
+        let registration = SupervisorSessionRegistration {
+            thread_id: thread_id.clone(),
+            provider_id: provider_id.clone(),
+            instance_id,
+            runtime_lane: launch_plan.lane,
+            generation,
+            started_at_ms,
+        };
+        self.inner
+            .sessions_registry
+            .register(registration)
+            .map_err(|err| err.to_string())?;
+
+        let mcp_title = first_line_trimmed(&prompt);
+        let can_resume = initial_session_ref.is_some()
+            || payload
+                .get("canResumeWithConfig")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let initial_provider_sid = initial_session_ref
+            .as_ref()
+            .and_then(|sr| sr.get("providerSessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+
+        let record = LiveThreadSession {
+            cwd: cwd.clone(),
+            wsl_distro: (cfg!(windows) && supports_wsl_relay(launch_plan.lane, &provider_id))
+                .then(|| {
+                    super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
+                })
+                .flatten(),
+            wsl_launch: payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl",
+            thread_id: thread_id.clone(),
+            session_id: session_id.clone(),
+            agent_kind: agent_kind.clone(),
+            provider_id: provider_id.clone(),
+            presentation_mode: PresentationMode::Gui,
+            generation,
+            status: ThreadStatus::Launching,
+            attention: ThreadAttention::None,
+            config: config.clone(),
+            launch_config: Some(config.clone()),
+            session_ref: initial_session_ref,
+            can_resume_with_config: can_resume,
+            error_message: None,
+            persistence_failed: false,
+            thread_status_source: "server",
+            has_cli_hook_plugin_activity: false,
+            slash_commands: None,
+            session_config_options: None,
+            thread_mention_tools_available: false,
+            mcp_title,
+            computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
+            disabled_built_in_mcp_servers: disabled_servers,
+            disabled_built_in_mcp_tools: disabled_tools,
+            active_turn_id: None,
+            last_completed_event_turn_id: None,
+            pending_steer: None,
+            structured_handle: None,
+            terminal: None,
+            pending_requests: BTreeMap::new(),
+            voice_connection: None,
+            background_tasks: Vec::new(),
+        };
+
+        {
+            let mut guard = lock_unpoisoned(&self.inner.state);
+            guard.sessions.insert(thread_id.clone(), record);
+            if let Some(sid) = initial_provider_sid.as_deref() {
+                guard.index_session_ref(&thread_id, None, Some(sid));
+            }
+        }
+
+        let mut extra = build_provider_extra(payload, &config);
+        if provider_id == "deepseek" {
+            extra["deepseekSettings"] = deepseek_settings;
+        }
+        extra["localClaude"] = json!(local_claude);
+        if let Some(profile) = local_profile {
+            extra["codexLocalProfile"] = profile;
+        }
+        let session_config = ProviderSessionConfig {
+            restricted_mcp: false,
+            provider_id,
+            thread_id: thread_id.clone(),
+            session_id,
+            launch_plan: Some(launch_plan),
+            cwd,
+            model,
+            resume_session_id,
+            command_override,
+            args_override: (!args_override.is_empty()).then_some(args_override),
+            env,
+            sidecar_profile_env,
+            approval_mode: approval_policy,
+            sandbox_mode,
+            reasoning_effort: config
+                .get("effort")
+                .or_else(|| config.get("reasoningEffort"))
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned),
+            mcp_servers,
+            user_mcp_servers,
+            extra,
+            client_name: "poracode".to_owned(),
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+
+        let sink: Arc<dyn ProviderEventSink> = Arc::new(SessionProviderSink {
+            inner: Arc::downgrade(&self.inner),
+            thread_id: thread_id.clone(),
+            generation,
+        });
+
+        let handle = match self.inner.backend.open_session(session_config, sink) {
+            Ok(h) => h,
+            Err(err) => {
+                let removed = self.cleanup_failed_start(&thread_id, generation, &err);
+                if removed
+                    && !replacing
+                    && self.inner.backend.execd().thread_scopes_clear(&thread_id)
+                {
+                    return Err(ThreadCommandError::LaunchFailed(err));
+                }
+                return Err(err.into());
+            }
+        };
+
+        let mut initial_state_event: Option<Value> = None;
+        let mut handle_to_close_if_stale: Option<Arc<dyn ProviderSessionHandle>> = None;
+        {
+            let mut guard = lock_unpoisoned(&self.inner.state);
+            if let Some(session) = guard.sessions.get_mut(&thread_id)
+                && session.generation == generation
+            {
+                session.structured_handle = Some(Arc::clone(&handle));
+                if session.status == ThreadStatus::Launching {
+                    session.status = ThreadStatus::Idle;
+                    session.attention = ThreadAttention::None;
+                    let _ = self.inner.sessions_registry.update_state(
+                        &thread_id,
+                        generation,
+                        ThreadStatus::Idle,
+                        ThreadAttention::None,
+                        now_ms(),
+                    );
+                }
+                initial_state_event = Some(session.thread_state_event(false));
+            } else {
+                handle_to_close_if_stale = Some(handle.clone());
+            }
+        }
+        if let Some(stale) = handle_to_close_if_stale {
+            let _ = stale.close();
+            return Err("Session was replaced before startup completed."
+                .to_owned()
+                .into());
+        }
+        if let Some(ev) = initial_state_event {
+            self.inner.publish_thread_state(&ev);
+        }
+
+        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
+        if has_sendable {
+            let user_item_id = payload
+                .get("userMessageItemId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let automatic = payload
+                .get("automaticPrompt")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let turn_id = Uuid::new_v4().to_string();
+            self.dispatch_structured_turn(
+                &thread_id,
+                generation,
+                &turn_id,
+                &formatted,
+                segments.as_ref(),
+                &config,
+                user_item_id.as_deref(),
+                automatic,
+                false,
+            )?;
+        }
+
+        Ok(json!({ "threadId": thread_id }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_terminal_session(
+        &self,
+        thread_id: String,
+        session_id: String,
+        agent_kind: String,
+        config: Value,
+        prompt: String,
+        segments: Option<Value>,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+        initial_session_ref: Option<Value>,
+        resolved_plan: Option<RuntimeLaunchPlan>,
+        instance: Option<AgentInstanceLaunch>,
+        generation: ExecutionGeneration,
+        started_at_ms: u64,
+        payload: &Value,
+        policies: ExtractedMcpPolicies,
+        terminal_mcp: TerminalMcpLaunch,
+    ) -> Result<Value, String> {
+        let (base_provider, instance_id) = split_provider_instance_parts(&agent_kind);
+        let provider_id = resolved_plan
+            .as_ref()
+            .map(|p| p.provider_id.clone())
+            .unwrap_or_else(|| base_provider.to_owned());
+        let resolved_instance = resolved_plan
+            .as_ref()
+            .and_then(|p| p.instance_id.clone())
+            .or_else(|| instance_id.map(str::to_owned));
+        let lane = resolved_plan
+            .as_ref()
+            .map(|p| p.lane)
+            .unwrap_or(RuntimeLane::Acp);
+
+        let mut command = payload
+            .get("commandOverride")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                resolved_plan
+                    .as_ref()
+                    .and_then(|p| p.manifest.as_ref())
+                    .map(|m| m.binary.clone())
+                    .filter(|b| !b.is_empty())
+            })
+            .or_else(|| {
+                super::super::detection_usage::find_detection_spec(&provider_id)
+                    .and_then(|spec| spec.binaries.first().copied())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| provider_id.clone());
+        let mut profile_env = BTreeMap::new();
+        let mut profile_args = Vec::new();
+        let mut instance_args = Vec::new();
+        let mut instance_env = BTreeMap::new();
+        if let Some(profile) = instance.as_ref().and_then(|i| i.claude.as_ref()) {
+            profile_env.clone_from(&profile.env);
+            if let Some(model) = &profile.model {
+                profile_args.extend(["--model".into(), model.clone()]);
+            }
+        }
+        if let Some(instance) = instance
+            && let Some(CodexProfileLaunch {
+                env: resolved_env,
+                args,
+                model,
+            }) = instance.codex
+        {
+            profile_env = resolved_env;
+            profile_args = args;
+            if let Some(model) = model {
+                profile_args.extend(["--model".into(), model]);
+            }
+            if payload
+                .get("commandOverride")
+                .and_then(Value::as_str)
+                .is_none()
+                && let Some(binary) = instance.binary
+            {
+                command = binary;
+            }
+            instance_args = instance.args;
+            instance_env.extend(instance.env.into_iter().filter(|(key, _)| {
+                !matches!(
+                    key.to_ascii_uppercase().as_str(),
+                    "CODEX_HOME"
+                        | "OPENAI_API_KEY"
+                        | "CODEX_API_KEY"
+                        | "CODEX_ACCESS_TOKEN"
+                        | "CODEX_OAUTH_TOKEN"
+                )
+            }));
+        }
+        let TerminalMcpLaunch {
+            access: computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
+            mut args,
+            env: mcp_env,
+            files,
+        } = terminal_mcp;
+        if provider_id == "codex"
+            && (payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl")
+            && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty())
+        {
+            return Err("MCP descriptors are not supported in WSL".into());
+        }
+        if payload
+            .get("commandOverride")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            super::super::providers::append_terminal_config(
+                &provider_id,
+                &mut profile_args,
+                &config,
+            );
+        }
+        let override_args = parse_string_array(payload.get("argsOverride"));
+        profile_args.append(&mut args);
+        profile_args.extend(if override_args.is_empty() {
+            instance_args
+        } else {
+            override_args
+        });
+
+        let (disabled_servers, disabled_tools) = policies;
+        let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
+        if provider_id == "codex"
+            && (payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl")
+        {
+            env.retain(|key, _| !key.eq_ignore_ascii_case("CODEX_HOME"));
+        }
+        env.extend(self.inner.collect_mcp_env());
+        env.extend(instance_env);
+        env.extend(parse_env_map(payload.get("env")));
+        env.extend(mcp_env);
+        for (key, value) in profile_env {
+            env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
+            env.insert(key, value);
+        }
+        env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
+        env.entry("TERM".to_owned())
+            .or_insert_with(|| "xterm-256color".to_owned());
+        env.entry("COLORTERM".to_owned())
+            .or_insert_with(|| "truecolor".to_owned());
+        let wsl_command = if provider_id == "codex" {
+            super::super::providers::codex_wsl_command(
+                &payload["projectLocation"],
+                &config,
+                &cwd,
+                &command,
+                &profile_args,
+                &env,
+            )?
+        } else {
+            None
+        };
+        let (resolved_cmd, resolved_args, cwd, env) = if let Some(wsl) = wsl_command {
+            (wsl.program, wsl.args, wsl.host_cwd, wsl.host_env)
+        } else {
+            let (program, args) =
+                super::super::binary_exec::resolve_launch_command(&command, &profile_args);
+            (program, args, cwd, env)
+        };
+
+        let registration = SupervisorSessionRegistration {
+            thread_id: thread_id.clone(),
+            provider_id: provider_id.clone(),
+            instance_id: resolved_instance,
+            runtime_lane: lane,
+            generation,
+            started_at_ms,
+        };
+        self.inner
+            .sessions_registry
+            .register(registration)
+            .map_err(|err| err.to_string())?;
+
+        self.inner
+            .events
+            .publish(json!({ "type": "thread-reset", "threadId": thread_id }));
+        let _ = self.inner.scrollback.clear_thread(&thread_id);
+
+        let term_instance_id = Uuid::new_v4().to_string();
+        let input_serial = Arc::new(Mutex::new(0));
+        let goal_pending = Arc::new(AtomicBool::new(false));
+        let initial_provider_sid = initial_session_ref
+            .as_ref()
+            .and_then(|sr| sr.get("providerSessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+
+        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        let wait_for_composer = payload
+            .get("commandOverride")
+            .and_then(Value::as_str)
+            .is_none()
+            && super::super::providers::terminal_waits_for_composer(&provider_id);
+        let initial_submission = if wait_for_composer && !formatted.is_empty() {
+            let mut input = formatted.clone();
+            if !input.ends_with(['\r', '\n']) {
+                input.push('\r');
+            }
+            Some(PendingTerminalSubmission {
+                provider: provider_id.clone(),
+                output: String::new(),
+                input,
+                ready: false,
+            })
+        } else {
+            None
+        };
+        let record = LiveThreadSession {
+            cwd: cwd.clone(),
+            wsl_distro: None,
+            wsl_launch: payload["projectLocation"]["kind"] == "wsl"
+                || config["executionEnvironment"]["kind"] == "wsl",
+            thread_id: thread_id.clone(),
+            session_id,
+            agent_kind,
+            provider_id,
+            presentation_mode: PresentationMode::Terminal,
+            generation,
+            status: ThreadStatus::Launching,
+            attention: ThreadAttention::None,
+            config,
+            launch_config: None,
+            session_ref: initial_session_ref,
+            can_resume_with_config: initial_provider_sid.is_some(),
+            error_message: None,
+            persistence_failed: false,
+            thread_status_source: "terminal_parse",
+            has_cli_hook_plugin_activity: false,
+            slash_commands: None,
+            session_config_options: None,
+            thread_mention_tools_available: false,
+            mcp_title: first_line_trimmed(&prompt),
+            computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
+            disabled_built_in_mcp_servers: disabled_servers,
+            disabled_built_in_mcp_tools: disabled_tools,
+            active_turn_id: None,
+            last_completed_event_turn_id: None,
+            pending_steer: None,
+            structured_handle: None,
+            terminal: Some(TerminalRuntimeState {
+                initial_submission,
+                instance_id: term_instance_id.clone(),
+                cols,
+                rows,
+                scrollback: LiveScrollbackRing::new(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS),
+                utf8: Utf8StreamBuffer::default(),
+                exited: false,
+                handle: None,
+                input_serial: Arc::clone(&input_serial),
+                goal_pending: Arc::clone(&goal_pending),
+            }),
+            pending_requests: BTreeMap::new(),
+            voice_connection: None,
+            background_tasks: Vec::new(),
+        };
+
+        {
+            let mut guard = lock_unpoisoned(&self.inner.state);
+            guard.retained_terminals.remove(&thread_id);
+            guard.sessions.insert(thread_id.clone(), record);
+            if let Some(sid) = initial_provider_sid.as_deref() {
+                guard.index_session_ref(&thread_id, None, Some(sid));
+            }
+        }
+
+        let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, cwd);
+        params.args = resolved_args;
+        params.env = env;
+        params.cols = cols;
+        params.rows = rows;
+        params.mode = StartMode::Pty;
+
+        let callbacks = self.build_terminal_callbacks(
+            thread_id.clone(),
+            generation,
+            term_instance_id.clone(),
+            files,
+        );
+        let handle = match self.inner.backend.execd().open_execution(params, callbacks) {
+            Ok(h) => h,
+            Err(err) => {
+                self.cleanup_failed_start(&thread_id, generation, &err);
+                return Err(err);
+            }
+        };
+
+        let mut state_event: Option<Value> = None;
+        let mut stale_handle: Option<Arc<ExecdExecutionHandle>> = None;
+        let mut submission = None;
+        {
+            let mut guard = lock_unpoisoned(&self.inner.state);
+            if let Some(session) = guard.sessions.get_mut(&thread_id)
+                && session.generation == generation
+                && let Some(term) = session.terminal.as_mut()
+            {
+                term.handle = Some(Arc::clone(&handle));
+                submission = take_ready_terminal_input(term);
+                if session.status == ThreadStatus::Launching {
+                    session.status = ThreadStatus::Idle;
+                    session.attention = ThreadAttention::None;
+                    let _ = self.inner.sessions_registry.update_state(
+                        &thread_id,
+                        generation,
+                        ThreadStatus::Idle,
+                        ThreadAttention::None,
+                        now_ms(),
+                    );
+                }
+                state_event = Some(session.thread_state_event(false));
+            } else {
+                stale_handle = Some(handle.clone());
+            }
+        }
+        if let Some(stale) = stale_handle {
+            let _ = stale.close();
+            return Err("Terminal session was replaced before startup completed.".to_owned());
+        }
+        dispatch_initial_terminal_input(
+            &self.inner,
+            &thread_id,
+            generation,
+            &term_instance_id,
+            submission,
+        );
+        if let Some(ev) = state_event {
+            self.inner.publish_thread_state(&ev);
+        }
+
+        if !formatted.is_empty() && !wait_for_composer {
+            let mut to_send = formatted;
+            if !to_send.ends_with('\r') && !to_send.ends_with('\n') {
+                to_send.push('\r');
+            }
+            TerminalInput {
+                handle,
+                serial: input_serial,
+                goal_pending,
+            }
+            .write_input(to_send.as_bytes())?;
+        }
+
+        Ok(json!({ "threadId": thread_id }))
+    }
+
+    pub(super) fn cleanup_failed_start(
+        &self,
+        thread_id: &str,
+        generation: ExecutionGeneration,
+        err: &str,
+    ) -> bool {
+        let mut state_event: Option<Value> = None;
+        {
+            let mut guard = lock_unpoisoned(&self.inner.state);
+            if let Some(existing) = guard.sessions.get(thread_id)
+                && existing.generation == generation
+                && let Some(mut removed) = guard.sessions.remove(thread_id)
+            {
+                if let Some(sid) = removed.provider_session_id().map(str::to_owned) {
+                    guard.index_session_ref(thread_id, Some(&sid), None);
+                }
+                removed.status = ThreadStatus::Error;
+                removed.attention = ThreadAttention::Error;
+                removed.error_message = Some(err.to_owned());
+                state_event = Some(removed.thread_state_event(true));
+            }
+        }
+        let _ = self.inner.sessions_registry.remove(thread_id, generation);
+        if let Some(ev) = state_event {
+            self.inner.publish_thread_state(&ev);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn build_terminal_callbacks(
+        &self,
+        thread_id: String,
+        generation: ExecutionGeneration,
+        term_instance_id: String,
+        files: Vec<super::super::private_mcp::PrivateMcpFile>,
+    ) -> ExecutionCallbacks {
+        let inner_out = Arc::downgrade(&self.inner);
+        let tid_out = thread_id.clone();
+        let inst_out = term_instance_id.clone();
+        let on_output = Arc::new(move |chunk: ExecdOutputChunk<'_>| {
+            let Some(inner) = inner_out.upgrade() else {
+                return;
+            };
+            let (decoded, output_length, from_cursor, cols, state_event, submission) = {
+                let mut guard = lock_unpoisoned(&inner.state);
+                let Some(session) = guard.sessions.get_mut(&tid_out) else {
+                    return;
+                };
+                if session.generation != generation {
+                    return;
+                }
+                let Some(term) = session.terminal.as_mut() else {
+                    return;
+                };
+                if term.instance_id != inst_out || term.exited {
+                    return;
+                }
+                let text = term.utf8.push(chunk.data);
+                if text.is_empty() {
+                    return;
+                }
+                if let Some(pending) = term.initial_submission.as_mut() {
+                    pending.output.push_str(&text);
+                    if pending.output.len() > 32768 {
+                        let start = pending
+                            .output
+                            .char_indices()
+                            .find(|(i, _)| *i >= pending.output.len() - 16384)
+                            .map_or(0, |(i, _)| i);
+                        pending.output.drain(..start);
+                    }
+                    pending.ready |= super::super::providers::terminal_composer_ready(
+                        &pending.provider,
+                        &pending.output,
+                    );
+                }
+                let submission = take_ready_terminal_input(term);
+                let cols_val = u32::from(term.cols);
+                let col_opt = (MIN_TERMINAL_COLS..=MAX_TERMINAL_COLS)
+                    .contains(&cols_val)
+                    .then_some(cols_val);
+                let (from, to) = term.scrollback.append(&text, col_opt);
+                let mut state_ev = None;
+                if session.status == ThreadStatus::Launching {
+                    session.status = ThreadStatus::Idle;
+                    session.attention = ThreadAttention::None;
+                    let _ = inner.sessions_registry.update_state(
+                        &tid_out,
+                        generation,
+                        ThreadStatus::Idle,
+                        ThreadAttention::None,
+                        now_ms(),
+                    );
+                    state_ev = Some(session.thread_state_event(false));
+                }
+                (text, to, from, col_opt, state_ev, submission)
+            };
+            dispatch_initial_terminal_input(&inner, &tid_out, generation, &inst_out, submission);
+            if let Some(ev) = state_event {
+                inner.publish_thread_state(&ev);
+            }
+            let ack_target = if tid_out.starts_with("shell:") {
+                chunk
+                    .stream_commit
+                    .map(|c| (c.execution_generation_id.to_owned(), c.high_water_byte))
+            } else {
+                None
+            };
+            publish_terminal_output_chunk(
+                &inner.events,
+                Some(inner.scrollback.as_ref()),
+                &tid_out,
+                &inst_out,
+                &decoded,
+                from_cursor,
+                output_length,
+                cols,
+                chunk.stream_commit.map(|c| StreamCommitRef {
+                    execution_generation_id: c.execution_generation_id.to_owned(),
+                    stream_generation_id: c.stream_generation_id.to_owned(),
+                    scope_key: c.scope_key.to_owned(),
+                    root_id: c.root_id.to_owned(),
+                    high_water_byte: c.high_water_byte,
+                    committed_at: None,
+                    cursor: Some(output_length),
+                    seq: None,
+                }),
+            );
+            if let Some((exec_gen_id, high_water_byte)) = ack_target {
+                let _ = inner
+                    .backend
+                    .execd()
+                    .send_output_ack(&exec_gen_id, high_water_byte);
+            }
+        });
+
+        let inner_osc = Arc::downgrade(&self.inner);
+        let tid_osc = thread_id.clone();
+        let on_osc = Arc::new(move |frame: &Value| {
+            let Some(inner) = inner_osc.upgrade() else {
+                return;
+            };
+            let current = {
+                let guard = lock_unpoisoned(&inner.state);
+                guard
+                    .sessions
+                    .get(&tid_osc)
+                    .is_some_and(|s| s.generation == generation)
+            };
+            if !current {
+                return;
+            }
+            let mut event = Map::new();
+            event.insert("type".to_owned(), json!("terminal-osc"));
+            event.insert("threadId".to_owned(), json!(tid_osc));
+            for key in ["events", "latestTitle", "latestCwd"] {
+                if let Some(val) = frame.get(key) {
+                    event.insert(key.to_owned(), val.clone());
+                }
+            }
+            inner.events.publish(Value::Object(event));
+        });
+
+        let inner_status = Arc::downgrade(&self.inner);
+        let tid_status = thread_id.clone();
+        let on_status = Arc::new(move |frame: &Value| {
+            let Some(inner) = inner_status.upgrade() else {
+                return;
+            };
+            let parsed_status = frame
+                .get("status")
+                .and_then(Value::as_str)
+                .and_then(parse_thread_status);
+            let parsed_attention = frame
+                .get("attention")
+                .and_then(Value::as_str)
+                .and_then(parse_thread_attention);
+
+            let state_event = {
+                let mut guard = lock_unpoisoned(&inner.state);
+                let Some(session) = guard.sessions.get_mut(&tid_status) else {
+                    return;
+                };
+                if session.generation != generation {
+                    return;
+                }
+                if let (Some(st), Some(att)) = (parsed_status, parsed_attention) {
+                    session.status = st;
+                    session.attention = att;
+                    let _ = inner.sessions_registry.update_state(
+                        &tid_status,
+                        generation,
+                        st,
+                        att,
+                        now_ms(),
+                    );
+                    Some(session.thread_state_event(false))
+                } else {
+                    None
+                }
+            };
+            if let Some(ev) = state_event {
+                inner.publish_thread_state(&ev);
+            }
+            let mut event = Map::new();
+            event.insert("type".to_owned(), json!("terminal-status"));
+            event.insert("threadId".to_owned(), json!(tid_status));
+            for key in [
+                "ruleId",
+                "status",
+                "attention",
+                "line",
+                "planMode",
+                "approvalPolicy",
+                "model",
+                "effort",
+                "corroborated",
+            ] {
+                if let Some(v) = frame.get(key) {
+                    event.insert(key.to_owned(), v.clone());
+                }
+            }
+            inner.events.publish(Value::Object(event));
+        });
+
+        let inner_exit = Arc::downgrade(&self.inner);
+        let tid_exit = thread_id;
+        let inst_exit = term_instance_id;
+        let files = Mutex::new(files);
+        let on_exit = Arc::new(move |exit_code: Option<i32>| {
+            drop(std::mem::take(&mut *lock_unpoisoned(&files)));
+            let Some(inner) = inner_exit.upgrade() else {
+                return;
+            };
+            let (tail, tail_from, tail_to, tail_cols, state_event) = {
+                let mut guard = lock_unpoisoned(&inner.state);
+                let Some(mut session) = guard.sessions.remove(&tid_exit) else {
+                    return;
+                };
+                if session.generation != generation {
+                    guard.sessions.insert(tid_exit.clone(), session);
+                    return;
+                }
+                if let Some(sid) = session.provider_session_id().map(str::to_owned) {
+                    guard.index_session_ref(&tid_exit, Some(&sid), None);
+                }
+                let mut tail_out = (String::new(), 0usize, 0usize, None);
+                if let Some(term) = session.terminal.as_mut() {
+                    let tail = term.utf8.finish();
+                    let col_opt = (MIN_TERMINAL_COLS..=MAX_TERMINAL_COLS)
+                        .contains(&u32::from(term.cols))
+                        .then_some(u32::from(term.cols));
+                    let (from, to) = if tail.is_empty() {
+                        (term.scrollback.output_length, term.scrollback.output_length)
+                    } else {
+                        term.scrollback.append(&tail, col_opt)
+                    };
+                    term.exited = true;
+                    term.handle = None;
+                    let (r_from, r_to, r_data, r_changes) = term
+                        .scrollback
+                        .read_tail(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS);
+                    guard.retained_terminals.insert(
+                        tid_exit.clone(),
+                        RetainedTerminalSnapshot {
+                            generation: term.instance_id.clone(),
+                            from_cursor: r_from,
+                            to_cursor: r_to,
+                            data: r_data,
+                            cols: term.cols,
+                            rows: term.rows,
+                            column_changes: r_changes,
+                        },
+                    );
+                    tail_out = (tail, from, to, col_opt);
+                }
+                session.status = ThreadStatus::Inactive;
+                session.attention = ThreadAttention::None;
+                let state_ev = session.thread_state_event(true);
+                (tail_out.0, tail_out.1, tail_out.2, tail_out.3, state_ev)
+            };
+
+            let _ = inner.sessions_registry.remove(&tid_exit, generation);
+            if !tail.is_empty() {
+                publish_terminal_output_chunk(
+                    &inner.events,
+                    Some(inner.scrollback.as_ref()),
+                    &tid_exit,
+                    &inst_exit,
+                    &tail,
+                    tail_from,
+                    tail_to,
+                    tail_cols,
+                    None,
+                );
+            }
+            let _ =
+                inner
+                    .scrollback
+                    .handle_event(crate::scrollback::ScrollbackEvent::ThreadExited {
+                        thread_id: tid_exit.clone(),
+                    });
+            inner.publish_thread_state(&state_event);
+            inner.events.publish(json!({
+                "type": "terminal-exited",
+                "threadId": tid_exit,
+                "exitCode": exit_code,
+            }));
+            inner.events.publish(json!({
+                "type": "thread-exited",
+                "threadId": tid_exit,
+                "exitCode": exit_code,
+            }));
+        });
+
+        ExecutionCallbacks {
+            on_output,
+            on_osc: Some(on_osc),
+            on_status: Some(on_status),
+            on_auto_response: None,
+            on_exit,
+            on_start_unconfirmed: None,
+            on_retired: None,
+            on_error: None,
+        }
+    }
+}

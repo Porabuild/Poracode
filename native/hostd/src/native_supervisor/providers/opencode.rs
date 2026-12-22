@@ -1,0 +1,1145 @@
+//! OpenCode server sessions.
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// OpenCodeHttpSse lane
+// ---------------------------------------------------------------------------
+
+pub(super) enum OpenCodeReadyLine {
+    Url(String),
+    Password(String),
+    Eof(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum OpenCodePendingRequestKind {
+    Permission,
+    Form,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct OpenCodePendingRequest {
+    pub(super) kind: OpenCodePendingRequestKind,
+    pub(super) raw_id: String,
+    pub(super) session_id: String,
+}
+
+pub(super) fn cancel_opencode_pending_requests(
+    requests: &Mutex<HashMap<String, OpenCodePendingRequest>>,
+    sink: &dyn ProviderEventSink,
+    thread_id: &str,
+    ids: Vec<String>,
+) {
+    for id in ids {
+        if lock_unpoisoned(requests).remove(&id).is_some() {
+            sink.on_runtime_event(json!({
+                "type": "request.resolved",
+                "threadId": thread_id,
+                "requestId": id,
+                "outcome": "cancelled",
+            }));
+        }
+    }
+}
+
+pub(super) fn resolve_opencode_request(
+    requests: &Mutex<HashMap<String, OpenCodePendingRequest>>,
+    sink: &dyn ProviderEventSink,
+    thread_id: &str,
+    id: &str,
+    outcome: &str,
+) {
+    if lock_unpoisoned(requests).remove(id).is_some() {
+        sink.on_runtime_event(json!({
+            "type": "request.resolved",
+            "threadId": thread_id,
+            "requestId": id,
+            "outcome": outcome,
+        }));
+    }
+}
+
+pub(super) fn opencode_permission_payload(data: &Value) -> (&'static str, Value) {
+    let action = data["action"].as_str().unwrap_or("");
+    let (kind, reason) = match action {
+        "bash" | "shell" => (
+            "command_execution_approval",
+            "OpenCode wants to run a command.".to_owned(),
+        ),
+        "read" => (
+            "file_read_approval",
+            "OpenCode wants to read a file.".to_owned(),
+        ),
+        "edit" => (
+            "file_change_approval",
+            "OpenCode wants to edit files.".to_owned(),
+        ),
+        "task" | "subagent" => (
+            "tool_call_approval",
+            "OpenCode wants to start a subagent.".to_owned(),
+        ),
+        _ => (
+            "tool_call_approval",
+            format!("OpenCode wants to use {action}."),
+        ),
+    };
+    let resources = data["resources"].as_array().cloned().unwrap_or_default();
+    let target = resources
+        .iter()
+        .find_map(|value| value.as_str().filter(|s| !s.is_empty()))
+        .or_else(|| data["metadata"]["target"].as_str());
+    let mut details = json!({"toolName":action,
+        "displayName":if matches!(action, "bash" | "shell") { "command" } else { action },
+        "decisionReason":reason});
+    if let Some(target) = target {
+        let path = matches!(action, "read" | "edit");
+        let mut input = json!({});
+        input[if path { "path" } else { "command" }] = json!(target);
+        if resources.len() > 1 {
+            input[if path { "paths" } else { "commands" }] = json!(resources);
+        }
+        details["input"] = input;
+    }
+    let mut options = vec![
+        json!({"optionId":"reject","label":"Deny"}),
+        json!({"optionId":"once","label":"Allow"}),
+    ];
+    if data["save"].as_array().is_some_and(|save| !save.is_empty()) {
+        options.push(json!({"optionId":"always","label":"Allow always"}));
+    }
+    (
+        kind,
+        json!({"summary":"Permission required","details":details,"options":options}),
+    )
+}
+
+pub(super) fn opencode_form_payload(form: &Value) -> Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    let mut links = Vec::new();
+    for field in form["fields"].as_array().into_iter().flatten() {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let kind = field["type"].as_str().unwrap_or("");
+        if kind == "external" {
+            if let Some(url) = field["url"].as_str() {
+                let mut link = json!({"url":url,"title":field["title"].as_str().unwrap_or(url)});
+                if let Some(description) = field.get("description") {
+                    link["description"] = description.clone();
+                }
+                links.push(link);
+            }
+            continue;
+        }
+        let mut property = json!({"type":if kind == "multiselect" { "array" } else { kind }});
+        for name in ["title", "description", "default"] {
+            if let Some(value) = field.get(name) {
+                property[name] = value.clone();
+            }
+        }
+        if field["required"].as_bool() != Some(false) {
+            required.push(key);
+        }
+        if let Some(conditions) = field["when"].as_array() {
+            let conditions: Vec<_> = conditions
+                .iter()
+                .filter_map(|condition| {
+                    let key = condition["key"].as_str()?;
+                    match condition["op"].as_str()? {
+                        "eq" => Some(json!({"field":key,"equals":condition["value"]})),
+                        "neq" => Some(json!({"field":key,"notEquals":condition["value"]})),
+                        _ => None,
+                    }
+                })
+                .collect();
+            property["visibleWhen"] = json!(conditions);
+        }
+        let names: &[&str] = match kind {
+            "number" | "integer" => &["minimum", "maximum"],
+            "string" => &["minLength", "maxLength", "pattern", "format", "placeholder"],
+            "multiselect" => &["minItems", "maxItems"],
+            _ => &[],
+        };
+        for &name in names {
+            if let Some(value) = field.get(name) {
+                property[name] = value.clone();
+            }
+        }
+        if matches!(kind, "string" | "multiselect") {
+            property["allowCustom"] = json!(field["custom"].as_bool().unwrap_or(false));
+            if let Some(options) = field["options"].as_array() {
+                let choices: Vec<_> = options
+                    .iter()
+                    .map(|option| json!({"const":option["value"],"title":option["label"]}))
+                    .collect();
+                if kind == "multiselect" {
+                    property["items"] = json!({"oneOf":choices});
+                } else {
+                    property["oneOf"] = json!(choices);
+                }
+            }
+        }
+        properties.insert(key.to_owned(), property);
+    }
+    let title = form["title"].as_str().unwrap_or("Input requested");
+    json!({"summary":title,"details":{"structuredElicitation":{"mode":"form","message":title,
+        "sourceText":"OpenCode","links":links,"requestedSchema":{"type":"object","properties":properties,"required":required}}}})
+}
+
+pub(super) fn finish_opencode_turn(
+    active: &mut Option<String>,
+    slot: &Mutex<Option<String>>,
+    expected: Option<&str>,
+) -> Option<String> {
+    let mut slot = lock_unpoisoned(slot);
+    let turn = active.as_deref().or(expected)?;
+    if expected.is_some_and(|id| id != turn) || slot.as_deref() != Some(turn) {
+        return None;
+    }
+    let finished = slot.take();
+    *active = None;
+    finished
+}
+
+pub(super) struct OpenCodeSessionHandle {
+    pub(super) provider_id: String,
+    pub(super) thread_id: String,
+    pub(super) opencode_session_id: String,
+    pub(super) goals: Arc<Mutex<OpenCodeGoals>>,
+    pub(super) goal_signal: Arc<Condvar>,
+    pub(super) goal_stopped: Arc<AtomicBool>,
+    pub(super) goal_admitting: AtomicBool,
+    pub(super) goal_workers: Arc<AtomicUsize>,
+    pub(super) client: Arc<OpenCodeClient>,
+    pub(super) initial_model: Option<String>,
+    pub(super) initial_effort: Option<String>,
+    pub(super) applied_model: Mutex<Option<(String, String, Option<String>)>>,
+    pub(super) mcp: Mutex<opencode_mcp::OpenCodeMcp>,
+    pub(super) pipe_writer: ExecdPipeWriter,
+    pub(super) command_gate: Mutex<()>,
+    pub(super) active_turn_id: Arc<Mutex<Option<String>>>,
+    pub(super) interrupted_turns: Arc<Mutex<VecDeque<String>>>,
+    pub(super) pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
+    pub(super) sse_thread: Mutex<Option<JoinHandle<()>>>,
+    pub(super) stdout_thread: Mutex<Option<JoinHandle<()>>>,
+    pub(super) closed: AtomicBool,
+    pub(super) exited_emitted: Arc<AtomicBool>,
+    pub(super) sink: Arc<dyn ProviderEventSink>,
+}
+
+impl OpenCodeSessionHandle {
+    pub(super) fn sync_model(&self, config: Option<&Value>) -> Result<(), String> {
+        let model = config
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str)
+            .or(self.initial_model.as_deref());
+        let effort = match config {
+            Some(value) => value.get("effort").and_then(Value::as_str),
+            None => self.initial_effort.as_deref(),
+        };
+        let Some((provider, id)) = model.and_then(|model| model.split_once('/')) else {
+            return Ok(());
+        };
+        if provider.is_empty() || id.is_empty() {
+            return Ok(());
+        }
+        let variant = effort.filter(|value| !value.is_empty());
+        let key = (
+            provider.to_owned(),
+            id.to_owned(),
+            variant.map(str::to_owned),
+        );
+        let mut applied = lock_unpoisoned(&self.applied_model);
+        if applied.as_ref() != Some(&key) {
+            self.client
+                .switch_model(&self.opencode_session_id, provider, id, variant)
+                .map_err(|err| err.to_string())?;
+            *applied = Some(key);
+        }
+        Ok(())
+    }
+}
+
+impl ProviderSessionHandle for OpenCodeSessionHandle {
+    fn start_mcp_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: &Value,
+        servers: &[UserMcpServer],
+        builtins: &[McpServer],
+    ) -> Result<(), String> {
+        {
+            let mut mcp = lock_unpoisoned(&self.mcp);
+            if self.closed.load(Ordering::Acquire) {
+                return Err("OpenCode session is closed".to_owned());
+            }
+            mcp.sync(
+                servers,
+                builtins,
+                config.get("approvalPolicy").and_then(Value::as_str),
+            )?;
+        }
+        self.start_turn(turn_id, prompt, Some(config))
+    }
+
+    fn start_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("OpenCode session is closed".to_owned());
+        }
+        self.sync_model(config)?;
+        let _command = lock_unpoisoned(&self.command_gate);
+        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
+        if let Err(err) = self.client.send_prompt(&self.opencode_session_id, prompt) {
+            let mut turn = lock_unpoisoned(&self.active_turn_id);
+            if turn.as_deref() == Some(turn_id) {
+                *turn = None;
+            }
+            return Err(err.to_string());
+        }
+        Ok(())
+    }
+
+    fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
+        Some((|| {
+            if self.closed.load(Ordering::Acquire) || self.goal_stopped.load(Ordering::Acquire) {
+                return Err("OpenCode session is closed".to_owned());
+            }
+            self.goal_admitting
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| "An OpenCode goal command is awaiting admission.".to_owned())?;
+            let _admission = OpenCodeGoalAdmission(&self.goal_admitting);
+            let (source, revision, command, text) = {
+                let goals = lock_unpoisoned(&self.goals);
+                let (command, text) = goals.command(action, objective)?;
+                (
+                    goals.source.ok_or("No OpenCode goal is available.")?,
+                    goals.revision,
+                    command,
+                    text,
+                )
+            };
+            self.goal_workers
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < 8).then_some(count + 1)
+                })
+                .map_err(|_| "Too many pending OpenCode goal commands.".to_owned())?;
+            let worker = OpenCodeGoalWorker(Arc::clone(&self.goal_workers));
+            let client = Arc::clone(&self.client);
+            let session_id = self.opencode_session_id.clone();
+            let goals = Arc::clone(&self.goals);
+            let signal = Arc::clone(&self.goal_signal);
+            let sink = Arc::clone(&self.sink);
+            let stopped = Arc::clone(&self.goal_stopped);
+            let thread_id = self.thread_id.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            thread::Builder::new().name("opencode-goal-command".to_owned()).spawn(move || {
+                let _worker = worker;
+                let result = if stopped.load(Ordering::Acquire) {
+                    None
+                } else {
+                    Some(client.session_command(&session_id, &command, &text))
+                };
+                let _guard = lock_unpoisoned(&goals);
+                let Some(result) = result else {
+                    signal.notify_all();
+                    return;
+                };
+                let sent = tx.send(result);
+                signal.notify_all();
+                if !stopped.load(Ordering::Acquire)
+                    && let Err(mpsc::SendError(Err(error))) = sent
+                {
+                    let timed_out = matches!(&error, poracode_supervisor::opencode_client::OpenCodeClientError::Io(err)
+                        if matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock));
+                    if !timed_out {
+                        sink.on_runtime_event(json!({"type":"error","threadId":thread_id,
+                            "message":format!("OpenCode goal command: {error}")}));
+                    }
+                }
+            }).map_err(|err| err.to_string())?;
+            let deadline = Instant::now() + Duration::from_secs(31);
+            let mut goals = lock_unpoisoned(&self.goals);
+            loop {
+                if self.goal_stopped.load(Ordering::Acquire) {
+                    return Err("OpenCode session is closed".to_owned());
+                }
+                match rx.try_recv() {
+                    Ok(result) => return result.map_err(|err| err.to_string()),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("OpenCode goal command worker exited.".to_owned());
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                if goals.reflected(source, revision, action, objective) {
+                    return Ok(());
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("OpenCode goal command timed out.".to_owned());
+                }
+                goals = self
+                    .goal_signal
+                    .wait_timeout(goals, remaining)
+                    .unwrap_or_else(|err| err.into_inner())
+                    .0;
+            }
+        })())
+    }
+
+    fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
+
+    fn thread_id(&self) -> &str {
+        &self.thread_id
+    }
+
+    fn session_id(&self) -> Option<String> {
+        Some(self.opencode_session_id.clone())
+    }
+
+    fn lane(&self) -> RuntimeLane {
+        RuntimeLane::OpenCodeHttpSse
+    }
+
+    fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
+        self.start_turn(turn_id, prompt, None)
+    }
+
+    fn steer_turn(
+        &self,
+        _turn_id: &str,
+        prompt: &str,
+        _config: Option<&Value>,
+    ) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("OpenCode session is closed".to_owned());
+        }
+        if prompt.trim().is_empty() {
+            return Err("prompt must not be empty".to_owned());
+        }
+        self.client
+            .steer_prompt(&self.opencode_session_id, prompt)
+            .map_err(|err| err.to_string())
+    }
+
+    fn cancel(&self) -> Result<(), String> {
+        let _command = lock_unpoisoned(&self.command_gate);
+        let turn = lock_unpoisoned(&self.active_turn_id).clone();
+        let Some(turn_id) = turn.as_deref() else {
+            return Ok(());
+        };
+        let ids = lock_unpoisoned(&self.pending_requests)
+            .keys()
+            .cloned()
+            .collect();
+        {
+            let mut interrupted = lock_unpoisoned(&self.interrupted_turns);
+            if !interrupted.iter().any(|id| id == turn_id) {
+                interrupted.push_back(turn_id.to_owned());
+                if interrupted.len() > 16 {
+                    interrupted.pop_front();
+                }
+            }
+        }
+        let interrupted = self.client.interrupt_session(&self.opencode_session_id);
+        if !matches!(interrupted, Ok(true)) {
+            lock_unpoisoned(&self.interrupted_turns).retain(|id| id != turn_id);
+        }
+        if !interrupted.map_err(|err| err.to_string())? {
+            return Ok(());
+        }
+        cancel_opencode_pending_requests(
+            &self.pending_requests,
+            self.sink.as_ref(),
+            &self.thread_id,
+            ids,
+        );
+        Ok(())
+    }
+
+    fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
+        let entry = lock_unpoisoned(&self.pending_requests)
+            .get(request_id)
+            .cloned()
+            .ok_or_else(|| format!("Unknown or already resolved OpenCode request: {request_id}"))?;
+        let outcome = match entry.kind {
+            OpenCodePendingRequestKind::Permission => {
+                if matches!(
+                    response
+                        .get("decision")
+                        .or_else(|| response.get("optionId"))
+                        .and_then(Value::as_str),
+                    Some("accept" | "approve" | "allow" | "once" | "acceptForSession" | "always")
+                ) {
+                    "accepted"
+                } else {
+                    "declined"
+                }
+            }
+            OpenCodePendingRequestKind::Form => {
+                if matches!(
+                    response.get("action").and_then(Value::as_str),
+                    Some("cancel" | "decline")
+                ) {
+                    "cancelled"
+                } else {
+                    "answered"
+                }
+            }
+        };
+        let res = match entry.kind {
+            OpenCodePendingRequestKind::Permission => {
+                self.client
+                    .reply_permission(&entry.session_id, &entry.raw_id, &response)
+            }
+            OpenCodePendingRequestKind::Form => {
+                let reject = matches!(
+                    response.get("action").and_then(Value::as_str),
+                    Some("cancel" | "decline")
+                );
+                self.client
+                    .reply_form(&entry.session_id, &entry.raw_id, &response, reject)
+            }
+        };
+        res.map_err(|err| err.to_string())?;
+        resolve_opencode_request(
+            &self.pending_requests,
+            self.sink.as_ref(),
+            &self.thread_id,
+            request_id,
+            outcome,
+        );
+        Ok(())
+    }
+
+    fn rollback(&self, num_turns: u64) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("OpenCode session is closed".to_owned());
+        }
+        if num_turns == 0 {
+            return Ok(());
+        }
+        let boundary = self
+            .client
+            .rollback_boundary(&self.opencode_session_id, num_turns)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| "The rollback count exceeds the conversation history.".to_owned())?;
+        self.client
+            .revert_session(&self.opencode_session_id, &boundary)
+            .map_err(|err| err.to_string())
+    }
+
+    fn close(&self) -> Result<(), String> {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            let _goals = lock_unpoisoned(&self.goals);
+            self.goal_stopped.store(true, Ordering::Release);
+            self.goal_signal.notify_all();
+        }
+        if !self.pipe_writer.close()? {
+            return Err("Provider process retirement was not confirmed.".to_owned());
+        }
+        if let Some(handle) = lock_unpoisoned(&self.stdout_thread).take()
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
+        }
+        if let Some(handle) = lock_unpoisoned(&self.sse_thread).take()
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
+        }
+        emit_session_exited_once(
+            &self.exited_emitted,
+            self.sink.as_ref(),
+            &self.thread_id,
+            None,
+        );
+        Ok(())
+    }
+}
+
+impl Drop for OpenCodeSessionHandle {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+pub(super) fn parse_opencode_ready_url(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if let Some(idx) = trimmed.find("http://") {
+        let rest = &trimmed[idx..];
+        let url_part = rest.split_whitespace().next()?;
+        return Some(url_part.to_owned());
+    }
+    if let Some(idx) = trimmed.find("https://") {
+        let rest = &trimmed[idx..];
+        let url_part = rest.split_whitespace().next()?;
+        return Some(url_part.to_owned());
+    }
+    None
+}
+
+pub(super) fn url_to_socket_addr(raw_url: &str) -> Result<SocketAddr, String> {
+    let parsed =
+        Url::parse(raw_url).map_err(|err| format!("invalid OpenCode URL {raw_url}: {err}"))?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| format!("OpenCode URL missing port: {raw_url}"))?;
+    let ip: IpAddr = match parsed.host_str() {
+        Some("localhost") | None => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        Some(host) => host
+            .parse::<IpAddr>()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+    };
+    Ok(SocketAddr::new(ip, port))
+}
+
+pub(super) fn open_opencode_session(
+    execd: &Arc<ExecdClient>,
+    config: &ProviderSessionConfig,
+    sink: Arc<dyn ProviderEventSink>,
+) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let command = config
+        .command_override
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("opencode");
+    let args = config.args_override.clone().unwrap_or_else(|| {
+        vec![
+            "serve".to_owned(),
+            "--hostname=127.0.0.1".to_owned(),
+            "--port=0".to_owned(),
+            "--print-logs".to_owned(),
+        ]
+    });
+
+    let pipe = spawn_pipe_for_config(execd, "opencode", command, args, config, BTreeMap::new())?;
+    let (reader, writer) = pipe.split();
+
+    let (ready_tx, ready_rx) = mpsc::channel::<OpenCodeReadyLine>();
+    let stdout_thread = thread::Builder::new()
+        .name(format!("provider-opencode-stdout-{}", config.thread_id))
+        .spawn(move || {
+            let mut buf = BufReader::new(reader);
+            let mut line = String::new();
+            let mut sent_url = false;
+            loop {
+                line.clear();
+                match buf.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = ready_tx.send(OpenCodeReadyLine::Eof(
+                            "opencode serve exited before reporting ready URL".to_owned(),
+                        ));
+                        break;
+                    }
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if !sent_url
+                            && (trimmed.starts_with("server listening")
+                                || trimmed.contains("http://127.0.0.1:"))
+                            && let Some(url) = parse_opencode_ready_url(trimmed)
+                        {
+                            sent_url = true;
+                            let _ = ready_tx.send(OpenCodeReadyLine::Url(url));
+                        }
+                        if let Some(pw) = trimmed.strip_prefix("server password ") {
+                            let pw = pw.trim();
+                            if !pw.is_empty() {
+                                let _ = ready_tx.send(OpenCodeReadyLine::Password(pw.to_owned()));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(OpenCodeReadyLine::Eof(format!(
+                            "opencode stdout read error: {err}"
+                        )));
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|err| {
+            let _ = writer.close();
+            format!("failed to spawn OpenCode stdout reader: {err}")
+        })?;
+
+    let deadline = Instant::now() + OPENCODE_READY_TIMEOUT;
+    let mut ready_url: Option<String> = None;
+    let mut ready_password: Option<String> = config.env.get("OPENCODE_SERVER_PASSWORD").cloned();
+
+    while ready_url.is_none() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = writer.close();
+            let _ = stdout_thread.join();
+            return Err("timed out waiting for opencode serve ready URL".to_owned());
+        }
+        match ready_rx.recv_timeout(remaining) {
+            Ok(OpenCodeReadyLine::Url(url)) => ready_url = Some(url),
+            Ok(OpenCodeReadyLine::Password(pw)) => ready_password = Some(pw),
+            Ok(OpenCodeReadyLine::Eof(msg)) => {
+                let _ = writer.close();
+                let _ = stdout_thread.join();
+                return Err(msg);
+            }
+            Err(_) => {
+                let _ = writer.close();
+                let _ = stdout_thread.join();
+                return Err("timed out waiting for opencode serve ready URL".to_owned());
+            }
+        }
+    }
+
+    if ready_password.is_none()
+        && let Ok(OpenCodeReadyLine::Password(pw)) = ready_rx.recv_timeout(OPENCODE_PASSWORD_GRACE)
+    {
+        ready_password = Some(pw);
+    }
+
+    let Some(url_str) = ready_url else {
+        let _ = writer.close();
+        let _ = stdout_thread.join();
+        return Err("opencode serve did not report a ready URL".to_owned());
+    };
+    let addr = url_to_socket_addr(&url_str).inspect_err(|_| {
+        let _ = writer.close();
+    })?;
+
+    let mut client = OpenCodeClient::new(addr);
+    let mut sse_client = OpenCodeClient::new(addr).with_timeout(OPENCODE_SSE_TIMEOUT);
+    if let Some(pw) = ready_password.as_ref() {
+        let encoded = STANDARD.encode(format!("opencode:{pw}"));
+        let auth = format!("Basic {encoded}");
+        client = client.with_authorization(auth.clone());
+        sse_client = sse_client.with_authorization(auth);
+    }
+
+    let mut sse_stream = sse_client.subscribe_events().map_err(|err| {
+        let _ = writer.close();
+        format!("failed to subscribe to OpenCode SSE stream: {err}")
+    })?;
+
+    let session = match config.resume_session_id.as_deref() {
+        Some(sid) => client.get_session(sid),
+        None => client.create_session(&OpenCodeCreateSession::new().with_directory(&config.cwd)),
+    }
+    .map_err(|err| {
+        let _ = writer.close();
+        err.to_string()
+    })?;
+
+    let opencode_session_id = session.id;
+    let mcp = (|| {
+        let mut mcp = opencode_mcp::OpenCodeMcp::new(
+            addr,
+            ready_password.as_deref(),
+            &config.cwd,
+            &opencode_session_id,
+            config.approval_mode.as_deref(),
+        )?;
+        mcp.sync(
+            &config.user_mcp_servers,
+            &config.mcp_servers,
+            config.approval_mode.as_deref(),
+        )?;
+        Ok::<_, String>(mcp)
+    })()
+    .inspect_err(|_| {
+        let _ = writer.close();
+    })?;
+    sink.on_session_ref(&opencode_session_id);
+    let client = Arc::new(client);
+    let goals = Arc::new(Mutex::new(OpenCodeGoals::default()));
+    let sse_goals = Arc::clone(&goals);
+    let goal_signal = Arc::new(Condvar::new());
+    let sse_goal_signal = Arc::clone(&goal_signal);
+    let goal_stopped = Arc::new(AtomicBool::new(false));
+    let sse_goal_stopped = Arc::clone(&goal_stopped);
+    let goal_client = Arc::clone(&client);
+    let mut goal_config =
+        ProviderSessionConfig::new(&config.provider_id, &config.thread_id, &config.cwd);
+    for key in [
+        "OPENCODE_GOAL_STATE_PATH",
+        "XDG_DATA_HOME",
+        "APPDATA",
+        "HOME",
+        "USERPROFILE",
+    ] {
+        if let Some(value) = config.env.get(key) {
+            goal_config.env.insert(key.to_owned(), value.clone());
+        }
+    }
+    let active_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let interrupted_turns = Arc::new(Mutex::new(VecDeque::<String>::new()));
+    let pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let exited_emitted = Arc::new(AtomicBool::new(false));
+
+    let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    mapper.emit_session_started(sink.as_ref());
+
+    let sse_sink = Arc::clone(&sink);
+    let sse_thread_id = config.thread_id.clone();
+    let sse_sid = opencode_session_id.clone();
+    let sse_turn_slot = Arc::clone(&active_turn_id);
+    let sse_interrupted_turns = Arc::clone(&interrupted_turns);
+    let sse_requests = Arc::clone(&pending_requests);
+    let sse_exited = Arc::clone(&exited_emitted);
+
+    let sse_thread = thread::Builder::new()
+        .name(format!("provider-opencode-sse-{}", config.thread_id))
+        .spawn(move || {
+            let (goal_wake, goal_changes) = mpsc::sync_channel(1);
+            let goal_stopped = sse_goal_stopped;
+            let monitor_stopped = Arc::clone(&goal_stopped);
+            let monitor_wake = goal_wake.clone();
+            let monitor_goals = Arc::clone(&sse_goals);
+            let monitor_signal = Arc::clone(&sse_goal_signal);
+            let monitor_sink = Arc::clone(&sse_sink);
+            let monitor_sid = sse_sid.clone();
+            let monitor = thread::Builder::new()
+                .name("opencode-goal-monitor".to_owned())
+                .spawn(move || {
+                    opencode_goal_monitor(
+                        goal_client,
+                        goal_config,
+                        monitor_sid,
+                        monitor_goals,
+                        monitor_signal,
+                        monitor_sink,
+                        (monitor_stopped, monitor_wake, goal_changes),
+                    )
+                });
+            let mut active_turn: Option<String> = None;
+            let mut goal_tools: BTreeSet<String> = BTreeSet::new();
+            while let Ok(Some(sse)) = sse_stream.next_event() {
+                let envelope: Value = serde_json::from_str(&sse.data).unwrap_or_else(|_| json!({}));
+                let event_type = envelope
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .or(sse.event.as_deref())
+                    .unwrap_or("");
+                let data = envelope.get("data").unwrap_or(&envelope);
+                if let Some(ev_sid) = data
+                    .get("sessionID")
+                    .or_else(|| data.get("info").and_then(|i| i.get("sessionID")))
+                    .and_then(Value::as_str)
+                    && ev_sid != sse_sid
+                {
+                    continue;
+                }
+
+                match event_type {
+                    "rpc.opencode.goal.changed" => {
+                        if data["sessionID"].as_str() == Some(sse_sid.as_str())
+                            && let Some(goal) = data.get("goal")
+                        {
+                            lock_unpoisoned(&sse_goals).project(
+                                OpenCodeGoalSource::Native,
+                                goal,
+                                &sse_sid,
+                                &sse_thread_id,
+                                sse_sink.as_ref(),
+                            );
+                            sse_goal_signal.notify_all();
+                        }
+                    }
+                    "session.execution.started" => {
+                        if let Some(tid) = observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                        {
+                            mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                        }
+                    }
+                    "session.text.delta" => {
+                        if let Some(delta) = data
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|delta| !delta.is_empty())
+                        {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
+                            mapper.emit_text_delta(sse_sink.as_ref(), delta);
+                        }
+                    }
+                    "session.reasoning.delta" => {
+                        if let Some(delta) = data
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|delta| !delta.is_empty())
+                        {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
+                            mapper.emit_reasoning_delta(sse_sink.as_ref(), delta);
+                        }
+                    }
+                    "session.tool.input.started" | "session.tool.called" => {
+                        if event_type == "session.tool.input.started"
+                            && data["sessionID"].as_str() == Some(sse_sid.as_str())
+                            && let (Some(id), Some(name)) =
+                                (data["id"].as_str(), data["name"].as_str())
+                            && matches!(
+                                name,
+                                "get_goal"
+                                    | "create_goal"
+                                    | "set_goal"
+                                    | "update_goal"
+                                    | "update_goal_plan"
+                                    | "update_goal_status"
+                                    | "update_goal_objective"
+                                    | "stop_goal"
+                                    | "replace_goal"
+                                    | "clear_goal"
+                            )
+                            && id.len() <= 256
+                        {
+                            if goal_tools.len() >= 256 {
+                                goal_tools.clear();
+                            }
+                            goal_tools.insert(id.to_owned());
+                        }
+                        if let Some(id) = data.get("id").and_then(Value::as_str) {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
+                            let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            mapper.emit_tool_call(
+                                sse_sink.as_ref(),
+                                id,
+                                name,
+                                "running",
+                                data.get("input").cloned(),
+                                None,
+                            );
+                        }
+                    }
+                    "session.tool.success" => {
+                        let tracked = data["id"].as_str().is_some_and(|id| goal_tools.remove(id));
+                        if data["sessionID"].as_str() == Some(sse_sid.as_str())
+                            && tracked
+                            && let Some(content) = data["content"].as_array()
+                            && let Ok(result) = serde_json::from_str::<Value>(
+                                &content
+                                    .iter()
+                                    .filter_map(|part| part["text"].as_str())
+                                    .collect::<String>(),
+                            )
+                            && let Some(goal) = result.get("goal")
+                        {
+                            lock_unpoisoned(&sse_goals).project(
+                                OpenCodeGoalSource::Plugin,
+                                goal,
+                                &sse_sid,
+                                &sse_thread_id,
+                                sse_sink.as_ref(),
+                            );
+                            sse_goal_signal.notify_all();
+                        }
+                        if let Some(id) = data.get("id").and_then(Value::as_str) {
+                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+                            mapper.emit_tool_call(
+                                sse_sink.as_ref(),
+                                id,
+                                name,
+                                "success",
+                                None,
+                                data.get("content").cloned(),
+                            );
+                        }
+                    }
+                    "session.tool.failed" => {
+                        if let Some(id) = data.get("id").and_then(Value::as_str) {
+                            goal_tools.remove(id);
+                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+                            mapper.emit_tool_call(
+                                sse_sink.as_ref(),
+                                id,
+                                name,
+                                "error",
+                                None,
+                                data.get("error").cloned(),
+                            );
+                        }
+                    }
+                    "session.execution.succeeded" | "session.idle" => {
+                        if let Some(tid) =
+                            finish_opencode_turn(&mut active_turn, &sse_turn_slot, None)
+                        {
+                            lock_unpoisoned(&sse_interrupted_turns).retain(|id| id != &tid);
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "completed");
+                        }
+                    }
+                    "session.execution.failed" => {
+                        if let Some(msg) = data
+                            .get("error")
+                            .and_then(|e| e.get("message").or(Some(e)))
+                            .and_then(Value::as_str)
+                        {
+                            mapper.emit_error(sse_sink.as_ref(), msg);
+                        }
+                        if let Some(tid) =
+                            finish_opencode_turn(&mut active_turn, &sse_turn_slot, None)
+                        {
+                            lock_unpoisoned(&sse_interrupted_turns).retain(|id| id != &tid);
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "failed");
+                        }
+                    }
+                    "session.execution.interrupted" => {
+                        let expected = lock_unpoisoned(&sse_interrupted_turns).pop_front();
+                        if let Some(expected) = expected
+                            && let Some(tid) = finish_opencode_turn(
+                                &mut active_turn,
+                                &sse_turn_slot,
+                                Some(&expected),
+                            )
+                        {
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "interrupted");
+                        }
+                    }
+                    "permission.asked" => {
+                        if let Some(raw_id) = data.get("id").and_then(Value::as_str) {
+                            let req_id = format!("opencode-perm:{raw_id}");
+                            let sid = data
+                                .get("sessionID")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&sse_sid)
+                                .to_owned();
+                            lock_unpoisoned(&sse_requests).insert(
+                                req_id.clone(),
+                                OpenCodePendingRequest {
+                                    kind: OpenCodePendingRequestKind::Permission,
+                                    raw_id: raw_id.to_owned(),
+                                    session_id: sid,
+                                },
+                            );
+                            let (kind, payload) = opencode_permission_payload(data);
+                            sse_sink.on_runtime_event(json!({
+                                "type": "request.opened",
+                                "threadId": sse_thread_id,
+                                "requestId": req_id,
+                                "requestType": kind,
+                                "payload": payload,
+                            }));
+                        }
+                    }
+                    "permission.replied" => {
+                        if let Some(raw_id) = data
+                            .get("requestID")
+                            .or_else(|| data.get("id"))
+                            .and_then(Value::as_str)
+                        {
+                            let req_id = format!("opencode-perm:{raw_id}");
+                            resolve_opencode_request(
+                                &sse_requests,
+                                sse_sink.as_ref(),
+                                &sse_thread_id,
+                                &req_id,
+                                if data["reply"] == "reject" {
+                                    "declined"
+                                } else {
+                                    "accepted"
+                                },
+                            );
+                        }
+                    }
+                    "form.created" => {
+                        let form = &data["form"];
+                        if let Some(raw_id) = form["id"].as_str()
+                            && let Some(sid) = form["sessionID"].as_str()
+                            && sid == sse_sid
+                        {
+                            let req_id = format!("opencode-form:{raw_id}");
+                            lock_unpoisoned(&sse_requests).insert(
+                                req_id.clone(),
+                                OpenCodePendingRequest {
+                                    kind: OpenCodePendingRequestKind::Form,
+                                    raw_id: raw_id.to_owned(),
+                                    session_id: sid.to_owned(),
+                                },
+                            );
+                            sse_sink.on_runtime_event(json!({
+                                "type": "request.opened",
+                                "threadId": sse_thread_id,
+                                "requestId": req_id,
+                                "requestType": "tool_user_input",
+                                "payload": opencode_form_payload(form),
+                            }));
+                        }
+                    }
+                    "form.replied" | "form.cancelled" => {
+                        if let Some(raw_id) = data["id"].as_str() {
+                            let req_id = format!("opencode-form:{raw_id}");
+                            resolve_opencode_request(
+                                &sse_requests,
+                                sse_sink.as_ref(),
+                                &sse_thread_id,
+                                &req_id,
+                                if event_type == "form.cancelled" {
+                                    "cancelled"
+                                } else {
+                                    "answered"
+                                },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            {
+                let _goals = lock_unpoisoned(&sse_goals);
+                goal_stopped.store(true, Ordering::Release);
+                sse_goal_signal.notify_all();
+            }
+            let _ = goal_wake.try_send(());
+            if let Ok(monitor) = monitor {
+                let _ = monitor.join();
+            }
+            emit_session_exited_once(&sse_exited, sse_sink.as_ref(), &sse_thread_id, None);
+        })
+        .map_err(|err| {
+            let _ = writer.close();
+            format!("failed to spawn OpenCode SSE reader thread: {err}")
+        })?;
+
+    Ok(Arc::new(OpenCodeSessionHandle {
+        command_gate: Mutex::new(()),
+        provider_id: config.provider_id.clone(),
+        thread_id: config.thread_id.clone(),
+        opencode_session_id,
+        goals,
+        goal_signal,
+        goal_stopped,
+        goal_admitting: AtomicBool::new(false),
+        goal_workers: Arc::new(AtomicUsize::new(0)),
+        client,
+        initial_model: config.model.clone(),
+        initial_effort: config.reasoning_effort.clone(),
+        applied_model: Mutex::new(None),
+        mcp: Mutex::new(mcp),
+        pipe_writer: writer,
+        active_turn_id,
+        interrupted_turns,
+        pending_requests,
+        sse_thread: Mutex::new(Some(sse_thread)),
+        stdout_thread: Mutex::new(Some(stdout_thread)),
+        closed: AtomicBool::new(false),
+        exited_emitted,
+        sink,
+    }))
+}

@@ -1,0 +1,365 @@
+//! Turn and goal state shared by every provider lane.
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Shared canonical event mapping & pending server request broker
+// ---------------------------------------------------------------------------
+
+pub(super) struct CodexGoalIdentity {
+    pub(super) item_id: String,
+    pub(super) created_at: Option<f64>,
+    pub(super) objective: Option<String>,
+}
+
+pub(super) struct CanonicalTurnMapper {
+    pub(super) thread_id: String,
+    pub(super) codex_usage: Option<codex_usage::CodexUsage>,
+    pub(super) open_assistant_item_id: Option<String>,
+    pub(super) open_reasoning_item_id: Option<String>,
+    pub(super) open_plan_item_id: Option<String>,
+    pub(super) codex_step_item_id: Option<String>,
+    pub(super) goal: Option<CodexGoalIdentity>,
+    pub(super) goal_seen: bool,
+    pub(super) open_tools: HashMap<String, (String, String)>, // provider_tool_id -> (canonical_item_id, name)
+    pub(super) acp_tool_terminals: HashMap<String, String>,
+    pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
+}
+
+impl CanonicalTurnMapper {
+    pub(super) fn new(thread_id: impl Into<String>) -> Self {
+        Self {
+            thread_id: thread_id.into(),
+            codex_usage: None,
+            open_assistant_item_id: None,
+            open_reasoning_item_id: None,
+            open_plan_item_id: None,
+            codex_step_item_id: None,
+            goal: None,
+            goal_seen: false,
+            open_tools: HashMap::new(),
+            acp_tool_terminals: HashMap::new(),
+            codex_typed_items: HashMap::new(),
+        }
+    }
+
+    pub(super) fn emit_session_started(&self, sink: &dyn ProviderEventSink) {
+        sink.on_runtime_event(json!({
+            "type": "session.started",
+            "threadId": self.thread_id,
+        }));
+    }
+
+    pub(super) fn emit_turn_started(&self, sink: &dyn ProviderEventSink, turn_id: &str) {
+        sink.on_runtime_event(json!({
+            "type": "turn.started",
+            "threadId": self.thread_id,
+            "turnId": turn_id,
+        }));
+    }
+
+    pub(super) fn emit_text_delta(&mut self, sink: &dyn ProviderEventSink, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.close_reasoning(sink);
+        self.close_plan(sink);
+        let item_id = match &self.open_assistant_item_id {
+            Some(id) => id.clone(),
+            None => {
+                let id = format!("asst-{}", Uuid::new_v4());
+                sink.on_runtime_event(json!({
+                    "type": "item.started",
+                    "threadId": self.thread_id,
+                    "itemId": id,
+                    "itemType": "assistant_message",
+                    "payload": { "content": [] },
+                }));
+                self.open_assistant_item_id = Some(id.clone());
+                id
+            }
+        };
+        sink.on_runtime_event(json!({
+            "type": "content.delta",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "stream": "assistant_text",
+            "delta": delta,
+        }));
+    }
+
+    pub(super) fn emit_reasoning_delta(&mut self, sink: &dyn ProviderEventSink, delta: &str) {
+        self.emit_reasoning_update(sink, delta, false);
+    }
+
+    pub(super) fn emit_reasoning_update(
+        &mut self,
+        sink: &dyn ProviderEventSink,
+        delta: &str,
+        replace: bool,
+    ) {
+        if delta.is_empty() && !replace {
+            return;
+        }
+        self.close_assistant(sink);
+        self.close_plan(sink);
+        let item_id = match &self.open_reasoning_item_id {
+            Some(id) => id.clone(),
+            None => {
+                let id = format!("reason-{}", Uuid::new_v4());
+                sink.on_runtime_event(json!({
+                    "type": "item.started",
+                    "threadId": self.thread_id,
+                    "itemId": id,
+                    "itemType": "reasoning",
+                    "payload": {},
+                }));
+                self.open_reasoning_item_id = Some(id.clone());
+                id
+            }
+        };
+        let mut event = json!({
+            "type": "content.delta",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "stream": "reasoning_text",
+            "delta": delta,
+        });
+        if replace {
+            event["replace"] = json!(true);
+        }
+        sink.on_runtime_event(event);
+    }
+
+    pub(super) fn emit_plan_delta(&mut self, sink: &dyn ProviderEventSink, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.close_assistant(sink);
+        self.close_reasoning(sink);
+        let item_id = match &self.open_plan_item_id {
+            Some(id) => id.clone(),
+            None => {
+                let id = format!("plan-{}", Uuid::new_v4());
+                sink.on_runtime_event(json!({
+                    "type": "item.started",
+                    "threadId": self.thread_id,
+                    "itemId": id,
+                    "itemType": "plan",
+                    "payload": { "steps": [] },
+                }));
+                self.open_plan_item_id = Some(id.clone());
+                id
+            }
+        };
+        sink.on_runtime_event(json!({
+            "type": "content.delta",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "stream": "plan_text",
+            "delta": delta,
+        }));
+    }
+
+    pub(super) fn emit_tool_call(
+        &mut self,
+        sink: &dyn ProviderEventSink,
+        provider_tool_id: &str,
+        name: &str,
+        status: &str,
+        args: Option<Value>,
+        result: Option<Value>,
+    ) {
+        self.close_assistant(sink);
+        self.close_reasoning(sink);
+        self.close_plan(sink);
+
+        let is_terminal = matches!(status, "success" | "error");
+        if let Some((item_id, existing_name)) = self.open_tools.get(provider_tool_id).cloned() {
+            let effective_name = if name.is_empty() {
+                existing_name
+            } else {
+                name.to_owned()
+            };
+            let mut payload = json!({
+                "name": effective_name,
+                "status": status,
+            });
+            if let Some(a) = args {
+                payload["args"] = a;
+            }
+            if let Some(r) = result {
+                payload["result"] = r;
+            }
+            if is_terminal {
+                sink.on_runtime_event(json!({
+                    "type": "item.completed",
+                    "threadId": self.thread_id,
+                    "itemId": item_id,
+                    "payload": payload,
+                }));
+                self.open_tools.remove(provider_tool_id);
+            } else {
+                sink.on_runtime_event(json!({
+                    "type": "item.updated",
+                    "threadId": self.thread_id,
+                    "itemId": item_id,
+                    "payload": payload,
+                }));
+            }
+            return;
+        }
+
+        let item_id = format!("tool-{}", Uuid::new_v4());
+        let effective_name = if name.is_empty() { "tool" } else { name };
+        let mut start_payload = json!({
+            "name": effective_name,
+            "status": if is_terminal { "running" } else { status },
+        });
+        if let Some(a) = &args {
+            start_payload["args"] = a.clone();
+        }
+        sink.on_runtime_event(json!({
+            "type": "item.started",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "itemType": "tool_call",
+            "payload": start_payload,
+        }));
+
+        if is_terminal {
+            let mut complete_payload = json!({
+                "name": effective_name,
+                "status": status,
+            });
+            if let Some(a) = args {
+                complete_payload["args"] = a;
+            }
+            if let Some(r) = result {
+                complete_payload["result"] = r;
+            }
+            sink.on_runtime_event(json!({
+                "type": "item.completed",
+                "threadId": self.thread_id,
+                "itemId": item_id,
+                "payload": complete_payload,
+            }));
+        } else {
+            self.open_tools.insert(
+                provider_tool_id.to_owned(),
+                (item_id, effective_name.to_owned()),
+            );
+        }
+    }
+
+    pub(super) fn close_assistant(&mut self, sink: &dyn ProviderEventSink) {
+        if let Some(item_id) = self.open_assistant_item_id.take() {
+            sink.on_runtime_event(json!({
+                "type": "item.completed",
+                "threadId": self.thread_id,
+                "itemId": item_id,
+            }));
+        }
+    }
+
+    pub(super) fn close_reasoning(&mut self, sink: &dyn ProviderEventSink) {
+        if let Some(item_id) = self.open_reasoning_item_id.take() {
+            sink.on_runtime_event(json!({
+                "type": "item.completed",
+                "threadId": self.thread_id,
+                "itemId": item_id,
+            }));
+        }
+    }
+
+    pub(super) fn close_plan(&mut self, sink: &dyn ProviderEventSink) {
+        if let Some(item_id) = self.open_plan_item_id.take() {
+            sink.on_runtime_event(json!({
+                "type": "item.completed",
+                "threadId": self.thread_id,
+                "itemId": item_id,
+            }));
+        }
+    }
+
+    pub(super) fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
+        self.acp_tool_terminals.clear();
+        self.close_assistant(sink);
+        self.close_reasoning(sink);
+        self.close_plan(sink);
+        let status = if failed { "error" } else { "success" };
+        if let Some(item_id) = self.codex_step_item_id.take() {
+            sink.on_runtime_event(
+                json!({"type":"item.completed","threadId":self.thread_id,"itemId":item_id}),
+            );
+        }
+        for (_, (item_id, _, _)) in self.codex_typed_items.drain() {
+            sink.on_runtime_event(json!({
+                "type": "item.completed", "threadId": self.thread_id,
+                "itemId": item_id, "payload": { "status": status },
+            }));
+        }
+        for (_, (item_id, name)) in self.open_tools.drain() {
+            sink.on_runtime_event(json!({
+                "type": "item.completed",
+                "threadId": self.thread_id,
+                "itemId": item_id,
+                "payload": { "name": name, "status": status },
+            }));
+        }
+    }
+
+    pub(super) fn emit_turn_completed(
+        &mut self,
+        sink: &dyn ProviderEventSink,
+        turn_id: &str,
+        state: &str,
+    ) {
+        self.emit_turn_result(sink, turn_id, state);
+        sink.on_turn_completed(turn_id, Some(state));
+    }
+
+    pub(super) fn emit_turn_result(
+        &mut self,
+        sink: &dyn ProviderEventSink,
+        turn_id: &str,
+        state: &str,
+    ) {
+        let failed = matches!(state, "failed" | "interrupted" | "cancelled");
+        self.close_open_items(sink, failed);
+        sink.on_runtime_event(json!({
+            "type": "turn.completed",
+            "threadId": self.thread_id,
+            "turnId": turn_id,
+            "state": state,
+        }));
+    }
+
+    pub(super) fn emit_error(&self, sink: &dyn ProviderEventSink, message: &str) {
+        sink.on_runtime_event(json!({
+            "type": "error",
+            "threadId": self.thread_id,
+            "message": message,
+        }));
+    }
+}
+
+pub(super) fn emit_session_exited_once(
+    emitted: &AtomicBool,
+    sink: &dyn ProviderEventSink,
+    thread_id: &str,
+    reason: Option<&str>,
+) {
+    if emitted.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut ev = json!({
+        "type": "session.exited",
+        "threadId": thread_id,
+    });
+    if let Some(r) = reason {
+        ev["reason"] = json!(r);
+    }
+    sink.on_runtime_event(ev);
+    sink.on_exit(None, reason);
+}

@@ -1,0 +1,716 @@
+//! Muse sessions.
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// MuseMsp lane
+// ---------------------------------------------------------------------------
+
+pub(super) fn remember_muse_completion(completed: &mut VecDeque<String>, turn_id: &str) {
+    if completed.len() == 256 {
+        completed.pop_front();
+    }
+    if !completed.iter().any(|id| id == turn_id) {
+        completed.push_back(turn_id.to_owned());
+    }
+}
+
+pub(super) fn muse_goal_request(
+    session_id: &str,
+    action: &str,
+    objective: Option<&str>,
+) -> Result<(&'static str, Value), String> {
+    let method = match action {
+        "edit" if objective.is_some_and(|s| !s.trim().is_empty()) => "goal/edit",
+        "pause" => "goal/pause",
+        "resume" => "goal/resume",
+        "clear" => "goal/clear",
+        _ => return Err("Unsupported Muse goal control.".to_owned()),
+    };
+    let mut params = json!({
+        "commandId": poracode_supervisor::muse_client::mint_command_id(),
+        "sessionId": session_id,
+    });
+    if action == "edit" {
+        params["objective"] = json!(objective);
+    }
+    Ok((method, params))
+}
+
+pub(super) fn muse_user_mcp_config(
+    servers: &[UserMcpServer],
+    builtins: &[McpServer],
+) -> Result<Option<Value>, String> {
+    let mut result = serde_json::Map::new();
+    for server in builtins {
+        let (name, url, token) = builtin_mcp_http(server)?;
+        if result
+            .insert(
+                name.to_owned(),
+                json!({
+                    "transport":"streamableHttp", "url":url, "mode":"optional",
+                    "headers": { "Authorization": format!("Bearer {token}") }
+                }),
+            )
+            .is_some()
+        {
+            return Err("Conflicting Muse MCP server names.".to_owned());
+        }
+    }
+    for server in servers {
+        if matches!(&server.transport, UserMcpTransport::Sse { .. }) {
+            continue;
+        }
+        if !server.disabled_tools.is_empty() {
+            return Err(
+                "Muse cannot enforce MCP tool restrictions without a filtering proxy.".to_owned(),
+            );
+        }
+        let name = server.settings_name();
+        let config = match &server.transport {
+            UserMcpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                if cwd.is_some() {
+                    return Err(
+                        "Muse cannot apply an MCP stdio working directory without a proxy."
+                            .to_owned(),
+                    );
+                }
+                let mut value = json!({"transport":"stdio","command":command,"mode":"optional"});
+                if !args.is_empty() {
+                    value["args"] = json!(args);
+                }
+                if !env.is_empty() {
+                    value["env"] = json!(env);
+                }
+                value
+            }
+            UserMcpTransport::Http { url, headers } => {
+                let mut value = json!({"transport":"streamableHttp","url":url,"mode":"optional"});
+                if !headers.is_empty() {
+                    value["headers"] = json!(headers);
+                }
+                value
+            }
+            UserMcpTransport::Sse { .. } => continue,
+        };
+        if result.insert(name, config).is_some() {
+            return Err("Conflicting Muse MCP server names.".to_owned());
+        }
+    }
+    Ok((!result.is_empty()).then_some(Value::Object(result)))
+}
+
+pub(super) fn muse_session_env(mode: MuseMode) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            MUSE_CONTRIBUTOR_MODE_ENV.to_owned(),
+            mode.env_value().to_owned(),
+        ),
+        ("MUSE_NO_AUTO_UPDATE".to_owned(), "1".to_owned()),
+    ])
+}
+
+pub(super) fn muse_interrupt_frame(session_id: &str, turn_id: Option<&str>) -> Value {
+    let mut params = json!({
+        "commandId": poracode_supervisor::muse_client::mint_command_id(),
+        "sessionId": session_id,
+        "retract": false
+    });
+    if let Some(turn_id) = turn_id {
+        params["turnId"] = json!(turn_id);
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": format!("poracode-interrupt-{}", Uuid::new_v4()),
+        "method": "turn/interrupt",
+        "params": params
+    })
+}
+
+pub(super) fn open_muse_session(
+    execd: &Arc<ExecdClient>,
+    config: &ProviderSessionConfig,
+    sink: Arc<dyn ProviderEventSink>,
+) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let command = config
+        .command_override
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("muse");
+    let args = config
+        .args_override
+        .clone()
+        .unwrap_or_else(|| vec!["serve".to_owned()]);
+    let mode = if config
+        .env
+        .get(MUSE_CONTRIBUTOR_MODE_ENV)
+        .map(String::as_str)
+        == Some("1")
+    {
+        MuseMode::Contributor
+    } else {
+        MuseMode::Standard
+    };
+    let extra_env = muse_session_env(mode);
+
+    let pipe = spawn_pipe_for_config(execd, "muse", command, args, config, extra_env)?;
+    let (reader, writer) = pipe.split();
+    let writer_for_handle = writer.clone();
+
+    let mut client = MuseClient::new(reader, writer, mode);
+    let request_timeout = Duration::from_secs(30);
+    client.reader_mut().deadline = Some(Instant::now() + request_timeout);
+    let request_mcp = !config.mcp_servers.is_empty()
+        || config
+            .user_mcp_servers
+            .iter()
+            .any(|server| !matches!(&server.transport, UserMcpTransport::Sse { .. }));
+    let requested = if request_mcp {
+        &["sessionMcp"][..]
+    } else {
+        &[][..]
+    };
+    let initialized = client
+        .initialize_with_capabilities(&config.client_name, &config.client_version, requested)
+        .map_err(|err| {
+            let _ = writer_for_handle.close();
+            err.to_string()
+        })?;
+    let mcp_servers = if initialized
+        .granted_capabilities
+        .iter()
+        .any(|cap| cap == "sessionMcp")
+    {
+        muse_user_mcp_config(&config.user_mcp_servers, &config.mcp_servers).inspect_err(|_| {
+            let _ = writer_for_handle.close();
+        })?
+    } else {
+        None
+    };
+
+    let approval = match config.approval_mode.as_deref() {
+        Some("never" | "allowAll") => MuseApprovalMode::AllowAll,
+        Some("promptUnmatched") => MuseApprovalMode::PromptUnmatched,
+        _ => MuseApprovalMode::OnRequest,
+    };
+
+    let session = if let Some(resume_id) = &config.resume_session_id {
+        let mut req = MuseResumeSession::new(resume_id);
+        client.reader_mut().deadline = Some(Instant::now() + request_timeout);
+        req.mcp_servers = mcp_servers;
+        if let Some(m) = &config.model {
+            req = req.with_model(m);
+        }
+        client.resume_session(&req)
+    } else {
+        let model = config.model.as_deref().unwrap_or("default");
+        let mut req = MuseStartSession::new(&config.cwd, model).with_approval_mode(approval);
+        client.reader_mut().deadline = Some(Instant::now() + Duration::from_secs(10));
+        req.provider_id = client.resolve_provider_id(model);
+        client.reader_mut().deadline = Some(Instant::now() + request_timeout);
+        req.mcp_servers = mcp_servers;
+        client.start_session(&req)
+    }
+    .map_err(|err| {
+        let _ = writer_for_handle.close();
+        err.to_string()
+    })?;
+
+    client.reader_mut().deadline = None;
+    let muse_session_id = session.session_id.clone();
+    sink.on_session_ref(&muse_session_id);
+    let muse_oob_waiters = client.oob_waiters();
+    let active_muse_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    mapper.emit_session_started(sink.as_ref());
+    if let Some(goal) = &session.goal {
+        map_muse_goal(&json!({"goal": goal}), &mut mapper, sink.as_ref());
+    }
+
+    let (tx, rx) = mpsc::channel::<WorkerCommand>();
+    let exited_emitted = Arc::new(AtomicBool::new(false));
+    let cancel_requested = Arc::new(AtomicBool::new(false));
+    let worker_sink = Arc::clone(&sink);
+    let worker_thread_id = config.thread_id.clone();
+    let worker_sid = muse_session_id.clone();
+    let worker_exited = Arc::clone(&exited_emitted);
+    let worker_cancel = Arc::clone(&cancel_requested);
+    let worker_muse_turn = Arc::clone(&active_muse_turn_id);
+    let effort = Arc::new(Mutex::new(config.reasoning_effort.clone()));
+    let worker_effort = Arc::clone(&effort);
+    let goal_tracking = Arc::new(AtomicBool::new(false));
+    let worker_goal_tracking = Arc::clone(&goal_tracking);
+    let pipe_core = Arc::clone(&writer_for_handle.core);
+    let pipe_tx = tx.clone();
+    let pipe_pending = install_pipe_wake(&pipe_core, tx.clone());
+    if pipe_has_data(&pipe_core) || client.has_buffered_input() {
+        wake_pipe_worker(&tx, &pipe_pending);
+    }
+
+    let worker = thread::Builder::new()
+        .name(format!("provider-muse-{}", config.thread_id))
+        .spawn(move || {
+            let mut completed_turns = VecDeque::new();
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    WorkerCommand::Prompt {
+                        turn_id,
+                        prompt,
+                        turn_config,
+                        ..
+                    } => {
+                        mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        if let Some(turn_config) = turn_config {
+                            if let Some(model) =
+                                turn_config["model"].as_str().filter(|v| !v.is_empty())
+                                && let Err(err) = client.set_model(&worker_sid, model)
+                            {
+                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                continue;
+                            }
+                            *lock_unpoisoned(&worker_effort) =
+                                turn_config["effort"].as_str().map(str::to_owned);
+                        }
+                        let mut on_event = |event: &MuseEvent| {
+                            if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
+                                *lock_unpoisoned(&worker_muse_turn) = Some(m_tid.clone());
+                            }
+                            map_muse_event(event, &mut mapper, worker_sink.as_ref());
+                        };
+                        let turn_effort = lock_unpoisoned(&worker_effort).clone();
+                        match client.send_prompt_with_effort(
+                            &worker_sid,
+                            &prompt,
+                            turn_effort.as_deref(),
+                            &mut on_event,
+                        ) {
+                            Ok(completion) => {
+                                if worker_goal_tracking.load(Ordering::Acquire) {
+                                    remember_muse_completion(
+                                        &mut completed_turns,
+                                        &completion.turn_id,
+                                    );
+                                }
+                                *lock_unpoisoned(&worker_muse_turn) = None;
+                                if let Some(err) = &completion.error {
+                                    mapper.emit_error(worker_sink.as_ref(), &err.message);
+                                }
+                                let state = match completion.status {
+                                    MuseTurnStatus::Completed => "completed",
+                                    MuseTurnStatus::Cancelled => "cancelled",
+                                    MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => "failed",
+                                };
+                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                            }
+                            Err(MuseClientError::InvalidMessage(_))
+                                if worker_cancel.load(Ordering::Acquire) =>
+                            {
+                                let mut settled = "cancelled";
+                                while let Ok(Some(ev)) = client.next_event() {
+                                    map_muse_event(&ev, &mut mapper, worker_sink.as_ref());
+                                    if let MuseEvent::TurnCompleted(comp) = ev {
+                                        if worker_goal_tracking.load(Ordering::Acquire) {
+                                            remember_muse_completion(
+                                                &mut completed_turns,
+                                                &comp.turn_id,
+                                            );
+                                        }
+                                        settled = match comp.status {
+                                            MuseTurnStatus::Completed => "completed",
+                                            MuseTurnStatus::Cancelled => "cancelled",
+                                            MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => {
+                                                "failed"
+                                            }
+                                        };
+                                        break;
+                                    }
+                                }
+                                *lock_unpoisoned(&worker_muse_turn) = None;
+                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, settled);
+                            }
+                            Err(err) => {
+                                *lock_unpoisoned(&worker_muse_turn) = None;
+                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    WorkerCommand::Rollback { reply, .. } => {
+                        let _ = reply.send(Err("Muse rollback is unsupported.".to_owned()));
+                    }
+                    WorkerCommand::HydrateGoal { .. } => {}
+                    WorkerCommand::PipeReady => {
+                        pipe_pending.store(false, Ordering::Release);
+                        if !client.has_buffered_input() && !pipe_has_data(&pipe_core) {
+                            continue;
+                        }
+                        let mut started = None;
+                        let mut completed = None;
+                        let mut on_event = |event: &MuseEvent| match event {
+                            MuseEvent::TurnStarted { turn_id, .. } => {
+                                mapper.emit_turn_started(worker_sink.as_ref(), turn_id);
+                                *lock_unpoisoned(&worker_muse_turn) = Some(turn_id.clone());
+                                started = Some(turn_id.clone());
+                            }
+                            MuseEvent::TurnCompleted(turn) => {
+                                let status = match turn.status {
+                                    MuseTurnStatus::Completed => "completed",
+                                    MuseTurnStatus::Cancelled => "cancelled",
+                                    MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => "failed",
+                                };
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn.turn_id,
+                                    status,
+                                );
+                                completed = Some(turn.turn_id.clone());
+                                if worker_goal_tracking.load(Ordering::Acquire) {
+                                    remember_muse_completion(&mut completed_turns, &turn.turn_id);
+                                }
+                                *lock_unpoisoned(&worker_muse_turn) = None;
+                            }
+                            _ => map_muse_event(event, &mut mapper, worker_sink.as_ref()),
+                        };
+                        let result = client.pump_event_batch(&worker_sid, &mut on_event);
+                        let value = match result {
+                            Ok(value) => value,
+                            Err(err) => {
+                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                break;
+                            }
+                        };
+                        if let Some(turn_id) = value
+                            .as_ref()
+                            .and_then(|v| v.get("turnId"))
+                            .and_then(Value::as_str)
+                            && !turn_id.is_empty()
+                            && !completed_turns.iter().any(|id| id == turn_id)
+                            && completed.as_deref() != Some(turn_id)
+                        {
+                            if started.as_deref() != Some(turn_id)
+                                && lock_unpoisoned(&worker_muse_turn).as_deref() != Some(turn_id)
+                            {
+                                mapper.emit_turn_started(worker_sink.as_ref(), turn_id);
+                            }
+                            *lock_unpoisoned(&worker_muse_turn) = Some(turn_id.to_owned());
+                            loop {
+                                match client.next_event() {
+                                    Ok(Some(MuseEvent::TurnCompleted(turn)))
+                                        if turn.turn_id == turn_id =>
+                                    {
+                                        let status = match turn.status {
+                                            MuseTurnStatus::Completed => "completed",
+                                            MuseTurnStatus::Cancelled => "cancelled",
+                                            MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => {
+                                                "failed"
+                                            }
+                                        };
+                                        mapper.emit_turn_completed(
+                                            worker_sink.as_ref(),
+                                            turn_id,
+                                            status,
+                                        );
+                                        remember_muse_completion(&mut completed_turns, turn_id);
+                                        break;
+                                    }
+                                    Ok(Some(event)) => {
+                                        map_muse_event(&event, &mut mapper, worker_sink.as_ref())
+                                    }
+                                    Ok(None) => {
+                                        mapper.emit_turn_completed(
+                                            worker_sink.as_ref(),
+                                            turn_id,
+                                            "failed",
+                                        );
+                                        break;
+                                    }
+                                    Err(err) => {
+                                        mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                        mapper.emit_turn_completed(
+                                            worker_sink.as_ref(),
+                                            turn_id,
+                                            "failed",
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                            *lock_unpoisoned(&worker_muse_turn) = None;
+                        }
+                        if client.has_buffered_input() || pipe_has_data(&pipe_core) {
+                            wake_pipe_worker(&pipe_tx, &pipe_pending);
+                        }
+                    }
+                    WorkerCommand::Close => break,
+                }
+                if client.has_buffered_input() || pipe_has_data(&pipe_core) {
+                    wake_pipe_worker(&pipe_tx, &pipe_pending);
+                }
+            }
+            emit_session_exited_once(
+                &worker_exited,
+                worker_sink.as_ref(),
+                &worker_thread_id,
+                None,
+            );
+        })
+        .map_err(|err| {
+            let _ = writer_for_handle.close();
+            format!("failed to spawn Muse worker thread: {err}")
+        })?;
+
+    let goal_writer = writer_for_handle.clone();
+    let goal_session_id = muse_session_id.clone();
+    let goal_waiters = Arc::clone(&muse_oob_waiters);
+    let goal_fn: GoalSessionFn = Box::new(move |action, objective| {
+        let (method, params) = muse_goal_request(&goal_session_id, action, objective)?;
+        goal_tracking.store(true, Ordering::Release);
+        let request_id = format!("poracode-goal-{}", Uuid::new_v4());
+        let (reply_tx, reply_rx) = mpsc::channel();
+        lock_unpoisoned(&goal_waiters).insert(request_id.clone(), reply_tx);
+        let line =
+            json!({ "jsonrpc": "2.0", "id": request_id, "method": method, "params": params })
+                .to_string();
+        if let Err(err) = goal_writer.write_line(&line) {
+            lock_unpoisoned(&goal_waiters).remove(&request_id);
+            return Err(err);
+        }
+        match reply_rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(result) => result.map(|_| ()),
+            Err(_) => {
+                lock_unpoisoned(&goal_waiters).remove(&request_id);
+                let _ = goal_writer.close();
+                Err("Muse goal request timed out or session disconnected".to_owned())
+            }
+        }
+    });
+
+    let steer_muse_turn = Arc::clone(&active_muse_turn_id);
+    let muse_steer_effort = effort;
+    let steer_fn: SteerSessionFn = Box::new(move |writer, session_id, _, prompt, _, _| {
+        let Some(sid) = session_id else {
+            return Err("no active Muse session id".to_owned());
+        };
+        let expected_turn_id = lock_unpoisoned(&steer_muse_turn)
+            .clone()
+            .ok_or_else(|| "Muse has no active turn to steer".to_owned())?;
+        let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+        let mut params = json!({
+            "commandId": poracode_supervisor::muse_client::mint_command_id(),
+            "sessionId": sid,
+            "expectedTurnId": expected_turn_id,
+            "input": [{ "type": "text", "text": prompt }],
+        });
+        if let Some(eff) = &*lock_unpoisoned(&muse_steer_effort) {
+            params["reasoningEffort"] = json!(eff);
+        }
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": steer_id,
+            "method": "turn/steer",
+            "params": params,
+        })
+        .to_string();
+        send_oob_steer_line(writer, &muse_oob_waiters, &steer_id, &line)
+    });
+
+    let interrupt_muse_turn = Arc::clone(&active_muse_turn_id);
+    Ok(Arc::new(StdioSessionHandle {
+        codex_turns: None,
+        provider_id: config.provider_id.clone(),
+        thread_id: config.thread_id.clone(),
+        session_id: Arc::new(Mutex::new(Some(muse_session_id))),
+        lane: RuntimeLane::MuseMsp,
+        tx: Mutex::new(Some(tx)),
+        worker: Mutex::new(Some(worker)),
+        broker: PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink)),
+        pipe_writer: writer_for_handle,
+        cancel_fn: Box::new(move |writer, session_id, _| {
+            let Some(sid) = session_id else {
+                return Err("no active Muse session id".to_owned());
+            };
+            let turn = lock_unpoisoned(&interrupt_muse_turn).clone();
+            let line = muse_interrupt_frame(sid, turn.as_deref()).to_string();
+            writer.write_line(&line)
+        }),
+        steer_fn: Some(steer_fn),
+        rollback_fn: None,
+        create_anchor_fn: None,
+        restore_anchor_fn: None,
+        goal_fn: Some(goal_fn),
+        voice: None,
+        active_turn_id: Mutex::new(None),
+        cancel_requested,
+        acp_dispatch: None,
+        acp_terminals: None,
+        closed: AtomicBool::new(false),
+        exited_emitted,
+        sink,
+        on_close_hook: None,
+    }))
+}
+
+pub(super) fn map_muse_goal(
+    params: &Value,
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+) {
+    let Some(goal) = params.get("goal") else {
+        return;
+    };
+    let (item_id, started, payload) = if goal.is_null() {
+        let Some(old) = mapper.goal.take() else {
+            return;
+        };
+        (
+            old.item_id,
+            false,
+            json!({"action":"cleared", "objective":old.objective.unwrap_or_default(), "status":"cancelled", "availableActions":[]}),
+        )
+    } else {
+        if !goal.is_object() {
+            return;
+        }
+        let objective = goal
+            .get("objective")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        if objective.is_some_and(|s| s.chars().count() > 4000) {
+            return;
+        }
+        let created_at = goal.get("createdAt").and_then(Value::as_f64);
+        let started = mapper.goal.as_ref().is_none_or(|old| {
+            created_at
+                .zip(old.created_at)
+                .is_some_and(|(new, old)| new != old)
+        });
+        if started {
+            mapper.goal = Some(CodexGoalIdentity {
+                item_id: format!("goal-{}", Uuid::new_v4()),
+                created_at,
+                objective: objective.map(str::to_owned),
+            });
+        } else if let Some(old) = &mut mapper.goal {
+            if created_at.is_some() {
+                old.created_at = created_at;
+            }
+            if let Some(objective) = objective {
+                old.objective = Some(objective.to_owned());
+            }
+        }
+        let Some(identity) = &mapper.goal else { return };
+        let status = goal
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("active")
+            .to_ascii_lowercase();
+        let (status, actions) = match status.as_str() {
+            "paused" | "parked" | "blocked" | "waiting" => {
+                ("paused", json!(["edit", "resume", "clear"]))
+            }
+            "budget_limited" | "budgetlimited" | "usagelimited" | "usage_limited" => {
+                ("budget_limited", json!(["edit", "resume", "clear"]))
+            }
+            "completed" | "complete" | "done" | "finished" | "success" => ("complete", json!([])),
+            "failed" | "error" => ("failed", json!([])),
+            "cancelled" | "canceled" | "cleared" => ("cancelled", json!([])),
+            _ => ("active", json!(["edit", "pause", "clear"])),
+        };
+        let mut payload = json!({"action":if started { "set" } else { "updated" }, "status":status, "availableActions":actions});
+        if let Some(objective) = &identity.objective {
+            payload["objective"] = json!(objective);
+        }
+        for (source, dest) in [("iteration", "iterations"), ("updatedAt", "updatedAt")] {
+            if let Some(value) = goal.get(source).filter(|v| v.is_number()) {
+                payload[dest] = value.clone();
+            }
+        }
+        if let Some(work) = goal.get("currentWork").and_then(Value::as_str) {
+            payload["lastReason"] = json!(work);
+        }
+        if status == "active" && payload.get("updatedAt").is_none() {
+            payload["updatedAt"] = json!(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |time| time.as_secs_f64())
+            );
+        }
+        if started && status == "active" {
+            payload["timeUsedSeconds"] = json!(0);
+        }
+        (identity.item_id.clone(), started, payload)
+    };
+    if started {
+        sink.on_runtime_event(json!({"type":"item.started", "threadId":mapper.thread_id, "itemId":item_id, "itemType":"goal", "payload":payload}));
+    } else {
+        sink.on_runtime_event(json!({"type":"item.updated", "threadId":mapper.thread_id, "itemId":item_id, "payload":payload}));
+    }
+    sink.on_runtime_event(
+        json!({"type":"item.completed", "threadId":mapper.thread_id, "itemId":item_id}),
+    );
+}
+
+pub(super) fn map_muse_event(
+    event: &MuseEvent,
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+) {
+    match event {
+        MuseEvent::ContentDelta(delta) => match delta.stream {
+            MuseDeltaStream::AssistantText => mapper.emit_text_delta(sink, &delta.delta),
+            MuseDeltaStream::ReasoningText => mapper.emit_reasoning_delta(sink, &delta.delta),
+            MuseDeltaStream::CommandOutput => {}
+        },
+        MuseEvent::ToolCall(tc) => {
+            let status = match (tc.phase, tc.status) {
+                (_, MuseToolStatus::Success) => "success",
+                (_, MuseToolStatus::Error) => "error",
+                (
+                    MuseItemPhase::Started | MuseItemPhase::Updated | MuseItemPhase::Completed,
+                    MuseToolStatus::Running,
+                ) => "running",
+            };
+            let name = tc.title.as_deref().unwrap_or(&tc.name);
+            mapper.emit_tool_call(
+                sink,
+                &tc.item_id,
+                name,
+                status,
+                tc.args.clone(),
+                tc.result.as_ref().map(|r| json!(r)),
+            );
+        }
+        MuseEvent::Item(item) => {
+            if item.kind == "agentMessage"
+                && item.status.as_deref() == Some("completed")
+                && let Some(text) = &item.text
+                && mapper.open_assistant_item_id.is_none()
+                && !text.is_empty()
+            {
+                mapper.emit_text_delta(sink, text);
+            }
+        }
+        MuseEvent::Notification { method, params } if method == "session/goalChanged" => {
+            map_muse_goal(params, mapper, sink);
+        }
+        MuseEvent::TurnStarted { .. }
+        | MuseEvent::TurnCompleted(_)
+        | MuseEvent::Request(_)
+        | MuseEvent::Notification { .. } => {}
+    }
+}
