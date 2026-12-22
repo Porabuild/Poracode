@@ -362,7 +362,7 @@ impl AppControlsMcpServer {
         Ok((!thread.is_null()).then_some(thread))
     }
 
-    fn workspaces(&self) -> Result<Vec<Value>, String> {
+    pub(super) fn workspaces(&self) -> Result<Vec<Value>, String> {
         let settings = self.settings.read_redacted().map_err(|e| e.to_string())?;
         Ok(settings["workspaces"]
             .as_array()
@@ -371,7 +371,7 @@ impl AppControlsMcpServer {
     }
 
     /// Resolves an id, or a name that only one workspace has.
-    fn require_workspace(&self, requested: &str) -> Result<String, String> {
+    pub(super) fn require_workspace(&self, requested: &str) -> Result<String, String> {
         let workspaces = self.workspaces()?;
         let id = |workspace: &Value| workspace["id"].as_str().map(str::to_owned);
         if let Some(found) = workspaces.iter().find(|item| item["id"] == requested) {

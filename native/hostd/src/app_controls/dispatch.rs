@@ -149,6 +149,9 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
+        if let Some(result) = self.thread_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.project_tool(name, args, identity) {
             return result;
         }
@@ -241,31 +244,6 @@ impl AppControlsMcpServer {
                 }
             }
             // Threads
-            "get_current_thread" => {
-                let id = identity
-                    .thread_id
-                    .as_deref()
-                    .ok_or_else(|| "No calling thread identity on MCP session.".to_owned())?;
-                self.db
-                    .execute_op("read_thread", &json!({ "id": id }))
-                    .map_err(|e| e.message)
-            }
-            "list_threads" => {
-                let project_id = args.get("projectId").and_then(Value::as_str);
-                let threads = self.db.threads(project_id)?;
-                Ok(json!({ "threads": threads }))
-            }
-            "get_thread" => {
-                let id = req_str(args, "threadId")?;
-                let thread = self
-                    .db
-                    .execute_op("read_thread", &json!({ "id": id }))
-                    .map_err(|e| e.message)?;
-                if thread.is_null() {
-                    return Err("Thread not found.".to_owned());
-                }
-                Ok(thread)
-            }
             "read_thread" | "read_thread_history" => {
                 let id = req_str(args, "threadId")?;
                 if id.starts_with("xhost-thread-read:v2.") && !self.db.thread_exists(id) {
@@ -303,27 +281,7 @@ impl AppControlsMcpServer {
                 }
                 Ok(history)
             }
-            "update_thread" => {
-                let id = req_str(args, "threadId")?;
-                let mut patch = args.clone();
-                if let Some(obj) = patch.as_object_mut()
-                    && let Some(rename) = obj.remove("rename")
-                {
-                    obj.insert("title".to_owned(), rename);
-                }
-                self.db
-                    .update_thread_metadata(id, &patch, &self.events)?
-                    .ok_or_else(|| "Thread not found.".to_owned())
-            }
             "create_thread" => self.call_supervisor("startThread", args.clone()),
-            "send_to_thread" => self.call_supervisor("sendThreadInput", args.clone()),
-            "stop_thread" => {
-                let id = req_str(args, "threadId")?;
-                if identity.thread_id.as_deref() == Some(id) {
-                    return Err("You cannot stop your own thread.".to_owned());
-                }
-                self.call_supervisor("interruptThread", args.clone())
-            }
             "steer_thread" => self.call_supervisor("setPendingSteer", args.clone()),
             "thread_goal" => self.call_supervisor("controlThreadGoal", args.clone()),
             "reopen_thread" => self.call_supervisor("ensureThreadRunning", args.clone()),
@@ -348,8 +306,6 @@ impl AppControlsMcpServer {
                 Some(other) => Err(format!("Unsupported pr_watch action: {other}")),
             },
             // Supervisor-routed tools (terminals, git, github, reviews, files, devices, etc.)
-            "list_terminals" => self.call_supervisor("listTerminals", args.clone()),
-            "read_terminal" => self.call_supervisor("readTerminalScrollback", args.clone()),
             "git_status" => self.call_supervisor("getGitStatus", args.clone()),
             "git_diff" => self.call_supervisor("getGitDiff", args.clone()),
             "git_stage" => self.call_supervisor("gitStage", args.clone()),
@@ -364,6 +320,10 @@ impl AppControlsMcpServer {
     pub(super) fn call_supervisor(&self, method: &str, payload: Value) -> Result<Value, String> {
         if crate::http_v3::has_untrusted_launch_overrides(method, &payload) {
             return Err("Process launch overrides are not allowed.".to_owned());
+        }
+        #[cfg(test)]
+        if let Some(fake) = &self.fake_supervisor {
+            return fake(method, payload);
         }
         let native = self.native_supervisor.as_ref().and_then(Weak::upgrade);
         if native.is_none() && self.supervisor_bridge.is_none() {

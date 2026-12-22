@@ -44,11 +44,11 @@ const CROSSAGENT_TOOL_NAMES = [
   "cancel",
 ] as const;
 
-const rustAppControlsSource = ["catalog", "projects", "memory"]
+const rustAppControlsSource = ["catalog", "threads", "projects", "memory"]
   .map((name) => readFileSync(`native/hostd/src/app_controls/${name}.rs`, "utf8"))
   .join("\n");
 const rustAdvertisedAppControlsTools = [
-  ...rustAppControlsSource.matchAll(/(?:tool|write)\(\s*\n\s*"([^"]+)"/g),
+  ...rustAppControlsSource.matchAll(/(?:tool|read|write)\(\s*\n\s*"([^"]+)"/g),
 ].map((match) => match[1]!);
 const rustComputerUseSource = readFileSync("native/hostd/src/computer_use/tools.rs", "utf8");
 const rustComputerUseToolNames = [

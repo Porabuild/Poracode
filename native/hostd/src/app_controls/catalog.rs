@@ -81,92 +81,12 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         ),
         // Direct hot-path tools (matching DIRECT_TOOL_NAMES)
         tool(
-            "get_current_thread",
-            "threads",
-            "Get the calling thread's metadata.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "list_threads",
-            "threads",
-            "List threads, optionally filtered by projectId.",
-            true,
-            true,
-            json!({"type":"object","properties":{"projectId":{"type":"string"}}}),
-        ),
-        tool(
-            "get_thread",
-            "threads",
-            "Get one thread by id.",
-            true,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "read_thread",
-            "threads",
-            "Read local history or a bounded page from a granted cross-host thread mention.",
-            true,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"before":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":500,"maximum":10000}}}),
-        ),
-        tool(
             "create_thread",
             "threads",
             "Create and launch a new thread.",
             false,
             true,
             json!({"type":"object"}),
-        ),
-        tool(
-            "send_to_thread",
-            "threads",
-            "Send input to a running thread.",
-            false,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "wait_for_thread",
-            "threads",
-            "Wait for a thread turn to finish.",
-            true,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "update_thread",
-            "threads",
-            "Update thread metadata (title/done/starred/archived).",
-            false,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "stop_thread",
-            "threads",
-            "Interrupt a running thread.",
-            false,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "list_terminals",
-            "terminals",
-            "List integrated terminal panes.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "read_terminal",
-            "terminals",
-            "Read integrated terminal scrollback.",
-            true,
-            true,
-            json!({"type":"object","required":["terminalId"],"properties":{"terminalId":{"type":"string"}}}),
         ),
         tool(
             "search",
@@ -333,6 +253,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             json!({"type":"object"}),
         ),
     ];
+    tools.extend(threads::specs());
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());

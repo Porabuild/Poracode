@@ -59,10 +59,24 @@ impl ThreadCommands<'_> {
 
     /// `group` is the new id and name; `None` leaves the current group.
     pub fn set_group(&self, thread_id: &str, group: Option<(&str, Option<&str>)>) -> Outcome<()> {
+        self.change_group(thread_id, group, false)
+    }
+
+    /// Ungroups the thread together with every other member of its group.
+    pub fn dissolve_group(&self, thread_id: &str) -> Outcome<()> {
+        self.change_group(thread_id, None, true)
+    }
+
+    fn change_group(
+        &self,
+        thread_id: &str,
+        group: Option<(&str, Option<&str>)>,
+        all: bool,
+    ) -> Outcome<()> {
         let experiments = Experiments::read(self.db, Some(thread_id))?;
         let revision = experiments.check_group_change(group.map(|(id, _)| id))?;
         self.thread(thread_id)?;
-        let mut change = json!({ "kind": "group", "revision": revision });
+        let mut change = json!({ "kind": "group", "revision": revision, "all": all });
         if let Some(previous) = experiments.group().filter(|id| !id.is_empty()) {
             change["expectedGroupId"] = json!(previous);
         }

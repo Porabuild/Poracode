@@ -28,12 +28,15 @@ use crate::db::{EmbeddedDb, ProjectNotesSave, find_forbidden_setting_key};
 use crate::events::EventBus;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
+mod host;
 mod memory;
 mod projects;
 mod schedules;
 mod search;
+mod threads;
 
 mod access;
+mod args;
 mod catalog;
 mod dispatch;
 mod hooks;
@@ -75,7 +78,13 @@ pub struct AppControlsMcpServer {
     session_start: Mutex<()>,
     hook_secret: std::sync::OnceLock<String>,
     hook_sink: std::sync::OnceLock<hooks::HookSink>,
+    #[cfg(test)]
+    fake_supervisor: Option<FakeSupervisor>,
 }
+
+/// Answers supervisor requests in tests.
+#[cfg(test)]
+type FakeSupervisor = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 
 impl AppControlsMcpServer {
     /// Construct a new `app-controls` MCP router with `allow_privacy_write = false`.
@@ -126,6 +135,8 @@ impl AppControlsMcpServer {
             session_start: Mutex::new(()),
             hook_secret: Default::default(),
             hook_sink: Default::default(),
+            #[cfg(test)]
+            fake_supervisor: None,
         }
     }
 

@@ -777,3 +777,75 @@ fn settings_authority_blocks_remote_access_exposure_changes() {
         assert!(matches!(err, SettingsAuthorityError::ProtectedKey(_)));
     }
 }
+
+/// The supervisor requests a fake received, in order.
+pub(super) type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// A server with project `p` whose supervisor answers with `reply`.
+pub(super) fn fake_mcp(
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + Sync + 'static,
+) -> (tempfile::TempDir, AppControlsMcpServer, Calls) {
+    let (dir, mut server) = test_mcp();
+    let calls = Calls::default();
+    let seen = Arc::clone(&calls);
+    server.fake_supervisor = Some(Arc::new(move |method, payload| {
+        let result = reply(method, &payload);
+        seen.lock()
+            .expect("calls")
+            .push((method.to_owned(), payload));
+        result
+    }));
+    let location = json!({"kind": "posix", "path": "/repo"});
+    seed_project(&server, "p", location);
+    (dir, server, calls)
+}
+
+pub(super) fn seed_project(server: &AppControlsMcpServer, id: &str, location: Value) {
+    let project = json!({
+        "id": id, "name": "Project", "location": location,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+    });
+    server
+        .db
+        .execute_op(
+            "upsert_project",
+            &json!({"project": project, "sortOrder": 0}),
+        )
+        .expect("seed project");
+}
+
+/// An idle GUI thread of project `p`, with `extra` fields replacing defaults.
+pub(super) fn seed_thread(server: &AppControlsMcpServer, id: &str, extra: Value) {
+    let mut thread = json!({
+        "id": id, "projectId": "p", "title": id, "agentKind": "sample",
+        "config": {"model": "m"}, "status": "idle", "attention": "none",
+        "canResumeWithConfig": false, "archived": false, "done": false,
+        "starred": false, "presentationMode": "gui",
+        "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+    });
+    if let (Some(thread), Value::Object(extra)) = (thread.as_object_mut(), extra) {
+        thread.extend(extra);
+    }
+    server
+        .db
+        .upsert_thread(&thread, 0, &server.events)
+        .expect("seed thread");
+}
+
+pub(super) fn caller(thread_id: &str) -> McpThreadIdentity {
+    McpThreadIdentity {
+        thread_id: Some(thread_id.to_owned()),
+        verified: true,
+        ..McpThreadIdentity::default()
+    }
+}
+
+/// Every supervisor method a fake received.
+pub(super) fn methods(calls: &Calls) -> Vec<String> {
+    calls
+        .lock()
+        .expect("calls")
+        .iter()
+        .map(|(method, _)| method.clone())
+        .collect()
+}
