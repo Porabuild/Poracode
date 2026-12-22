@@ -354,6 +354,7 @@ mod tests {
             pending_global: Mutex::new(None),
             executions: Mutex::new(HashMap::new()),
             retired_acks: Mutex::new(HashMap::new()),
+            failed_launches: Mutex::new(HashMap::new()),
             child: Mutex::new(None),
             worker: Mutex::new(None),
             stopping: AtomicBool::new(false),

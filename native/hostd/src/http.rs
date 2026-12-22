@@ -3062,11 +3062,11 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             return resp.into();
         }
     }
-    // Authenticated supervisor RPC: a POST command, so it needs
-    // `session:operate` like the other command routes. It is served without
+    // Authenticated supervisor RPC: it reaches every supervisor method, so it
+    // needs every scope those methods need on their own routes. It is served without
     // an embedded database (the host may route everything to a supervisor).
     if method == "POST" && normalized_path(path) == "/api/v1/supervisor/rpc" {
-        if let Err(response) = require_api_scopes(request, state, &["session:operate"]) {
+        if let Err(response) = require_api_scopes(request, state, &crate::auth::OPERATOR_SCOPES) {
             return response;
         }
         return supervisor_rpc(request, state);
@@ -3231,7 +3231,12 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
     }
 
     let result: Result<Value, String> = match (method, segments.as_slice()) {
-        ("GET", ["api", "projects"]) => db.projects().map(|rows| json!({ "projects": rows })),
+        ("GET", ["api", "projects"]) => db.projects().map(|mut rows| {
+            for row in rows.as_array_mut().into_iter().flatten() {
+                crate::http_v3::session::sanitize_remote_project(row);
+            }
+            json!({ "projects": rows })
+        }),
         ("GET", ["api", "threads"]) => {
             let (http_base_url, ws_base_url) = state.descriptor_urls();
             let (desktop_id, host_label) = state.resolve_identity();

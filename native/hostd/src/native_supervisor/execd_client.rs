@@ -1767,6 +1767,11 @@ struct ExecutionSlot {
     output_cursor: u64,
 }
 
+/// How long, and for how many executions, frames are still expected after the
+/// caller let go of them.
+const LATE_FRAME_TTL: Duration = Duration::from_secs(300);
+const MAX_LATE_EXECUTIONS: usize = 4096;
+
 struct ExecdConnection {
     root_id: String,
     authority: ExecdAuthority,
@@ -1784,6 +1789,9 @@ struct ExecdConnection {
     pending_global: Mutex<Option<PendingReply>>,
     executions: Mutex<HashMap<String, ExecutionSlot>>,
     retired_acks: Mutex<HashMap<String, (Value, u64, Instant)>>,
+    /// Launches the executor refused, until it reports that nothing is left of
+    /// them. That report can arrive after the caller has given up on the launch.
+    failed_launches: Mutex<HashMap<String, (Arc<ExecdManagedExecution>, Instant)>>,
     child: Mutex<Option<Child>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     stopping: AtomicBool,
@@ -1892,7 +1900,29 @@ impl ExecdConnection {
 
     fn forget_execution(&self, execution_generation_id: &str) {
         let key = execution_generation_id.to_ascii_lowercase();
-        lock_unpoisoned(&self.executions).remove(&key);
+        let mut executions = lock_unpoisoned(&self.executions);
+        let Some(slot) = executions.remove(&key) else {
+            return;
+        };
+        let now = Instant::now();
+        let mut failed = lock_unpoisoned(&self.failed_launches);
+        failed.retain(|_, (_, at)| now.duration_since(*at) < LATE_FRAME_TTL);
+        if failed.len() >= MAX_LATE_EXECUTIONS
+            && let Some(oldest) = failed
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(key, _)| key.clone())
+        {
+            failed.remove(&oldest);
+        }
+        failed.insert(key, (slot.execution, now));
+    }
+
+    /// The failed launch a late frame belongs to.
+    fn failed_launch(&self, key: &str) -> Option<Arc<ExecdManagedExecution>> {
+        lock_unpoisoned(&self.failed_launches)
+            .get(key)
+            .map(|(execution, _)| Arc::clone(execution))
     }
 
     fn fail_all(&self, reason: &str) {
@@ -2174,7 +2204,9 @@ impl ExecdConnection {
                     if self.recovery.is_some() {
                         let execution = lock_unpoisoned(&self.executions)
                             .get(&key)
-                            .map(|slot| Arc::clone(&slot.execution))
+                            .map(|slot| Arc::clone(&slot.execution));
+                        let execution = execution
+                            .or_else(|| self.failed_launch(&key))
                             .ok_or("Unknown executor retirement.")?;
                         self.validate_execution_event(value, &execution)?;
                         let mut proof = value
@@ -2187,6 +2219,7 @@ impl ExecdConnection {
                         proof["leaseId"] = json!(execution.lease_id);
                         proof["operationSeq"] = json!(execution.operation_seq);
                         lifecycle::retire(self, &execution.operation_id, &proof, None)?;
+                        lock_unpoisoned(&self.failed_launches).remove(&key);
                     }
                     // Keep the handoff atomic with send_output_ack's active then retired lookup.
                     let mut executions = lock_unpoisoned(&self.executions);
@@ -2195,10 +2228,9 @@ impl ExecdConnection {
                         if slot.execution.acknowledged.load(Ordering::Acquire) < slot.output_cursor
                         {
                             let now = Instant::now();
-                            retired.retain(|_, (_, _, at)| {
-                                now.duration_since(*at) < Duration::from_secs(300)
-                            });
-                            if retired.len() >= 4096
+                            retired
+                                .retain(|_, (_, _, at)| now.duration_since(*at) < LATE_FRAME_TTL);
+                            if retired.len() >= MAX_LATE_EXECUTIONS
                                 && let Some(oldest) = retired
                                     .iter()
                                     .min_by_key(|(_, (_, _, at))| *at)
@@ -2236,6 +2268,9 @@ impl ExecdConnection {
                             .get(&key)
                             .map(|slot| Arc::clone(&slot.execution));
                         let Some(execution) = execution else {
+                            if let Some(execution) = self.failed_launch(&key) {
+                                return self.validate_execution_event(value, &execution);
+                            }
                             let valid_identity = [
                                 "operationId",
                                 "executionGenerationId",
@@ -3497,6 +3532,7 @@ fn establish_pipe_connection(
         pending_global: Mutex::new(None),
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
+        failed_launches: Mutex::new(HashMap::new()),
         child: Mutex::new(child),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(false),

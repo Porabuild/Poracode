@@ -974,6 +974,57 @@ fn supervisor_rpc_requires_operate_auth_and_a_configured_bridge() {
 }
 
 #[test]
+fn supervisor_rpc_refuses_a_token_without_every_operator_scope() {
+    let (state, auth, _access) = state_with_auth();
+    let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+    let scopes = ["session:read".to_owned(), "session:operate".to_owned()];
+    let grant = auth
+        .exchange_pairing(&pairing, Some(&scopes), None)
+        .expect("exchange");
+    let access = grant["accessToken"].as_str().expect("access");
+    let request = request_with_body(
+        "POST",
+        "/api/v1/supervisor/rpc",
+        access,
+        json!({ "method": "gitPush" }),
+    );
+    assert_eq!(api_dispatch(&request, &state).status, 403);
+}
+
+#[test]
+fn the_project_list_never_carries_mcp_server_secrets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+    let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+    let grant = auth
+        .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
+        .expect("exchange");
+    let access = grant["accessToken"].as_str().expect("access");
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+    let state = ServerState::new("owner-gen".to_owned(), json!({}))
+        .with_db(Arc::clone(&db))
+        .with_auth(auth);
+    let project = json!({
+        "id": "p1", "name": "P", "createdAt": "2026-01-01T00:00:00.000Z",
+        "location": { "kind": "posix", "path": "/tmp/p" },
+        "mcpServers": [{
+            "id": "m1", "name": "m1", "enabled": true,
+            "transport": { "type": "stdio", "command": "x", "env": { "K": "fixture-secret" } },
+        }],
+    });
+    db.upsert_project(&project, 0, &state.events)
+        .expect("project");
+    let stored = db.projects().expect("rows").to_string();
+    assert!(stored.contains("fixture-secret"), "the fixture is stored");
+
+    let response = api_dispatch(&v1_request("GET", "/api/projects", access), &state);
+    assert_eq!(response.status, 200);
+    let body = body_text(&response);
+    assert!(body.contains("\"p1\""), "{body}");
+    assert!(!body.contains("fixture-secret"), "{body}");
+}
+
+#[test]
 fn percent_decoding_handles_traversal_segments() {
     assert_eq!(
         percent_decode("/%2e%2e/secret", false),
