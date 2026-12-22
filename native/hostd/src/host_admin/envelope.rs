@@ -1,5 +1,9 @@
 //! Admin request envelope: version gates, read-only classification, redaction.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use super::*;
 
 pub fn is_readonly_admin_action(action: &str) -> bool {
@@ -199,28 +203,76 @@ pub(super) fn admin_error_result(admin_version: u64, message: &str) -> Value {
     })
 }
 
+/// Credential shapes, the same as `REDACTIONS` in `serverDoctorIo.ts` plus
+/// `name=value` secrets.
+static REDACTIONS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+    [
+        (r"poracode://\S+", "poracode://[redacted]"),
+        (
+            r#"(?i)(authorization["'=:\s]{1,6})[A-Za-z0-9._-]{16,}"#,
+            "${1}[redacted]",
+        ),
+        (r"(?i)(Bearer\s+)\S+", "${1}[redacted]"),
+        (
+            r#"(?i)(PORACODE_SECRET_STORAGE_KEY[=":\s]+)\S+"#,
+            "${1}[redacted]",
+        ),
+        (
+            r#"(?i)((?:token|key|secret)=)[^\s&,;"']+"#,
+            "${1}[redacted]",
+        ),
+        // Runs this long are key or token material, not prose.
+        (r"[A-Za-z0-9+/_=-]{43,}", "[redacted]"),
+    ]
+    .into_iter()
+    .map(|(pattern, replacement)| {
+        #[allow(clippy::expect_used)]
+        let pattern = Regex::new(pattern).expect("static redaction pattern");
+        (pattern, replacement)
+    })
+    .collect()
+});
+
 pub fn redact_diagnostic_line(input: &str) -> String {
-    let collapsed = input.replace(['\r', '\n'], " ");
-    let mut result = collapsed;
-    // Redact common secret tokens and bearer credentials.
-    for prefix in [
-        "Bearer ", "bearer ", "token=", "key=", "apiKey=", "api_key=", "secret=",
-    ] {
-        while let Some(idx) = result.find(prefix) {
-            let start = idx + prefix.len();
-            let rest = &result[start..];
-            let end_rel = rest
-                .find(|c: char| c.is_whitespace() || matches!(c, '&' | ',' | ';' | '"' | '\''))
-                .unwrap_or(rest.len());
-            if rest[..end_rel].starts_with("[redacted]") {
-                break;
-            }
-            let mut next = String::with_capacity(result.len());
-            next.push_str(&result[..start]);
-            next.push_str("[redacted]");
-            next.push_str(&rest[end_rel..]);
-            result = next;
-        }
+    let mut line = input.replace(['\r', '\n'], " ");
+    for (pattern, replacement) in REDACTIONS.iter() {
+        line = pattern.replace_all(&line, *replacement).into_owned();
     }
-    result.trim().to_owned()
+    line.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_diagnostic_line;
+
+    #[test]
+    fn credential_shapes_are_masked_and_prose_is_kept() {
+        let secret = "k".repeat(43);
+        for (line, expected) in [
+            (
+                "open poracode://pair?x=1 now",
+                "open poracode://[redacted] now",
+            ),
+            (
+                "Authorization: abcdefgh12345678",
+                "Authorization: [redacted]",
+            ),
+            (
+                "authorization: Bearer abc",
+                "authorization: Bearer [redacted]",
+            ),
+            ("apiKey=abc&next=1", "apiKey=[redacted]&next=1"),
+            (
+                "PORACODE_SECRET_STORAGE_KEY=abc",
+                "PORACODE_SECRET_STORAGE_KEY=[redacted]",
+            ),
+            ("The run\nstopped.", "The run stopped."),
+        ] {
+            assert_eq!(redact_diagnostic_line(line), expected);
+        }
+        assert_eq!(
+            redact_diagnostic_line(&format!("got {secret}.")),
+            "got [redacted]."
+        );
+    }
 }
