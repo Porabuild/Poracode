@@ -534,6 +534,15 @@ fn projects_and_sessions_and_export_lifecycle() {
         json!({ "action": "sessions-export-start", "threadId": thread_id }),
     );
     let export_id = exp["exportId"].as_str().expect("eid").to_owned();
+    let second = exec_err(
+        &fix.service,
+        13,
+        json!({ "action": "sessions-export-start", "threadId": thread_id }),
+    );
+    assert!(
+        second.contains("Another session export is active"),
+        "{second}"
+    );
     let mut offset = 0u64;
     let mut raw_bytes = Vec::new();
     let final_sha = loop {
@@ -558,6 +567,26 @@ fn projects_and_sessions_and_export_lifecycle() {
     };
     assert_eq!(final_sha.len(), 64);
     assert!(!raw_bytes.is_empty());
+
+    let cancel = |export_id: &str| json!({ "action": "sessions-export-cancel", "threadId": thread_id, "exportId": export_id });
+    // Cancelling a finished export again succeeds; an unknown one does not.
+    assert_eq!(
+        exec_ok(&fix.service, 13, cancel(&export_id))["closed"],
+        true
+    );
+    assert!(exec_err(&fix.service, 13, cancel(&Uuid::new_v4().to_string())).contains("unknown"));
+    let next = exec_ok(
+        &fix.service,
+        13,
+        json!({ "action": "sessions-export-start", "threadId": thread_id }),
+    );
+    let skipped = exec_err(
+        &fix.service,
+        13,
+        json!({ "action": "sessions-export-read", "threadId": thread_id,
+            "exportId": next["exportId"], "offset": 5 }),
+    );
+    assert!(skipped.contains("offset mismatch"), "{skipped}");
 }
 
 #[test]

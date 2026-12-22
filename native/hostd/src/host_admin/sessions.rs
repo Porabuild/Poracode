@@ -121,6 +121,16 @@ impl HostAdminService {
             return Err("Persisted session uses an unsupported record format.".to_owned());
         }
 
+        let thread = self
+            .db
+            .execute_op("read_thread", &json!({ "id": thread_id }))
+            .map_err(|err| err.message)?;
+        if !thread["remoteServerId"].is_null() || !thread["remoteId"].is_null() {
+            return Err(
+                "Select the session on its owning host. No remote session was changed.".to_owned(),
+            );
+        }
+
         let owner = saved.get("owner").cloned().unwrap_or(Value::Null);
         let now_iso = current_iso_timestamp();
         let mut retire_runtime = false;
@@ -131,7 +141,7 @@ impl HostAdminService {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .ok_or_else(|| "Rename requires a non-empty title.".to_owned())?;
-                if title.is_empty() || title.len() > 500 {
+                if title.is_empty() || title.encode_utf16().count() > 500 {
                     return Err("Rename title must be 1..=500 characters.".to_owned());
                 }
                 json!({ "kind": "rename", "title": title })
@@ -187,9 +197,8 @@ impl HostAdminService {
             return Err("Persisted session not found after update.".to_owned());
         }
         self.events.publish(json!({
-            "type": "thread-changed",
-            "threadId": thread_id,
-            "thread": edited,
+            "type": "remote-threads-changed",
+            "threadIds": [thread_id],
         }));
         Ok(json!({
             "formatVersion": HOST_ADMIN_SESSION_FORMAT_VERSION,
@@ -228,8 +237,8 @@ pub(super) fn summarize_session_row(raw: &Value) -> Result<Value, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or("unknown");
     let presentation_mode = match obj.get("presentationMode").and_then(Value::as_str) {
-        Some("terminal") => "terminal",
-        _ => "gui",
+        Some("gui") => "gui",
+        _ => "terminal",
     };
     let stored_status = obj
         .get("status")

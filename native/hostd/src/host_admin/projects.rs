@@ -120,11 +120,19 @@ impl HostAdminService {
                 .get("path")
                 .and_then(Value::as_str)
                 .unwrap_or(input_path);
-            let canonical = fs::canonicalize(native_path)
-                .map_err(|_| format!("Project directory does not exist: {native_path}"))?;
-            if !canonical.is_dir() {
-                return Err(format!("Project path is not a directory: {native_path}"));
+            if !Path::new(native_path).is_absolute() {
+                return Err(
+                    "Project paths must be absolute paths on this host. No project was registered."
+                        .to_owned(),
+                );
             }
+            let canonical = fs::canonicalize(native_path)
+                .ok()
+                .filter(|path| path.is_dir())
+                .ok_or_else(|| {
+                    "Choose an existing directory on this host. No project was registered."
+                        .to_owned()
+                })?;
             let canonical = strip_windows_verbatim(&canonical);
             if let Some(obj) = location.as_object_mut() {
                 obj.insert(
@@ -172,7 +180,7 @@ impl HostAdminService {
                 .db
                 .execute_op("read_project", &json!({ "id": new_id }))
                 .map_err(|err| err.message)?;
-            self.publish_catalog_changed();
+            crate::project_commands::publish_projects_changed(&self.db, &self.events)?;
             return Ok(json!({
                 "formatVersion": HOST_PROJECT_INVENTORY_VERSION,
                 "scope": "persisted-profile",
@@ -187,10 +195,6 @@ impl HostAdminService {
             "project": normalize_project_summary(&registered)?,
             "created": false,
         }))
-    }
-
-    pub(super) fn publish_catalog_changed(&self) {
-        self.events.publish(json!({ "type": "catalog-changed" }));
     }
 }
 

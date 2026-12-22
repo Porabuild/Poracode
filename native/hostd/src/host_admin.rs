@@ -65,7 +65,8 @@ pub const HOST_PROJECT_INVENTORY_VERSION: u64 = 1;
 pub const SESSION_EXPORT_FORMAT_VERSION: u64 = 1;
 pub const SESSION_EXPORT_CHUNK_BYTES: usize = 65_536;
 const SESSION_EXPORT_BUFFER_LIMIT: usize = 128 * 1024 * 1024;
-const SESSION_EXPORT_IDLE_TTL_MS: u128 = 5 * 60 * 1_000;
+const SESSION_EXPORT_IDLE_TTL_MS: u128 = 120 * 1_000;
+const SESSION_EXPORT_MAX_AGE_MS: u128 = 10 * 60 * 1_000;
 pub const HOST_RUN_FORMAT_VERSION: u64 = 1;
 pub const HOST_RUN_TOOL_EVENT_FORMAT_VERSION: u64 = 2;
 pub const HOST_RUN_CHUNK_BYTES: usize = 32_768;
@@ -104,6 +105,7 @@ pub struct HostAdminService {
     hmac_secret: [u8; 32],
     minted_pairings: Mutex<HashMap<String, String>>,
     exports: Mutex<HashMap<String, Arc<ExportSessionState>>>,
+    retired_exports: RetiredExports,
     runs: Runs,
     auth_sessions: Arc<Mutex<HashMap<String, AuthSessionState>>>,
     runtime_endpoint: Mutex<Option<String>>,
@@ -137,6 +139,7 @@ impl HostAdminService {
             hmac_secret,
             minted_pairings: Mutex::new(HashMap::new()),
             exports: Mutex::new(HashMap::new()),
+            retired_exports: RetiredExports::default(),
             runs: Runs::default(),
             auth_sessions: Arc::default(),
             runtime_endpoint: Mutex::new(runtime_endpoint),

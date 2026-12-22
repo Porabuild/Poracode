@@ -1,6 +1,13 @@
-//! Bounded session export streams.
+//! Bounded session export streams. One snapshot is exported at a time.
 
 use super::*;
+
+const EXPORT_UNKNOWN: &str =
+    "This export is unknown or has expired. Start a new export in the same profile.";
+const MAX_RETIRED_EXPORTS: usize = 32;
+
+/// Export identities that ended, so that cancelling them again still succeeds.
+pub(super) type RetiredExports = Mutex<std::collections::VecDeque<(String, String)>>;
 
 #[derive(Debug)]
 pub(super) struct ExportSessionState {
@@ -11,6 +18,9 @@ pub(super) struct ExportSessionState {
     pub(super) error: Mutex<Option<String>>,
     pub(super) cancelled: AtomicBool,
     pub(super) last_access_ms: Mutex<u128>,
+    created_ms: u128,
+    /// The offset the next read must ask for.
+    offset: Mutex<usize>,
     pub(super) condvar: Condvar,
 }
 
@@ -57,6 +67,17 @@ impl HostAdminService {
             );
         }
         is_active()?;
+        if let Some(native) = &self.native_supervisor {
+            native.flush_runtime_events(thread_id);
+        }
+        let history = self.db.read_runtime_gap_state(thread_id)?;
+        if history.gap.is_some() {
+            return Err(
+                "Thread has an unacknowledged runtime history gap; acknowledge the gap before exporting."
+                    .to_owned(),
+            );
+        }
+        let notice = history.notice.map(|notice| notice.to_string());
 
         self.sweep_expired_exports();
         let export_id = Uuid::new_v4().to_string();
@@ -69,13 +90,18 @@ impl HostAdminService {
             error: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             last_access_ms: Mutex::new(now_ms),
+            created_ms: now_ms,
+            offset: Mutex::new(0),
             condvar: Condvar::new(),
         });
 
         {
             let mut guard = lock_mutex(&self.exports);
-            if guard.len() >= 16 {
-                return Err("Too many active session exports.".to_owned());
+            if !guard.is_empty() {
+                return Err(
+                    "Another session export is active. Finish it or wait for its idle lease to expire."
+                        .to_owned(),
+                );
             }
             guard.insert(export_id.clone(), Arc::clone(&state));
         }
@@ -88,7 +114,14 @@ impl HostAdminService {
                 state: Arc::clone(&worker_state),
             };
             let mut stderr_sink = std::io::sink();
-            match export_session(&db_path, &thread_owned, None, &mut writer, &mut stderr_sink) {
+            let notice = notice.as_deref();
+            match export_session(
+                &db_path,
+                &thread_owned,
+                notice,
+                &mut writer,
+                &mut stderr_sink,
+            ) {
                 Ok(summary) => {
                     *lock_mutex(&worker_state.sha256) = Some(summary.sha256);
                     worker_state.finished.store(true, Ordering::SeqCst);
@@ -102,7 +135,7 @@ impl HostAdminService {
             }
         });
 
-        let expires_at = (now_ms + SESSION_EXPORT_IDLE_TTL_MS) as u64;
+        let expires_at = (now_ms + SESSION_EXPORT_MAX_AGE_MS) as u64;
         Ok(json!({
             "formatVersion": SESSION_EXPORT_FORMAT_VERSION,
             "scope": "persisted-thread",
@@ -128,60 +161,30 @@ impl HostAdminService {
             .ok_or_else(|| "Missing non-negative export offset.".to_owned())?
             as usize;
 
-        let state = {
-            let guard = lock_mutex(&self.exports);
-            guard.get(export_id).cloned()
-        }
-        .ok_or_else(|| "Session export not found or expired.".to_owned())?;
-        if state.thread_id != thread_id {
-            return Err("Session export does not match threadId.".to_owned());
+        self.sweep_expired_exports();
+        let state = lock_mutex(&self.exports)
+            .get(export_id)
+            .cloned()
+            .filter(|state| state.thread_id == thread_id)
+            .ok_or_else(|| EXPORT_UNKNOWN.to_owned())?;
+        if offset != *lock_mutex(&state.offset) {
+            return Err("Export offset mismatch; restart the export.".to_owned());
         }
         *lock_mutex(&state.last_access_ms) = current_unix_ms();
 
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let (chunk, next_offset, finished, digest) = {
-            let mut buf_guard = lock_mutex(&state.data);
-            loop {
-                is_active()?;
-                if state.cancelled.load(Ordering::SeqCst) {
-                    return Err("Session export was cancelled.".to_owned());
-                }
-                if let Some(err) = lock_mutex(&state.error).clone() {
-                    return Err(err);
-                }
-                if offset > buf_guard.len() && state.finished.load(Ordering::SeqCst) {
-                    return Err("Session export offset exceeds snapshot length.".to_owned());
-                }
-                if buf_guard.len() > offset || state.finished.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                    break;
-                };
-                let (next_guard, _) = state
-                    .condvar
-                    .wait_timeout(buf_guard, rem)
-                    .unwrap_or_else(|p| p.into_inner());
-                buf_guard = next_guard;
+        let chunk = self.next_export_chunk(&state, offset, is_active);
+        let (chunk, finished, digest) = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                self.retire_export(export_id);
+                return Err(error);
             }
-            let available = buf_guard.len().saturating_sub(offset);
-            let take = available.min(SESSION_EXPORT_CHUNK_BYTES);
-            let slice = if take > 0 {
-                buf_guard[offset..offset + take].to_vec()
-            } else {
-                Vec::new()
-            };
-            let is_done = take == 0 && state.finished.load(Ordering::SeqCst);
-            let sha = if is_done {
-                lock_mutex(&state.sha256).clone()
-            } else {
-                None
-            };
-            (slice, offset + take, is_done, sha)
         };
+        let next_offset = offset + chunk.len();
+        *lock_mutex(&state.offset) = next_offset;
 
         if finished {
-            lock_mutex(&self.exports).remove(export_id);
+            self.retire_export(export_id);
             let sha256 = digest.ok_or_else(|| "Session export missing final digest.".to_owned())?;
             return Ok(json!({
                 "formatVersion": SESSION_EXPORT_FORMAT_VERSION,
@@ -209,6 +212,55 @@ impl HostAdminService {
         }))
     }
 
+    /// The next chunk, or an empty one with the digest once all was read.
+    fn next_export_chunk(
+        &self,
+        state: &ExportSessionState,
+        offset: usize,
+        is_active: ActiveGuard<'_>,
+    ) -> Result<(Vec<u8>, bool, Option<String>), String> {
+        let mut data = lock_mutex(&state.data);
+        loop {
+            is_active()?;
+            if state.cancelled.load(Ordering::SeqCst) {
+                return Err("Session export was cancelled or expired.".to_owned());
+            }
+            if let Some(error) = lock_mutex(&state.error).clone() {
+                return Err(error);
+            }
+            if data.len() > offset || state.finished.load(Ordering::SeqCst) {
+                break;
+            }
+            data = state
+                .condvar
+                .wait_timeout(data, Duration::from_millis(100))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        let take = data
+            .len()
+            .saturating_sub(offset)
+            .min(SESSION_EXPORT_CHUNK_BYTES);
+        if take > 0 {
+            return Ok((data[offset..offset + take].to_vec(), false, None));
+        }
+        let digest = lock_mutex(&state.sha256).clone();
+        Ok((Vec::new(), true, digest))
+    }
+
+    fn retire_export(&self, export_id: &str) {
+        let Some(state) = lock_mutex(&self.exports).remove(export_id) else {
+            return;
+        };
+        state.cancelled.store(true, Ordering::SeqCst);
+        state.condvar.notify_all();
+        let mut retired = lock_mutex(&self.retired_exports);
+        retired.push_back((export_id.to_owned(), state.thread_id.clone()));
+        while retired.len() > MAX_RETIRED_EXPORTS {
+            retired.pop_front();
+        }
+    }
+
     pub(super) fn handle_sessions_export_cancel(
         &self,
         command: &Map<String, Value>,
@@ -216,12 +268,16 @@ impl HostAdminService {
         let thread_id = req_nonempty_str(command, "threadId", 200)?;
         let export_id = req_nonempty_str(command, "exportId", 64)?;
         validate_uuid(export_id, "exportId")?;
-        if let Some(state) = lock_mutex(&self.exports).remove(export_id) {
-            if state.thread_id != thread_id {
-                return Err("Session export does not match threadId.".to_owned());
-            }
-            state.cancelled.store(true, Ordering::SeqCst);
-            state.condvar.notify_all();
+        let active = lock_mutex(&self.exports)
+            .get(export_id)
+            .is_some_and(|state| state.thread_id == thread_id);
+        if active {
+            self.retire_export(export_id);
+        } else if !lock_mutex(&self.retired_exports)
+            .iter()
+            .any(|(id, thread)| id == export_id && thread == thread_id)
+        {
+            return Err(EXPORT_UNKNOWN.to_owned());
         }
         Ok(json!({
             "formatVersion": SESSION_EXPORT_FORMAT_VERSION,
@@ -234,10 +290,17 @@ impl HostAdminService {
 
     pub(super) fn sweep_expired_exports(&self) {
         let now_ms = current_unix_ms();
-        let mut guard = lock_mutex(&self.exports);
-        guard.retain(|_, state| {
-            let last = *lock_mutex(&state.last_access_ms);
-            now_ms.saturating_sub(last) <= SESSION_EXPORT_IDLE_TTL_MS
-        });
+        let expired: Vec<String> = lock_mutex(&self.exports)
+            .iter()
+            .filter(|(_, state)| {
+                let last = *lock_mutex(&state.last_access_ms);
+                now_ms.saturating_sub(last) >= SESSION_EXPORT_IDLE_TTL_MS
+                    || now_ms.saturating_sub(state.created_ms) >= SESSION_EXPORT_MAX_AGE_MS
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for export_id in expired {
+            self.retire_export(&export_id);
+        }
     }
 }
