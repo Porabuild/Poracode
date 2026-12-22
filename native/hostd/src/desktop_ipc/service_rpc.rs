@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
+use crate::agent_profiles::{self, EnvironmentError};
 use crate::auth::AuthStore;
 use crate::db::{EmbeddedDb, SettingsUpdateError};
 use crate::events::EventBus;
@@ -490,28 +491,7 @@ fn is_sensitive_agent_setting(owner_kind: &str, key: &str) -> bool {
 }
 
 fn canonical_profile_driver(driver: &str) -> &str {
-    if driver == "cursor" { "grok" } else { driver }
-}
-
-fn is_supported_profile_driver(driver: &str) -> bool {
-    matches!(
-        driver,
-        "claude" | "codex" | "opencode" | "grok" | "cursor" | "gemini" | "devin"
-    )
-}
-
-fn profile_credential_env_var(driver: &str) -> Option<&'static str> {
-    match canonical_profile_driver(driver) {
-        "grok" => Some("CURSOR_API_KEY"),
-        _ => None,
-    }
-}
-
-fn is_driver_credential_key(driver: &str, name: &str) -> bool {
-    match canonical_profile_driver(driver) {
-        "grok" => matches!(name, "CURSOR_API_KEY" | "GROK_BUILD_API_KEY"),
-        _ => false,
-    }
+    agent_profiles::profile_driver(driver).map_or(driver, |profile| profile.driver)
 }
 
 fn retag_crossagent_selection_usage(
@@ -889,76 +869,28 @@ impl HostdServiceContext {
         submitted: &Map<String, Value>,
         stored_env: Option<&Map<String, Value>>,
     ) -> Result<Map<String, Value>, ServiceRpcError> {
-        let canonical_driver = canonical_profile_driver(driver);
-        let cred_var = profile_credential_env_var(canonical_driver);
-        let mut next_env = Map::new();
-        for (raw_name, raw_val) in submitted {
-            let trimmed_name = raw_name.trim();
-            if trimmed_name.is_empty() {
-                continue;
-            }
-            let (raw_value, explicit_sensitive) = match raw_val {
-                Value::Object(obj) => {
-                    let v = obj.get("value").and_then(Value::as_str).ok_or_else(|| {
-                        ServiceRpcError::InvalidPayload(format!(
-                            "Invalid environment variable value for '{trimmed_name}'"
-                        ))
-                    })?;
-                    let sens = obj.get("sensitive").and_then(Value::as_bool);
-                    (v, sens)
-                }
-                _ => {
-                    return Err(ServiceRpcError::InvalidPayload(format!(
-                        "Environment entry '{trimmed_name}' must be an object"
-                    )));
-                }
-            };
-            let canonical_name = if let Some(expected_cred) = cred_var {
-                if !is_driver_credential_key(canonical_driver, trimmed_name) {
-                    return Err(ServiceRpcError::Failed(format!(
-                        "{canonical_driver} profiles only support {expected_cred}."
-                    )));
-                }
-                expected_cred
-            } else {
-                trimmed_name
-            };
-            if raw_value.is_empty() {
-                continue;
-            }
-            let is_cred = cred_var.is_some();
-            if crate::managed_secret::is_redacted_secret(raw_value) {
-                let stored_val = stored_env
-                    .and_then(|env| {
-                        env.get(canonical_name)
-                            .or_else(|| env.get(trimmed_name))
-                            .and_then(|entry| entry.get("value"))
-                            .and_then(Value::as_str)
-                    })
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        ServiceRpcError::Failed(format!(
-                            "Cannot preserve secret \"{canonical_name}\" because no saved value exists."
-                        ))
-                    })?;
-                next_env.insert(
-                    canonical_name.to_owned(),
-                    json!({ "value": stored_val, "sensitive": true }),
-                );
-                continue;
-            }
-            let sensitive = explicit_sensitive == Some(true) || is_cred;
-            if sensitive {
-                let sealed = self.seal_secret(raw_value)?;
-                next_env.insert(
-                    canonical_name.to_owned(),
-                    json!({ "value": sealed, "sensitive": true }),
-                );
-            } else {
-                next_env.insert(canonical_name.to_owned(), json!({ "value": raw_value }));
-            }
+        let profile = agent_profiles::profile_driver(driver).ok_or_else(|| {
+            ServiceRpcError::Failed(format!("Driver does not support profiles: {driver}"))
+        })?;
+        if let Some(name) = submitted.iter().find_map(|(name, entry)| {
+            (!name.trim().is_empty() && !entry.is_object()).then(|| name.trim())
+        }) {
+            return Err(ServiceRpcError::InvalidPayload(format!(
+                "Environment entry '{name}' must be an object"
+            )));
         }
-        Ok(next_env)
+        let submitted = submitted
+            .iter()
+            .filter(|(name, _)| !name.trim().is_empty())
+            .map(|(name, entry)| (name.clone(), entry.clone()))
+            .collect();
+        agent_profiles::save_environment(profile, &submitted, stored_env, |value| {
+            crate::secret_keyring::SecretKeyring::for_root(&self.support.base_dir).seal(value)
+        })
+        .map_err(|error| match error {
+            EnvironmentError::Malformed(message) => ServiceRpcError::InvalidPayload(message),
+            EnvironmentError::Refused(message) => ServiceRpcError::Failed(message),
+        })
     }
 
     /// Attach the desktop Remote Access controller for live listener/Tailscale/mDNS lifecycle.
@@ -1428,7 +1360,7 @@ impl DesktopHostContext for HostdServiceContext {
             .get("driver")
             .and_then(Value::as_str)
             .ok_or_else(|| ServiceRpcError::Failed("Agent profile missing driver.".into()))?;
-        if !is_supported_profile_driver(driver) {
+        if agent_profiles::profile_driver(driver).is_none() {
             return Err(ServiceRpcError::Failed(
                 "Agent instance does not support profile environments.".into(),
             ));
@@ -1465,7 +1397,7 @@ impl DesktopHostContext for HostdServiceContext {
             .ok_or_else(|| {
                 ServiceRpcError::InvalidPayload("Agent profiles require a name.".into())
             })?;
-        if !is_supported_profile_driver(driver) {
+        if agent_profiles::profile_driver(driver).is_none() {
             return Err(ServiceRpcError::Failed(format!(
                 "Driver does not support profiles: {driver}"
             )));

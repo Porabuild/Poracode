@@ -587,7 +587,7 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
     let fix = make_fixture();
     // Profile drivers & check-add & add & prepare & configure-checked & unset & remove
     let drivers = exec_ok(&fix.service, 5, json!({ "action": "providers-drivers" }));
-    assert_eq!(drivers["drivers"].as_array().expect("d").len(), 3);
+    assert_eq!(drivers["drivers"].as_array().expect("d").len(), 6);
 
     let check = exec_ok(
         &fix.service,
@@ -658,7 +658,8 @@ fn providers_profiles_custom_acp_and_mcp_and_catalogs() {
         17,
         json!({ "action": "providers-inventory", "refresh": false }),
     );
-    assert_eq!(inv["scope"], json!("provider-inventory"));
+    assert_eq!(inv["observation"]["state"], json!("missing"));
+    assert_eq!(inv["configurationScope"], json!("host"));
     assert_eq!(inv["profiles"].as_array().expect("p").len(), 1);
 
     let _ = exec_ok(
@@ -929,5 +930,73 @@ fn mcp_oauth_and_plugin_account_dispatch_matches_native_supervisor_methods() {
     assert_eq!(
         service.retire_thread_runtime("nonexistent-thread"),
         Ok(true)
+    );
+}
+
+#[test]
+fn profile_removal_drops_the_settings_keyed_by_its_agent_kinds() {
+    let fix = make_fixture();
+    for id in ["work", "keep"] {
+        let added = exec_ok(
+            &fix.service,
+            1,
+            json!({
+                "action": "providers-add",
+                "profile": { "id": id, "driver": "cursor", "displayName": id }
+            }),
+        );
+        assert_eq!(added, json!({ "profileId": id, "saved": true }));
+    }
+    let settings = fix.service.require_settings().expect("settings");
+    let snapshot = settings.read_full().expect("snapshot");
+    assert_eq!(
+        snapshot.settings["agentInstances"]["work"]["driver"],
+        "grok"
+    );
+    let patch = json!({
+        "disabledAgents": ["cursor:work", "grok:keep"],
+        "hiddenModels": { "grok:work-sdk": ["a"], "grok:keep-sdk": ["b"] },
+        "providerOrder": ["grok:work", "claude"],
+    });
+    fix.service
+        .patch_settings(
+            patch.as_object().cloned().expect("patch"),
+            snapshot.sequence,
+        )
+        .expect("saved");
+
+    let removed = exec_ok(
+        &fix.service,
+        2,
+        json!({ "action": "providers-remove", "instanceId": "work" }),
+    );
+    assert_eq!(removed, json!({ "removed": "work" }));
+    let after = settings.read_full().expect("snapshot").settings;
+    assert_eq!(after["disabledAgents"], json!(["grok:keep"]));
+    assert_eq!(after["hiddenModels"], json!({ "grok:keep-sdk": ["b"] }));
+    assert_eq!(after["providerOrder"], json!(["claude"]));
+    assert!(after["agentInstances"].get("work").is_none());
+}
+
+#[test]
+fn provider_summaries_omit_absent_fields_instead_of_sending_null() {
+    let summary = super::providers::admin_provider_summary(&json!({
+        "kind": "codex",
+        "label": "Codex",
+        "installed": true,
+        "version": null,
+        "authState": "authenticated",
+        "secret": "not an admin field",
+        "runtimeVariants": { "acp": {} },
+    }));
+    assert_eq!(
+        summary,
+        json!({
+            "kind": "codex",
+            "label": "Codex",
+            "installed": true,
+            "authState": "authenticated",
+            "runtimes": ["acp"],
+        })
     );
 }

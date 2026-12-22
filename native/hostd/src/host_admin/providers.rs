@@ -1,6 +1,30 @@
 //! Provider inventory, profiles and installs.
 
 use super::*;
+use crate::agent_profiles::{self, ProfileDriver};
+use crate::native_supervisor::detection::status_cache::{
+    MIN_COMPAT_STATUS_CACHE_VERSION, STATUS_CACHE_VERSION, read_status_cache_at,
+    status_cache_path_for,
+};
+
+const MAX_OBSERVATION_CACHE_BYTES: u64 = 8 * 1024 * 1024;
+const PROFILE_MISSING: &str =
+    "Profile not found. Run providers list; registry agents are not saved profiles.";
+
+/// Settings fields keyed by agent kind that a removed profile leaves behind.
+const KIND_KEYED_FIELDS: [&str; 4] = [
+    "providerConfigs",
+    "providerModelPreferences",
+    "agentSettings",
+    "lastPresentationModeByAgent",
+];
+
+/// What the saved status cache can say without starting discovery.
+struct Observation {
+    state: &'static str,
+    version: Option<u64>,
+    statuses: Vec<Value>,
+}
 
 impl HostAdminService {
     pub(super) fn handle_providers_list(
@@ -8,26 +32,21 @@ impl HostAdminService {
         command: &Map<String, Value>,
     ) -> Result<Value, String> {
         let wsl_distro = opt_str(command, "wslDistro");
+        let response = self.refresh_statuses(wsl_distro)?;
+        let providers: Vec<Value> = status_rows(&response)
+            .filter(|status| match wsl_distro {
+                Some(distro) => is_wsl_status(status, distro),
+                None => status["envKind"] != "wsl",
+            })
+            .map(admin_provider_summary)
+            .collect();
         let settings = self.read_settings_map()?;
-        let profiles = collect_profile_summaries(&settings);
-
-        let providers = if self.native_supervisor.is_some() || self.supervisor_bridge.is_some() {
-            let resp = self.call_bridge(
-                "refreshAgentStatuses",
-                json!({
-                    "wslDistros": wsl_distro.map(|d| vec![d]).unwrap_or_default(),
-                }),
-            )?;
-            collect_admin_providers_from_status(&resp, wsl_distro)
-        } else {
-            // Read cached statuses when supervisor runtime is absent
-            read_cached_provider_summaries(&self.config.base_dir, wsl_distro)
-        };
-
-        Ok(json!({
-            "providers": providers,
-            "profiles": profiles,
-        }))
+        let profiles: Vec<Value> = saved_instances(&settings)
+            .iter()
+            .filter(|(_, instance)| driver_of(instance).is_some())
+            .map(|(id, instance)| profile_row(id, instance))
+            .collect();
+        Ok(json!({ "providers": providers, "profiles": profiles }))
     }
 
     pub(super) fn handle_providers_inventory(
@@ -39,88 +58,92 @@ impl HostAdminService {
             .get("refresh")
             .and_then(Value::as_bool)
             .ok_or_else(|| "Missing refresh flag.".to_owned())?;
-        let settings = self.read_settings_map()?;
-        let profiles = collect_profile_summaries(&settings);
-
-        let cache_path = self
-            .config
-            .base_dir
-            .join("cache")
-            .join("agent-status-cache.json");
-        let (providers, cached, refreshed_at, observed_at) = if refresh {
-            let now_ms = current_unix_ms() as u64;
-            if self.native_supervisor.is_some() || self.supervisor_bridge.is_some() {
-                let resp = self.call_bridge(
-                    "refreshAgentStatuses",
-                    json!({
-                        "wslDistros": wsl_distro.map(|d| vec![d]).unwrap_or_default(),
-                    }),
-                )?;
-                (
-                    collect_admin_providers_from_status(&resp, wsl_distro),
-                    false,
-                    Some(now_ms),
-                    Some(now_ms),
-                )
-            } else {
-                (
-                    read_cached_provider_summaries(&self.config.base_dir, wsl_distro),
-                    false,
-                    Some(now_ms),
-                    None,
-                )
+        let cache = observe_status_cache(&self.config.base_dir);
+        let (observation, statuses) = if refresh {
+            if cache.state == "unavailable" {
+                return Err(
+                    "Saved provider cache could not be safely inspected. Check its file type, size and permissions with a compatible host before refresh; no discovery was started."
+                        .to_owned(),
+                );
             }
-        } else if let Some((list, saved_at)) = read_agent_status_cache(&cache_path, wsl_distro) {
-            (list, true, None, saved_at)
+            if let Some(version) = cache
+                .version
+                .filter(|version| *version > u64::from(STATUS_CACHE_VERSION))
+            {
+                return Err(format!(
+                    "Saved provider cache v{version} needs a compatible host. No refresh was started."
+                ));
+            }
+            let response = self.refresh_statuses(wsl_distro)?;
+            (
+                json!({ "source": "refresh" }),
+                status_rows(&response).cloned().collect(),
+            )
         } else {
-            (Vec::new(), false, None, None)
+            (
+                json!({ "source": "saved-cache", "state": cache.state, "version": cache.version }),
+                cache.statuses,
+            )
         };
+        let native_env = if cfg!(windows) { "windows" } else { "posix" };
+        let providers: Vec<Value> = statuses
+            .iter()
+            .filter(|status| match wsl_distro {
+                Some(distro) => is_wsl_status(status, distro),
+                None => status["envKind"].is_null() || status["envKind"] == native_env,
+            })
+            .map(admin_provider_summary)
+            .collect();
+        let settings = self.read_settings_map()?;
+        let profiles: Vec<Value> = saved_instances(&settings)
+            .iter()
+            .map(|(id, instance)| profile_row(id, instance))
+            .collect();
+        let environment = match wsl_distro {
+            Some(distro) => json!({ "kind": "wsl", "distro": distro }),
+            None => json!({ "kind": "native" }),
+        };
+        Ok(json!({
+            "formatVersion": HOST_ADMIN_INVENTORY_FORMAT_VERSION,
+            "environment": environment,
+            "observation": observation,
+            "providers": providers,
+            "configurationScope": "host",
+            "profiles": profiles,
+        }))
+    }
 
-        let mut out = Map::new();
-        out.insert(
-            "formatVersion".to_owned(),
-            json!(HOST_ADMIN_INVENTORY_FORMAT_VERSION),
-        );
-        out.insert("scope".to_owned(), json!("provider-inventory"));
-        out.insert("providers".to_owned(), json!(providers));
-        out.insert("profiles".to_owned(), json!(profiles));
-        out.insert("cached".to_owned(), json!(cached));
-        if let Some(ts) = observed_at {
-            out.insert("observedAt".to_owned(), json!(ts));
-        }
-        if let Some(ts) = refreshed_at {
-            out.insert("refreshedAt".to_owned(), json!(ts));
-        }
-        Ok(Value::Object(out))
+    fn refresh_statuses(&self, wsl_distro: Option<&str>) -> Result<Value, String> {
+        self.call_bridge(
+            "refreshAgentStatuses",
+            json!({ "wslDistros": wsl_distro.into_iter().collect::<Vec<_>>() }),
+        )
     }
 
     pub(super) fn handle_providers_catalog(&self) -> Result<Value, String> {
         let catalog = self.call_bridge("listAcpRegistry", json!({}))?;
-        let agents = catalog
-            .get("agents")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
+        let agents: Vec<Value> = catalog["agents"]
+            .as_array()
             .into_iter()
+            .flatten()
             .filter_map(|entry| {
-                let obj = entry.as_object()?;
                 Some(json!({
-                    "id": obj.get("id")?.clone(),
-                    "name": obj.get("name")?.clone(),
-                    "description": obj.get("description").cloned().unwrap_or_else(|| json!("")),
+                    "id": entry["id"].as_str()?,
+                    "name": entry["name"].as_str()?,
+                    "description": entry["description"].as_str().unwrap_or_default(),
                 }))
             })
-            .collect::<Vec<_>>();
+            .collect();
         Ok(json!({ "agents": agents }))
     }
 
     pub(super) fn handle_providers_drivers(&self) -> Result<Value, String> {
-        let drivers: Vec<Value> = AGENT_PROFILE_DRIVERS
+        let drivers: Vec<Value> = agent_profiles::PROFILE_DRIVERS
             .iter()
-            .map(|(id, env_name)| {
+            .map(|profile| {
                 json!({
-                    "id": id,
-                    "credentialEnvironmentName": env_name,
+                    "id": profile.driver,
+                    "credentialEnvironmentName": profile.credential_env_var,
                 })
             })
             .collect();
@@ -135,47 +158,21 @@ impl HostAdminService {
         &self,
         command: &Map<String, Value>,
     ) -> Result<Value, String> {
-        let profile = command
-            .get("profile")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "Missing profile payload.".to_owned())?;
-        let env_names = command
-            .get("environmentNames")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "Missing environmentNames.".to_owned())?;
-        if env_names.is_empty() || env_names.len() > 200 {
-            return Err("environmentNames must have 1..=200 entries.".to_owned());
-        }
-        let mut seen = HashSet::new();
-        for name in env_names {
-            let s = name
-                .as_str()
-                .ok_or_else(|| "Invalid environment variable name.".to_owned())?;
-            validate_env_name(s)?;
-            if !seen.insert(s.to_owned()) {
-                return Err("Use unique supported environment names.".to_owned());
-            }
-        }
+        let profile = req_object(command, "profile")?;
+        let names = req_env_names(command, "environmentNames")?;
         self.assert_can_persist_secrets()?;
         let driver = req_nonempty_str(profile, "driver", 64)?;
-        let profile_id = req_nonempty_str(profile, "id", 128)?;
-        validate_agent_instance_id(profile_id)?;
-        validate_profile_driver(driver)?;
-        validate_profile_config(driver, profile.get("config"))?;
-
+        // Empty values exercise the name rules and are never sealed or saved.
+        let environment = names
+            .into_iter()
+            .map(|name| (name, json!({ "value": "" })))
+            .collect();
         let settings = self.read_settings_map()?;
-        if settings
-            .get("agentInstances")
-            .and_then(Value::as_object)
-            .is_some_and(|map| map.contains_key(profile_id))
-        {
-            return Err(format!("Profile '{profile_id}' already exists."));
-        }
-        Ok(json!({
-            "checked": true,
-            "profileId": profile_id,
-            "driver": driver,
-        }))
+        let current = saved_instances(&settings);
+        let (profile_id, next) = self.with_new_profile(&current, profile, &environment)?;
+        agent_profiles::assert_dependencies(&current, &next)?;
+        // Echo the requested spelling: older CLIs compare it.
+        Ok(json!({ "checked": true, "profileId": profile_id, "driver": driver }))
     }
 
     pub(super) fn handle_providers_add(
@@ -183,114 +180,104 @@ impl HostAdminService {
         command: &Map<String, Value>,
         is_active: ActiveGuard<'_>,
     ) -> Result<Value, String> {
-        let profile = command
-            .get("profile")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "Missing profile payload.".to_owned())?;
-        let profile_id = req_nonempty_str(profile, "id", 128)?;
-        validate_agent_instance_id(profile_id)?;
-        let driver = req_nonempty_str(profile, "driver", 64)?;
-        validate_profile_driver(driver)?;
+        let profile = req_object(command, "profile")?;
+        let mut environment = Map::new();
+        if let Some(submitted) = profile.get("environment").and_then(Value::as_object) {
+            for (name, entry) in submitted {
+                validate_env_name(name)?;
+                let value = entry
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("Invalid environment value for '{name}'."))?;
+                refuse_stored_ciphertext(value)?;
+                environment.insert(name.clone(), json!({ "value": value, "sensitive": true }));
+            }
+        }
+        if !environment.is_empty() {
+            self.assert_can_persist_secrets()?;
+        }
+        let mut profile_id = String::new();
+        self.edit_settings_field("agentInstances", is_active, |current| {
+            let current = current.as_object().cloned().unwrap_or_default();
+            let (id, next) = self.with_new_profile(&current, profile, &environment)?;
+            agent_profiles::assert_dependencies(&current, &next)?;
+            profile_id = id;
+            Ok(Value::Object(next))
+        })?;
+        Ok(json!({ "profileId": profile_id, "saved": true }))
+    }
+
+    /// The instances with the requested profile added.
+    fn with_new_profile(
+        &self,
+        current: &Map<String, Value>,
+        profile: &Map<String, Value>,
+        environment: &Map<String, Value>,
+    ) -> Result<(String, Map<String, Value>), String> {
+        let id = req_nonempty_str(profile, "id", 120)?;
+        validate_agent_instance_id(id)?;
+        let requested = req_nonempty_str(profile, "driver", 64)?;
+        let config = profile.get("config").filter(|config| !config.is_null());
+        let driver = agent_profiles::profile_driver(requested);
+        if let Some(driver) = driver {
+            driver.validate_config(config)?;
+        }
+        if current.contains_key(id) {
+            return Err(format!("Agent profile already exists: {id}"));
+        }
+        let driver =
+            driver.ok_or_else(|| format!("Driver does not support profiles: {requested}"))?;
         let display_name = profile
             .get("displayName")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| profile_id.to_owned());
-        validate_profile_config(driver, profile.get("config"))?;
-
-        let raw_env = profile.get("environment").and_then(Value::as_object);
-        let mut sealed_env = Map::new();
-        if let Some(env_map) = raw_env {
-            if !env_map.is_empty() {
-                self.assert_can_persist_secrets()?;
-            }
-            for (name, val) in env_map {
-                validate_env_name(name)?;
-                let plain = if let Some(s) = val.as_str() {
-                    s
-                } else if let Some(obj) = val.as_object() {
-                    obj.get("value")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| format!("Invalid environment value for '{name}'."))?
-                } else {
-                    return Err(format!("Invalid environment value for '{name}'."));
-                };
-                if is_encrypted_secret(plain) {
-                    return Err(
-                        "Enter plaintext environment values; stored ciphertext cannot be imported."
-                            .to_owned(),
-                    );
-                }
-                let sealed = self.seal_secret(plain)?;
-                sealed_env.insert(name.clone(), json!({ "value": sealed, "sensitive": true }));
-            }
-        }
-
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| "Agent profiles require a name.".to_owned())?;
         let mut instance = Map::new();
-        instance.insert("id".to_owned(), json!(profile_id));
-        instance.insert("driver".to_owned(), json!(driver));
+        instance.insert("id".to_owned(), json!(id));
+        instance.insert("driver".to_owned(), json!(driver.driver));
         instance.insert("displayName".to_owned(), json!(display_name));
-        instance.insert(
-            "enabled".to_owned(),
-            json!(
-                profile
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true)
-            ),
-        );
-        if let Some(cfg) = profile.get("config") {
-            instance.insert("config".to_owned(), cfg.clone());
+        if let Some(config) = config {
+            instance.insert("config".to_owned(), config.clone());
         }
-        if !sealed_env.is_empty() {
-            instance.insert("environment".to_owned(), Value::Object(sealed_env));
+        let environment = self.save_profile_environment(driver, environment, None)?;
+        if !environment.is_empty() {
+            instance.insert("environment".to_owned(), Value::Object(environment));
         }
+        let mut next = current.clone();
+        next.insert(id.to_owned(), Value::Object(instance));
+        Ok((id.to_owned(), next))
+    }
 
-        self.edit_settings_field("agentInstances", is_active, |current| {
-            let mut map = current.as_object().cloned().unwrap_or_default();
-            if map.contains_key(profile_id) {
-                return Err(format!("Profile '{profile_id}' already exists."));
-            }
-            map.insert(profile_id.to_owned(), Value::Object(instance.clone()));
-            Ok(Value::Object(map))
-        })?;
-
-        Ok(json!({
-            "added": profile_id,
-            "driver": driver,
-        }))
+    fn save_profile_environment(
+        &self,
+        driver: &ProfileDriver,
+        submitted: &Map<String, Value>,
+        stored: Option<&Map<String, Value>>,
+    ) -> Result<Map<String, Value>, String> {
+        agent_profiles::save_environment(driver, submitted, stored, |value| self.seal_secret(value))
+            .map_err(agent_profiles::EnvironmentError::message)
     }
 
     pub(super) fn handle_providers_prepare_configuration(
         &self,
         command: &Map<String, Value>,
     ) -> Result<Value, String> {
-        let instance_id = req_nonempty_str(command, "instanceId", 128)?;
-        validate_agent_instance_id(instance_id)?;
+        let instance_id = req_nonempty_str(command, "instanceId", 120)?;
         let settings = self.read_settings_map()?;
-        let instance = settings
-            .get("agentInstances")
-            .and_then(Value::as_object)
-            .and_then(|map| map.get(instance_id))
-            .ok_or_else(|| {
-                "Profile not found. Run providers list; registry agents are not saved profiles."
-                    .to_owned()
-            })?;
-        let driver = instance
-            .get("driver")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Profile missing driver.".to_owned())?;
-        validate_profile_driver(driver)?;
-        let rev = self.profile_revision(instance)?;
+        let instances = saved_instances(&settings);
+        let (instance, driver) =
+            profile_instance(&instances, instance_id).ok_or_else(|| PROFILE_MISSING.to_owned())?;
         let mut out = Map::new();
         out.insert("profileId".to_owned(), json!(instance_id));
-        out.insert("driver".to_owned(), json!(driver));
-        if let Some(dn) = instance.get("displayName").and_then(Value::as_str) {
-            out.insert("displayName".to_owned(), json!(dn));
+        out.insert("driver".to_owned(), json!(driver.driver));
+        if let Some(name) = instance["displayName"].as_str() {
+            out.insert("displayName".to_owned(), json!(name));
         }
-        out.insert("profileRevision".to_owned(), json!(rev));
+        out.insert(
+            "profileRevision".to_owned(),
+            json!(self.profile_revision(instance)?),
+        );
         Ok(Value::Object(out))
     }
 
@@ -300,101 +287,79 @@ impl HostAdminService {
         checked: bool,
         is_active: ActiveGuard<'_>,
     ) -> Result<Value, String> {
-        let instance_id = req_nonempty_str(command, "instanceId", 128)?;
-        validate_agent_instance_id(instance_id)?;
-        let expected_rev = if checked {
-            Some(req_sha256_hex(command, "expectedProfileRevision")?)
-        } else {
-            None
-        };
-        let display_name = command
-            .get("displayName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+        let instance_id = req_nonempty_str(command, "instanceId", 120)?;
+        let expected_revision = checked
+            .then(|| req_sha256_hex(command, "expectedProfileRevision"))
+            .transpose()?;
+        let display_name = opt_str(command, "displayName").map(str::trim);
         let enabled = command.get("enabled").and_then(Value::as_bool);
-        let config_update = command.get("config").cloned();
-        let env_update = command.get("environment").and_then(Value::as_object);
-
-        let mut sealed_updates = Map::new();
-        if let Some(env_map) = env_update {
-            if !env_map.is_empty() {
-                self.assert_can_persist_secrets()?;
-            }
-            for (name, val) in env_map {
-                validate_env_name(name)?;
-                let plain = val
-                    .as_str()
-                    .ok_or_else(|| format!("Environment value for '{name}' must be a string."))?;
-                if is_encrypted_secret(plain) {
-                    return Err(
-                        "Enter plaintext environment values; stored ciphertext cannot be imported."
-                            .to_owned(),
-                    );
+        let config = command.get("config");
+        let environment = match command.get("environment").and_then(Value::as_object) {
+            Some(submitted) => {
+                let mut environment = Map::new();
+                for (name, value) in submitted {
+                    validate_env_name(name)?;
+                    let value = value.as_str().ok_or_else(|| {
+                        format!("Environment value for '{name}' must be a string.")
+                    })?;
+                    refuse_stored_ciphertext(value)?;
+                    environment.insert(name.clone(), json!({ "value": value, "sensitive": true }));
                 }
-                let sealed = self.seal_secret(plain)?;
-                sealed_updates.insert(name.clone(), json!({ "value": sealed, "sensitive": true }));
+                if !environment.is_empty() {
+                    self.assert_can_persist_secrets()?;
+                }
+                Some(environment)
             }
-        }
+            None => None,
+        };
 
-        let mut updated_driver = String::new();
         self.edit_settings_field("agentInstances", is_active, |current| {
-            let mut map = current.as_object().cloned().unwrap_or_default();
-            let existing = map
-                .get(instance_id)
-                .and_then(Value::as_object)
-                .cloned()
-                .ok_or_else(|| {
-                    "Profile not found. Run providers list; registry agents are not saved profiles."
-                        .to_owned()
-                })?;
-            let driver = existing
-                .get("driver")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Profile missing driver.".to_owned())?
-                .to_owned();
-            validate_profile_driver(&driver)?;
-            if let Some(expected) = &expected_rev {
-                let actual = self.profile_revision(&Value::Object(existing.clone()))?;
-                if actual != *expected {
-                    return Err(
-                        "Profile configuration changed since preparation. Retry providers configure."
-                            .to_owned(),
-                    );
-                }
+            let current = current.as_object().cloned().unwrap_or_default();
+            let (before, driver) = profile_instance(&current, instance_id).ok_or_else(|| {
+                "Profile does not exist. Use providers add for a new profile, or providers install for a registry provider."
+                    .to_owned()
+            })?;
+            if let Some(expected) = &expected_revision
+                && *expected != self.profile_revision(before)?
+            {
+                return Err(
+                    "The selected profile changed during configuration. Nothing was saved; run providers configure again and review the profile."
+                        .to_owned(),
+                );
             }
-            let mut next = existing;
-            if let Some(dn) = &display_name {
-                next.insert("displayName".to_owned(), json!(dn));
+            let mut next = before.as_object().cloned().unwrap_or_default();
+            next.insert("driver".to_owned(), json!(driver.driver));
+            if let Some(name) = display_name.filter(|name| !name.is_empty()) {
+                next.insert("displayName".to_owned(), json!(name));
             }
-            if let Some(en) = enabled {
-                next.insert("enabled".to_owned(), json!(en));
+            if let Some(enabled) = enabled {
+                next.insert("enabled".to_owned(), json!(enabled));
             }
-            if let Some(cfg) = &config_update {
-                validate_profile_config(&driver, Some(cfg))?;
-                next.insert("config".to_owned(), cfg.clone());
+            if let Some(config) = config {
+                driver.validate_config(Some(config))?;
+                next.insert("config".to_owned(), config.clone());
             }
-            if !sealed_updates.is_empty() {
-                let mut env_obj = next
-                    .get("environment")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                for (k, v) in &sealed_updates {
-                    env_obj.insert(k.clone(), v.clone());
-                }
-                next.insert("environment".to_owned(), Value::Object(env_obj));
+            if let Some(submitted) = &environment {
+                let stored = before["environment"].as_object();
+                let mut merged = agent_profiles::normalize_environment(
+                    driver,
+                    stored.cloned().unwrap_or_default(),
+                );
+                merged.extend(agent_profiles::normalize_environment(
+                    driver,
+                    submitted.clone(),
+                ));
+                set_environment(
+                    &mut next,
+                    self.save_profile_environment(driver, &merged, stored)?,
+                );
             }
-            updated_driver = driver;
-            map.insert(instance_id.to_owned(), Value::Object(next));
-            Ok(Value::Object(map))
+            let mut instances = current.clone();
+            instances.insert(instance_id.to_owned(), Value::Object(next));
+            agent_profiles::assert_dependencies(&current, &instances)?;
+            Ok(Value::Object(instances))
         })?;
-
-        Ok(json!({
-            "configured": instance_id,
-            "driver": updated_driver,
-        }))
+        Ok(json!({ "profileId": instance_id, "saved": true }))
     }
 
     pub(super) fn handle_providers_remove(
@@ -402,26 +367,18 @@ impl HostAdminService {
         command: &Map<String, Value>,
         is_active: ActiveGuard<'_>,
     ) -> Result<Value, String> {
-        let instance_id = req_nonempty_str(command, "instanceId", 128)?;
-        validate_agent_instance_id(instance_id)?;
-        let mut removed_driver = String::new();
-        self.edit_settings_field("agentInstances", is_active, |current| {
-            let mut map = current.as_object().cloned().unwrap_or_default();
-            let existing = map
-                .remove(instance_id)
-                .ok_or_else(|| "Profile not found. Run providers list.".to_owned())?;
-            let driver = existing
-                .get("driver")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Profile missing driver.".to_owned())?;
-            validate_profile_driver(driver)?;
-            removed_driver = driver.to_owned();
-            Ok(Value::Object(map))
-        })?;
-        Ok(json!({
-            "removed": instance_id,
-            "driver": removed_driver,
-        }))
+        let instance_id = req_nonempty_str(command, "instanceId", 120)?;
+        let authority = self.require_settings()?;
+        let snapshot = authority.read_full().map_err(|err| err.to_string())?;
+        let settings = snapshot.settings;
+        let current = saved_instances(&settings);
+        let (_, driver) =
+            profile_instance(&current, instance_id).ok_or_else(|| PROFILE_MISSING.to_owned())?;
+        let patch = remove_instance_settings(&settings, driver, instance_id);
+        agent_profiles::assert_dependencies(&current, &saved_instances(&patch))?;
+        is_active()?;
+        self.patch_settings(patch, snapshot.sequence)?;
+        Ok(json!({ "removed": instance_id }))
     }
 
     pub(super) fn handle_providers_unset_environment(
@@ -429,55 +386,31 @@ impl HostAdminService {
         command: &Map<String, Value>,
         is_active: ActiveGuard<'_>,
     ) -> Result<Value, String> {
-        let instance_id = req_nonempty_str(command, "instanceId", 128)?;
-        validate_agent_instance_id(instance_id)?;
-        let names = command
-            .get("names")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "Missing environment names.".to_owned())?;
-        if names.is_empty() || names.len() > 200 {
-            return Err("names must have 1..=200 entries.".to_owned());
-        }
-        let mut name_list = Vec::with_capacity(names.len());
-        for n in names {
-            let s = n
-                .as_str()
-                .ok_or_else(|| "Environment name must be a string.".to_owned())?;
-            validate_env_name(s)?;
-            name_list.push(s.to_owned());
-        }
-
-        let mut unset_names = Vec::new();
+        let instance_id = req_nonempty_str(command, "instanceId", 120)?;
+        let names = req_env_names(command, "names")?;
         self.edit_settings_field("agentInstances", is_active, |current| {
-            let mut map = current.as_object().cloned().unwrap_or_default();
-            let mut existing = map
-                .get(instance_id)
-                .and_then(Value::as_object)
-                .cloned()
+            let current = current.as_object().cloned().unwrap_or_default();
+            let (before, driver) = profile_instance(&current, instance_id)
                 .ok_or_else(|| "Profile not found. Run providers list.".to_owned())?;
-            let mut env_obj = existing
-                .get("environment")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            for name in &name_list {
-                if env_obj.remove(name).is_some() {
-                    unset_names.push(name.clone());
-                }
-            }
-            if env_obj.is_empty() {
-                existing.remove("environment");
-            } else {
-                existing.insert("environment".to_owned(), Value::Object(env_obj));
-            }
-            map.insert(instance_id.to_owned(), Value::Object(existing));
-            Ok(Value::Object(map))
+            let removed: HashSet<&str> = names
+                .iter()
+                .map(|name| driver.credential_name(name).unwrap_or(name))
+                .collect();
+            let stored = before["environment"].as_object();
+            let mut kept =
+                agent_profiles::normalize_environment(driver, stored.cloned().unwrap_or_default());
+            kept.retain(|name, _| !removed.contains(name.as_str()));
+            let mut next = before.as_object().cloned().unwrap_or_default();
+            set_environment(
+                &mut next,
+                self.save_profile_environment(driver, &kept, stored)?,
+            );
+            let mut instances = current.clone();
+            instances.insert(instance_id.to_owned(), Value::Object(next));
+            agent_profiles::assert_dependencies(&current, &instances)?;
+            Ok(Value::Object(instances))
         })?;
-
-        Ok(json!({
-            "instanceId": instance_id,
-            "unset": unset_names,
-        }))
+        Ok(json!({ "profileId": instance_id, "unset": names }))
     }
 
     pub(super) fn handle_providers_install(
@@ -485,18 +418,13 @@ impl HostAdminService {
         command: &Map<String, Value>,
     ) -> Result<Value, String> {
         let agent_id = req_nonempty_str(command, "agentId", 200)?;
-        let wsl_distro = opt_str(command, "wslDistro");
-        let target = if let Some(distro) = wsl_distro {
-            json!({ "kind": "wsl", "distro": distro })
-        } else {
-            json!({ "kind": "native" })
+        let target = match opt_str(command, "wslDistro") {
+            Some(distro) => json!({ "kind": "wsl", "distro": distro }),
+            None => json!({ "kind": "native" }),
         };
-        let _ = self.call_bridge(
+        self.call_bridge(
             "installAcpRegistryAgent",
-            json!({
-                "agentId": agent_id,
-                "target": target,
-            }),
+            json!({ "agentId": agent_id, "target": target }),
         )?;
         Ok(json!({ "installed": agent_id }))
     }
@@ -510,134 +438,233 @@ impl HostAdminService {
     }
 }
 
-pub(super) fn collect_profile_summaries(settings: &Map<String, Value>) -> Vec<Value> {
+/// The provider fields an admin reply carries. Absent stays absent: the
+/// schemas refuse `null`.
+pub(super) fn admin_provider_summary(status: &Value) -> Value {
+    let mut out = Map::new();
+    for key in [
+        "kind",
+        "label",
+        "installed",
+        "version",
+        "envKind",
+        "envDistro",
+        "authState",
+        "presentationAuthStates",
+        "providerMetadata",
+    ] {
+        if let Some(value) = status.get(key).filter(|value| !value.is_null()) {
+            out.insert(key.to_owned(), value.clone());
+        }
+    }
+    let runtimes: Vec<&String> = status["runtimeVariants"]
+        .as_object()
+        .map(|variants| variants.keys().collect())
+        .unwrap_or_default();
+    out.insert("runtimes".to_owned(), json!(runtimes));
+    Value::Object(out)
+}
+
+fn status_rows(response: &Value) -> impl Iterator<Item = &Value> {
+    ["windows", "wsl"]
+        .into_iter()
+        .filter_map(|key| response[key].as_array())
+        .flatten()
+}
+
+fn is_wsl_status(status: &Value, distro: &str) -> bool {
+    status["envKind"] == "wsl" && status["envDistro"] == distro
+}
+
+fn observe_status_cache(base_dir: &Path) -> Observation {
+    let empty = |state, version| Observation {
+        state,
+        version,
+        statuses: Vec::new(),
+    };
+    let path = status_cache_path_for(base_dir);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return empty("missing", None);
+        }
+        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_OBSERVATION_CACHE_BYTES => {}
+        _ => return empty("unavailable", None),
+    }
+    let Ok(bytes) = fs::read(&path) else {
+        return empty("unavailable", None);
+    };
+    let Some(version) = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|raw| raw["version"].as_u64())
+        .filter(|version| *version > 0)
+    else {
+        return empty("invalid", None);
+    };
+    let compatible = u64::from(MIN_COMPAT_STATUS_CACHE_VERSION)..=u64::from(STATUS_CACHE_VERSION);
+    if !compatible.contains(&version) {
+        return empty("incompatible", Some(version));
+    }
+    match read_status_cache_at(base_dir) {
+        Some(cache) => Observation {
+            state: "available",
+            version: Some(version),
+            statuses: cache.windows.into_iter().chain(cache.wsl).collect(),
+        },
+        None => empty("invalid", Some(version)),
+    }
+}
+
+pub(super) fn saved_instances(settings: &Map<String, Value>) -> Map<String, Value> {
     settings
         .get("agentInstances")
         .and_then(Value::as_object)
-        .map(|instances| {
-            instances
-                .values()
-                .filter_map(|inst| {
-                    let obj = inst.as_object()?;
-                    let driver = obj.get("driver")?.as_str()?;
-                    if !AGENT_PROFILE_DRIVERS.iter().any(|(d, _)| *d == driver) {
-                        return None;
-                    }
-                    let id = obj.get("id")?.as_str()?;
-                    let display_name = obj.get("displayName").and_then(Value::as_str).unwrap_or(id);
-                    let enabled = obj.get("enabled").and_then(Value::as_bool) != Some(false);
-                    let env_names = obj
-                        .get("environment")
-                        .and_then(Value::as_object)
-                        .map(|m| m.keys().cloned().collect::<Vec<_>>())
-                        .unwrap_or_default();
-                    Some(json!({
-                        "id": id,
-                        "driver": driver,
-                        "displayName": display_name,
-                        "enabled": enabled,
-                        "environmentNames": env_names,
-                    }))
-                })
-                .collect()
-        })
+        .cloned()
         .unwrap_or_default()
 }
 
-pub(super) fn admin_provider_summary(status: &Value) -> Value {
+fn driver_of(instance: &Value) -> Option<&'static ProfileDriver> {
+    instance["driver"]
+        .as_str()
+        .and_then(agent_profiles::profile_driver)
+}
+
+fn profile_instance<'a>(
+    instances: &'a Map<String, Value>,
+    id: &str,
+) -> Option<(&'a Value, &'static ProfileDriver)> {
+    let instance = instances.get(id)?;
+    Some((instance, driver_of(instance)?))
+}
+
+fn profile_row(id: &str, instance: &Value) -> Value {
+    let driver = driver_of(instance);
+    let environment = instance["environment"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let environment = match driver {
+        Some(driver) => agent_profiles::normalize_environment(driver, environment),
+        None => environment,
+    };
+    let driver_name = driver.map_or_else(
+        || instance["driver"].as_str().unwrap_or_default(),
+        |driver| driver.driver,
+    );
     json!({
-        "agentKind": status.get("agentKind").cloned().unwrap_or_else(|| json!("unknown")),
-        "installed": status.get("installed").and_then(Value::as_bool).unwrap_or(false),
-        "authenticated": status.get("authenticated").and_then(Value::as_bool).unwrap_or(false),
-        "ready": status.get("ready").and_then(Value::as_bool).unwrap_or(false),
-        "authStatus": status.get("authStatus").cloned().unwrap_or_else(|| json!("unknown")),
-        "authMethods": status.get("authMethods").cloned().unwrap_or_else(|| json!([])),
-        "version": status.get("version").cloned().unwrap_or(Value::Null),
+        "id": id,
+        "driver": driver_name,
+        "displayName": instance["displayName"].as_str().unwrap_or(id),
+        "enabled": instance["enabled"] != false,
+        // Names only: values never leave the settings store.
+        "environmentNames": environment.keys().collect::<Vec<_>>(),
     })
 }
 
-pub(super) fn collect_admin_providers_from_status(
-    resp: &Value,
-    wsl_distro: Option<&str>,
-) -> Vec<Value> {
-    let mut list = Vec::new();
-    for key in ["windows", "wsl"] {
-        if let Some(arr) = resp.get(key).and_then(Value::as_array) {
-            for item in arr {
-                let matches_target = match wsl_distro {
-                    Some(d) => {
-                        item.get("envKind").and_then(Value::as_str) == Some("wsl")
-                            && item.get("envDistro").and_then(Value::as_str) == Some(d)
+fn set_environment(instance: &mut Map<String, Value>, environment: Map<String, Value>) {
+    if environment.is_empty() {
+        instance.remove("environment");
+    } else {
+        instance.insert("environment".to_owned(), Value::Object(environment));
+    }
+}
+
+/// The changed settings fields after removing one profile, mirroring
+/// `removeAgentInstanceSettings`.
+fn remove_instance_settings(
+    settings: &Map<String, Value>,
+    driver: &ProfileDriver,
+    instance_id: &str,
+) -> Map<String, Value> {
+    let mut instances = saved_instances(settings);
+    instances.remove(instance_id);
+    let kinds: HashSet<String> = driver.owned_kinds(instance_id).into_iter().collect();
+    let mut visibility: HashSet<String> = driver.visibility_keys(instance_id).into_iter().collect();
+    // A survivor may spell the same "<kind>-<variant>" key: keep its choices.
+    for (id, instance) in &instances {
+        let survivor = match driver_of(instance) {
+            Some(driver) => driver.visibility_keys(id),
+            None => vec![format!(
+                "{}:{id}",
+                instance["driver"].as_str().unwrap_or_default()
+            )],
+        };
+        for key in survivor {
+            visibility.remove(&key);
+        }
+    }
+    let is_removed = |value: &Value| value.as_str().is_some_and(|kind| kinds.contains(kind));
+    let mut patch = Map::new();
+    for (field, value) in settings {
+        let mut next = value.clone();
+        match field.as_str() {
+            "hiddenModels" => retain_keys(&mut next, &visibility),
+            "machineSettings" => {
+                for entry in next.as_object_mut().into_iter().flat_map(Map::values_mut) {
+                    if let Some(hidden) = entry.get_mut("hiddenModels") {
+                        retain_keys(hidden, &visibility);
                     }
-                    None => item.get("envKind").and_then(Value::as_str) != Some("wsl"),
-                };
-                if matches_target {
-                    list.push(admin_provider_summary(item));
                 }
             }
+            "disabledAgents" | "providerOrder" => {
+                if let Some(items) = next.as_array_mut() {
+                    items.retain(|item| !is_removed(item));
+                }
+            }
+            "favoriteModels" | "recentModels" => {
+                if let Some(items) = next.as_array_mut() {
+                    items.retain(|item| !is_removed(&item["agentKind"]));
+                }
+            }
+            field if KIND_KEYED_FIELDS.contains(&field) => retain_keys(&mut next, &kinds),
+            _ => continue,
+        }
+        if next != *value {
+            patch.insert(field.clone(), next);
         }
     }
-    list
+    patch.insert("agentInstances".to_owned(), Value::Object(instances));
+    patch
 }
 
-pub(super) fn read_agent_status_cache(
-    cache_path: &Path,
-    wsl_distro: Option<&str>,
-) -> Option<(Vec<Value>, Option<u64>)> {
-    let raw = fs::read_to_string(cache_path).ok()?;
-    let parsed: Value = serde_json::from_str(&raw).ok()?;
-    let version = parsed.get("version").and_then(Value::as_u64)?;
-    if !(MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION..=STATUS_CACHE_VERSION).contains(&version) {
-        return None;
+fn retain_keys(value: &mut Value, removed: &HashSet<String>) {
+    if let Some(map) = value.as_object_mut() {
+        map.retain(|key, _| !removed.contains(key));
     }
-    let saved_at = parsed.get("savedAt").and_then(Value::as_u64);
-    let providers = collect_admin_providers_from_status(&parsed, wsl_distro);
-    Some((providers, saved_at))
 }
 
-pub(super) fn read_cached_provider_summaries(
-    base_dir: &Path,
-    wsl_distro: Option<&str>,
-) -> Vec<Value> {
-    let cache_path = base_dir.join("cache").join("agent-status-cache.json");
-    read_agent_status_cache(&cache_path, wsl_distro)
-        .map(|(list, _)| list)
-        .unwrap_or_default()
-}
-
-pub(super) fn validate_profile_driver(driver: &str) -> Result<(), String> {
-    if !AGENT_PROFILE_DRIVERS.iter().any(|(d, _)| *d == driver) {
-        return Err(format!("Unsupported profile driver '{driver}'."));
+fn refuse_stored_ciphertext(value: &str) -> Result<(), String> {
+    if is_encrypted_secret(value) {
+        return Err(
+            "Enter plaintext environment values; stored ciphertext cannot be imported.".to_owned(),
+        );
     }
     Ok(())
 }
 
-pub(super) fn validate_profile_config(driver: &str, config: Option<&Value>) -> Result<(), String> {
-    let Some(cfg) = config else {
-        return Ok(());
-    };
-    let obj = cfg
-        .as_object()
-        .ok_or_else(|| "Profile config must be an object.".to_owned())?;
-    match driver {
-        "devin" => {
-            if let Some(ep) = obj.get("endpoint").and_then(Value::as_str)
-                && !ep.starts_with("https://")
-                && !ep.starts_with("http://localhost")
-                && !ep.starts_with("http://127.0.0.1")
-            {
-                return Err("Devin endpoint must be HTTPS or loopback.".to_owned());
-            }
-        }
-        "opencode" => {
-            if let Some(url) = obj.get("baseUrl").and_then(Value::as_str)
-                && !url.starts_with("https://")
-                && !url.starts_with("http://")
-            {
-                return Err("OpenCode baseUrl must be an HTTP or HTTPS URL.".to_owned());
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+fn req_env_names(command: &Map<String, Value>, field: &str) -> Result<Vec<String>, String> {
+    let names = command
+        .get(field)
+        .and_then(Value::as_array)
+        .filter(|names| !names.is_empty() && names.len() <= 200)
+        .ok_or_else(|| format!("{field} must have 1..=200 entries."))?;
+    names
+        .iter()
+        .map(|name| {
+            let name = name
+                .as_str()
+                .ok_or_else(|| "Invalid environment variable name.".to_owned())?;
+            validate_env_name(name)?;
+            Ok(name.to_owned())
+        })
+        .collect()
+}
+
+fn req_object<'a>(
+    command: &'a Map<String, Value>,
+    field: &str,
+) -> Result<&'a Map<String, Value>, String> {
+    command
+        .get(field)
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("Missing {field} payload."))
 }

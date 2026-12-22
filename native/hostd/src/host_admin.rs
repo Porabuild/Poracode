@@ -82,44 +82,9 @@ const HOST_RUN_IDLE_TTL_MS: u128 = 5 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_DEFAULT_TTL_MS: u64 = 10 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_MAX_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const CUSTOM_ACP_AGENTS_VERSION: u64 = 1;
-const STATUS_CACHE_VERSION: u64 = 93;
-const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION: u64 = 67;
 const ENCRYPTED_SECRET_PREFIXES: [&str; 3] = ["safe:", "lc-safe:v1:", "plaintext:"];
 
-const BUILTIN_AGENT_IDS: [&str; 25] = [
-    "claude",
-    "codex",
-    "opencode",
-    "gemini",
-    "copilot",
-    "droid",
-    "cursor",
-    "amp",
-    "pi",
-    "kimi",
-    "qwen",
-    "auggie",
-    "goose",
-    "kilo",
-    "vibe",
-    "cline",
-    "roo",
-    "cagent",
-    "fast-agent",
-    "crow",
-    "omp",
-    "hermes",
-    "deepagents",
-    "grok",
-    "devin",
-];
-
 const VIEWER_SCOPES: [&str; 1] = ["session:read"];
-const AGENT_PROFILE_DRIVERS: [(&str, Option<&str>); 3] = [
-    ("devin", Some("DEVIN_API_KEY")),
-    ("grok", Some("XAI_API_KEY")),
-    ("opencode", None),
-];
 
 #[derive(Clone, Debug)]
 pub struct HostAdminConfig {
@@ -635,14 +600,7 @@ fn validate_env_name(name: &str) -> Result<(), String> {
 }
 
 fn validate_agent_instance_id(id: &str) -> Result<(), String> {
-    if id.is_empty()
-        || id.len() > 128
-        || BUILTIN_AGENT_IDS.contains(&id)
-        || id == "__proto__"
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
+    if id == "__proto__" || !crate::agent_profiles::is_instance_id(id) {
         return Err(format!("Invalid profile ID '{id}'."));
     }
     Ok(())

@@ -4,6 +4,7 @@
 //! native helpers it was configured with (`helpers`), and serves loopback
 //! operational HTTP endpoints (`http`).
 
+mod agent_profiles;
 pub mod allocator;
 pub mod app_controls;
 pub mod attachments;
