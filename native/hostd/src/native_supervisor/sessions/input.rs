@@ -715,7 +715,14 @@ impl ThreadSessionInner {
                     session.computer_use_access = mcp.access;
                 }
             }
-            return handle.start_mcp_turn(turn_id, prompt, config, &servers, &mcp.builtins);
+            return handle.start_mcp_turn(
+                turn_id,
+                prompt,
+                config,
+                &servers,
+                &mcp.builtins,
+                segments,
+            );
         }
         handle.start_segmented_turn(turn_id, prompt, Some(config), segments)
     }

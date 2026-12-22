@@ -731,7 +731,7 @@ export function createProductionSidecarDriver(
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
             activeTurn.started = true;
             session.config = request.config ?? session.launchConfig;
-            return handle.startTurn?.(request.prompt, session.config);
+            return handle.startTurn?.(request.prompt, session.config, request.segments);
           })
           .then((result) => {
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
@@ -804,9 +804,12 @@ export function createProductionSidecarDriver(
       if (!session.handle.steerTurn) {
         throw new Error("Provider session does not support native steerTurn.");
       }
-      await session.handle.steerTurn(request.prompt, request.config ?? session.config, undefined, {
-        userMessageItemId: request.turnId,
-      });
+      await session.handle.steerTurn(
+        request.prompt,
+        request.config ?? session.config,
+        request.segments,
+        { userMessageItemId: request.turnId },
+      );
     },
 
     async rollback(request: SidecarRollbackRequest): Promise<unknown> {

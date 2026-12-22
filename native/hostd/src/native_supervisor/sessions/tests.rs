@@ -630,6 +630,7 @@ impl ProviderSessionHandle for MockProviderHandle {
         config: &Value,
         servers: &[super::super::user_mcp::UserMcpServer],
         builtins: &[McpServer],
+        _segments: Option<&Value>,
     ) -> Result<(), String> {
         lock_unpoisoned(&self.state)
             .calls

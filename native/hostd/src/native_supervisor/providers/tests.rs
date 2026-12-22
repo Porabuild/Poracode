@@ -2274,7 +2274,7 @@ done
     .enumerate()
     {
         session
-            .start_mcp_turn("turn", "fixture prompt", &json!({}), servers, &[])
+            .start_mcp_turn("turn", "fixture prompt", &json!({}), servers, &[], None)
             .expect("enqueue turn");
         assert!(sink.wait_until(Duration::from_secs(5), |events| {
             events
@@ -2291,6 +2291,7 @@ done
             &json!({}),
             &[server("rejected", 1236)],
             &[],
+            None,
         )
         .expect("enqueue rejected turn");
     assert!(sink.wait_until(Duration::from_secs(5), |events| {
@@ -2304,7 +2305,14 @@ done
     session.close().expect("close session");
     assert!(
         session
-            .start_mcp_turn("after-close", "must not be sent", &json!({}), &initial, &[])
+            .start_mcp_turn(
+                "after-close",
+                "must not be sent",
+                &json!({}),
+                &initial,
+                &[],
+                None
+            )
             .is_err()
     );
     let trace = fs::read_to_string(trace).expect("read fixture trace");
@@ -2767,6 +2775,10 @@ while IFS= read -r line; do
         *'"mcpServers":[]'*) ;;
         *) exit 1 ;;
       esac
+      case "$line" in
+        *'"segments":[{"kind":"attachment"'*) ;;
+        *) exit 1 ;;
+      esac
       printf '{"type":"text_delta","sessionId":"%s","turnId":"%s","delta":"sidecar ok"}\n' "$sid" "$tid"
       printf '{"type":"turn_completed","sessionId":"%s","turnId":"%s","stopReason":"end_turn"}\n' "$sid" "$tid"
       ;;
@@ -2794,7 +2806,14 @@ done
         .expect("open cursor");
     assert_eq!(session.lane(), RuntimeLane::NodeSidecar);
     session
-        .start_mcp_turn("turn-c1", "hello", &json!({}), &[], &[])
+        .start_mcp_turn(
+            "turn-c1",
+            "hello",
+            &json!({}),
+            &[],
+            &[],
+            Some(&json!([{"kind":"attachment", "path":"/tmp/shot.png"}])),
+        )
         .expect("send_prompt");
     assert!(sink.wait_until(Duration::from_secs(3), |evs| {
         evs.iter().any(|e| e["type"] == "turn.completed")

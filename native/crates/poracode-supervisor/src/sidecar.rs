@@ -140,6 +140,9 @@ pub enum SidecarRequest {
         turn_id: String,
         /// Prompt text.
         prompt: String,
+        /// The message's segments, for providers that send files natively.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<Value>,
         /// Replacement MCP configuration for this turn, including an empty set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mcp_servers: Option<Vec<Value>>,
@@ -184,6 +187,9 @@ pub enum SidecarRequest {
         turn_id: String,
         /// Steer prompt text.
         prompt: String,
+        /// The message's segments, for providers that send files natively.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<Value>,
         /// Replacement provider configuration for this turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config: Option<Value>,
@@ -1277,6 +1283,7 @@ mod tests {
                 session_id: "session-1".to_owned(),
                 turn_id: "turn-1".to_owned(),
                 prompt: "hello".to_owned(),
+                segments: None,
                 mcp_servers: None,
                 relay_path: None,
                 config: None,
@@ -1315,6 +1322,7 @@ mod tests {
                 session_id: "session".to_owned(),
                 turn_id: "turn".to_owned(),
                 prompt: "fixture-prompt".to_owned(),
+                segments: None,
                 mcp_servers: servers.clone(),
                 relay_path: None,
                 config: Some(json!({"model": "fixture-model", "fast": true})),
@@ -1631,6 +1639,7 @@ mod tests {
                 session_id: "s-1".into(),
                 turn_id: "t-2".into(),
                 prompt: "focus on tests".into(),
+                segments: None,
                 config: Some(json!({"effort": "high"})),
             },
             SidecarRequest::Rollback {

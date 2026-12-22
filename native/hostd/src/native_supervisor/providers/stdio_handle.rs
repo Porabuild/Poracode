@@ -183,6 +183,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
         config: &Value,
         servers: &[UserMcpServer],
         builtins: &[McpServer],
+        _segments: Option<&Value>,
     ) -> Result<(), String> {
         if self.lane != RuntimeLane::ClaudeStreamJson {
             return Err("This provider does not support live MCP updates.".to_owned());

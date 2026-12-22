@@ -271,6 +271,7 @@ impl SidecarProviderSessionHandle {
         &self,
         turn_id: &str,
         prompt: &str,
+        segments: Option<&Value>,
         mcp: Option<Vec<Value>>,
         config: Option<&Value>,
     ) -> Result<(), String> {
@@ -288,6 +289,7 @@ impl SidecarProviderSessionHandle {
             &self.session_id,
             turn_id,
             prompt,
+            segments,
             mcp,
             settings.as_ref(),
             lock_unpoisoned(&self.wsl_mcp).relay_path.as_deref(),
@@ -313,7 +315,7 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
     }
 
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
-        self.submit_prompt(turn_id, prompt, None, None)
+        self.submit_prompt(turn_id, prompt, None, None, None)
     }
 
     fn start_mcp_turn(
@@ -323,6 +325,7 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         config: &Value,
         servers: &[UserMcpServer],
         builtins: &[McpServer],
+        segments: Option<&Value>,
     ) -> Result<(), String> {
         let mcp = {
             let mut scope = lock_unpoisoned(&self.wsl_mcp);
@@ -331,7 +334,7 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
             }
             scope.servers(&self.provider_id, servers, builtins)?
         };
-        self.submit_prompt(turn_id, prompt, Some(mcp), Some(config))
+        self.submit_prompt(turn_id, prompt, segments, Some(mcp), Some(config))
     }
 
     fn supports_native_steer(&self) -> bool {
@@ -350,13 +353,28 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         prompt: &str,
         config: Option<&Value>,
     ) -> Result<(), String> {
+        self.steer_segmented_turn(turn_id, prompt, config, None)
+    }
+
+    fn steer_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        segments: Option<&Value>,
+    ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("sidecar session is closed".to_owned());
         }
         let settings =
             config.map(|v| sidecar_turn_settings(v, &self.launch_settings, self.local_profile));
-        self.sidecar
-            .steer_turn_with_config(&self.session_id, turn_id, prompt, settings.as_ref())
+        self.sidecar.steer_turn_with_config(
+            &self.session_id,
+            turn_id,
+            prompt,
+            segments,
+            settings.as_ref(),
+        )
     }
 
     fn cancel(&self) -> Result<(), String> {

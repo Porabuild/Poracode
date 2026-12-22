@@ -530,6 +530,7 @@ pub trait ProviderSessionHandle: Send + Sync {
         _config: &Value,
         _servers: &[UserMcpServer],
         _builtins: &[McpServer],
+        _segments: Option<&Value>,
     ) -> Result<(), String> {
         Err("This provider does not support live MCP updates.".to_owned())
     }

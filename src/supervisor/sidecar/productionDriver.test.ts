@@ -369,18 +369,23 @@ describe("createProductionSidecarDriver", () => {
       sessionId: "s",
       turnId: "steer",
       prompt: "pivot",
+      segments: [{ kind: "attachment", path: "/work/shot.png" }],
       config: { model: "other", effort: "high" },
     });
-    expect(steerTurn).toHaveBeenCalledWith("pivot", { model: "other", effort: "high" }, undefined, {
-      userMessageItemId: "steer",
-    });
+    expect(steerTurn).toHaveBeenCalledWith(
+      "pivot",
+      { model: "other", effort: "high" },
+      [{ kind: "attachment", path: "/work/shot.png" }],
+      { userMessageItemId: "steer" },
+    );
     await submit("two");
-    expect(fake.startTurn).toHaveBeenNthCalledWith(1, "hello", {
-      model: "new",
-      mode: "plan",
-      fast: true,
-    });
-    expect(fake.startTurn).toHaveBeenNthCalledWith(2, "hello", { model: "launch" });
+    expect(fake.startTurn).toHaveBeenNthCalledWith(
+      1,
+      "hello",
+      { model: "new", mode: "plan", fast: true },
+      undefined,
+    );
+    expect(fake.startTurn).toHaveBeenNthCalledWith(2, "hello", { model: "launch" }, undefined);
     await driver.shutdown?.();
   });
 
@@ -1364,7 +1369,7 @@ describe("createProductionSidecarDriver", () => {
     expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "first" });
     harness.send({ type: "send_prompt", sessionId: "s", turnId: "second", prompt: "second" });
     await vi.waitFor(() =>
-      expect(fake.startTurn).toHaveBeenCalledWith("second", { model: "auto" }),
+      expect(fake.startTurn).toHaveBeenCalledWith("second", { model: "auto" }, undefined),
     );
     pending.reject(new Error("late update failure"));
     await new Promise<void>((resolve) => setTimeout(resolve, 0));

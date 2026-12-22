@@ -15,8 +15,9 @@
 import { StringDecoder } from "node:string_decoder";
 import { win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import type { RuntimeEvent } from "@/shared/contracts";
+import type { PromptSegment, RuntimeEvent } from "@/shared/contracts";
 import { threadConfigSchema, type ThreadConfig } from "@/shared/contracts/config";
+import { promptSegmentSchema } from "@/shared/contracts/thread";
 import {
   BUILT_IN_MCP_SERVER_IDS,
   BUILT_IN_MCP_SERVER_NAMES,
@@ -93,10 +94,14 @@ export interface SidecarSendPromptRequest {
   readonly sessionId: string;
   readonly turnId: string;
   readonly prompt: string;
+  /** The message's parts; providers build native attachments from them. */
+  readonly segments?: PromptSegment[];
   readonly config?: SidecarPromptConfig;
   readonly mcpServers?: readonly McpServer[];
   readonly relayPath?: string;
 }
+
+const sidecarSegmentsSchema = promptSegmentSchema.array().optional();
 
 const sidecarPromptConfigSchema = threadConfigSchema
   .pick({
@@ -152,6 +157,7 @@ export interface SidecarSteerTurnRequest {
   readonly sessionId: string;
   readonly turnId: string;
   readonly prompt: string;
+  readonly segments?: PromptSegment[];
   readonly config?: SidecarPromptConfig;
 }
 
@@ -893,6 +899,12 @@ export async function runSidecarLoop(
       emit({ type: "turn_completed", sessionId, turnId, stopReason: "failed" });
       return;
     }
+    const segments = sidecarSegmentsSchema.safeParse(frame.segments);
+    if (!segments.success) {
+      emitError({ sessionId, code: "turn_failed", message: "Invalid prompt segments." });
+      emit({ type: "turn_completed", sessionId, turnId, stopReason: "failed" });
+      return;
+    }
     if (
       !mcpServers ||
       (session.isWsl && mcpServers.some((server) => !isScopedWslMcpServer(server, relayPath)))
@@ -914,6 +926,7 @@ export async function runSidecarLoop(
       sessionId,
       turnId,
       prompt: frame.prompt,
+      ...(segments.data ? { segments: segments.data } : {}),
       ...(config?.success ? { config: config.data } : {}),
       ...(frame.mcpServers !== undefined ? { mcpServers } : {}),
       ...(relayPath !== undefined ? { relayPath } : {}),
@@ -1133,7 +1146,13 @@ export async function runSidecarLoop(
     const turnId = requiredString(frame, "turnId");
     const config =
       frame.config === undefined ? undefined : sidecarPromptConfigSchema.safeParse(frame.config);
-    if (!turnId || typeof frame.prompt !== "string" || (config && !config.success)) {
+    const segments = sidecarSegmentsSchema.safeParse(frame.segments);
+    if (
+      !turnId ||
+      typeof frame.prompt !== "string" ||
+      (config && !config.success) ||
+      !segments.success
+    ) {
       const rpcId = requiredString(frame, "rpcId");
       failInvalidFrame(frame, "steer_turn requires turnId, prompt, and valid configuration");
       if (rpcId) {
@@ -1153,6 +1172,7 @@ export async function runSidecarLoop(
         sessionId,
         turnId,
         prompt: String(frame.prompt),
+        ...(segments.data ? { segments: segments.data } : {}),
         ...(config?.success ? { config: config.data } : {}),
       });
       return undefined;

@@ -254,9 +254,13 @@ describe("runSidecarLoop", () => {
       effort: "high",
       sandboxMode: "read-only",
     };
-    harness.send({ ...prompt, config });
+    const segments = [{ kind: "attachment", path: "/work/shot.png" }];
+    harness.send({ ...prompt, config, segments });
     await expect(harness.nextEvent()).resolves.toMatchObject({ type: "turn_completed" });
-    expect(sendPrompt).toHaveBeenCalledWith(expect.objectContaining({ config }), expect.anything());
+    expect(sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ config, segments }),
+      expect.anything(),
+    );
     const steer = {
       type: "steer_turn",
       rpcId: "r",
@@ -271,9 +275,9 @@ describe("runSidecarLoop", () => {
     });
     await expect(harness.nextEvent()).resolves.toMatchObject({ type: "rpc_result", ok: false });
     expect(steerTurn).not.toHaveBeenCalled();
-    harness.send({ ...steer, config });
+    harness.send({ ...steer, config, segments });
     await expect(harness.nextEvent()).resolves.toMatchObject({ type: "rpc_result", ok: true });
-    expect(steerTurn).toHaveBeenCalledWith(expect.objectContaining({ config }));
+    expect(steerTurn).toHaveBeenCalledWith(expect.objectContaining({ config, segments }));
     harness.close();
     await harness.loop;
     harness.dispose();

@@ -270,6 +270,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         config: &Value,
         servers: &[UserMcpServer],
         builtins: &[McpServer],
+        _segments: Option<&Value>,
     ) -> Result<(), String> {
         {
             let mut mcp = lock_unpoisoned(&self.mcp);

@@ -476,14 +476,24 @@ impl SidecarManager {
         prompt: &str,
         mcp_servers: Option<Vec<Value>>,
     ) -> Result<(), String> {
-        self.send_prompt_with_mcp_and_config(session_id, turn_id, prompt, mcp_servers, None, None)
+        self.send_prompt_with_mcp_and_config(
+            session_id,
+            turn_id,
+            prompt,
+            None,
+            mcp_servers,
+            None,
+            None,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn send_prompt_with_mcp_and_config(
         &self,
         session_id: &str,
         turn_id: &str,
         prompt: &str,
+        segments: Option<&Value>,
         mcp_servers: Option<Vec<Value>>,
         config: Option<&Value>,
         relay_path: Option<&str>,
@@ -518,6 +528,7 @@ impl SidecarManager {
                 session_id: session_id.to_owned(),
                 turn_id: turn_id.to_owned(),
                 prompt: prompt.to_owned(),
+                segments: segments.cloned(),
                 mcp_servers,
                 relay_path: relay_path.map(str::to_owned),
                 config: config.cloned(),
@@ -627,7 +638,7 @@ impl SidecarManager {
 
     /// Deliver a native mid-turn steer onto a live sidecar session.
     pub fn steer_turn(&self, session_id: &str, turn_id: &str, prompt: &str) -> Result<(), String> {
-        self.steer_turn_with_config(session_id, turn_id, prompt, None)
+        self.steer_turn_with_config(session_id, turn_id, prompt, None, None)
     }
 
     pub fn steer_turn_with_config(
@@ -635,6 +646,7 @@ impl SidecarManager {
         session_id: &str,
         turn_id: &str,
         prompt: &str,
+        segments: Option<&Value>,
         config: Option<&Value>,
     ) -> Result<(), String> {
         if config.is_some_and(|value| !value.is_object()) {
@@ -648,6 +660,7 @@ impl SidecarManager {
             session_id: session_id.to_owned(),
             turn_id: turn_id.to_owned(),
             prompt: prompt.to_owned(),
+            segments: segments.cloned(),
             config: config.cloned(),
         })
         .map(|_| ())
@@ -1649,6 +1662,7 @@ done
             session_id: "s".to_owned(),
             turn_id: "t".to_owned(),
             prompt: "x".repeat(MAX_REQUEST_BYTES),
+            segments: None,
             mcp_servers: Some(Vec::new()),
             relay_path: None,
             config: None,
@@ -1922,6 +1936,7 @@ done
                 "profile",
                 "turn",
                 "fixture",
+                None,
                 Some(vec![]),
                 Some(&config),
                 None,
