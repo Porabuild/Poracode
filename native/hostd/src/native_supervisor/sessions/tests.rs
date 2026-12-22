@@ -935,6 +935,57 @@ fn gui_start_payload(thread_id: &str, agent_kind: &str, prompt: &str) -> Value {
 }
 
 #[test]
+fn an_invoked_shared_skill_reaches_a_provider_that_cannot_load_it() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.service.set_plugins(Arc::new(
+        super::super::skills_plugins::SkillsPluginsService::new(
+            h._dir.path().to_path_buf(),
+            Arc::clone(&h.events),
+        ),
+    ));
+    // Unit tests keep skill folders under the service's data directory.
+    let folder = h._dir.path().join("home/.agents/skills/review");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("SKILL.md");
+    std::fs::write(&file, "Check every line.").unwrap();
+    let segments = json!([{
+        "kind": "skill", "name": "review", "path": file.to_string_lossy(),
+        "invocation": "/review", "provider": "agents", "scope": "global",
+    }]);
+    let mut payload = gui_start_payload("t", "mock-acp", "/review");
+    payload["projectLocation"]["path"] = json!(h._dir.path().to_string_lossy());
+    payload["segments"] = segments.clone();
+    h.service.dispatch("startThread", &payload).expect("start");
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId": "t", "prompt": "/review", "segments": segments, "config": {}}),
+        )
+        .expect("steer");
+
+    let prompts: Vec<String> = h
+        .backend
+        .latest_handle()
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } | RecordedCall::SteerTurn { prompt, .. } => {
+                Some(prompt)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    for prompt in &prompts {
+        assert!(
+            prompt.starts_with("/review\n\nThe user invoked"),
+            "{prompt}"
+        );
+        assert!(prompt.ends_with("Check every line.\n</skill>"), "{prompt}");
+    }
+}
+
+#[test]
 fn chrome_mcp_is_not_granted_to_wsl() {
     let h = Harness::new(Vec::new());
     h.service.set_extra_env(&BTreeMap::from([

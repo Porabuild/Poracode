@@ -168,6 +168,7 @@ impl ThreadSessionService {
             )
         };
 
+        let segments = self.inner.skill_segments(thread_id, segments);
         let formatted = if handle.lane() == RuntimeLane::CodexJsonRpc {
             prompt.to_owned()
         } else {
@@ -757,8 +758,9 @@ impl ThreadSessionInner {
             (item, queue_event, handle, turn_id, generation, state_event)
         };
 
-        let (item, queue_event, handle, turn_id, generation, state_event) = candidate;
+        let (mut item, queue_event, handle, turn_id, generation, state_event) = candidate;
         self.events.publish(queue_event);
+        item.segments = self.skill_segments(thread_id, item.segments);
 
         let formatted = if handle.lane() == RuntimeLane::CodexJsonRpc {
             item.prompt.clone()

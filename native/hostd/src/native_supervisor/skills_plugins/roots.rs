@@ -157,7 +157,7 @@ impl Folder {
         if home.linux {
             let value = value.replace('\\', "/");
             return match value.strip_prefix('~') {
-                Some(rest) if rest.is_empty() => home.clone(),
+                Some("") => home.clone(),
                 Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
                 _ if value.starts_with('/') => Self {
                     // Same share as the home, so only the distro's path changes.
@@ -169,7 +169,7 @@ impl Folder {
             };
         }
         let path = match value.strip_prefix('~') {
-            Some(rest) if rest.is_empty() => home.path.clone(),
+            Some("") => home.path.clone(),
             Some(rest) if rest.starts_with(['/', '\\']) => home.path.join(&rest[1..]),
             _ => home.path.join(value),
         };
@@ -211,6 +211,15 @@ impl Environment {
             self.project.as_ref()
         } else {
             Some(&self.home)
+        }
+    }
+
+    /// How this process reads a path the machine's agents use.
+    pub(super) fn readable(&self, path: &str) -> PathBuf {
+        if self.distro.is_some() && path.starts_with('/') {
+            wsl_sibling(&self.home, path)
+        } else {
+            PathBuf::from(path)
         }
     }
 

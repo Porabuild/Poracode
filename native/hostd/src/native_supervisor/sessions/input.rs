@@ -70,6 +70,7 @@ impl ThreadSessionService {
             )
         };
 
+        let segments = self.inner.skill_segments(thread_id, segments);
         let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
         let client_context = payload.get("clientContext").filter(|v| v.is_object());
 
@@ -337,7 +338,8 @@ impl ThreadSessionService {
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?
         };
 
-        let formatted = format_prompt_from_segments(segments, prompt);
+        let segments = self.inner.skill_segments(thread_id, segments.cloned());
+        let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
         let single_line = collapse_to_single_line(&formatted);
         if single_line.is_empty() {
             return Ok(());
@@ -586,6 +588,8 @@ impl ThreadSessionInner {
         config: &Value,
         segments: Option<&Value>,
     ) -> Result<(), String> {
+        let (prompt, segments) = self.with_inline_skills(thread_id, prompt, segments);
+        let (prompt, segments) = (prompt.as_str(), segments.as_ref());
         if matches!(
             handle.lane(),
             RuntimeLane::OpenCodeHttpSse | RuntimeLane::ClaudeStreamJson | RuntimeLane::NodeSidecar

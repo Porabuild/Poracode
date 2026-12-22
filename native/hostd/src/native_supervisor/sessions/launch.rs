@@ -401,7 +401,14 @@ impl ThreadSessionService {
         let session_id = Uuid::new_v4().to_string();
         let started_at_ms = now_ms();
 
-        self.prepare_skills(&agent_kind, payload, instance.as_ref());
+        let skill_location = super::skill_prompts::skill_location(payload, &cwd);
+        self.prepare_skills(&agent_kind, &skill_location, payload, instance.as_ref());
+        let segments = self.launch_skill_segments(
+            &agent_kind,
+            &skill_location,
+            presentation_mode == PresentationMode::Terminal,
+            segments,
+        );
 
         match presentation_mode {
             PresentationMode::Gui => {
@@ -646,6 +653,7 @@ impl ThreadSessionService {
 
         let mut record = LiveThreadSession {
             cwd: cwd.clone(),
+            skill_location: super::skill_prompts::skill_location(payload, &cwd),
             wsl_distro: (cfg!(windows) && supports_wsl_relay(launch_plan.lane, &provider_id))
                 .then(|| {
                     super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
@@ -1153,6 +1161,7 @@ impl ThreadSessionService {
         };
         let record = LiveThreadSession {
             cwd: cwd.clone(),
+            skill_location: super::skill_prompts::skill_location(payload, &cwd),
             wsl_distro: None,
             wsl_launch,
             thread_id: thread_id.clone(),

@@ -64,8 +64,8 @@ mod launch_mcp;
 mod launch_profile;
 mod provider_sink;
 mod retire;
-mod stop;
 mod skill_prompts;
+mod stop;
 mod subagent_routing;
 mod terminal_io;
 mod terminal_session_ref;
@@ -289,6 +289,8 @@ struct LiveThreadSession {
     wsl_launch: bool,
     wsl_distro: Option<String>,
     cwd: String,
+    /// The project folder the agent runs in, for its skills.
+    skill_location: Value,
     active_turn_id: Option<String>,
     last_completed_event_turn_id: Option<String>,
     pending_steer: Option<PendingSteerSlot>,

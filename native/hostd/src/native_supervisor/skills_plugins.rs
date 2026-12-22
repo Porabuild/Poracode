@@ -27,6 +27,7 @@ use crate::events::EventBus;
 mod manifest;
 mod marketplace;
 mod projection;
+mod prompt;
 mod roots;
 
 use roots::{Environment, LocatedRoot, canonical};
@@ -1475,7 +1476,6 @@ impl SkillsPluginsService {
 
 // --- Skill & Plugin Helpers ---
 
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn build_skill_entry(
     id: &str,
