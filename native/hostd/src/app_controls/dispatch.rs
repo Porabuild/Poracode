@@ -194,6 +194,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.mcp_server_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.plugin_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.schedule_tool(name, args, identity) {
             return result;
         }

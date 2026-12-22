@@ -35,6 +35,7 @@ mod host;
 mod mcp_servers;
 mod memory;
 mod pr_watches;
+mod plugins;
 mod projects;
 mod reviews;
 mod schedules;

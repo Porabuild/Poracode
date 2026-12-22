@@ -19,6 +19,30 @@ pub(super) fn test_mcp() -> (tempfile::TempDir, AppControlsMcpServer) {
     (dir, server)
 }
 
+/// A server whose tools reach a real supervisor, rooted entirely in the
+/// temporary directory.
+pub(super) fn test_mcp_with_supervisor() -> (
+    tempfile::TempDir,
+    AppControlsMcpServer,
+    Arc<crate::native_supervisor::NativeSupervisor>,
+) {
+    let (dir, server) = test_mcp();
+    let scrollback = Arc::new(crate::scrollback::TerminalScrollbackPersistence::new(
+        Arc::clone(&server.db),
+        crate::scrollback::TerminalScrollbackOptions::default(),
+    ));
+    let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+        dir.path().to_path_buf(),
+        Arc::clone(&server.db),
+        Arc::clone(&server.events),
+        scrollback,
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    ));
+    native.set_skill_home(dir.path().join("home"));
+    let server = server.with_native_supervisor(Arc::clone(&native));
+    (dir, server, native)
+}
+
 #[test]
 fn session_grants_bind_identity_restrict_tools_and_revoke() {
     let (_dir, server) = test_mcp();
