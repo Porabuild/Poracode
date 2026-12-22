@@ -376,11 +376,13 @@ pub(crate) fn resolve(
 }
 
 /// Open sealed environment values and headers. A server whose secret cannot be
-/// opened is left out, so it never receives the stored ciphertext.
+/// opened is left out, so it never receives the stored ciphertext, and its name
+/// is returned.
 pub(super) fn open_secrets(
     secrets: &crate::secret_keyring::SecretKeyring,
     servers: &mut Vec<UserMcpServer>,
-) {
+) -> Vec<String> {
+    let mut locked = Vec::new();
     servers.retain_mut(|server| {
         let values = match &mut server.transport {
             UserMcpTransport::Stdio { env, .. } => env,
@@ -395,10 +397,12 @@ pub(super) fn open_secrets(
                     "[hostd] MCP server {} was not started: {error}",
                     server.name
                 );
+                locked.push(server.name.clone());
                 false
             }
         }
     });
+    locked
 }
 
 pub(super) fn apply_cached_tokens(service: &super::mcp::McpService, servers: &mut [UserMcpServer]) {

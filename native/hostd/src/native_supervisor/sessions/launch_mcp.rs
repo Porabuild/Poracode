@@ -41,7 +41,7 @@ pub(super) struct LaunchMcp {
     /// Why the chat starts without servers it asked for.
     pub(super) warning: Option<String>,
     /// Saved servers the session cannot be given, already reported.
-    pub(super) unreachable: Vec<String>,
+    pub(super) omitted: Vec<String>,
 }
 
 impl LaunchMcp {
@@ -61,9 +61,12 @@ impl LaunchMcp {
                     .map(|server| super::super::user_mcp::UserMcpServer::from_builtin(server).name)
                     .chain(self.users.iter().map(|server| server.name.clone()))
                     .collect();
-                self.warning = Some(super::super::providers::unreachable_in_wsl(
-                    agent, &names, &error,
-                ));
+                let unreachable =
+                    super::super::providers::unreachable_in_wsl(agent, &names, &error);
+                self.warning = Some(match self.warning.take() {
+                    Some(first) => format!("{first} {unreachable}"),
+                    None => unreachable,
+                });
                 self.users.clear();
             }
         }
@@ -118,6 +121,13 @@ impl TerminalMcpLaunch {
     }
 }
 
+pub(super) fn locked_secret_warning(servers: &[String]) -> String {
+    format!(
+        "A saved secret could not be opened, so this chat runs without these MCP servers: {}. Enter the secret again in Settings.",
+        servers.join(", ")
+    )
+}
+
 impl ThreadSessionInner {
     /// The thread's saved servers by name, for a session that can be given none.
     pub(super) fn saved_mcp_names(
@@ -141,6 +151,8 @@ impl ThreadSessionInner {
         thread_id: &str,
         config: &Value,
         scope: McpScope,
+        // Receives the servers left out because a secret could not be opened.
+        locked: &mut Vec<String>,
     ) -> Result<Vec<super::super::user_mcp::UserMcpServer>, String> {
         let (mut servers, project) = super::super::user_mcp::resolve(
             &self.db,
@@ -157,7 +169,7 @@ impl ThreadSessionInner {
             }
             return Ok(servers);
         }
-        super::super::user_mcp::open_secrets(&self.secrets, &mut servers);
+        *locked = super::super::user_mcp::open_secrets(&self.secrets, &mut servers);
         let mcp = lock_unpoisoned(&self.mcp).clone();
         if let Some(mcp) = mcp {
             super::super::user_mcp::apply_cached_tokens(&mcp, &mut servers);

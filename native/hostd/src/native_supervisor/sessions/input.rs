@@ -706,8 +706,8 @@ impl ThreadSessionInner {
                     .get_mut(thread_id)
                     .filter(current)
                     .map(|session| {
-                        let changed = session.unreachable_mcp != names;
-                        session.unreachable_mcp.clone_from(&names);
+                        let changed = session.omitted_mcp != names;
+                        session.omitted_mcp.clone_from(&names);
                         (changed && !names.is_empty()).then(|| session.agent_kind.clone())
                     })
                     .ok_or_else(stale)?;
@@ -720,7 +720,28 @@ impl ThreadSessionInner {
                 }
                 Vec::new()
             } else {
-                self.resolve_mcp_servers(&settings, thread_id, config, scope)?
+                let mut locked = Vec::new();
+                let servers =
+                    self.resolve_mcp_servers(&settings, thread_id, config, scope, &mut locked)?;
+                let unreported = {
+                    let mut state = lock_unpoisoned(&self.state);
+                    let session = state
+                        .sessions
+                        .get_mut(thread_id)
+                        .filter(current)
+                        .ok_or_else(stale)?;
+                    let changed = session.omitted_mcp != locked;
+                    session.omitted_mcp.clone_from(&locked);
+                    changed && !locked.is_empty()
+                };
+                if unreported {
+                    let message = super::launch_mcp::locked_secret_warning(&locked);
+                    self.emit_runtime_event(
+                        thread_id,
+                        json!({"type":"warning", "threadId":thread_id, "message":message}),
+                    );
+                }
+                servers
             };
             if scope == McpScope::Local {
                 super::super::user_mcp::prepare_relays(&mut servers, handle.lane())?;

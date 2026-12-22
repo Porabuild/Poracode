@@ -375,18 +375,25 @@ impl ThreadSessionService {
             // A chat starts without the servers it cannot be given; a terminal
             // has nowhere to say so and refuses to start.
             if scope == McpScope::WslUnsupported && presentation_mode.is_gui() {
-                mcp.unreachable = self.inner.saved_mcp_names(&settings, &thread_id, &config)?;
-                if !mcp.unreachable.is_empty() {
+                mcp.omitted = self.inner.saved_mcp_names(&settings, &thread_id, &config)?;
+                if !mcp.omitted.is_empty() {
                     mcp.warning = Some(super::super::providers::unreachable_in_wsl(
                         &agent_kind,
-                        &mcp.unreachable,
+                        &mcp.omitted,
                         "",
                     ));
                 }
             } else {
-                mcp.users = self
-                    .inner
-                    .resolve_mcp_servers(&settings, &thread_id, &config, scope)?;
+                mcp.users = self.inner.resolve_mcp_servers(
+                    &settings,
+                    &thread_id,
+                    &config,
+                    scope,
+                    &mut mcp.omitted,
+                )?;
+                if presentation_mode.is_gui() && !mcp.omitted.is_empty() {
+                    mcp.warning = Some(locked_secret_warning(&mcp.omitted));
+                }
             }
             if !wsl && (presentation_mode.is_gui() || plan.provider_id != "codex") {
                 super::super::user_mcp::prepare_relays(&mut mcp.users, plan.lane)?;
@@ -594,7 +601,7 @@ impl ThreadSessionService {
             users: user_mcp_servers,
             files: relay_files,
             warning: mcp_warning,
-            unreachable: unreachable_mcp,
+            omitted: omitted_mcp,
         } = mcp;
         if let Some(inst) = instance {
             if let Some(CodexProfileLaunch {
@@ -765,7 +772,7 @@ impl ThreadSessionService {
             voice_connection: None,
             background_tasks: Vec::new(),
             _relay_files: relay_files,
-            unreachable_mcp,
+            omitted_mcp,
         };
 
         record.thread_mention_tools_available = record.cross_host_thread_reads_available();
@@ -1299,7 +1306,7 @@ impl ThreadSessionService {
             voice_connection: None,
             background_tasks: Vec::new(),
             _relay_files: Vec::new(),
-            unreachable_mcp: Vec::new(),
+            omitted_mcp: Vec::new(),
         };
 
         {

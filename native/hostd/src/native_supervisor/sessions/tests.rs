@@ -1171,7 +1171,7 @@ fn wsl_mcp_resolves_saved_and_remote_plugin_servers_only_on_supported_lanes() {
     let resolve = |scope, config: &Value| {
         h.service
             .inner
-            .resolve_mcp_servers(&settings, "t", config, scope)
+            .resolve_mcp_servers(&settings, "t", config, scope, &mut Vec::new())
     };
     let servers = resolve(McpScope::WslRelay, &json!({})).unwrap();
     assert_eq!(
@@ -1310,6 +1310,63 @@ fn a_wsl_chat_without_the_relay_starts_and_names_the_servers_it_lacks() {
             "opencode cannot reach MCP servers from inside WSL, so this chat started without them: docs."
         )]
     );
+}
+
+#[test]
+fn a_chat_names_the_mcp_servers_whose_secrets_could_not_be_opened() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    // A lane that reads the servers again before each turn.
+    lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("project");
+    h.db.upsert_thread(
+        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"opencode", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("thread");
+    let server = |name: &str, key: &str| {
+        json!({"id":name,"name":name,"enabled":true,
+            "transport":{"type":"http","url":"https://example.test/mcp","headers":{"X-Key":key}}})
+    };
+    let save = |servers: Vec<Value>| {
+        h.db.update_shared_settings(&json!({"mcpServers":servers}), None, &h.events)
+            .expect("settings");
+    };
+    let sealed = "lc-safe:v1:AAAA:AAAA:AAAA";
+    save(vec![server("docs", "plain"), server("broken", sealed)]);
+    h.drain_events();
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "opencode", ""))
+        .expect("start");
+    h.service.flush_runtime_events("t");
+    let warning = |names: &str| {
+        json!(format!(
+            "A saved secret could not be opened, so this chat runs without these MCP servers: {names}. Enter the secret again in Settings."
+        ))
+    };
+    assert_eq!(warning_messages(&h.drain_events()), [warning("broken")]);
+    assert_eq!(h.backend.opened_configs()[0].user_mcp_servers.len(), 1);
+
+    // Said again only when the set of servers changes.
+    let handle: Arc<dyn ProviderSessionHandle> = h.backend.latest_handle();
+    let turn = || {
+        {
+            let mut state = lock_unpoisoned(&h.service.inner.state);
+            let session = state.sessions.get_mut("t").expect("session");
+            session.update_config(&json!({}));
+            session.active_turn_id = Some("turn".to_owned());
+        }
+        h.service
+            .inner
+            .start_structured_turn(&handle, "t", "turn", "hello", &json!({}), None)
+            .expect("turn");
+        h.service.flush_runtime_events("t");
+        warning_messages(&h.drain_events())
+    };
+    assert!(turn().is_empty());
+    save(vec![server("broken", sealed), server("other", sealed)]);
+    assert_eq!(turn(), [warning("broken, other")]);
 }
 
 #[test]
