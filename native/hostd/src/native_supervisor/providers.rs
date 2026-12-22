@@ -119,6 +119,7 @@ pub(super) use deepseek::deepseek_home_location as is_home_location;
 use deepseek::*;
 use devin::*;
 pub(crate) use mcp_config::*;
+pub(crate) use mcp_delivery::unreachable_in_wsl;
 use muse::*;
 use opencode::*;
 use opencode_goals::*;

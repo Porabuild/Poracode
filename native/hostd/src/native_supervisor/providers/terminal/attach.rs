@@ -52,48 +52,7 @@ pub(crate) type TerminalAttachFn = fn(TerminalAttach<'_>) -> Result<TerminalAtta
 impl TerminalAttach<'_> {
     /// Built-in and saved servers in one shape, with unique names.
     pub(super) fn servers(&self) -> Result<Vec<UserMcpServer>, String> {
-        let builtins = self.builtins.iter().map(|server| {
-            let (name, transport) = match server {
-                McpServer::Stdio {
-                    name,
-                    command,
-                    args,
-                    env,
-                } => (
-                    name,
-                    UserMcpTransport::Stdio {
-                        command: command.clone(),
-                        args: args.clone(),
-                        env: env
-                            .iter()
-                            .map(|entry| (entry.name.clone(), entry.value.clone()))
-                            .collect(),
-                        cwd: None,
-                    },
-                ),
-                McpServer::Http { name, url, headers } | McpServer::Sse { name, url, headers } => {
-                    let url = url.clone();
-                    let headers = headers
-                        .iter()
-                        .map(|entry| (entry.name.clone(), entry.value.clone()))
-                        .collect();
-                    let transport = if matches!(server, McpServer::Http { .. }) {
-                        UserMcpTransport::Http { url, headers }
-                    } else {
-                        UserMcpTransport::Sse { url, headers }
-                    };
-                    (name, transport)
-                }
-            };
-            UserMcpServer {
-                id: name.clone(),
-                name: name.clone(),
-                timeout_ms: 30_000,
-                disabled_tools: Vec::new(),
-                approval_mode: None,
-                transport,
-            }
-        });
+        let builtins = self.builtins.iter().map(UserMcpServer::from_builtin);
         let servers: Vec<_> = builtins.chain(self.users.iter().cloned()).collect();
         let mut names = BTreeSet::new();
         if servers

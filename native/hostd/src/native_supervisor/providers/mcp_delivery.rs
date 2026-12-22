@@ -80,6 +80,15 @@ pub(super) fn warn_undelivered(
     }));
 }
 
+/// The notice for servers an agent inside a WSL distribution cannot be given.
+pub(crate) fn unreachable_in_wsl(agent: &str, servers: &[String], reason: &str) -> String {
+    format!(
+        "{agent} cannot reach MCP servers from inside WSL, so this chat started without them: {}.{}{reason}",
+        servers.join(", "),
+        if reason.is_empty() { "" } else { " " },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]

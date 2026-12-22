@@ -304,6 +304,10 @@ struct LiveThreadSession {
     pending_requests: BTreeMap<String, PendingServerRequest>,
     voice_connection: Option<VoiceConnection>,
     background_tasks: Vec<Value>,
+    /// Held so the WSL MCP relay can read them while the session lives.
+    _relay_files: Vec<super::private_mcp::PrivateMcpFile>,
+    /// Saved MCP servers the chat already said it cannot be given.
+    unreachable_mcp: Vec<String>,
 }
 
 impl LiveThreadSession {

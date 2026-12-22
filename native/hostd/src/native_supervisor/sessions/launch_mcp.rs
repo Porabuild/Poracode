@@ -3,10 +3,28 @@
 use super::super::providers::{HookCommand, TerminalAttach, terminal_provider};
 use super::*;
 
+/// Whether a structured launch in a distribution can be given MCP servers
+/// through the Windows relay.
 pub(super) fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
+    match lane {
+        RuntimeLane::CodexJsonRpc => true,
+        RuntimeLane::NodeSidecar => super::super::providers::sidecar_reaches_wsl_mcp(provider),
+        lane => takes_stdio_at_open(lane),
+    }
+}
+
+/// Protocols that receive stdio MCP servers when the session opens and keep
+/// them: the host hands these every server as a relay. The others change
+/// servers between turns, which the relay does not do yet.
+pub(super) fn takes_stdio_at_open(lane: RuntimeLane) -> bool {
     matches!(
-        (lane, provider),
-        (RuntimeLane::CodexJsonRpc, "codex") | (RuntimeLane::NodeSidecar, "claude")
+        lane,
+        RuntimeLane::Acp
+            | RuntimeLane::AntigravityAcp
+            | RuntimeLane::GrokAcp
+            | RuntimeLane::DevinAcp
+            | RuntimeLane::MuseMsp
+            | RuntimeLane::PiJsonl
     )
 }
 
@@ -18,6 +36,39 @@ pub(super) struct LaunchMcp {
     pub(super) browser_access: Vec<(&'static str, super::super::browser_mcp::BrowserAccess)>,
     pub(super) builtins: Vec<McpServer>,
     pub(super) users: Vec<super::super::user_mcp::UserMcpServer>,
+    /// Relay configurations, which live as long as the session.
+    pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
+    /// Why the chat starts without servers it asked for.
+    pub(super) warning: Option<String>,
+    /// Saved servers the session cannot be given, already reported.
+    pub(super) unreachable: Vec<String>,
+}
+
+impl LaunchMcp {
+    /// Replace every server with a relay the agent in `distro` can start. Where
+    /// that fails the chat starts without them and says so.
+    pub(super) fn relay_into_wsl(&mut self, distro: &str, linux_cwd: &str, agent: &str) {
+        match super::super::wsl_mcp::relay_as_stdio(distro, &self.builtins, &self.users, linux_cwd)
+        {
+            Ok((users, files)) => {
+                self.users = users;
+                self.files = files;
+            }
+            Err(error) => {
+                let names: Vec<_> = self
+                    .builtins
+                    .iter()
+                    .map(|server| super::super::user_mcp::UserMcpServer::from_builtin(server).name)
+                    .chain(self.users.iter().map(|server| server.name.clone()))
+                    .collect();
+                self.warning = Some(super::super::providers::unreachable_in_wsl(
+                    agent, &names, &error,
+                ));
+                self.users.clear();
+            }
+        }
+        self.builtins.clear();
+    }
 }
 
 #[derive(Default)]
@@ -68,6 +119,22 @@ impl TerminalMcpLaunch {
 }
 
 impl ThreadSessionInner {
+    /// The thread's saved servers by name, for a session that can be given none.
+    pub(super) fn saved_mcp_names(
+        &self,
+        settings: &Value,
+        thread_id: &str,
+        config: &Value,
+    ) -> Result<Vec<String>, String> {
+        let (servers, _) = super::super::user_mcp::resolve(
+            &self.db,
+            settings,
+            thread_id,
+            &config["mcpServerOverrides"],
+        )?;
+        Ok(servers.into_iter().map(|server| server.name).collect())
+    }
+
     pub(super) fn resolve_mcp_servers(
         &self,
         settings: &Value,

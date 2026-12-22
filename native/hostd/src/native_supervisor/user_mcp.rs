@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use poracode_supervisor::RuntimeLane;
+use poracode_supervisor::acp_client::McpServer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
@@ -25,6 +26,50 @@ pub enum McpApprovalMode {
 }
 
 impl UserMcpServer {
+    /// A built-in server in the shape of a saved one.
+    pub(super) fn from_builtin(server: &McpServer) -> Self {
+        let (name, transport) = match server {
+            McpServer::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => (
+                name,
+                UserMcpTransport::Stdio {
+                    command: command.clone(),
+                    args: args.clone(),
+                    env: env
+                        .iter()
+                        .map(|entry| (entry.name.clone(), entry.value.clone()))
+                        .collect(),
+                    cwd: None,
+                },
+            ),
+            McpServer::Http { name, url, headers } | McpServer::Sse { name, url, headers } => {
+                let url = url.clone();
+                let headers = headers
+                    .iter()
+                    .map(|entry| (entry.name.clone(), entry.value.clone()))
+                    .collect();
+                let transport = if matches!(server, McpServer::Http { .. }) {
+                    UserMcpTransport::Http { url, headers }
+                } else {
+                    UserMcpTransport::Sse { url, headers }
+                };
+                (name, transport)
+            }
+        };
+        Self {
+            id: name.clone(),
+            name: name.clone(),
+            timeout_ms: 30_000,
+            disabled_tools: Vec::new(),
+            approval_mode: None,
+            transport,
+        }
+    }
+
     pub(super) fn settings_name(&self) -> String {
         let normalized = self.name.replace('.', "_");
         let normalized = normalized.trim_matches('_');

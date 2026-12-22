@@ -371,7 +371,7 @@ impl WslSidecarMcp {
             self.grants.clear();
             return Ok(Vec::new());
         }
-        if provider_id != "claude" {
+        if !sidecar_reaches_wsl_mcp(provider_id) {
             return Err("This sidecar MCP configuration is unsupported in WSL.".into());
         }
         let builtin_servers = sidecar_mcp_servers(provider_id, &[], builtins)?;
@@ -523,6 +523,11 @@ pub(super) fn sidecar_mcp_servers(
         }));
     }
     Ok(mcp_servers)
+}
+
+/// Whether this provider's SDK can be given MCP servers inside a distribution.
+pub(crate) fn sidecar_reaches_wsl_mcp(provider_id: &str) -> bool {
+    provider_id == "claude"
 }
 
 pub(crate) fn sidecar_wsl_location(

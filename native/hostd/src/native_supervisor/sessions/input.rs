@@ -616,7 +616,7 @@ impl ThreadSessionInner {
             };
             let stale = || "Session changed before MCP refresh.".to_owned();
             let mut mcp = LaunchMcp::default();
-            let (scope, title, policies) = {
+            let (scope, title, policies, launched_in_wsl) = {
                 let mut state = lock_unpoisoned(&self.state);
                 let session = state
                     .sessions
@@ -693,9 +693,34 @@ impl ThreadSessionInner {
                     scope,
                     session.mcp_title.clone(),
                     (disabled, session.disabled_built_in_mcp_tools.clone()),
+                    session.wsl_launch,
                 )
             };
-            let mut servers = self.resolve_mcp_servers(&settings, thread_id, config, scope)?;
+            // A chat in a distribution runs on without servers it cannot be
+            // given, and says so when that set changes.
+            let mut servers = if scope == McpScope::WslUnsupported && launched_in_wsl {
+                let names = self.saved_mcp_names(&settings, thread_id, config)?;
+                let unreported = lock_unpoisoned(&self.state)
+                    .sessions
+                    .get_mut(thread_id)
+                    .filter(current)
+                    .map(|session| {
+                        let changed = session.unreachable_mcp != names;
+                        session.unreachable_mcp.clone_from(&names);
+                        (changed && !names.is_empty()).then(|| session.agent_kind.clone())
+                    })
+                    .ok_or_else(stale)?;
+                if let Some(agent) = unreported {
+                    let message = super::super::providers::unreachable_in_wsl(&agent, &names, "");
+                    self.emit_runtime_event(
+                        thread_id,
+                        json!({"type":"warning", "threadId":thread_id, "message":message}),
+                    );
+                }
+                Vec::new()
+            } else {
+                self.resolve_mcp_servers(&settings, thread_id, config, scope)?
+            };
             if scope == McpScope::Local {
                 super::super::user_mcp::prepare_relays(&mut servers, handle.lane())?;
             }

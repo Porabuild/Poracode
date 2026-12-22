@@ -1102,6 +1102,8 @@ fn wsl_mcp_resolves_saved_and_remote_plugin_servers_only_on_supported_lanes() {
     assert!(supports_wsl_relay(RuntimeLane::NodeSidecar, "claude"));
     assert!(!supports_wsl_relay(RuntimeLane::NodeSidecar, "cursor"));
     assert!(!supports_wsl_relay(RuntimeLane::ClaudeStreamJson, "claude"));
+    assert!(supports_wsl_relay(RuntimeLane::Acp, "any"));
+    assert!(!supports_wsl_relay(RuntimeLane::OpenCodeHttpSse, "any"));
     let h = Harness::new(Vec::new());
     let plugin = h._dir.path().join("plugins/demo");
     std::fs::create_dir_all(&plugin).unwrap();
@@ -1175,10 +1177,10 @@ fn opencode_refresh_checks_launch_scope_and_current_handle() {
         0, &h.events,
     ).expect("project");
     h.db.upsert_thread(
-        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"mock-acp", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"opencode", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
         0, &h.events,
     ).expect("thread");
-    let mut payload = gui_start_payload("t", "mock-acp", "");
+    let mut payload = gui_start_payload("t", "opencode", "");
     payload["projectLocation"] = json!({"kind":"wsl","linuxPath":"/tmp","distro":"fixture"});
     h.service.dispatch("startThread", &payload).expect("start");
     let old: Arc<dyn ProviderSessionHandle> = h.backend.latest_handle();
@@ -1200,8 +1202,19 @@ fn opencode_refresh_checks_launch_scope_and_current_handle() {
             .inner
             .start_structured_turn(handle, "t", "turn", "hello", config, None)
     };
-    assert!(refresh(&old, &json!({})).unwrap_err().contains("WSL"));
-    let local = gui_start_payload("t", "mock-acp", "");
+    // The chat runs on without the server, and says so once.
+    h.drain_events();
+    refresh(&old, &json!({})).expect("turn without the server");
+    refresh(&old, &json!({})).expect("turn without the server");
+    h.service.flush_runtime_events("t");
+    let warnings = warning_messages(&h.drain_events());
+    assert_eq!(
+        warnings,
+        [json!(
+            "opencode cannot reach MCP servers from inside WSL, so this chat started without them: docs."
+        )]
+    );
+    let local = gui_start_payload("t", "opencode", "");
     h.service.dispatch("startThread", &local).expect("replace");
     assert!(
         refresh(&old, &json!({}))
@@ -1226,6 +1239,49 @@ fn opencode_refresh_checks_launch_scope_and_current_handle() {
         })
         .collect();
     assert_eq!(reloads, [vec![], vec!["docs".to_owned()]]);
+}
+
+/// The messages of the warnings put in a chat.
+fn warning_messages(published: &[Value]) -> Vec<Value> {
+    published
+        .iter()
+        .filter_map(|batch| batch["events"].as_array())
+        .flatten()
+        .filter(|event| event["type"] == "warning")
+        .map(|event| event["message"].clone())
+        .collect()
+}
+
+#[test]
+fn a_wsl_chat_without_the_relay_starts_and_names_the_servers_it_lacks() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("project");
+    h.db.upsert_thread(
+        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"opencode", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("thread");
+    h.db.update_shared_settings(
+        &json!({"mcpServers":[{"id":"docs","name":"docs","enabled":true,
+            "transport":{"type":"stdio","command":"docs-server","args":[]}}]}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    let mut payload = gui_start_payload("t", "opencode", "");
+    payload["projectLocation"] = json!({"kind":"wsl","linuxPath":"/tmp","distro":"fixture"});
+    h.service.dispatch("startThread", &payload).expect("start");
+    h.service.flush_runtime_events("t");
+    let warnings = warning_messages(&h.drain_events());
+    assert_eq!(
+        warnings,
+        [json!(
+            "opencode cannot reach MCP servers from inside WSL, so this chat started without them: docs."
+        )]
+    );
 }
 
 #[test]
