@@ -74,8 +74,13 @@ impl Removals {
         }
     }
 
-    pub(crate) fn remove_threads(&self, ids: &[String]) -> Claim<'_> {
-        self.claim(&mut self.lock(), Kind::Thread, ids.to_vec())
+    /// `None` when a removal of one of the threads is running already.
+    pub(crate) fn remove_threads(&self, ids: &[String]) -> Option<Claim<'_>> {
+        let mut state = self.lock();
+        if ids.iter().any(|id| state.threads.contains_key(id)) {
+            return None;
+        }
+        Some(self.claim(&mut state, Kind::Thread, ids.to_vec()))
     }
 
     /// Returns once the worktrees already being prepared for the project exist,

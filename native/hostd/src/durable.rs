@@ -438,9 +438,11 @@ impl DurableServices {
         if !workers.is_empty() {
             return Ok(());
         }
-        self.db
-            .execute_op("normalize_schedule_ids", &json!({}))
-            .map_err(|e| e.message)?;
+        for repair in ["normalize_schedule_ids", "repair_project_paths"] {
+            self.db
+                .execute_op(repair, &json!({}))
+                .map_err(|e| e.message)?;
+        }
         self.recover_schedules()?;
         workers.push(spawn_schedule_observer(Arc::clone(self))?);
         workers.push(spawn_schedule_timer(Arc::clone(self))?);

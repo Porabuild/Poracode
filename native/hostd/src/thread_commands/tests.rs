@@ -647,3 +647,41 @@ fn a_thread_cannot_start_while_its_worktree_is_removed() {
     assert!(during.get());
     assert!(!refused(), "released when the command ends");
 }
+
+#[test]
+fn a_thread_being_removed_is_not_deleted_a_second_time() {
+    let host = Host::new();
+    host.in_tree("a", "tree", "feature");
+    host.tree("tree", "feature", false);
+    let path = host.path("tree");
+    let seconds = RefCell::new(Vec::new());
+    let reply = |method: &str, _: &Value| {
+        if method == "gitRemoveWorktree" {
+            let ids = owned(&["a"]);
+            let bulk = RemoveThreads {
+                thread_ids: &ids,
+                archive: false,
+                worktrees: false,
+            };
+            seconds.borrow_mut().extend([
+                host.run(|c| c.delete("a")),
+                host.run(|c| c.delete_worktree_group("p", &path, &ids)),
+                host.run(|c| c.remove_threads(&bulk)),
+            ]);
+        }
+        None
+    };
+    host.run_with(reply, |c| {
+        c.delete_worktree_group("p", &path, &owned(&["a"]))
+    })
+    .unwrap();
+    let codes: Vec<_> = seconds
+        .into_inner()
+        .into_iter()
+        .map(|result| result.err().map(|error| (error.status, error.code)))
+        .collect();
+    let refused = Some((409, "thread_removal_in_progress".to_owned()));
+    assert_eq!(codes, [refused.clone(), refused.clone(), refused]);
+    // Once the removal is over, deleting again is still accepted.
+    host.run(|c| c.delete("a")).unwrap();
+}

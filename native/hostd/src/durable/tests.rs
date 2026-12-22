@@ -1367,3 +1367,27 @@ mod housekeeping_tests {
         );
     }
 }
+
+#[test]
+fn project_rows_saved_with_a_verbatim_prefix_match_their_folder_after_startup() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease) = test_services(tmp.path());
+    let location = |path: &str| json!({ "kind": "windows", "path": path });
+    let old = json!({ "project": {
+        "id": "p", "name": "P", "createdAt": "2026-01-01T00:00:00.000Z",
+        "location": location(r"\\?\C:\work\app"),
+    }, "sortOrder": 0 });
+    svc.db.execute_op("upsert_project", &old).expect("old row");
+
+    svc.start_background_loops().expect("start");
+
+    let found = svc
+        .db
+        .execute_op(
+            "read_project_by_location",
+            &json!({ "location": location(r"C:\work\app") }),
+        )
+        .expect("lookup");
+    assert_eq!(found["id"], "p");
+    svc.shutdown();
+}

@@ -401,8 +401,8 @@ pub(super) fn download(http: &dyn Fetch, entry: &Value, staged: &Path) -> Result
     }
 
     let skill_file = staged.join(SKILL_FILE_NAME);
-    let (name, description) = read_skill_frontmatter(&skill_file, skill_id);
-    if let (false, reason) = validate_skill_file(&skill_file, skill_id, &name, &description) {
+    let metadata = read_skill_frontmatter(&skill_file, skill_id);
+    if let (false, reason) = validate_skill_file(&skill_file, skill_id, &metadata) {
         return Err(format!(
             "Cannot install an invalid skill ({}).",
             reason.unwrap_or("invalid")

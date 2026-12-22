@@ -1242,6 +1242,32 @@ fn status_wsl_distro(status: &Value) -> Option<&str> {
         .or_else(|| status["wslDistro"].as_str())
 }
 
+/// The skill names the accepted status of `agent_kind` reports as disabled,
+/// on this host or in `wsl_distro`.
+pub(super) fn disabled_skill_names(
+    statuses: &AcceptedStatuses,
+    agent_kind: &str,
+    wsl_distro: Option<&str>,
+) -> Vec<String> {
+    let guard = statuses.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = if wsl_distro.is_some() {
+        &guard.1
+    } else {
+        &guard.0
+    };
+    rows.iter()
+        .find(|row| {
+            row["kind"] == agent_kind
+                && wsl_distro.is_none_or(|distro| status_wsl_distro(row) == Some(distro))
+        })
+        .and_then(|row| row["capabilities"]["disabledSkillNames"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
 fn normalize_cached_wsl_status(mut item: Value) -> Value {
     if let Some(obj) = item.as_object_mut()
         && let Some(distro) = obj.remove("wslDistro")

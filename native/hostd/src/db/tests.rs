@@ -2133,3 +2133,35 @@ fn deleting_a_chat_keeps_its_unread_notes_only_when_the_user_asked() {
     db.delete_project("p", &events).expect("delete");
     assert_eq!(spooled(), ["single", "reviewed", "with-project"]);
 }
+
+#[test]
+fn a_forced_exit_saves_queued_states_and_keeps_crash_evidence() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let path = dir.path().join("host.sqlite");
+    let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+    let epoch = db.arm_runtime_persistence_epoch().expect("arm");
+    db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+    let external = rusqlite::Connection::open(&path).expect("external");
+    external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+    db.persist_thread_state_event(
+        &json!({"threadId":"t","status":"error","attention":"error","updatedAt":"2040-01-01"}),
+    )
+    .expect("defer");
+    external.execute_batch("ROLLBACK").expect("release");
+
+    db.flush_pending_writes();
+
+    let stored: (String, i64, i64) = external
+        .query_row(
+            "SELECT status, epoch, armed FROM threads, runtime_persistence_epoch WHERE threads.id='t'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("stored");
+    assert_eq!(stored, ("error".to_owned(), epoch, 1));
+}

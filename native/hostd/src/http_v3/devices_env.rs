@@ -704,6 +704,9 @@ fn map_experiment_refusal(status: &str) -> V3Response {
         ),
         "not_found" => V3Response::error(404, "experiment_not_found", "Experiment not found."),
         "project_missing" => V3Response::error(404, "project_not_found", "Project not found."),
+        "project_removing" => {
+            V3Response::error(409, "project_removing", "This project is being removed.")
+        }
         "project_mismatch" => V3Response::error(
             409,
             "experiment_project_mismatch",

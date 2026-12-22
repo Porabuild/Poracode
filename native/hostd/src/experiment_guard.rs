@@ -12,6 +12,7 @@ use crate::db::EmbeddedDb;
 use crate::http_v3::workspace::normalize_posix_path;
 use crate::removals::Claim;
 use crate::worktree_location::thread_location;
+use poracode_hostdb_writer::writer::OpError;
 
 #[cfg(test)]
 mod tests;
@@ -163,6 +164,24 @@ pub fn check_procedure(db: &EmbeddedDb, procedure: &str, payload: &Value) -> Out
         }
     });
     if owned { Err(owned_error()) } else { Ok(()) }
+}
+
+/// The project whose removal an experiment intent has to stay out of. `None`
+/// for the removal's own cleanup (`remove-project`) and for a command whose
+/// record is unknown, which the writer refuses itself.
+pub(crate) fn intent_project(db: &EmbeddedDb, input: &Value) -> Result<Option<String>, OpError> {
+    let command = &input["command"];
+    let project = match command["kind"].as_str() {
+        Some("create" | "replace") => command["record"]["projectId"].clone(),
+        Some("remove") => match command["experimentId"].as_str() {
+            Some(id) => db.execute_op("experiment_snapshot", &json!({ "ids": [id] }))?["records"]
+                [id]["projectId"]
+                .clone(),
+            None => Value::Null,
+        },
+        _ => Value::Null,
+    };
+    Ok(project.as_str().map(str::to_owned))
 }
 
 /// Refuses to create worktrees for an experiment that was removed while its

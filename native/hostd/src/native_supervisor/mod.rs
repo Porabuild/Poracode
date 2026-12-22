@@ -257,9 +257,20 @@ impl NativeSupervisor {
             mcp = mcp.with_settings(Arc::clone(auth));
         }
         let mcp = Arc::new(mcp);
+        let mut detection_usage =
+            DetectionUsageService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
+        if let Some(auth) = &settings {
+            detection_usage = detection_usage.with_settings(Arc::clone(auth));
+        }
         let skills_plugins = Arc::new(
             SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events))
                 .with_mcp(Arc::clone(&mcp))
+                .with_disabled_skill_names({
+                    let statuses = detection_usage.routing_statuses();
+                    move |agent_kind, distro| {
+                        detection_usage::disabled_skill_names(&statuses, agent_kind, distro)
+                    }
+                })
                 .with_installed_plugins({
                     let (settings, db) = (settings.clone(), Arc::clone(&db));
                     move || {
@@ -273,11 +284,6 @@ impl NativeSupervisor {
                     }
                 }),
         );
-        let mut detection_usage =
-            DetectionUsageService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
-        if let Some(auth) = &settings {
-            detection_usage = detection_usage.with_settings(Arc::clone(auth));
-        }
         let terminal = Arc::new(terminal.with_routing_statuses(detection_usage.routing_statuses()));
 
         let claude_spike = matches!(

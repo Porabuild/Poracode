@@ -305,6 +305,46 @@ pub fn cloexec_pipe(
     Ok((read_fd, write_fd))
 }
 
+/// Bounds the cleanup that follows a shutdown request. A process still alive
+/// `deadline` after `signal` gets `flush_grace` to save pending writes, then
+/// `exit` runs whether or not that finished. Nothing disarms it: a cleanup that
+/// ends the process first takes these threads with it.
+pub fn enforce_exit_deadline(
+    signal: &'static ShutdownSignal,
+    deadline: Duration,
+    flush_grace: Duration,
+    flush: impl FnOnce() + Send + 'static,
+    exit: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    let watch = move || {
+        signal.wait();
+        std::thread::sleep(deadline);
+        // On its own thread: a hung cleanup may be blocked writing to stderr.
+        let _ = std::thread::Builder::new().spawn(move || {
+            eprintln!(
+                "poracode-hostd: shutdown exceeded its {}ms deadline; forcing exit",
+                deadline.as_millis()
+            );
+        });
+        let (done, flushed) = std::sync::mpsc::channel();
+        let flusher = std::thread::Builder::new()
+            .name("hostd-exit-flush".into())
+            .spawn(move || {
+                flush();
+                let _ = done.send(());
+            });
+        if flusher.is_ok() {
+            // A timeout or a panic both leave nothing more to wait for.
+            let _ = flushed.recv_timeout(flush_grace);
+        }
+        exit();
+    };
+    std::thread::Builder::new()
+        .name("hostd-exit-deadline".into())
+        .spawn(watch)
+        .map(drop)
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
@@ -376,6 +416,47 @@ mod tests {
             Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset),
             Ok(n) => assert_eq!(n, 0),
         }
+    }
+
+    #[test]
+    fn a_hung_cleanup_is_flushed_then_ended_after_the_deadline() {
+        let signal: &'static ShutdownSignal = Box::leak(Box::new(ShutdownSignal::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let flushed = tx.clone();
+        enforce_exit_deadline(
+            signal,
+            Duration::from_millis(100),
+            Duration::from_secs(5),
+            move || flushed.send("flush").expect("receiver"),
+            move || tx.send("exit").expect("receiver"),
+        )
+        .expect("watchdog");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        let requested = Instant::now();
+        signal.trigger();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok("flush"));
+        assert!(requested.elapsed() >= Duration::from_millis(100));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok("exit"));
+    }
+
+    #[test]
+    fn a_hung_flush_does_not_hold_off_the_exit() {
+        let signal: &'static ShutdownSignal = Box::leak(Box::new(ShutdownSignal::new()));
+        let (release, hung) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = std::sync::mpsc::channel();
+        enforce_exit_deadline(
+            signal,
+            Duration::ZERO,
+            Duration::from_millis(100),
+            move || {
+                let _ = hung.recv();
+            },
+            move || tx.send(()).expect("receiver"),
+        )
+        .expect("watchdog");
+        signal.trigger();
+        rx.recv_timeout(Duration::from_secs(5)).expect("exit");
+        drop(release);
     }
 
     #[test]

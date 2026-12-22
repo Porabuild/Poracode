@@ -1,6 +1,7 @@
 //! Archiving and deleting threads together with the worktrees they own.
 
 use super::*;
+use crate::removals::Claim;
 
 const REMOVAL_ATTEMPTS: usize = 3;
 /// How long a removal waits for the source host to name a branch's pull request.
@@ -21,6 +22,7 @@ struct Worktree {
 impl ThreadCommands<'_> {
     pub fn delete(&self, thread_id: &str) -> Outcome<()> {
         experiment_guard::refuse_candidates(self.db, [thread_id])?;
+        let _removing = self.claim_removal(&[thread_id.to_owned()])?;
         self.delete_row(thread_id)?;
         self.publish_deleted(&[thread_id.to_owned()]);
         self.close_thread(thread_id);
@@ -56,6 +58,7 @@ impl ThreadCommands<'_> {
             return Ok(());
         }
 
+        let _removing = self.claim_removal(ids)?;
         self.refuse_running_revert(ids)?;
         let mut kept: HashSet<String> = HashSet::new();
         let mut deleted: Vec<String> = Vec::new();
@@ -97,6 +100,8 @@ impl ThreadCommands<'_> {
         thread_ids: &[String],
     ) -> Outcome<()> {
         experiment_guard::refuse_candidates(self.db, thread_ids.iter().map(String::as_str))?;
+        // Held until the rows are gone, so a stopped thread cannot start again.
+        let _removing = self.claim_removal(thread_ids)?;
         self.project(&json!(project_id))?;
         self.require_linked_threads(project_id, &[path.to_owned()], thread_ids)?;
         self.refuse_running_revert(thread_ids)?;
@@ -105,14 +110,27 @@ impl ThreadCommands<'_> {
         Ok(())
     }
 
+    /// Refuses a second removal while one of these threads is being removed.
+    fn claim_removal(&self, thread_ids: &[String]) -> Outcome<Claim<'_>> {
+        self.db
+            .removals()
+            .remove_threads(thread_ids)
+            .ok_or_else(|| {
+                CommandError::new(
+                    409,
+                    "thread_removal_in_progress",
+                    "Thread removal is in progress.",
+                )
+            })
+    }
+
+    /// The caller holds the removal claim on `thread_ids`.
     fn remove_worktree_group(
         &self,
         project_id: &str,
         path: &str,
         thread_ids: &[String],
     ) -> Outcome<()> {
-        // Held until the rows are gone, so a stopped thread cannot start again.
-        let _removing = self.db.removals().remove_threads(thread_ids);
         for id in thread_ids {
             self.stop_thread(id)?;
         }
