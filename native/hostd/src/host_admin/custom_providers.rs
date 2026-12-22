@@ -1,9 +1,8 @@
 //! Custom native ACP agents: `acp-generic` instances that the registry did
 //! not install (`hostCustomProviders`).
 
-use super::providers::{remove_instance_settings, saved_instances};
 use super::*;
-use crate::agent_profiles;
+use crate::agent_profiles::{self, remove_instance_settings, saved_instances};
 
 const DRIVER: &str = "acp-generic";
 /// Sealed values by name; `None` removes the name.
@@ -198,7 +197,7 @@ impl HostAdminService {
             return Err(STALE_REGISTRATION.to_owned());
         }
         let kinds: HashSet<String> = [format!("{DRIVER}:{id}")].into();
-        let patch = remove_instance_settings(&snapshot.settings, id, kinds.clone(), kinds);
+        let patch = remove_instance_settings(&snapshot.settings, id, &kinds.clone(), kinds);
         agent_profiles::assert_dependencies(
             &saved_instances(&snapshot.settings),
             &saved_instances(&patch),

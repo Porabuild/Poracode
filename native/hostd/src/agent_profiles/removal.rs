@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
-use super::{ProfileDriver, profile_driver};
+use super::profile_driver;
 
 /// Fields keyed by agent kind.
 const KIND_KEYED_FIELDS: [&str; 4] = [
@@ -23,23 +23,26 @@ pub(crate) fn saved_instances(settings: &Map<String, Value>) -> Map<String, Valu
         .unwrap_or_default()
 }
 
-/// The changed settings fields after removing `instance_id`.
+/// The changed settings fields after removing `instance_id`: `kinds` are the
+/// agent kinds it owned, `visibility` its keys in the hidden models.
 pub(crate) fn remove_instance_settings(
     settings: &Map<String, Value>,
     instance_id: &str,
-    driver: &ProfileDriver,
+    kinds: &HashSet<String>,
+    mut visibility: HashSet<String>,
 ) -> Map<String, Value> {
     let mut instances = saved_instances(settings);
     instances.remove(instance_id);
-    let kinds: HashSet<String> = driver.owned_kinds(instance_id).into_iter().collect();
-    let mut visibility: HashSet<String> = driver.visibility_keys(instance_id).into_iter().collect();
     // A profile id can end in a variant suffix, so a survivor may spell the
     // same key: keep its choices.
     for (id, instance) in &instances {
-        if let Some(driver) = instance["driver"].as_str().and_then(profile_driver) {
-            for key in driver.visibility_keys(id) {
-                visibility.remove(&key);
-            }
+        let driver = instance["driver"].as_str().unwrap_or_default();
+        let survivor = match profile_driver(driver) {
+            Some(driver) => driver.visibility_keys(id),
+            None => vec![format!("{driver}:{id}")],
+        };
+        for key in survivor {
+            visibility.remove(&key);
         }
     }
     let removed = |value: &Value| value.as_str().is_some_and(|kind| kinds.contains(kind));
@@ -70,7 +73,7 @@ pub(crate) fn remove_instance_settings(
                     items.retain(|item| !removed(&item["agentKind"]));
                 }
             }
-            field if KIND_KEYED_FIELDS.contains(&field) => retain_keys(&mut next, &kinds),
+            field if KIND_KEYED_FIELDS.contains(&field) => retain_keys(&mut next, kinds),
             _ => continue,
         }
         if next != *value {

@@ -19,7 +19,7 @@ use crate::managed_secret::{is_redacted_secret, is_sealed_secret};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
-pub(crate) use removal::saved_instances;
+pub(crate) use removal::{remove_instance_settings, saved_instances};
 
 type ConfigCheck = fn(&Map<String, Value>) -> Result<(), String>;
 

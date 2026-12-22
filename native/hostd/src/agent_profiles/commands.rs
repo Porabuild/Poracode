@@ -138,7 +138,12 @@ pub(crate) fn plan(
         }
         ProfileCommand::Remove { instance_id } => {
             let (_, driver) = saved_profile(&instances, instance_id)?;
-            let patch = removal::remove_instance_settings(settings, instance_id, driver);
+            let patch = removal::remove_instance_settings(
+                settings,
+                instance_id,
+                &driver.owned_kinds(instance_id).into_iter().collect(),
+                driver.visibility_keys(instance_id).into_iter().collect(),
+            );
             check_dependencies(&instances, &removal::saved_instances(&patch))?;
             return Ok((patch, None));
         }

@@ -1,7 +1,8 @@
 //! Provider inventory, profiles and installs.
 
 use super::*;
-use crate::agent_profiles::{self, ProfileDriver};
+use crate::agent_profiles::commands::{CreateProfile, ProfileCommand, Secrets, plan};
+use crate::agent_profiles::{self, ProfileDriver, remove_instance_settings, saved_instances};
 use crate::native_supervisor::detection::status_cache::{
     MIN_COMPAT_STATUS_CACHE_VERSION, STATUS_CACHE_VERSION, read_status_cache_at,
     status_cache_path_for,
@@ -10,14 +11,6 @@ use crate::native_supervisor::detection::status_cache::{
 const MAX_OBSERVATION_CACHE_BYTES: u64 = 8 * 1024 * 1024;
 const PROFILE_MISSING: &str =
     "Profile not found. Run providers list; registry agents are not saved profiles.";
-
-/// Settings fields keyed by agent kind that a removed profile leaves behind.
-const KIND_KEYED_FIELDS: [&str; 4] = [
-    "providerConfigs",
-    "providerModelPreferences",
-    "agentSettings",
-    "lastPresentationModeByAgent",
-];
 
 /// What the saved status cache can say without starting discovery.
 struct Observation {
@@ -169,8 +162,7 @@ impl HostAdminService {
             .collect();
         let settings = self.read_settings_map()?;
         let current = saved_instances(&settings);
-        let (profile_id, next) = self.with_new_profile(&current, profile, &environment)?;
-        agent_profiles::assert_dependencies(&current, &next)?;
+        let (profile_id, _) = self.with_new_profile(&current, profile, &environment)?;
         // Echo the requested spelling: older CLIs compare it.
         Ok(json!({ "checked": true, "profileId": profile_id, "driver": driver }))
     }
@@ -200,7 +192,6 @@ impl HostAdminService {
         self.edit_settings_field("agentInstances", is_active, |current| {
             let current = current.as_object().cloned().unwrap_or_default();
             let (id, next) = self.with_new_profile(&current, profile, &environment)?;
-            agent_profiles::assert_dependencies(&current, &next)?;
             profile_id = id;
             Ok(Value::Object(next))
         })?;
@@ -216,37 +207,25 @@ impl HostAdminService {
     ) -> Result<(String, Map<String, Value>), String> {
         let id = req_nonempty_str(profile, "id", 120)?;
         validate_agent_instance_id(id)?;
-        let requested = req_nonempty_str(profile, "driver", 64)?;
-        let config = profile.get("config").filter(|config| !config.is_null());
-        let driver = agent_profiles::profile_driver(requested);
-        if let Some(driver) = driver {
-            driver.validate_config(config)?;
-        }
-        if current.contains_key(id) {
-            return Err(format!("Agent profile already exists: {id}"));
-        }
-        let driver =
-            driver.ok_or_else(|| format!("Driver does not support profiles: {requested}"))?;
-        let display_name = profile
-            .get("displayName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| "Agent profiles require a name.".to_owned())?;
-        let mut instance = Map::new();
-        instance.insert("id".to_owned(), json!(id));
-        instance.insert("driver".to_owned(), json!(driver.driver));
-        instance.insert("displayName".to_owned(), json!(display_name));
-        if let Some(config) = config {
-            instance.insert("config".to_owned(), config.clone());
-        }
-        let environment = self.save_profile_environment(driver, environment, None)?;
-        if !environment.is_empty() {
-            instance.insert("environment".to_owned(), Value::Object(environment));
-        }
-        let mut next = current.clone();
-        next.insert(id.to_owned(), Value::Object(instance));
-        Ok((id.to_owned(), next))
+        let command = ProfileCommand::Create {
+            payload: CreateProfile {
+                driver: req_nonempty_str(profile, "driver", 64)?.to_owned(),
+                id: id.to_owned(),
+                display_name: opt_str(profile, "displayName")
+                    .unwrap_or_default()
+                    .to_owned(),
+                environment: Some(environment.clone()),
+                config: profile.get("config").cloned(),
+            },
+        };
+        let secrets = Secrets {
+            accepts_sealed: false,
+            seal: &|value| self.seal_secret(value),
+        };
+        let settings =
+            Map::from_iter([("agentInstances".to_owned(), Value::Object(current.clone()))]);
+        let (next, _) = plan(&settings, &command, &secrets).map_err(|error| error.message)?;
+        Ok((id.to_owned(), saved_instances(&next)))
     }
 
     fn save_profile_environment(
@@ -377,7 +356,7 @@ impl HostAdminService {
         let patch = remove_instance_settings(
             &settings,
             instance_id,
-            driver.owned_kinds(instance_id).into_iter().collect(),
+            &driver.owned_kinds(instance_id).into_iter().collect(),
             driver.visibility_keys(instance_id).into_iter().collect(),
         );
         agent_profiles::assert_dependencies(&current, &saved_instances(&patch))?;
@@ -519,14 +498,6 @@ fn observe_status_cache(base_dir: &Path) -> Observation {
     }
 }
 
-pub(super) fn saved_instances(settings: &Map<String, Value>) -> Map<String, Value> {
-    settings
-        .get("agentInstances")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
-}
-
 fn driver_of(instance: &Value) -> Option<&'static ProfileDriver> {
     instance["driver"]
         .as_str()
@@ -570,69 +541,6 @@ fn set_environment(instance: &mut Map<String, Value>, environment: Map<String, V
         instance.remove("environment");
     } else {
         instance.insert("environment".to_owned(), Value::Object(environment));
-    }
-}
-
-/// The changed settings fields after removing one profile, mirroring
-/// `removeAgentInstanceSettings`.
-pub(super) fn remove_instance_settings(
-    settings: &Map<String, Value>,
-    instance_id: &str,
-    kinds: HashSet<String>,
-    mut visibility: HashSet<String>,
-) -> Map<String, Value> {
-    let mut instances = saved_instances(settings);
-    instances.remove(instance_id);
-    // A survivor may spell the same "<kind>-<variant>" key: keep its choices.
-    for (id, instance) in &instances {
-        let survivor = match driver_of(instance) {
-            Some(driver) => driver.visibility_keys(id),
-            None => vec![format!(
-                "{}:{id}",
-                instance["driver"].as_str().unwrap_or_default()
-            )],
-        };
-        for key in survivor {
-            visibility.remove(&key);
-        }
-    }
-    let is_removed = |value: &Value| value.as_str().is_some_and(|kind| kinds.contains(kind));
-    let mut patch = Map::new();
-    for (field, value) in settings {
-        let mut next = value.clone();
-        match field.as_str() {
-            "hiddenModels" => retain_keys(&mut next, &visibility),
-            "machineSettings" => {
-                for entry in next.as_object_mut().into_iter().flat_map(Map::values_mut) {
-                    if let Some(hidden) = entry.get_mut("hiddenModels") {
-                        retain_keys(hidden, &visibility);
-                    }
-                }
-            }
-            "disabledAgents" | "providerOrder" => {
-                if let Some(items) = next.as_array_mut() {
-                    items.retain(|item| !is_removed(item));
-                }
-            }
-            "favoriteModels" | "recentModels" => {
-                if let Some(items) = next.as_array_mut() {
-                    items.retain(|item| !is_removed(&item["agentKind"]));
-                }
-            }
-            field if KIND_KEYED_FIELDS.contains(&field) => retain_keys(&mut next, &kinds),
-            _ => continue,
-        }
-        if next != *value {
-            patch.insert(field.clone(), next);
-        }
-    }
-    patch.insert("agentInstances".to_owned(), Value::Object(instances));
-    patch
-}
-
-fn retain_keys(value: &mut Value, removed: &HashSet<String>) {
-    if let Some(map) = value.as_object_mut() {
-        map.retain(|key, _| !removed.contains(key));
     }
 }
 
