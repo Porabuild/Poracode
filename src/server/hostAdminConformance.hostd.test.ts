@@ -57,6 +57,23 @@ class Capture extends Writable {
   }
 }
 
+/** A terminal that picks the first offered option when the CLI asks. */
+function answeringTerminal() {
+  const stdin = Object.assign(new PassThrough(), { isTTY: true });
+  const prompts: string[] = [];
+  const stderr = Object.assign(
+    new Writable({
+      write(chunk, _encoding, done) {
+        prompts.push(String(chunk));
+        if (String(chunk).includes("Choose a number")) setImmediate(() => stdin.write("1\n"));
+        done();
+      },
+    }),
+    { isTTY: true },
+  );
+  return { stdin, stderr, prompts };
+}
+
 describe.skipIf(!tryResolveHostdBinary())("host administration replies (real hostd)", () => {
   let root: string;
   let project: string;
@@ -97,6 +114,11 @@ describe.skipIf(!tryResolveHostdBinary())("host administration replies (real hos
     linked = join(root, "linked-project");
     symlinkSync(join(root, "link-target"), linked, "junction");
     vi.stubEnv("PORACODE_MOCK_AGENTS", "");
+    // Provider probes must not read the developer's own logins or settings.
+    const home = join(root, "home");
+    mkdirSync(home);
+    for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"])
+      vi.stubEnv(name, home);
     const profile = join(realpathSync.native(root), "profile");
     host = await createHeadlessRemoteHost({
       appVersion: "9.9.9-test",
@@ -435,6 +457,58 @@ describe.skipIf(!tryResolveHostdBinary())("host administration replies (real hos
           hostRunCommandSchema.parse({ action: "run-start", runId: String(events[0]!.runId) }),
         ),
       ).rejects.toThrow("Unknown or expired CLI run");
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "stops or reviews a run that asks for permission",
+    async () => {
+      const added = customAcpAgentResultSchema.parse(
+        await checked({
+          action: "custom-providers",
+          command: {
+            version: 1,
+            action: "add",
+            id: "asking-agent",
+            displayName: "Asking agent",
+            definition: {
+              binary: process.execPath,
+              args: [FIXTURE_AGENT],
+              cwd: "project",
+              authMode: "none",
+            },
+            environment: {
+              STRUCTURED_LOAD_PERMISSION: "1",
+              STRUCTURED_LOAD_RATE_PER_SEC: "0",
+              STRUCTURED_LOAD_MODELS: "alpha",
+            },
+          },
+        }),
+      );
+      if (added.action !== "add") throw new Error("Unexpected custom agent reply.");
+      const args = [
+        "--directory",
+        project,
+        "--provider",
+        added.agent.kind,
+        "--model",
+        "alpha",
+        "--approval-policy",
+        "default",
+      ];
+      await expect(run([...args, "Ask me"])).rejects.toThrow(/permission|approval|review/iu);
+
+      const terminal = answeringTerminal();
+      const stdout = new Capture();
+      const input = parseRunCli(["run", ...args, "--interactive", "Ask me"]);
+      await runRunCli(input!, async () => request, {
+        stdout,
+        stdin: terminal.stdin,
+        stderr: terminal.stderr,
+      });
+      expect(terminal.prompts.join("")).toContain("Allow");
+      expect(stdout.text()).toContain("[slw-t1-done]");
     },
     TEST_TIMEOUT_MS,
   );
