@@ -5,17 +5,21 @@
 
 mod claude;
 mod codex;
+pub(crate) mod commands;
 mod config;
 mod devin;
 mod gemini;
 mod grok;
 mod opencode;
+mod removal;
 #[cfg(test)]
 mod tests;
 
 use crate::managed_secret::{is_redacted_secret, is_sealed_secret};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
+
+pub(crate) use removal::saved_instances;
 
 type ConfigCheck = fn(&Map<String, Value>) -> Result<(), String>;
 

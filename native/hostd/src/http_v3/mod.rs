@@ -9,6 +9,7 @@
 //! [`dispatch_v3_api`] so `http.rs` can delegate Remote-v3 routes with minimal
 //! adapter code.
 
+mod agent_profiles;
 pub mod devices_env;
 mod presentation;
 pub mod session;

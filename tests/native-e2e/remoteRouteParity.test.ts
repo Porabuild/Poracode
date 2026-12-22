@@ -79,7 +79,6 @@ const covered = new Set<string>([
 ] satisfies RemoteHttpRouteId[]);
 
 const methods: Record<string, string> = {
-  "agent-profiles-command": "manageModelProviders",
   "agent-slash-commands": "getAgentSlashCommands",
   "agent-statuses": "getAgentStatuses",
   "browser-command": "browserCommand",
@@ -201,6 +200,16 @@ function requestBody(fixture: Host, id: string) {
       return { kind: "rename", title: "updated" };
     case "project-command":
       return { kind: "add-existing", path: fixture.location.path };
+    case "agent-profiles-command":
+      return {
+        kind: "create",
+        payload: {
+          driver: "codex",
+          id: "profile-fixture",
+          displayName: "Fixture",
+          config: { homeDir: join(fixture.location.path, "codex-home") },
+        },
+      };
     case "pr-watch-check":
       return { projectId: FIXTURE_PROJECT_ID, prNumber: 77 };
     case "file-media-ticket":

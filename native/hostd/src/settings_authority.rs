@@ -1208,6 +1208,12 @@ impl SettingsAuthority {
         changed_subjects: Vec<SettingsSubject>,
         affected_subjects: Vec<SettingsSubject>,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
+        // Checked here so that no writer can orphan a profile's account owner.
+        crate::agent_profiles::assert_dependencies(
+            &crate::agent_profiles::saved_instances(&state.settings),
+            &crate::agent_profiles::saved_instances(&next_settings),
+        )
+        .map_err(SettingsAuthorityError::invalid)?;
         let dir_sync_err = atomic_replace_settings_file(
             &self.root,
             &self.settings_path,

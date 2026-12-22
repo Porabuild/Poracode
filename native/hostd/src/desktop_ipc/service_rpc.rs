@@ -13,9 +13,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use crate::agent_profiles::{self, EnvironmentError};
+use crate::agent_profiles;
 use crate::auth::AuthStore;
 use crate::db::{EmbeddedDb, SettingsUpdateError};
 use crate::events::EventBus;
@@ -490,10 +490,6 @@ fn is_sensitive_agent_setting(owner_kind: &str, key: &str) -> bool {
     crate::settings_authority::SENSITIVE_AGENT_SETTINGS.contains(&(owner_kind, key))
 }
 
-fn canonical_profile_driver(driver: &str) -> &str {
-    agent_profiles::profile_driver(driver).map_or(driver, |profile| profile.driver)
-}
-
 fn retag_crossagent_selection_usage(
     entries: &[Value],
     target_key: &str,
@@ -863,34 +859,20 @@ impl HostdServiceContext {
             .map_err(ServiceRpcError::Failed)
     }
 
-    fn seal_profile_environment(
+    /// Runs a command on the shared profile write path. The renderer returns
+    /// the sealed value of a secret it did not change.
+    fn profile_command(
         &self,
-        driver: &str,
-        submitted: &Map<String, Value>,
-        stored_env: Option<&Map<String, Value>>,
-    ) -> Result<Map<String, Value>, ServiceRpcError> {
-        let profile = agent_profiles::profile_driver(driver).ok_or_else(|| {
-            ServiceRpcError::Failed(format!("Driver does not support profiles: {driver}"))
-        })?;
-        if let Some(name) = submitted.iter().find_map(|(name, entry)| {
-            (!name.trim().is_empty() && !entry.is_object()).then(|| name.trim())
-        }) {
-            return Err(ServiceRpcError::InvalidPayload(format!(
-                "Environment entry '{name}' must be an object"
-            )));
-        }
-        let submitted = submitted
-            .iter()
-            .filter(|(name, _)| !name.trim().is_empty())
-            .map(|(name, entry)| (name.clone(), entry.clone()))
-            .collect();
-        agent_profiles::save_environment(profile, &submitted, stored_env, |value| {
-            crate::secret_keyring::SecretKeyring::for_root(&self.support.base_dir).seal(value)
-        })
-        .map_err(|error| match error {
-            EnvironmentError::Malformed(message) => ServiceRpcError::InvalidPayload(message),
-            EnvironmentError::Refused(message) => ServiceRpcError::Failed(message),
-        })
+        command: &agent_profiles::commands::ProfileCommand,
+    ) -> Result<Value, ServiceRpcError> {
+        let keyring = crate::secret_keyring::SecretKeyring::for_root(&self.support.base_dir);
+        let secrets = agent_profiles::commands::Secrets {
+            accepts_sealed: true,
+            seal: &|value| keyring.seal(value),
+        };
+        agent_profiles::commands::run(&self.settings, &self.support.events, command, &secrets)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| ServiceRpcError::Failed(error.message))
     }
 
     /// Attach the desktop Remote Access controller for live listener/Tailscale/mDNS lifecycle.
@@ -1337,113 +1319,23 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn set_profile_environment(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let instance_id = require_str(payload, "instanceId")?;
-        let env_obj = payload
+        let environment = payload
             .get("environment")
             .and_then(Value::as_object)
             .ok_or_else(|| {
                 ServiceRpcError::InvalidPayload("payload.environment must be an object".into())
             })?;
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
-        let Some(existing) = snap
-            .settings
-            .get("agentInstances")
-            .and_then(Value::as_object)
-            .and_then(|m| m.get(instance_id))
-            .and_then(Value::as_object)
-        else {
-            return Err(ServiceRpcError::Failed(format!(
-                "Agent profile not found: {instance_id}"
-            )));
-        };
-        let driver = existing
-            .get("driver")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ServiceRpcError::Failed("Agent profile missing driver.".into()))?;
-        if agent_profiles::profile_driver(driver).is_none() {
-            return Err(ServiceRpcError::Failed(
-                "Agent instance does not support profile environments.".into(),
-            ));
-        }
-        let stored_env = existing.get("environment").and_then(Value::as_object);
-        let sealed_env = self.seal_profile_environment(driver, env_obj, stored_env)?;
-        let mut next_instance = existing.clone();
-        if sealed_env.is_empty() {
-            next_instance.remove("environment");
-        } else {
-            next_instance.insert("environment".to_owned(), Value::Object(sealed_env));
-        }
-        let result_value = Value::Object(next_instance);
-        let subject = crate::settings_authority::SettingsSubject::Entry {
-            field: "agentInstances".to_owned(),
-            key: instance_id.to_owned(),
-        };
-        let committed = self
-            .settings
-            .update_subject(subject, Some(result_value.clone()), None, false)
-            .map_err(Self::map_settings_err)?;
-        committed.publish_to(&self.support.events);
-        Ok(result_value)
+        self.profile_command(&agent_profiles::commands::ProfileCommand::SetEnvironment {
+            instance_id: require_str(payload, "instanceId")?.to_owned(),
+            environment: environment.clone(),
+        })
     }
 
     fn create_profile(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let id = require_str(payload, "id")?;
-        let driver = require_str(payload, "driver")?;
-        let display_name = payload
-            .get("displayName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ServiceRpcError::InvalidPayload("Agent profiles require a name.".into())
-            })?;
-        if agent_profiles::profile_driver(driver).is_none() {
-            return Err(ServiceRpcError::Failed(format!(
-                "Driver does not support profiles: {driver}"
-            )));
-        }
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
-        if snap
-            .settings
-            .get("agentInstances")
-            .and_then(Value::as_object)
-            .is_some_and(|m| m.contains_key(id))
-        {
-            return Err(ServiceRpcError::Failed(format!(
-                "Agent profile already exists: {id}"
-            )));
-        }
-        let canonical_driver = canonical_profile_driver(driver);
-        let mut instance = Map::new();
-        instance.insert("id".to_owned(), Value::String(id.to_owned()));
-        instance.insert(
-            "driver".to_owned(),
-            Value::String(canonical_driver.to_owned()),
-        );
-        instance.insert(
-            "displayName".to_owned(),
-            Value::String(display_name.to_owned()),
-        );
-        if let Some(config) = payload.get("config").filter(|v| !v.is_null()) {
-            instance.insert("config".to_owned(), config.clone());
-        }
-        if let Some(env_obj) = payload.get("environment").and_then(Value::as_object) {
-            let sealed_env = self.seal_profile_environment(canonical_driver, env_obj, None)?;
-            if !sealed_env.is_empty() {
-                instance.insert("environment".to_owned(), Value::Object(sealed_env));
-            }
-        }
-        let result_value = Value::Object(instance);
-        let subject = crate::settings_authority::SettingsSubject::Entry {
-            field: "agentInstances".to_owned(),
-            key: id.to_owned(),
-        };
-        let committed = self
-            .settings
-            .update_subject(subject, Some(result_value.clone()), None, false)
-            .map_err(Self::map_settings_err)?;
-        committed.publish_to(&self.support.events);
-        Ok(result_value)
+        let payload = serde_json::from_value(payload.clone()).map_err(|error| {
+            ServiceRpcError::InvalidPayload(format!("Invalid profile payload: {error}"))
+        })?;
+        self.profile_command(&agent_profiles::commands::ProfileCommand::Create { payload })
     }
 
     fn get_remote_access_pairing(&self) -> Result<Value, ServiceRpcError> {

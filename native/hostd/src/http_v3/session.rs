@@ -56,8 +56,8 @@ pub fn handle(
         "mcp-settings-read" => handle_mcp_settings_read(ctx),
         "mcp-settings-command" => handle_mcp_settings_command(req, ctx),
         "mcp-settings-operation" => handle_mcp_settings_operation(req, ctx),
-        "agent-profiles-read" => handle_agent_profiles_read(ctx),
-        "agent-profiles-command" => handle_agent_profiles_command(req, ctx),
+        "agent-profiles-read" => super::agent_profiles::read(ctx),
+        "agent-profiles-command" => super::agent_profiles::command(req, ctx),
         "memory-catalog" => handle_memory_catalog(req, ctx),
         "memory-sync" => handle_memory_sync(req, ctx),
         _ => V3Response::error(404, "not_found", "Remote endpoint not found."),
@@ -2113,34 +2113,6 @@ fn handle_mcp_settings_operation(req: &V3Request<'_>, ctx: &V3DispatchContext<'_
             }
         }
         _ => V3Response::error(400, "invalid_request", "Unknown MCP settings operation."),
-    }
-}
-
-fn handle_agent_profiles_read(ctx: &V3DispatchContext<'_>) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
-    match crate::settings_authority::read_compat_shared_object(ctx.settings, Some(db)) {
-        Ok((obj, _)) => {
-            let profiles = obj
-                .get("agentInstances")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            V3Response::json(200, json!({ "profiles": profiles }))
-        }
-        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
-    }
-}
-
-fn handle_agent_profiles_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let body = match req.json_body() {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    match ctx.call_supervisor("manageModelProviders", body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(resp) => resp,
     }
 }
 
