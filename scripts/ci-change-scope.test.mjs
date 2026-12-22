@@ -403,6 +403,88 @@ void test("quality checks cover the models, their production code and the compil
   assert.equal(pullRequestScope(["src/renderer/app.tsx"]).rustQuality, false);
 });
 
+void test("merge-queue preflight keeps PR checks fast and Linux-only while preserving full merge-group coverage", () => {
+  // Rust crate edits run Linux-only on preflight PRs and full 3-OS when not preflighting (merge_group / unqueued PRs).
+  const execdPreflight = pullRequestScope(["native/execd/src/windows_runtime.rs"], true);
+  assert.equal(execdPreflight.preflight, true);
+  assert.equal(execdPreflight.rustHelper, true);
+  assert.deepEqual(execdPreflight.rustHelperRunners, ["ubuntu-latest"]);
+  assert.equal(execdPreflight.browserLayout, false);
+  assert.equal(execdPreflight.nativeShared, false);
+  assert.equal(execdPreflight.testProjects, "node");
+  assert.equal(execdPreflight.tui, false);
+
+  const execdFull = pullRequestScope(["native/execd/src/windows_runtime.rs"], false);
+  assert.deepEqual(execdFull.rustHelperRunners, [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
+  assert.equal(execdFull.browserLayout, true);
+  assert.equal(execdFull.nativeShared, true);
+  assert.equal(execdFull.testProjects, "all");
+
+  // hostd changes still run all unit-test projects so renderer loopback tests run,
+  // while keeping Rust matrix Linux-only and deferring browser layout + foundation to the queue.
+  const hostdPreflight = pullRequestScope(["native/hostd/src/http.rs"], true);
+  assert.equal(hostdPreflight.hostServices, true);
+  assert.deepEqual(hostdPreflight.hostServicesRunners, ["ubuntu-latest"]);
+  assert.equal(hostdPreflight.testProjects, "all");
+  assert.equal(hostdPreflight.browserLayout, false);
+  assert.equal(hostdPreflight.nativeShared, false);
+
+  // Renderer edits keep browser layout and renderer unit tests, skipping host/native lanes.
+  const rendererPreflight = pullRequestScope(["src/renderer/App.tsx"], true);
+  assert.equal(rendererPreflight.browserLayout, true);
+  assert.equal(rendererPreflight.testProjects, "renderer");
+  assert.equal(rendererPreflight.tui, false);
+
+  // Direct native-e2e / protocol edits still run nativeShared on preflight PRs.
+  assert.equal(
+    pullRequestScope(["tests/native-e2e/realHost.smoke.test.ts"], true).nativeShared,
+    true,
+  );
+  assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeShared, true);
+  assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeAndroid, true);
+
+  // package.json-only edits defer Android Compose and nativeShared to the merge queue on preflight PRs,
+  // while android/ edits still run Android Compose immediately on PRs.
+  const pkgPreflight = pullRequestScope(["package.json"], true);
+  assert.equal(pkgPreflight.nativeAndroid, false);
+  assert.equal(pkgPreflight.nativeShared, false);
+  assert.equal(pkgPreflight.browserLayout, true);
+  assert.equal(pullRequestScope(["android/app/build.gradle.kts"], true).nativeAndroid, true);
+
+  // Non-vite scripts and workflow edits scope Vitest to node-only on preflight PRs.
+  const scriptPreflight = pullRequestScope(["scripts/check-changed.mjs"], true);
+  assert.equal(scriptPreflight.testProjects, "node");
+  assert.equal(scriptPreflight.tui, false);
+  assert.equal(scriptPreflight.browserLayout, false);
+  assert.equal(scriptPreflight.nativeShared, false);
+});
+
+void test("CI test shards cache Vitest module transforms on master and restore read-only on PRs", async () => {
+  const core = parse(
+    await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+  );
+  const steps = core.jobs.test_shard.steps;
+  const installIdx = steps.findIndex((step) => step.name === "Install dependencies");
+  const saveIdx = steps.findIndex(
+    (step) => step.name === "Cache Vitest module transforms (master)",
+  );
+  const restoreIdx = steps.findIndex((step) => step.name === "Restore Vitest module transforms");
+  const shardIdx = steps.findIndex((step) => step.name === "Test shard");
+  assert.ok(
+    installIdx >= 0 && saveIdx > installIdx && restoreIdx > saveIdx && shardIdx > restoreIdx,
+  );
+  assert.equal(steps[saveIdx].if, "github.ref == 'refs/heads/master'");
+  assert.match(steps[saveIdx].uses, /^actions\/cache@/u);
+  assert.equal(steps[saveIdx].with.path, "node_modules/.vitest-cache");
+  assert.equal(steps[restoreIdx].if, "github.ref != 'refs/heads/master'");
+  assert.match(steps[restoreIdx].uses, /^actions\/cache\/restore@/u);
+  assert.deepEqual(steps[restoreIdx].with, steps[saveIdx].with);
+});
+
 void test("Rust development guidance and stable CI track the native toolchain", async () => {
   const read = (file) => readFile(new URL(`../${file}`, import.meta.url), "utf8");
   const pin = parseToml(await read("native/rust-toolchain.toml")).toolchain.channel;

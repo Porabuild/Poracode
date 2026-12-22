@@ -7,10 +7,13 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   acquire,
+  defaultCargoBuildJobs,
   gateBypassReason,
   release,
   resolveLockRoot,
+  resolveSharedGuestGateRoot,
   resolveSlots,
+  startHeartbeat,
 } from "./heavy-run-gate.mjs";
 
 // Windows' system bash.exe launches WSL, which loses the native job
@@ -59,10 +62,12 @@ export async function runJobs(jobs, filters = [], sha = null, lockRoot = resolve
   // machine shares the worktree budget even when the jobs emulate Actions.
   const slot = await acquire(lockRoot, resolveSlots(), {
     pid: process.pid,
+    platform: process.platform,
     cwd: process.cwd(),
     command: "ci:local",
     startedAt: new Date().toISOString(),
   });
+  startHeartbeat(slot);
   try {
     runSelectedJobs(selected, os, sha, slot.peers);
   } finally {
@@ -83,11 +88,18 @@ function runSelectedJobs(selected, os, sha, peers) {
     const failures = [];
     for (const step of job.steps) {
       if (failures.length && !step.cleanup) continue;
+      const cargoJobs = defaultCargoBuildJobs({
+        ...process.env,
+        PORACODE_HEAVY_GATE_PEERS: String(peers),
+      });
       const env = {
         ...process.env,
         CI: "true",
         PORACODE_HEAVY_GATE_HELD: String(process.pid),
         PORACODE_HEAVY_GATE_PEERS: String(peers),
+        ...(cargoJobs && !process.env.CARGO_BUILD_JOBS?.trim()
+          ? { CARGO_BUILD_JOBS: cargoJobs }
+          : {}),
         RUNNER_TEMP: dir,
         GITHUB_ENV: envFile,
         GITHUB_RUN_ID: String(process.pid),
@@ -136,13 +148,13 @@ function runSelectedJobs(selected, os, sha, peers) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { sha, jobs, entries } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+  const { sha, jobs, entries, hostGateRoot } = JSON.parse(readFileSync(process.argv[2], "utf8"));
   verifySnapshot(entries);
-  // Guest snapshots each have an independent .git directory.
-  await runJobs(
-    jobs,
-    process.argv.slice(3),
-    sha,
+  // On WSL2, share the Windows host's heavy-run gate so opt-in Linux jobs
+  // serialize cleanly with Windows worktrees instead of doubling CPU usage.
+  const lockRoot = resolveSharedGuestGateRoot(
+    hostGateRoot,
     resolve(homedir(), ".cache", "poracode-local-ci-gate"),
   );
+  await runJobs(jobs, process.argv.slice(3), sha, lockRoot);
 }

@@ -74,6 +74,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     qualification = "",
     workflow = "",
     queue = false,
+    draft = false,
   ) => {
     writeFileSync(output, "");
     execFileSync(process.execPath, [workflow ? join(root, "classifier.mjs") : classifier], {
@@ -89,6 +90,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
         GITHUB_TOKEN: workflow ? "fixture" : "",
         GITHUB_REPOSITORY: queue ? "owner/repo" : "",
         CI_WORKFLOW: workflow,
+        CI_PR_DRAFT: draft ? "true" : "false",
         CI_BASE_SHA: before,
         CI_HEAD_SHA: after,
         CI_QUALIFICATION: qualification,
@@ -286,8 +288,70 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     classify(event, master, before, hostWriterPrepare, "", workflow);
   assert.partialDeepStrictEqual(
     classify("pull_request", "refs/pull/42/merge", base, renderer, "", "ci", true),
-    { preflight: "true", web_build: "false", core: "true", test_projects: "renderer" },
+    {
+      preflight: "true",
+      web_build: "false",
+      browser_layout: "true",
+      core: "true",
+      test_projects: "renderer",
+    },
   );
+  // Draft PRs skip all heavy CI lanes until marked ready for review, while still
+  // emitting a valid tree and preflight=true so draft runs can never qualify master.
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", base, hostdSource, "", "ci", true, true),
+    {
+      tree,
+      preflight: "true",
+      core: "false",
+      web_build: "false",
+      browser_layout: "false",
+      host_services: "false",
+      rust_helper: "false",
+    },
+  );
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", base, hostdSource, "", "native-ci", true, true),
+    {
+      tree,
+      preflight: "true",
+      native_shared: "false",
+      native_android: "false",
+      native_ios: "false",
+      native_server_install: "false",
+    },
+  );
+  // Ready preflight PRs run Rust matrices on Linux only and defer native_shared
+  // + non-UI browser_layout to the merge queue; merge_group restores full 3-OS.
+  const hostdPreflight = classify(
+    "pull_request",
+    "refs/pull/42/merge",
+    hostWriterSource,
+    hostdSource,
+    "",
+    "ci",
+    true,
+  );
+  assert.equal(hostdPreflight.preflight, "true");
+  assert.equal(hostdPreflight.host_services, "true");
+  assert.equal(hostdPreflight.browser_layout, "false");
+  assert.deepEqual(JSON.parse(hostdPreflight.host_services_runners), ["ubuntu-latest"]);
+  const hostdQueue = classify(
+    "merge_group",
+    queueRef,
+    hostWriterSource,
+    hostdSource,
+    "",
+    "ci",
+    true,
+  );
+  assert.equal(hostdQueue.preflight, "false");
+  assert.equal(hostdQueue.browser_layout, "true");
+  assert.deepEqual(JSON.parse(hostdQueue.host_services_runners), [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
   assert.partialDeepStrictEqual(
     classify("pull_request", "refs/pull/42/merge", renderer, head, "", "native-ci", true),
     { preflight: "true", core: "false", native_ios: "true", native_ios_compile: "true" },
@@ -298,7 +362,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
       preflight: "true",
       native_full: "false",
       native_server_install: "false",
-      native_shared: "true",
+      native_shared: "false",
     },
   );
   assert.partialDeepStrictEqual(
@@ -452,6 +516,12 @@ void test("both classifiers receive PR, queue and push bounds, and mobile releas
   const native = loadWorkflow("native-ci");
   const core = loadWorkflow("ci");
   for (const workflow of [core, native]) {
+    assert.deepEqual(workflow.on.pull_request.types, [
+      "opened",
+      "synchronize",
+      "reopened",
+      "ready_for_review",
+    ]);
     assert.deepEqual(workflow.on.merge_group, {
       types: ["checks_requested"],
       branches: ["master"],
@@ -459,6 +529,10 @@ void test("both classifiers receive PR, queue and push bounds, and mobile releas
     assert.equal(workflow.jobs.changes.outputs.preflight, "${{ steps.scope.outputs.preflight }}");
     const step = workflow.jobs.changes.steps.find((entry) => entry.id === "scope");
     assert.equal(step.run, "node scripts/ci-change-scope.mjs");
+    assert.equal(
+      step.env.CI_PR_DRAFT,
+      "${{ github.event.pull_request.draft && 'true' || 'false' }}",
+    );
     assert.equal(
       step.env.CI_BASE_SHA,
       "${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}",
@@ -468,6 +542,7 @@ void test("both classifiers receive PR, queue and push bounds, and mobile releas
   }
   for (const name of [
     "core",
+    "browser_layout",
     "website",
     "tui",
     "test_perf",

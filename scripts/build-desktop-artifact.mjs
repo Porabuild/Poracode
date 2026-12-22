@@ -429,6 +429,8 @@ async function main() {
     ...process.env,
     PORACODE_CHANNEL: channel,
     PORACODE_RELEASE_CHANNEL: channel,
+    PORACODE_RELEASE_BUILD: "1",
+    PORACODE_NATIVE_CARGO_PROFILE: process.env.PORACODE_NATIVE_CARGO_PROFILE || "release",
   };
 
   // 1. Build dist artifacts unless caller already did it.

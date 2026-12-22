@@ -22,34 +22,19 @@ If the target or ownership is genuinely ambiguous, resolve it before publication
    Validate findings and fix confirmed **Important** defects and clear low-churn Nits without launching speculative
    multi-file redesigns of already-approved work or unrelated cleanup. When Finalize makes no code edits, reuse
    passing implementation checks (`--reuse-passed`) and valid screenshots instead of re-running them.
-3. Use `interactive-testing` for real manual QA of affected app behavior, with an isolated managed session. Add
-   `provider-chat-smoke` or `mobile-apps` when applicable. Record real interactions and outcomes; tests do not replace
-   manual QA. A diff that ships no runtime code or assets (docs, agent instructions, CI workflows, tests, or tooling
-   that leaves the built app unchanged) has nothing to exercise: launch no app and record QA as not applicable, with
-   the reason. Before launching, choose the screenshot level defined in `pull-request` and take its shots in this
-   QA session once the UI is final. Only the before/after level needs a baseline worktree, install, and session;
-   skip them otherwise. When that pass finishes, delete its smoke session directory, as interactive-testing requires.
-   Finish heavy app builds before starting local tests; avoid overlapping baseline/branch builds and test runs.
-   Reuse valid captures and managed builds while their relevant source, fixtures, and runtime inputs are unchanged.
-4. Fix confirmed QA issues. Follow the `verify` skill for the whole branch. For a previous focused pass
-   use `bun run test --since origin/master --reuse-passed` under that skill's reuse rules. Carry the
-   same evidence through publication. Use the full gate for broad diffs or when the planner falls
-   back to the full unit suite. Run applicable conditional checks once. Use local CI for platform-specific
-   diagnosis or requested reproduction. Report hosted-only checks in the PR, including macOS jobs
-   skipped on Windows, and verify them before merge.
-   Repeat failed or invalidated checks. For docs-only edits, run the applicable formatting and skill tests.
-   Diagnose failures before retrying. Rerun complete failing files after resolving the cause.
-   For host contention, stop owned competing work and use supported
-   worker limits without changing test thresholds. Preserve and report the original failures and retry results.
-   Unavailable required QA or an unresolved red gate blocks merge.
+3. Use `interactive-testing` for real manual QA ONLY when the diff changes user-visible UI or app-shell behavior, with an isolated managed session. Add `provider-chat-smoke` or `mobile-apps` when applicable. Record real interactions and outcomes; tests do not replace manual QA. A diff that does not alter user-visible UI or app-shell behavior — including docs, agent instructions, CI workflows, build/test tooling, tests, or backend/Rust-only internals with no visible UI impact — has no interactive UI surface to exercise: launch no app and record QA as not applicable, with the reason. Before launching, choose the screenshot level defined in `pull-request` and take its shots in this QA session once the UI is final. Only the before/after level needs a baseline worktree, install, and session; skip them otherwise. When that pass finishes, delete its smoke session directory, as interactive-testing requires. Finish heavy app builds before starting local tests; avoid overlapping baseline/branch builds and test runs. Reuse valid captures and managed builds while their relevant source, fixtures, and runtime inputs are unchanged.
+4. Fix confirmed QA issues. Follow the `verify` skill's default fast local gate (`bun run check:changed --reuse-passed`) for the whole branch and carry the same evidence through publication. Run any targeted non-sibling tests and lightweight conditional checks (such as `i18n:extract` or `protocol:remote:v3:check`) once. Do NOT run full `bun run verify`, `bun run test:all`, `bun run test:browser`, `bun run verify:foundation`, or local WSL2/VM cross-OS checks by default — report CI-owned suites and foreign-OS targets (`CI also runs: ...`) in the PR and verify them on GitHub CI and the merge queue before merge.
+   Repeat failed or invalidated checks sequentially (one check command at a time per worktree). Diagnose failures before retrying. Rerun complete failing files after resolving the cause. Preserve and report the original failures and retry results. Unavailable required QA or an unresolved red gate blocks merge.
 5. Use `commit` and `pull-request` to publish the verified branch and create or update its PR against `master`.
    Finalize requests a ready PR. Include final verification/QA evidence and the screenshots the chosen level calls
    for. How verified distinguishes local results, PR checks and integration checks.
-6. Monitor checks for the latest pushed SHA. When CI fails, do not use GitHub CI to test speculative fixes or trigger
-   repeated reruns: collect all failing job logs, reproduce and fix every in-scope failure locally, verify locally that
-   everything passes (for a failed test shard, run its failing files locally with `bun run vitest run <files>` before
-   and after the fix; for cross-OS failures, audit sibling targets/tests locally before pushing), then push one
-   consolidated follow-up commit and refresh the PR description as needed. Every push requires a fresh CI assessment.
+6. Monitor checks for the latest pushed SHA. When CI fails, do not push speculative fixes or trigger
+   repeated reruns: collect all failing job logs first, reproduce only the specific failing host-OS test file or crate
+   locally (for a failed test shard, run only its failing files with `bun run vitest run <files>` before and after the
+   fix; for foreign-OS failures such as Linux/WSL2/macOS on Windows, diagnose from logs and audit sibling targets
+   locally without launching local WSL2 or VM suites unless the user explicitly asks), verify the fix with
+   `bun run check:changed`, then push one consolidated follow-up commit and refresh the PR description as needed. Every
+   push requires a fresh CI assessment.
    Confirm suspected unrelated failures on unchanged `origin/master`; do not change unrelated code or bypass checks. Wait
    between meaningful state changes with `gh_get_pr` and `waitForChecks: true`, which returns when no check is
    pending or one fails. Coordinate with an active PR Watch repair

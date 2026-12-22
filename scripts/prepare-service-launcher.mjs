@@ -23,7 +23,11 @@ import {
 } from "../src/shared/contracts/serverServiceLauncher.ts";
 import { readBoundedRuntimeFileSync } from "../src/shared/readBoundedRuntimeFile.ts";
 import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
-import { withTemporaryCargoTarget } from "./lib/native-helper-prepare.mjs";
+import {
+  nativeCargoEnv,
+  withNativeBuildGateSync,
+  withTemporaryCargoTarget,
+} from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -58,60 +62,65 @@ export function prepareServiceLauncher({
   if (existsSync(pendingManifest))
     throw new Error("A partial launcher manifest exists; preserve and inspect it.");
   const triple = architecture === "x64" ? "x86_64-pc-windows-msvc" : "aarch64-pc-windows-msvc";
-  return withTemporaryCargoTarget(repoRoot, "service-launcher-build-", (buildDirectory) => {
-    const compiled = join(buildDirectory, triple, "launcher", "poracode-service-launcher.exe");
-    run(
-      "cargo",
-      [
-        "rustc",
-        "--manifest-path",
-        join(workspace, "Cargo.toml"),
-        "--locked",
-        "--package",
-        "poracode-service-launcher",
-        "--bin",
-        "poracode-service-launcher",
-        "--target",
-        triple,
-        "--target-dir",
-        buildDirectory,
-        "--profile",
-        "launcher",
-        "--",
-        "-D",
-        "warnings",
-      ],
-      { cwd: workspace, windowsHide: true, stdio: "pipe" },
-    );
-    copyFileSync(compiled, pending, constants.COPYFILE_EXCL);
-    const bytes = readBoundedRuntimeFileSync(pending, SERVICE_LAUNCHER_MAX_BYTES);
-    if (!isWindowsGuiExecutable(bytes, target, SERVICE_LAUNCHER_MAX_BYTES))
-      throw new Error("Compiler output is not the selected native GUI executable.");
-    const version = String(
-      run(pending, ["--version"], { windowsHide: true, encoding: "utf8" }),
-    ).trim();
-    if (version !== `poracode-service-launcher ${SERVICE_LAUNCHER_VERSION}`)
-      throw new Error("The compiled helper version differs from the declared contract.");
-    if (nativeLauncherSourceFingerprint(repoRoot, "server-service-launcher") !== sourceSha256)
-      throw new Error("Service launcher inputs changed during the build; rerun preparation.");
-    const manifest = serviceLauncherManifestSchema.parse({
-      formatVersion: SERVICE_LAUNCHER_MANIFEST_VERSION,
-      protocolVersion: SERVICE_LAUNCHER_PROTOCOL_VERSION,
-      helperVersion: SERVICE_LAUNCHER_VERSION,
-      sourceSha256,
-      targets: {
-        [target]: {
-          relativePath: `${target}/${SERVICE_LAUNCHER_FILENAME}`,
-          bytes: bytes.length,
-          sha256: hash(bytes),
+  const runBuild = (gateEnv = {}) =>
+    withTemporaryCargoTarget(repoRoot, "service-launcher-build-", (buildDirectory) => {
+      const cargoEnv = nativeCargoEnv({ ...process.env, ...gateEnv });
+      const compiled = join(buildDirectory, triple, "launcher", "poracode-service-launcher.exe");
+      run(
+        "cargo",
+        [
+          "rustc",
+          "--manifest-path",
+          join(workspace, "Cargo.toml"),
+          "--locked",
+          "--package",
+          "poracode-service-launcher",
+          "--bin",
+          "poracode-service-launcher",
+          "--target",
+          triple,
+          "--target-dir",
+          buildDirectory,
+          "--profile",
+          "launcher",
+          "--",
+          "-D",
+          "warnings",
+        ],
+        { cwd: workspace, env: cargoEnv, windowsHide: true, stdio: "pipe" },
+      );
+      copyFileSync(compiled, pending, constants.COPYFILE_EXCL);
+      const bytes = readBoundedRuntimeFileSync(pending, SERVICE_LAUNCHER_MAX_BYTES);
+      if (!isWindowsGuiExecutable(bytes, target, SERVICE_LAUNCHER_MAX_BYTES))
+        throw new Error("Compiler output is not the selected native GUI executable.");
+      const version = String(
+        run(pending, ["--version"], { windowsHide: true, encoding: "utf8" }),
+      ).trim();
+      if (version !== `poracode-service-launcher ${SERVICE_LAUNCHER_VERSION}`)
+        throw new Error("The compiled helper version differs from the declared contract.");
+      if (nativeLauncherSourceFingerprint(repoRoot, "server-service-launcher") !== sourceSha256)
+        throw new Error("Service launcher inputs changed during the build; rerun preparation.");
+      const manifest = serviceLauncherManifestSchema.parse({
+        formatVersion: SERVICE_LAUNCHER_MANIFEST_VERSION,
+        protocolVersion: SERVICE_LAUNCHER_PROTOCOL_VERSION,
+        helperVersion: SERVICE_LAUNCHER_VERSION,
+        sourceSha256,
+        targets: {
+          [target]: {
+            relativePath: `${target}/${SERVICE_LAUNCHER_FILENAME}`,
+            bytes: bytes.length,
+            sha256: hash(bytes),
+          },
         },
-      },
+      });
+      writeFileSync(pendingManifest, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
+      publish(pending, join(directory, SERVICE_LAUNCHER_FILENAME));
+      publish(pendingManifest, manifestPath);
+      return manifest;
     });
-    writeFileSync(pendingManifest, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
-    publish(pending, join(directory, SERVICE_LAUNCHER_FILENAME));
-    publish(pendingManifest, manifestPath);
-    return manifest;
-  });
+  return run === execFileSync
+    ? withNativeBuildGateSync(runBuild, { command: "prepare-service-launcher", cwd: repoRoot })
+    : runBuild();
 }
 
 if (

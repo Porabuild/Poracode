@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, copyFileSync, readFileSync, statSync } from "nod
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { nativeCargoEnv, withNativeBuildGateSync } from "./lib/native-helper-prepare.mjs";
 import {
   invalidateStaleWslexecStage,
   validateWslexecHello,
@@ -49,6 +50,7 @@ const TARGETS = [
 
 const requireBuild = process.argv.includes("--require");
 const checkOnly = process.argv.includes("--check");
+const forceBuild = process.argv.includes("--force");
 
 const targetDirectory = resolve(crateRoot, process.env.CARGO_TARGET_DIR?.trim() || "target");
 
@@ -110,6 +112,16 @@ if (checkOnly) {
   console.log("[prepare-wslexec] verified linux-x64, linux-arm64");
   process.exit(0);
 }
+if (!forceBuild && hadCurrentStage) {
+  const hostTargetId = process.platform === "linux" ? `linux-${process.arch}` : undefined;
+  const hostBinary = hostTargetId
+    ? join(resourcesRoot, hostTargetId, "poracode-wslexec")
+    : undefined;
+  if (hostBinary === undefined || verifyRunnableHello(hostBinary, protocolVersion)) {
+    console.log("[prepare-wslexec] linux-x64, linux-arm64 are current, skipping");
+    process.exit(0);
+  }
+}
 invalidateStaleWslexecStage(resourcesRoot, protocolVersion, fingerprint);
 
 if (!cargoVersion()) {
@@ -132,26 +144,32 @@ for (const target of TARGETS) {
 mkdirSync(resourcesRoot, { recursive: true });
 
 const builtBinaries = [];
-for (const target of TARGETS) {
-  const destination = join(resourcesRoot, target.id, "poracode-wslexec");
-  const env = { ...process.env, [target.linkerEnv]: "rust-lld" };
-  console.log(`[prepare-wslexec] building ${target.triple}`);
-  const build = spawnSync(
-    "cargo",
-    ["build", "--release", "--locked", "-p", "poracode-wslexec", "--target", target.triple],
-    { cwd: crateRoot, env, stdio: "inherit" },
-  );
-  if (build.status !== 0) {
-    failOrWarn(`cargo build failed for ${target.triple}`, hadCurrentStage);
-  }
-  const targetDir = process.env.CARGO_TARGET_DIR
-    ? join(process.env.CARGO_TARGET_DIR, target.triple, "release", "poracode-wslexec")
-    : join(crateRoot, "target", target.triple, "release", "poracode-wslexec");
-  if (!existsSync(targetDir) || statSync(targetDir).size === 0) {
-    failOrWarn(`built binary missing at ${targetDir}`, hadCurrentStage);
-  }
-  builtBinaries.push({ target, source: targetDir, destination });
-}
+withNativeBuildGateSync(
+  (gateEnv) => {
+    const baseEnv = nativeCargoEnv({ ...process.env, ...gateEnv });
+    for (const target of TARGETS) {
+      const destination = join(resourcesRoot, target.id, "poracode-wslexec");
+      const env = { ...baseEnv, [target.linkerEnv]: "rust-lld" };
+      console.log(`[prepare-wslexec] building ${target.triple}`);
+      const build = spawnSync(
+        "cargo",
+        ["build", "--release", "--locked", "-p", "poracode-wslexec", "--target", target.triple],
+        { cwd: crateRoot, env, stdio: "inherit" },
+      );
+      if (build.status !== 0) {
+        failOrWarn(`cargo build failed for ${target.triple}`, hadCurrentStage);
+      }
+      const targetDir = process.env.CARGO_TARGET_DIR
+        ? join(process.env.CARGO_TARGET_DIR, target.triple, "release", "poracode-wslexec")
+        : join(crateRoot, "target", target.triple, "release", "poracode-wslexec");
+      if (!existsSync(targetDir) || statSync(targetDir).size === 0) {
+        failOrWarn(`built binary missing at ${targetDir}`, hadCurrentStage);
+      }
+      builtBinaries.push({ target, source: targetDir, destination });
+    }
+  },
+  { command: "prepare-wslexec", cwd: repoRoot },
+);
 
 if (process.platform === "linux") {
   const hostBuild = builtBinaries.find(({ target }) => target.id === `linux-${process.arch}`);

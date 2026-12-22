@@ -97,9 +97,13 @@ Run a helper's Cargo commands from its crate directory, or pass its
 `.cargo/config.toml` to Cargo explicitly, to retain the MSVC static-CRT flags.
 The shared preparation driver fingerprints the native workspace, prepare
 scripts, and staged binary under the Cargo target directory; a missing or changed
-fingerprint rebuilds the helper. Packaging cache keys include workspace sources
-and root configuration, and each helper lane runs the crate-specific Cargo checks plus
-the TypeScript parity tests that need its freshly built binary.
+fingerprint rebuilds the helper. Local `--host-only` helper builds serialize
+through `scripts/heavy-run-gate.mjs` with capped `CARGO_BUILD_JOBS` and default
+to `[profile.ci-release]` (`lto = false`) for fast turnaround; CI, desktop/server
+packaging (`bun run dist`), and explicit `PORACODE_NATIVE_CARGO_PROFILE=release`
+retain ThinLTO `[profile.release]`. Packaging cache keys include workspace
+sources and root configuration, and each helper lane runs the crate-specific
+Cargo checks plus the TypeScript parity tests that need its freshly built binary.
 
 ## Adding a helper
 
