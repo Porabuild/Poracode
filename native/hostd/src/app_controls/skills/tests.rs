@@ -10,7 +10,7 @@ fn call(mcp: &AppControlsMcpServer, name: &str, args: Value) -> Result<Value, St
 #[test]
 fn a_skill_is_imported_read_disabled_and_removed() {
     let (dir, mcp, _native) = test_mcp_with_supervisor();
-    let source = dir.path().join("elsewhere").join("greet");
+    let source = dir.path().join("home/.claude/skills/greet");
     fs::create_dir_all(&source).unwrap();
     let body = "---\nname: greet\ndescription: Greets people.\n---\nSay hello.\n";
     fs::write(source.join("SKILL.md"), body).unwrap();
@@ -21,9 +21,17 @@ fn a_skill_is_imported_read_disabled_and_removed() {
             "mode": "copy" }),
     )
     .unwrap();
-    let listed = call(&mcp, "list_skills", json!({ "query": "greets" })).unwrap();
-    assert_eq!(listed["count"], 1, "{listed}");
-    let skill = listed["global"][0].clone();
+    // The provider's own folder is listed too.
+    let managed = |mcp: &AppControlsMcpServer| {
+        let listed = call(mcp, "list_skills", json!({ "query": "greets" })).unwrap();
+        listed["global"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|skill| skill["origin"] == "managed")
+            .cloned()
+    };
+    let skill = managed(&mcp).unwrap();
     let id = skill["id"].clone();
     let path = skill["absolutePath"].clone();
     assert!(Path::new(path.as_str().unwrap()).starts_with(dir.path()));
@@ -46,14 +54,13 @@ fn a_skill_is_imported_read_disabled_and_removed() {
         json!({ "absolutePath": path, "enabled": false }),
     )
     .unwrap();
-    let disabled = call(&mcp, "list_skills", json!({ "query": "greets" })).unwrap();
-    assert_eq!(disabled["global"][0]["enabled"], false);
-    let disabled_id = disabled["global"][0]["id"].clone();
+    let disabled = managed(&mcp).unwrap();
+    assert_eq!(disabled["enabled"], false);
+    let disabled_id = disabled["id"].clone();
     let refused = call(&mcp, "read_skill", json!({ "skillId": disabled_id })).unwrap_err();
     assert!(refused.contains("disabled"), "{refused}");
     call(&mcp, "remove_skill", json!({ "skillId": disabled_id })).unwrap();
-    let after = call(&mcp, "list_skills", json!({ "query": "greets" })).unwrap();
-    assert_eq!(after["count"], 0);
+    assert_eq!(managed(&mcp), None);
     assert!(source.join("SKILL.md").is_file());
 }
 

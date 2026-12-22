@@ -739,38 +739,36 @@ fn skills_manager_smoke_sequence_round_trips() {
     assert_eq!(imported_external["enabled"], true);
     assert_eq!(imported_external["importState"], "already-imported");
 
-    // Disable and re-enable external skill
+    // A provider reads its own folder, so its skills cannot be switched here.
+    let refused = svc
+        .dispatch(
+            "setSkillEnabled",
+            &json!({
+                "absolutePath": imported_external["absolutePath"],
+                "enabled": false,
+                "projectLocation": project_loc,
+            }),
+        )
+        .expect_err("external skill toggle");
+    assert!(refused.contains("managed by its provider"), "{refused}");
+    assert!(external_skill_dir.join("SKILL.md").is_file());
+
+    // A state an earlier version saved for it can still be cleared.
+    let saved = BTreeSet::from([imported_external["absolutePath"]
+        .as_str()
+        .unwrap()
+        .to_owned()]);
+    svc.write_disabled_skill_paths(&saved).expect("saved state");
     svc.dispatch(
         "setSkillEnabled",
         &json!({
             "absolutePath": imported_external["absolutePath"],
-            "enabled": false,
-            "projectLocation": project_loc,
-        }),
-    )
-    .expect("disable external skill");
-    let disabled_ext_scan = svc
-        .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
-        .expect("disabled external scanSkills");
-    let disabled_ext = disabled_ext_scan["skills"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| {
-            s["name"] == "smoke-external" && s["scope"] == "project" && s["origin"] == "external"
-        })
-        .expect("disabled external skill scanned");
-    assert_eq!(disabled_ext["enabled"], false);
-
-    svc.dispatch(
-        "setSkillEnabled",
-        &json!({
-            "absolutePath": disabled_ext["absolutePath"],
             "enabled": true,
             "projectLocation": project_loc,
         }),
     )
-    .expect("re-enable external skill");
+    .expect("clear saved state");
+    assert!(svc.read_disabled_skill_paths().is_empty());
 
     // Modify managed copy to verify conflict detection
     fs::write(
@@ -895,6 +893,10 @@ fn a_wsl_distro_selects_its_own_global_and_project_skill_folders() {
         &json!({"skills": [{
             "sourcePath": project.join(".claude/skills/project-skill").to_string_lossy(),
             "destinationScope": "global", "mode": "copy", "wslDistro": "Ubuntu",
+            "sourceProjectLocation": {
+                "kind": "wsl", "distro": "Ubuntu", "linuxPath": "/srv/app",
+                "uncPath": project.to_string_lossy(),
+            },
         }]}),
     )
     .unwrap();

@@ -1,0 +1,150 @@
+//! Importing a skill from a provider's folder into one Poracode manages, by
+//! copy or by link. An import replaces its destination, so every rule is
+//! checked before anything on disk moves.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use poracode_supervisor::skills_scanner::SKILL_FILE_NAME;
+use serde_json::{Value, json};
+
+use super::super::skill_entries::{DISABLED_DIR, SkillEntry, install};
+use super::{
+    Environment, SkillsPluginsService, copy_dir_safely, plugin_link_or_reparse,
+    read_skill_frontmatter, validate_skill_file,
+};
+use crate::native_supervisor::git_workspace::strip_windows_verbatim;
+
+struct Import {
+    environment: Environment,
+    /// Resolved through every link, so that neither a copy nor a link can pass
+    /// through the destination it replaces.
+    source: PathBuf,
+    root: PathBuf,
+    name: OsString,
+    link: bool,
+    replace: bool,
+}
+
+impl SkillsPluginsService {
+    pub(super) fn import_skills(&self, params: &Value) -> Result<Value, String> {
+        let items = params["skills"]
+            .as_array()
+            .ok_or_else(|| "skills array is required".to_owned())?;
+        let mut imported = Vec::new();
+        for item in items {
+            let import = self.prepare_import(item)?;
+            let destination = install(&import.root, &import.name, import.replace, |staged| {
+                if !import.link {
+                    return copy_dir_safely(&import.source, staged);
+                }
+                let target = strip_windows_verbatim(&import.source);
+                #[cfg(unix)]
+                let linked = std::os::unix::fs::symlink(&target, staged);
+                #[cfg(windows)]
+                let linked = std::os::windows::fs::symlink_dir(&target, staged);
+                linked.map_err(|e| format!("Failed linking skill: {e}"))
+            })?;
+            imported.push(destination.to_string_lossy().into_owned());
+            self.sync_copies(&import.environment, None, &BTreeMap::new());
+        }
+        Ok(json!({ "imported": imported }))
+    }
+
+    fn prepare_import(&self, item: &Value) -> Result<Import, String> {
+        let source = PathBuf::from(
+            item["sourcePath"]
+                .as_str()
+                .ok_or_else(|| "sourcePath is required".to_owned())?,
+        );
+        let environment = self.environment(item)?;
+        let source_project = item
+            .get("sourceProjectLocation")
+            .filter(|location| !location.is_null());
+        let source_distro = item["sourceWslDistro"].as_str();
+        let elsewhere = (source_project.is_some() || source_distro.is_some())
+            .then(|| self.hosts.environment(source_project, source_distro))
+            .transpose()?;
+        let external = elsewhere
+            .as_ref()
+            .unwrap_or(&environment)
+            .roots(None, self.hosts.variable.as_ref())
+            .iter()
+            .find(|root| SkillEntry::find(&source, &root.folder.path).is_some())
+            .is_some_and(|root| !root.managed);
+        if !external {
+            return Err(
+                "Only skills discovered in an external provider folder can be imported.".to_owned(),
+            );
+        }
+
+        let name = source
+            .file_name()
+            .ok_or_else(|| "Invalid source skill folder".to_owned())?
+            .to_owned();
+        let folder = name.to_string_lossy();
+        let skill_file = source.join(SKILL_FILE_NAME);
+        let (skill_name, description) = read_skill_frontmatter(&skill_file, &folder);
+        if let (false, reason) =
+            validate_skill_file(&skill_file, &folder, &skill_name, &description)
+        {
+            return Err(format!(
+                "Cannot import an invalid skill ({}).",
+                reason.unwrap_or("invalid")
+            ));
+        }
+
+        let scope = item["destinationScope"].as_str().unwrap_or("global");
+        let link = item["mode"] == "link";
+        if link && (scope != "global" || environment.distro.is_some()) {
+            return Err("Linked imports are available only for host-global skills.".to_owned());
+        }
+        let availability = item["availability"].as_str().unwrap_or("shared");
+        let root = environment.managed_root(scope, availability)?.path;
+
+        let source = source
+            .canonicalize()
+            .map_err(|e| format!("Cannot resolve skill source: {e}"))?;
+        let resolved_root = resolve_existing(&root);
+        for destination in [
+            resolved_root.join(&name),
+            resolved_root.join(DISABLED_DIR).join(&name),
+        ] {
+            // A link there is only unhooked, so what it points at is safe.
+            let destination = match destination.symlink_metadata() {
+                Ok(meta) if !plugin_link_or_reparse(&meta) => resolve_existing(&destination),
+                _ => destination,
+            };
+            if source.starts_with(&destination) || destination.starts_with(&source) {
+                return Err(
+                    "The skill source and its destination are the same folder or contain each other."
+                        .to_owned(),
+                );
+            }
+        }
+
+        Ok(Import {
+            environment,
+            source,
+            root,
+            name,
+            link,
+            replace: item["replace"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
+/// `canonicalize` for a path that may not exist yet.
+fn resolve_existing(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|ancestor| {
+            let resolved = fs::canonicalize(ancestor).ok()?;
+            Some(resolved.join(path.strip_prefix(ancestor).ok()?))
+        })
+        .unwrap_or_else(|| path.to_owned())
+}
+
+#[cfg(test)]
+mod tests;

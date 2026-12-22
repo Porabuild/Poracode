@@ -24,6 +24,7 @@ use super::providers::skill_support::{Invocation, skill_support};
 use super::skill_entries::SkillEntry;
 use crate::events::EventBus;
 
+mod import;
 mod manifest;
 mod marketplace;
 mod projection;
@@ -545,18 +546,17 @@ impl SkillsPluginsService {
             }));
             return Ok(Value::Null);
         }
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("Cannot resolve skill path: {e}"))?;
-
-        // Fallback for non-relocatable roots: persist disabled state in `<base_dir>/skills-state.json`
+        // A provider or plugin folder is read by its owner whatever Poracode
+        // records, so only a state saved by an earlier version can be cleared.
         let mut disabled = self.read_disabled_skill_paths();
-        let canonical_str = canonical.to_string_lossy().into_owned();
-        if enabled {
-            disabled.remove(abs_path);
-            disabled.remove(&canonical_str);
-        } else {
-            disabled.insert(abs_path.to_owned());
+        let recorded = disabled.remove(abs_path)
+            | path
+                .canonicalize()
+                .is_ok_and(|real| disabled.remove(&*real.to_string_lossy()));
+        if !(enabled && recorded) {
+            return Err(
+                "This skill is managed by its provider and cannot be changed here.".to_owned(),
+            );
         }
         self.write_disabled_skill_paths(&disabled)?;
         self.events.publish(json!({
@@ -587,48 +587,6 @@ impl SkillsPluginsService {
             "deleted": true,
         }));
         Ok(Value::Null)
-    }
-
-    fn import_skills(&self, params: &Value) -> Result<Value, String> {
-        let items = params["skills"]
-            .as_array()
-            .ok_or_else(|| "skills array is required".to_owned())?;
-        let mut imported = Vec::new();
-        for item in items {
-            let source_path = PathBuf::from(
-                item["sourcePath"]
-                    .as_str()
-                    .ok_or_else(|| "sourcePath is required".to_owned())?,
-            );
-            if !source_path.is_dir() || !source_path.join(SKILL_FILE_NAME).is_file() {
-                return Err(format!("Invalid skill source: {}", source_path.display()));
-            }
-            let scope = item["destinationScope"].as_str().unwrap_or("global");
-            let availability = item["availability"].as_str().unwrap_or("shared");
-            let mode = item["mode"].as_str().unwrap_or("copy");
-            let replace = item["replace"].as_bool().unwrap_or(false);
-
-            let environment = self.environment(item)?;
-            let dest_root = environment.managed_root(scope, availability)?.path;
-
-            let folder_name = source_path
-                .file_name()
-                .ok_or_else(|| "Invalid source skill folder".to_owned())?;
-            let destination =
-                super::skill_entries::install(&dest_root, folder_name, replace, |staged| {
-                    if mode != "link" {
-                        return copy_dir_safely(&source_path, staged);
-                    }
-                    #[cfg(unix)]
-                    let linked = std::os::unix::fs::symlink(&source_path, staged);
-                    #[cfg(windows)]
-                    let linked = std::os::windows::fs::symlink_dir(&source_path, staged);
-                    linked.map_err(|e| format!("Failed linking skill: {e}"))
-                })?;
-            imported.push(destination.to_string_lossy().into_owned());
-            self.sync_copies(&environment, None, &BTreeMap::new());
-        }
-        Ok(json!({ "imported": imported }))
     }
 
     fn install_marketplace_skill(&self, params: &Value) -> Result<Value, String> {

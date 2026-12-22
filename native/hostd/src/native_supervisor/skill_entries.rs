@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-const DISABLED_DIR: &str = ".disabled";
+pub(super) const DISABLED_DIR: &str = ".disabled";
 
 /// A skill folder, or a link to one, directly inside a skill root.
 pub(super) struct SkillEntry {
