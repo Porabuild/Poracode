@@ -163,6 +163,13 @@ impl NativeSupervisor {
         )
     }
 
+    /// Keeps skill folders under `home`. Tests use it so that launching a
+    /// thread never writes into the developer's own provider folders.
+    #[doc(hidden)]
+    pub fn set_skill_home(&self, home: PathBuf) {
+        self.skills_plugins.set_user_home(home);
+    }
+
     /// Construct with explicit [`ExecdClient`], optional [`ProviderRuntimeDispatcher`],
     /// and optional [`SidecarHostConfig`].
     #[allow(clippy::too_many_arguments)]

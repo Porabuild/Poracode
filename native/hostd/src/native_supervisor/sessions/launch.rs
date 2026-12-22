@@ -401,6 +401,8 @@ impl ThreadSessionService {
         let session_id = Uuid::new_v4().to_string();
         let started_at_ms = now_ms();
 
+        self.prepare_skills(&agent_kind, payload, instance.as_ref());
+
         match presentation_mode {
             PresentationMode::Gui => {
                 let replacing = self.has_session(&thread_id) || has_provider_switch;

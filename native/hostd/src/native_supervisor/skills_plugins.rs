@@ -3,7 +3,7 @@
 //! Replaces `SkillsService`, `PluginRegistry`, `PluginCatalogService`, and
 //! `PluginAccountService`. Reuses `poracode_supervisor::skills_scanner`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::Read;
@@ -26,9 +26,10 @@ use crate::events::EventBus;
 
 mod manifest;
 mod marketplace;
+mod projection;
 mod roots;
 
-use roots::{Environment, LocatedRoot};
+use roots::{Environment, LocatedRoot, canonical};
 
 const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
 const PLUGIN_CATALOG_STORE_VERSION: u32 = 3;
@@ -116,6 +117,7 @@ pub struct SkillsPluginsService {
     events: Arc<EventBus>,
     http: Arc<dyn marketplace::Fetch>,
     marketplace: marketplace::Marketplace,
+    projection_lock: Mutex<()>,
     catalog_lock: Mutex<()>,
     accounts_lock: Mutex<()>,
 }
@@ -144,6 +146,7 @@ impl SkillsPluginsService {
             events,
             http: Arc::new(http_agent),
             marketplace: marketplace::Marketplace::default(),
+            projection_lock: Mutex::new(()),
             catalog_lock: Mutex::new(()),
             accounts_lock: Mutex::new(()),
         };
@@ -162,11 +165,13 @@ impl SkillsPluginsService {
     pub fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "scanSkills" => self.scan_skills_rpc(params),
-            "setSkillEnabled" => self.set_skill_enabled(params),
-            "deleteSkill" => self.delete_skill(params),
+            "setSkillEnabled" => self.synced(params, self.set_skill_enabled(params)),
+            "deleteSkill" => self.synced(params, self.delete_skill(params)),
             "importSkills" => self.import_skills(params),
             "listSkillMarketplace" => self.marketplace.list(self.http.as_ref(), params),
-            "installMarketplaceSkill" => self.install_marketplace_skill(params),
+            "installMarketplaceSkill" => {
+                self.synced(params, self.install_marketplace_skill(params))
+            }
             "listPlugins" | "refreshPlugins" => self.list_plugins(params),
             "pluginCatalog" => self.plugin_catalog(params),
             "pluginAccounts" => self.plugin_accounts(params),
@@ -181,6 +186,60 @@ impl SkillsPluginsService {
     #[doc(hidden)]
     pub fn set_user_home(&self, home: PathBuf) {
         self.hosts.set_home(home);
+    }
+
+    /// Refreshes provider copies after a change to the skills `params` selects.
+    fn synced(&self, params: &Value, changed: Result<Value, String>) -> Result<Value, String> {
+        if changed.is_ok() {
+            self.sync_copies(&self.environment(params)?, None, &BTreeMap::new());
+        }
+        changed
+    }
+
+    /// Readies the shared skills of a thread's machine for its provider, before
+    /// it launches with `launch_env`.
+    pub(super) fn prepare_launch(
+        &self,
+        project_location: Option<&Value>,
+        agent_kind: &str,
+        launch_env: &BTreeMap<String, String>,
+    ) {
+        match self.hosts.environment(project_location, None) {
+            Ok(environment) => self.sync_copies(&environment, Some(agent_kind), launch_env),
+            Err(error) => eprintln!("[skills] {error}"),
+        }
+    }
+
+    fn sync_copies(
+        &self,
+        environment: &Environment,
+        agent_kind: Option<&str>,
+        launch_env: &BTreeMap<String, String>,
+    ) {
+        let _guard = self
+            .projection_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let disabled_state = self.read_disabled_skill_paths();
+        projection::sync(
+            environment,
+            agent_kind,
+            &|name| {
+                launch_env.get(name).cloned().or_else(|| {
+                    environment
+                        .distro
+                        .is_none()
+                        .then(|| (self.hosts.variable)(name))
+                        .flatten()
+                })
+            },
+            &|folder| {
+                disabled_state.contains(&*folder.to_string_lossy())
+                    || folder
+                        .canonicalize()
+                        .is_ok_and(|path| disabled_state.contains(&*path.to_string_lossy()))
+            },
+        );
     }
 
     fn environment(&self, params: &Value) -> Result<Environment, String> {
@@ -212,6 +271,12 @@ impl SkillsPluginsService {
         let mut seen_effective_names: BTreeSet<String> = BTreeSet::new();
         let issues: Vec<Value> = Vec::new();
 
+        let managed_folders: Vec<PathBuf> = roots
+            .iter()
+            .filter(|root| root.managed)
+            .map(|root| canonical(&root.folder.path))
+            .collect();
+
         for located in &roots {
             let root = &located.folder.path;
             if !root.is_dir() {
@@ -228,6 +293,9 @@ impl SkillsPluginsService {
                     .and_then(|n| n.to_str())
                     .unwrap_or(&skill.name)
                     .to_owned();
+                if !located.managed && is_provider_copy(folder_dir, located, &managed_folders) {
+                    continue;
+                }
                 let abs_path = folder_dir.to_string_lossy().into_owned();
                 let is_disabled_in_state = disabled_state.contains(&abs_path)
                     || folder_dir
@@ -268,6 +336,10 @@ impl SkillsPluginsService {
                     .collect();
                 child_dirs.sort();
                 for folder_dir in child_dirs {
+                    if !located.managed && is_provider_copy(&folder_dir, located, &managed_folders)
+                    {
+                        continue;
+                    }
                     let skill_md = folder_dir.join(SKILL_FILE_NAME);
                     let folder_name = folder_dir
                         .file_name()
@@ -534,10 +606,8 @@ impl SkillsPluginsService {
             let mode = item["mode"].as_str().unwrap_or("copy");
             let replace = item["replace"].as_bool().unwrap_or(false);
 
-            let dest_root = self
-                .environment(item)?
-                .managed_root(scope, availability)?
-                .path;
+            let environment = self.environment(item)?;
+            let dest_root = environment.managed_root(scope, availability)?.path;
 
             let folder_name = source_path
                 .file_name()
@@ -554,6 +624,7 @@ impl SkillsPluginsService {
                     linked.map_err(|e| format!("Failed linking skill: {e}"))
                 })?;
             imported.push(destination.to_string_lossy().into_owned());
+            self.sync_copies(&environment, None, &BTreeMap::new());
         }
         Ok(json!({ "imported": imported }))
     }
@@ -1465,6 +1536,21 @@ impl LocatedRoot {
             .join(&format!("{folder}/{SKILL_FILE_NAME}"))
             .display
     }
+}
+
+/// Poracode's own copy of, or link to, a shared skill in a provider's folder:
+/// the listing shows the shared skill alone.
+fn is_provider_copy(folder: &Path, root: &LocatedRoot, managed: &[PathBuf]) -> bool {
+    if manifest::read(folder).is_some_and(|record| record.mode == manifest::MODE_PROJECTION) {
+        return true;
+    }
+    // The Node host linked copies instead. A provider folder that is itself a
+    // link to the shared one was already listed once.
+    !managed.contains(&canonical(&root.folder.path))
+        && fs::symlink_metadata(folder).is_ok_and(|meta| plugin_link_or_reparse(&meta))
+        && canonical(folder)
+            .parent()
+            .is_some_and(|parent| managed.iter().any(|root| root == parent))
 }
 
 /// One frontmatter scalar of a SKILL.md, unquoted.

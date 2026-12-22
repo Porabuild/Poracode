@@ -112,6 +112,7 @@ fn make_supervisor_with(
         dispatcher.map(Arc::new),
         sidecar_config,
     ));
+    sup.set_skill_home(dir.join("home"));
     (sup, sessions, rx)
 }
 

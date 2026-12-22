@@ -65,6 +65,7 @@ mod launch_profile;
 mod provider_sink;
 mod retire;
 mod stop;
+mod skill_prompts;
 mod subagent_routing;
 mod terminal_io;
 mod terminal_session_ref;

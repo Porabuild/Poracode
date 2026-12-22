@@ -4,21 +4,30 @@
 use std::fs;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(super) const MANIFEST_FILE: &str = ".poracode-skill.json";
 const VERSION: u32 = 1;
 
 /// A downloaded or imported skill the user owns.
 pub(super) const MODE_COPY: &str = "copy";
+/// A copy in a provider's folder, kept in step with a shared skill.
+pub(super) const MODE_PROJECTION: &str = "projection";
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SkillManifest {
+pub(super) struct SkillManifest {
     version: u32,
-    mode: String,
-    source_path: String,
-    source_hash: String,
+    pub(super) mode: String,
+    pub(super) source_path: String,
+    pub(super) source_hash: String,
+}
+
+/// `None` for a folder without a manifest this version can read.
+pub(super) fn read(folder: &Path) -> Option<SkillManifest> {
+    let bytes = fs::read(folder.join(MANIFEST_FILE)).ok()?;
+    let manifest: SkillManifest = serde_json::from_slice(&bytes).ok()?;
+    (manifest.version == VERSION).then_some(manifest)
 }
 
 pub(super) fn write(
