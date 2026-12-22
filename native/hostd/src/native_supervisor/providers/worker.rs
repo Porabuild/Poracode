@@ -87,6 +87,7 @@ pub(super) fn spawn_pipe_for_config(
         env.retain(|key, _| !key.eq_ignore_ascii_case(&k));
         env.insert(k, v);
     }
+    super::super::binary_exec::bypass_proxy_for_loopback(&mut env);
     let (program, args, cwd, env) = match &config.wsl {
         Some(target) => {
             let launch = target.process(command, &args, &env)?;

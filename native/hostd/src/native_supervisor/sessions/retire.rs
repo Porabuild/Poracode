@@ -42,6 +42,21 @@ impl ThreadSessionService {
         result
     }
 
+    /// A removed install must not keep running under its threads.
+    pub(crate) fn close_agent_sessions(&self, agent_kind: &str) {
+        let ids: Vec<_> = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.agent_kind == agent_kind)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if !matches!(self.retire_thread_runtime(&id), Ok(true)) {
+                eprintln!("[hostd] could not confirm {agent_kind} stopped in thread {id}.");
+            }
+        }
+    }
+
     pub(super) fn close_thread(&self, payload: &Value) -> Result<(), String> {
         let thread_id = req_str(payload, "threadId")?;
         let _ = self.retire_thread_runtime(thread_id)?;
@@ -103,6 +118,14 @@ impl ThreadSessionService {
             "type": "cross-host-thread-grants-retired",
             "threadId": thread_id,
         }));
+
+        // Before any scope check below, which counts its process.
+        let companion = lock_unpoisoned(&self.inner.state)
+            .companions
+            .remove(thread_id);
+        if let Some((_, companion)) = companion {
+            companion.stop();
+        }
 
         let routing = lock_unpoisoned(&self.inner.runtime_routing);
         let batches = lock_unpoisoned(&self.inner.state)

@@ -10,6 +10,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     session_ids: SessionIds::External,
     invalid_resume: &["savedsessionnotfound"],
     attach: None,
+    prepare: None,
     executable: None,
     wsl_env: None,
     status: TerminalStatus::NONE,

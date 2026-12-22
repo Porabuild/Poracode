@@ -715,7 +715,7 @@ impl ThreadSessionInner {
                     let message = super::super::providers::unreachable_in_wsl(&agent, &names, "");
                     self.emit_runtime_event(
                         thread_id,
-                        json!({"type":"warning", "threadId":thread_id, "message":message}),
+                        super::launch_mcp::notice_warning(thread_id, &message),
                     );
                 }
                 Vec::new()
@@ -735,10 +735,10 @@ impl ThreadSessionInner {
                     changed && !locked.is_empty()
                 };
                 if unreported {
-                    let message = super::launch_mcp::locked_secret_warning(&locked);
+                    let message = super::launch_mcp::locked_secret_warning("chat", &locked);
                     self.emit_runtime_event(
                         thread_id,
-                        json!({"type":"warning", "threadId":thread_id, "message":message}),
+                        super::launch_mcp::notice_warning(thread_id, &message),
                     );
                 }
                 servers

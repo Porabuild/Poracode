@@ -214,6 +214,39 @@ pub fn collect_sanitized_env_with_merged_path() -> BTreeMap<String, String> {
     env_map
 }
 
+/// Agents reach this host's MCP servers on loopback, so a configured proxy must
+/// not capture those requests.
+pub fn bypass_proxy_for_loopback(env: &mut BTreeMap<String, String>) {
+    let proxied = env.iter().any(|(key, value)| {
+        ["http_proxy", "https_proxy", "all_proxy"]
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
+            && !value.is_empty()
+    });
+    if !proxied {
+        return;
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    let saved = env
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("no_proxy"))
+        .flat_map(|(_, value)| value.split(','));
+    for host in saved.chain(["127.0.0.1", "localhost", "::1"]) {
+        let host = host.trim();
+        if !host.is_empty() && !hosts.iter().any(|known| known.eq_ignore_ascii_case(host)) {
+            hosts.push(host.to_owned());
+        }
+    }
+    // `*` already bypasses everything.
+    if hosts.iter().any(|host| host == "*") {
+        return;
+    }
+    let hosts = hosts.join(",");
+    env.retain(|key, _| !key.eq_ignore_ascii_case("no_proxy"));
+    env.insert("NO_PROXY".to_owned(), hosts.clone());
+    env.insert("no_proxy".to_owned(), hosts);
+}
+
 #[cfg(windows)]
 pub fn is_windows_app_execution_alias(path: &Path) -> bool {
     let norm = path

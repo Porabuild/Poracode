@@ -38,7 +38,7 @@ pub(super) struct LaunchMcp {
     pub(super) users: Vec<super::super::user_mcp::UserMcpServer>,
     /// Relay configurations, which live as long as the session.
     pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
-    /// Why the chat starts without servers it asked for.
+    /// Why the session starts without servers it asked for.
     pub(super) warning: Option<String>,
     /// Saved servers the session cannot be given, already reported.
     pub(super) omitted: Vec<String>,
@@ -121,9 +121,16 @@ impl TerminalMcpLaunch {
     }
 }
 
-pub(super) fn locked_secret_warning(servers: &[String]) -> String {
+/// A warning clients put in front of the user; without the presentation they
+/// drop it.
+pub(super) fn notice_warning(thread_id: &str, message: &str) -> Value {
+    json!({"type":"warning", "threadId":thread_id, "message":message, "presentation":"notice"})
+}
+
+/// `surface` is what the user started: a chat or a terminal session.
+pub(super) fn locked_secret_warning(surface: &str, servers: &[String]) -> String {
     format!(
-        "A saved secret could not be opened, so this chat runs without these MCP servers: {}. Enter the secret again in Settings.",
+        "A saved secret could not be opened, so this {surface} runs without these MCP servers: {}. Enter the secret again in Settings.",
         servers.join(", ")
     )
 }

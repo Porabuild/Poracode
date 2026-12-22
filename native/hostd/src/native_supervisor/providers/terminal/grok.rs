@@ -11,6 +11,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     session_ids: SessionIds::Assigned,
     invalid_resume: &[],
     attach: None,
+    prepare: None,
     executable: None,
     wsl_env: None,
     status: TerminalStatus {

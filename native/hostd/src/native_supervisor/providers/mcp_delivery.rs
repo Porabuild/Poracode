@@ -72,6 +72,7 @@ pub(super) fn warn_undelivered(
     }
     sink.on_runtime_event(json!({
         "type": "warning",
+        "presentation": "notice",
         "threadId": thread_id,
         "message": format!(
             "{agent} does not accept the transport of these MCP servers, so this chat started without them: {}.",
