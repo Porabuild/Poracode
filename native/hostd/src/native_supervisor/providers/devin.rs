@@ -209,34 +209,23 @@ pub(super) fn open_devin_session(
             err.to_string()
         })?;
     let mut start_req = DevinStartSession::new(&config.cwd);
-    start_req.mcp_servers = servers
-        .into_iter()
-        .filter_map(|server| match server {
+    let advertised = |transport: &str| {
+        init.raw
+            .pointer(&format!("/agentCapabilities/mcpCapabilities/{transport}"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    };
+    let sent_mcp = mcp_delivery::accepted(&servers, advertised("http"), advertised("sse"), true);
+    start_req.mcp_servers = sent_mcp
+        .iter()
+        .map(|server| match server {
             McpServer::Stdio {
                 name,
                 command,
                 args,
                 env,
-            } => Some(json!({"name":name, "command":command, "args":args, "env":env})),
-            McpServer::Http { .. }
-                if init
-                    .raw
-                    .pointer("/agentCapabilities/mcpCapabilities/http")
-                    .and_then(Value::as_bool)
-                    == Some(true) =>
-            {
-                Some(json!(server))
-            }
-            McpServer::Sse { .. }
-                if init
-                    .raw
-                    .pointer("/agentCapabilities/mcpCapabilities/sse")
-                    .and_then(Value::as_bool)
-                    == Some(true) =>
-            {
-                Some(json!(server))
-            }
-            _ => None,
+            } => json!({"name":name, "command":command, "args":args, "env":env}),
+            _ => json!(server),
         })
         .collect();
     let session = match config.resume_session_id.as_deref() {
@@ -266,6 +255,13 @@ pub(super) fn open_devin_session(
     sink.on_session_ref(&session.session_id);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
+    mcp_delivery::warn_undelivered(
+        sink.as_ref(),
+        &config.thread_id,
+        &config.provider_id,
+        &servers,
+        &sent_mcp,
+    );
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
     let exited_emitted = Arc::new(AtomicBool::new(false));

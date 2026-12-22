@@ -303,3 +303,25 @@ fn an_acp_agent_receives_attached_images_as_blocks() {
         ])
     );
 }
+
+#[test]
+fn an_mcp_server_the_agent_cannot_take_is_reported() {
+    let cases = format!(
+        r#"{ACP_HANDSHAKE}
+    *'"method":"session/prompt"'*) reply '"result":{{"stopReason":"end_turn"}}' ;;
+"#
+    );
+    let agent = agent("qwen", &cases, |config| {
+        config.mcp_servers = vec![McpServer::Http {
+            name: "poracode".to_owned(),
+            url: "http://127.0.0.1:1".to_owned(),
+            headers: Vec::new(),
+        }];
+    });
+    assert!(agent.sink.snapshot().iter().any(|event| {
+        event["type"] == "warning"
+            && event["message"]
+                .as_str()
+                .is_some_and(|text| text.ends_with("without them: poracode."))
+    }));
+}

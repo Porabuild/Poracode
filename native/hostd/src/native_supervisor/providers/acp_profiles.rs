@@ -1,6 +1,16 @@
-//! Registration of the providers whose ACP modes differ from the standard.
+//! Registration of the providers whose ACP agents differ from the standard.
 
 use super::acp_modes::{ModeProfile, STANDARD};
+use super::mcp_delivery::McpAssumption;
+
+pub(super) fn mcp(provider_id: &str) -> McpAssumption {
+    match provider_id {
+        "antigravity" => super::antigravity_acp::MCP,
+        "factory" => super::factory_acp::MCP,
+        "kimi" => super::kimi_acp::MCP,
+        _ => McpAssumption::default(),
+    }
+}
 
 pub(super) fn modes(manifest_id: &str) -> ModeProfile {
     match manifest_id {

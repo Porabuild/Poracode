@@ -715,28 +715,26 @@ pub(super) fn open_acp_session(
         .inspect_err(|_| {
             let _ = writer_for_handle.close();
         })?;
-    let mcp_servers: Vec<_> = config
-        .mcp_servers
-        .iter()
-        .chain(user_mcp.iter())
-        .filter(|server| match server {
-            McpServer::Http { .. } => init.agent_capabilities.mcp_capabilities.http,
-            McpServer::Sse { .. } => init.agent_capabilities.mcp_capabilities.sse,
-            McpServer::Stdio { .. } => true,
-        })
-        .cloned()
-        .collect();
-    let opened = backend
-        .open_or_resume_session(
-            &init,
-            &config.cwd,
-            &mcp_servers,
-            config.resume_session_id.as_deref(),
-            &mut handler,
-        )
-        .inspect_err(|_| {
-            let _ = writer_for_handle.close();
-        })?;
+    let requested_mcp: Vec<_> = config.mcp_servers.iter().chain(user_mcp.iter()).collect();
+    let advertised = &init.agent_capabilities.mcp_capabilities;
+    let (opened, sent_mcp) = mcp_delivery::open_with_servers(
+        &requested_mcp,
+        advertised.http,
+        advertised.sse,
+        acp_profiles::mcp(&config.provider_id),
+        |servers| {
+            backend.open_or_resume_session(
+                &init,
+                &config.cwd,
+                servers,
+                config.resume_session_id.as_deref(),
+                &mut handler,
+            )
+        },
+    )
+    .inspect_err(|_| {
+        let _ = writer_for_handle.close();
+    })?;
 
     let acp_session_id = opened.session_id;
     if let Some(dir) = &deepseek_patch
@@ -783,6 +781,13 @@ pub(super) fn open_acp_session(
     let supports_steering = manifest.is_some_and(|m| m.supports_steering);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
+    mcp_delivery::warn_undelivered(
+        sink.as_ref(),
+        &config.thread_id,
+        &config.provider_id,
+        &requested_mcp,
+        &sent_mcp,
+    );
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
     let exited_emitted = Arc::new(AtomicBool::new(false));

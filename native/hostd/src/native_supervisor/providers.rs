@@ -74,11 +74,13 @@ use super::user_mcp::{UserMcpServer, UserMcpTransport};
 mod acp_modes;
 mod acp_profiles;
 mod acp_selection;
+mod antigravity_acp;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 mod codex_usage;
 mod codex_voice_transcript;
 mod commandcode_acp;
+mod factory_acp;
 mod fx_acp;
 mod kimi_acp;
 #[path = "opencode_mcp.rs"]
@@ -95,6 +97,7 @@ mod codex_voice;
 mod deepseek;
 mod devin;
 mod mcp_config;
+mod mcp_delivery;
 mod muse;
 mod opencode;
 mod opencode_goals;
