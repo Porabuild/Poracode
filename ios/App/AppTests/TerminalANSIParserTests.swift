@@ -195,6 +195,45 @@ final class TerminalANSIParserTests: XCTestCase {
     )
   }
 
+  func testWidthLearnedAfterAnOverlongRowContinuesAtItsEnd() {
+    // A widthless baseline followed by the first width-tagged output: the PTY
+    // had already wrapped the prompt the echo is appended to.
+    let prompt = "user@host:/work/project-directory$ "
+    let echo = "printf ready"
+    let marker = [
+      TerminalCursorColumnChange(fromCursor: Int64(prompt.utf16.count), columns: 20)
+    ]
+    XCTAssertEqual(
+      TerminalANSIParser.render(prompt + echo, columnChanges: marker).plainText,
+      prompt + echo
+    )
+    // A wide glyph on the boundary moves to the next row whole.
+    let wide = String(repeating: "x", count: 19) + "界" + String(repeating: "y", count: 5)
+    XCTAssertEqual(
+      TerminalANSIParser.render(
+        wide + "\r\u{1B}[4C\u{1B}[K",
+        columnChanges: [
+          TerminalCursorColumnChange(fromCursor: Int64(wide.utf16.count), columns: 20)
+        ]
+      ).plainText,
+      String(repeating: "x", count: 19) + "界yy"
+    )
+    // Erasing from the start of the cursor's row leaves the rows above it.
+    XCTAssertEqual(
+      TerminalANSIParser.render(prompt + "\r\u{1B}[Ktail", columnChanges: marker).plainText,
+      String(prompt.prefix(20)) + "tail"
+    )
+    // A row that exactly fills the width leaves the wrap pending.
+    let full = String(repeating: "x", count: 40)
+    XCTAssertEqual(
+      TerminalANSIParser.render(
+        full + "ab",
+        columnChanges: [TerminalCursorColumnChange(fromCursor: 40, columns: 20)]
+      ).plainText,
+      full + "ab"
+    )
+  }
+
   func testKnownWidthTabMovesToTheNextStopWithoutFillingCells() {
     let columnChanges = [TerminalCursorColumnChange(fromCursor: 0, columns: 20)]
     XCTAssertEqual(
