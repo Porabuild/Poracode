@@ -3241,8 +3241,46 @@ fn run_sqlite_op(args: &[String]) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 mod desktop_crash_ports;
 
+#[cfg(windows)]
+fn process_creation_ticks(pid: u32) -> Result<u64, String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::{FILETIME, HANDLE};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: OpenProcess returns a new non-inheritable handle on success.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .map_err(|e| e.to_string())?;
+    // SAFETY: only this OwnedHandle closes the returned process handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    let [mut created, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the process stays open and all four outputs are distinct and writable.
+    unsafe {
+        GetProcessTimes(
+            HANDLE(process.as_raw_handle()),
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    // Existing upgrade locks store .NET UTC ticks since year 1. FILETIME starts in 1601.
+    Ok(ticks + 504_911_232_000_000_000)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let [mode, pid] = args.as_slice()
+        && mode == "--windows-process-ticks-v1"
+    {
+        let ticks = process_creation_ticks(pid.parse::<u32>().map_err(|e| e.to_string())?)?;
+        println!("{ticks}");
+        return Ok(());
+    }
     #[cfg(windows)]
     if let [mode, distro] = args.as_slice()
         && mode == "--internal-read-wsl-resolv-conf"

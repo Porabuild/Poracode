@@ -46,6 +46,7 @@ export function allocateLoopbackPort(): Promise<number> {
 
 export interface DeviceCredential {
   readonly accessToken: string;
+  refreshIfNeeded(): Promise<void>;
   readonly throttleRetries: number;
   readonly throttleWaitMs: number;
 }
@@ -83,7 +84,34 @@ export async function acquireDeviceCredential(
       if (token.status !== 200 || !token.accessToken) {
         throw new Error(`${label}: token exchange failed with status ${String(token.status)}.`);
       }
-      return { accessToken: token.accessToken, throttleRetries, throttleWaitMs };
+      // The soak lasts at least one access-token lifetime. Rotate the shared
+      // session from the serial control loop and keep refresh tokens private.
+      let accessToken = token.accessToken;
+      let grant = token.body as { expiresAt?: string; refreshToken?: string };
+      return {
+        get accessToken() {
+          return accessToken;
+        },
+        throttleRetries,
+        throttleWaitMs,
+        async refreshIfNeeded() {
+          if (!grant.expiresAt || Date.parse(grant.expiresAt) > Date.now() + 60_000) return;
+          if (!grant.refreshToken) throw new Error(`${label}: missing refresh token.`);
+          const response = await fetch(new URL("oauth/token", handle.httpBaseUrl), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ grantType: "refresh_token", refreshToken: grant.refreshToken }),
+          });
+          if (!response.ok)
+            throw new Error(`${label}: token rotation failed (HTTP ${String(response.status)}).`);
+          const next = (await response.json()) as typeof grant & { accessToken?: string };
+          if (!next.accessToken || !next.refreshToken || !next.expiresAt) {
+            throw new Error(`${label}: incomplete token rotation response.`);
+          }
+          grant = next;
+          accessToken = next.accessToken;
+        },
+      };
     }
   });
 }

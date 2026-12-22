@@ -5,7 +5,10 @@
 //! `src/shared/agents/statusCachePolicies.ts`.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +18,113 @@ use crate::native_supervisor::detection::providers::PROVIDER_STATUS_CACHE_POLICI
 pub const STATUS_CACHE_VERSION: u32 = 95;
 pub const MIN_COMPAT_STATUS_CACHE_VERSION: u32 = 67;
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct BinaryStamp {
+    path: PathBuf,
+    size: u64,
+    modified_ns: u128,
+}
+
+impl BinaryStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let path = path.canonicalize().ok()?;
+        if path.as_os_str().len() > 4096 || !path.is_file() {
+            return None;
+        }
+        // A script or package-manager shim can stay unchanged across CLI upgrades.
+        let mut file = fs::File::open(&path).ok()?;
+        let mut magic = [0; 4];
+        file.read_exact(&mut magic).ok()?;
+        if !magic.starts_with(b"MZ")
+            && !matches!(
+                &magic,
+                b"\x7fELF" | b"\xcf\xfa\xed\xfe" | b"\xca\xfe\xba\xbe"
+            )
+        {
+            return None;
+        }
+        let meta = file.metadata().ok()?;
+        Some(Self {
+            path,
+            size: meta.len(),
+            modified_ns: meta
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct VersionProbe {
+    kind: String,
+    binary: BinaryStamp,
+    version: String,
+    checked_ms: u128,
+}
+
+/// One full native sweep, with at most one result per built-in provider.
+#[derive(Default)]
+pub(crate) struct StartupVersions {
+    previous: Vec<VersionProbe>,
+    measured: Mutex<Vec<VersionProbe>>,
+}
+
+impl StartupVersions {
+    pub(crate) fn load(base_dir: &Path) -> Self {
+        let previous = read_status_cache_at(base_dir)
+            .filter(|cache| cache.from_cache)
+            .map(|cache| cache.versions)
+            .unwrap_or_default();
+        Self {
+            previous,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn probe(
+        &self,
+        kind: &str,
+        path: &Path,
+        now: u128,
+        run: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let Some(binary) = BinaryStamp::read(path) else {
+            return run();
+        };
+        let result = if let Some(hit) = self.previous.iter().find(|p| {
+            p.kind == kind
+                && p.binary == binary
+                && now
+                    .checked_sub(p.checked_ms)
+                    .is_some_and(|age| age < 15 * 60 * 1000)
+                && p.version.len() <= 128
+                && !p.version.is_empty()
+        }) {
+            hit.clone()
+        } else {
+            let version = run()?;
+            if version.len() > 128 || BinaryStamp::read(path).as_ref() != Some(&binary) {
+                return Some(version);
+            }
+            VersionProbe {
+                kind: kind.to_owned(),
+                binary,
+                version,
+                checked_ms: now,
+            }
+        };
+        let version = result.version.clone();
+        self.measured
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(result);
+        Some(version)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StatusCacheFile {
     pub version: u32,
@@ -22,6 +132,13 @@ pub struct StatusCacheFile {
     pub windows: Vec<Value>,
     #[serde(default)]
     pub wsl: Vec<Value>,
+    // Optional native-only hints. Older writers omit them, and clients only see status rows.
+    #[serde(
+        default,
+        rename = "nativeVersionProbesV1",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    versions: Vec<VersionProbe>,
 }
 
 pub fn is_status_cache_entry_compatible(kind: &str, version: u32) -> bool {
@@ -48,6 +165,7 @@ pub struct DecodedStatusCache {
     pub wsl: Vec<Value>,
     pub from_cache: bool,
     pub future_version: bool,
+    versions: Vec<VersionProbe>,
 }
 
 pub fn read_status_cache_at(base_dir: &Path) -> Option<DecodedStatusCache> {
@@ -61,6 +179,7 @@ pub fn read_status_cache_at(base_dir: &Path) -> Option<DecodedStatusCache> {
             wsl: Vec::new(),
             from_cache: false,
             future_version: true,
+            versions: Vec::new(),
         });
     }
     if version < MIN_COMPAT_STATUS_CACHE_VERSION {
@@ -96,17 +215,46 @@ pub fn read_status_cache_at(base_dir: &Path) -> Option<DecodedStatusCache> {
         wsl,
         from_cache: complete,
         future_version: false,
+        versions: if version == STATUS_CACHE_VERSION {
+            cache.versions
+        } else {
+            Vec::new()
+        },
     })
 }
 
 pub fn write_status_cache_atomic(base_dir: &Path, windows: &[Value], wsl: &[Value]) -> bool {
+    write_status_cache_with_versions(base_dir, windows, wsl, Some(&StartupVersions::default()))
+}
+
+pub(crate) fn write_status_cache_with_versions(
+    base_dir: &Path,
+    windows: &[Value],
+    wsl: &[Value],
+    versions: Option<&StartupVersions>,
+) -> bool {
     let path = status_cache_path_for(base_dir);
-    if let Ok(existing) = fs::read_to_string(&path)
-        && let Ok(parsed) = serde_json::from_str::<Value>(&existing)
-        && parsed["version"].as_u64() > Some(u64::from(STATUS_CACHE_VERSION))
-    {
+    let existing = fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let version = existing.as_ref().and_then(|v| v["version"].as_u64());
+    if version > Some(u64::from(STATUS_CACHE_VERSION)) {
         return false;
     }
+    // A WSL-only sweep must preserve the latest native sweep, including its original timestamps.
+    let versions = match versions {
+        Some(sweep) => sweep
+            .measured
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone(),
+        None if version == Some(u64::from(STATUS_CACHE_VERSION)) => existing
+            .and_then(|mut cache| {
+                serde_json::from_value(cache.get_mut("nativeVersionProbesV1")?.take()).ok()
+            })
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -114,6 +262,7 @@ pub fn write_status_cache_atomic(base_dir: &Path, windows: &[Value], wsl: &[Valu
         version: STATUS_CACHE_VERSION,
         windows: windows.to_vec(),
         wsl: wsl.to_vec(),
+        versions,
     };
     let Ok(encoded) = serde_json::to_string(&payload) else {
         return false;
@@ -259,5 +408,62 @@ mod tests {
 
         assert!(!write_status_cache_atomic(dir.path(), &[], &[]));
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn startup_reuses_only_recent_successful_native_version_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bin = root.join("agent");
+        fs::write(&bin, b"\x7fELFv1").unwrap();
+        // Existing status rows have no probe time, even if the file was just written.
+        assert!(write_status_cache_atomic(
+            root,
+            &[json!({"kind":"fixture","version":"0.9"})],
+            &[]
+        ));
+        let cold = StartupVersions::load(root);
+        assert_eq!(
+            cold.probe("fixture", &bin, 100, || Some("1.0".into()))
+                .as_deref(),
+            Some("1.0")
+        );
+        assert!(write_status_cache_with_versions(
+            root,
+            &[],
+            &[],
+            Some(&cold)
+        ));
+        assert!(write_status_cache_with_versions(
+            root,
+            &[],
+            &[json!({"kind":"fixture"})],
+            None
+        ));
+        let warm = StartupVersions::load(root);
+        assert_eq!(
+            warm.probe("fixture", &bin, 200, || None).as_deref(),
+            Some("1.0")
+        );
+        assert!(write_status_cache_with_versions(
+            root,
+            &[],
+            &[],
+            Some(&warm)
+        ));
+        let again = StartupVersions::load(root);
+        assert_eq!(again.probe("fixture", &bin, 900_100, || None), None);
+        assert_eq!(again.probe("fixture", &bin, 99, || None), None);
+        assert_eq!(again.probe("different", &bin, 300, || None), None);
+        fs::write(&bin, b"\x7fELFupgraded").unwrap();
+        assert_eq!(again.probe("fixture", &bin, 300, || None), None);
+        fs::write(&bin, b"#!/bin/sh").unwrap();
+        assert_eq!(
+            again
+                .probe("fixture", &bin, 400, || Some("2.0".into()))
+                .as_deref(),
+            Some("2.0")
+        );
+        assert!(again.measured.lock().unwrap().is_empty());
     }
 }
