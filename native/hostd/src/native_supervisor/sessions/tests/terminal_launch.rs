@@ -70,9 +70,17 @@ pub(super) fn start_payload(thread_id: &str, provider: &str, config: Value) -> V
 impl Harness {
     /// Start a terminal thread and wait until its CLI exits.
     pub(super) fn run_terminal(&self, payload: &Value) {
+        self.start_terminal(payload);
+        self.wait_for_cli_exit(payload);
+    }
+
+    fn start_terminal(&self, payload: &Value) {
         self.service
             .dispatch("startThread", payload)
             .expect("start terminal thread");
+    }
+
+    fn wait_for_cli_exit(&self, payload: &Value) {
         let thread_id = payload["threadId"].clone();
         self.wait_for_event(Duration::from_secs(20), |event| {
             event["type"] == "thread-exited" && event["threadId"] == thread_id
@@ -424,12 +432,18 @@ fn a_hooked_cli_reports_its_state_to_the_host() {
 /// The fake CLI is a batch file on Windows, which a shell would re-parse.
 #[test]
 fn a_launch_prompt_is_an_argument_unless_a_shell_would_reparse_it() {
-    // Windows types the prompt, and a CLI that is already gone fails the start.
-    let (h, cli) = scripted_provider("gemini", "set /p LINE=", "");
+    // Windows types the prompt and then Enter, and a CLI that quits before both
+    // are written fails the start. Keep it running until the start returns.
+    let hold = ":hold\r\nif exist \"%~f0.go\" exit /b\r\nping -n 1 127.0.0.1 >nul\r\ngoto hold";
+    let (h, cli) = scripted_provider("gemini", hold, "");
     create_thread(&h, "argv", "gemini");
     let mut payload = start_payload("argv", "gemini", json!({}));
     payload["prompt"] = json!("explain this");
-    h.run_terminal(&payload);
+    h.start_terminal(&payload);
+    let mut go = cli.path.clone().into_os_string();
+    go.push(".go");
+    std::fs::write(go, "").expect("release the CLI");
+    h.wait_for_cli_exit(&payload);
     let args = cli.args().replace('"', "");
     assert_eq!(
         args.contains("--prompt-interactive explain this"),
