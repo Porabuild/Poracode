@@ -270,7 +270,7 @@ pub(super) fn codex_turn_settings(config: &Value) -> Value {
     if let Some(model) = get("model") {
         let plan = get("mode") == Some("plan");
         let instructions = if plan {
-            "You are operating in plan mode. Produce a clear, step-by-step plan for the user's request. Do not edit files, run shell commands, or call mutating tools вЂ” gather context with read-only tools as needed, then present the plan and wait for the user to approve before executing any changes."
+            "You are operating in plan mode. Produce a clear, step-by-step plan for the user's request. Do not edit files, run shell commands, or call mutating tools — gather context with read-only tools as needed, then present the plan and wait for the user to approve before executing any changes."
         } else {
             "You are operating in default mode. Any prior plan-mode instructions no longer apply: you may edit files, run commands, and use mutating tools as appropriate to fulfill the user's request."
         };
@@ -452,7 +452,7 @@ pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) ->
                         .iter()
                         .filter_map(Value::as_str)
                         .collect::<Vec<_>>()
-                        .join(" В· ")
+                        .join(" · ")
                 })
                 .or_else(|| match action["type"].as_str() {
                     Some("search") => action["query"].as_str().map(str::to_owned),

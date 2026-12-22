@@ -915,7 +915,7 @@ fn resolve_update_command_respects_windows_pm_precedence_winget_pnpm_bun_and_ins
 }
 
 #[test]
-fn run_update_with_executor_falls_back_on_builtin_failure_or_unchanged_version() {
+fn update_falls_back_on_builtin_failure_or_unchanged_version() {
     let qwen = find_detection_spec("qwen").expect("qwen");
     let primary = UpdateCommandPlan {
         binary: "qwen".to_owned(),
@@ -934,7 +934,7 @@ fn run_update_with_executor_falls_back_on_builtin_failure_or_unchanged_version()
 
     // Built-in exits 0 without changing version when verify_built_in_version_change = true.
     let mut called = Vec::new();
-    let res = run_update_with_executor(
+    let res = update_run::run_update(
         qwen,
         &primary,
         Some(&fallback),
@@ -944,19 +944,21 @@ fn run_update_with_executor_falls_back_on_builtin_failure_or_unchanged_version()
             (true, format!("ran {}", plan.strategy))
         },
         || Some("1.0.0".to_owned()),
+        None,
     );
     assert_eq!(called, vec!["built-in", "npm-global"]);
     assert_eq!(res["ok"], json!(true));
     assert_eq!(res["strategy"], json!("npm-global"));
 
     // Both primary and fallback fail -> combined error tail.
-    let res_fail = run_update_with_executor(
+    let res_fail = update_run::run_update(
         qwen,
         &primary,
         Some(&fallback),
         Some("1.0.0"),
         |plan| (false, format!("{} err", plan.strategy)),
         || Some("1.0.0".to_owned()),
+        None,
     );
     assert_eq!(res_fail["ok"], json!(false));
     assert_eq!(res_fail["strategy"], json!("npm-global"));

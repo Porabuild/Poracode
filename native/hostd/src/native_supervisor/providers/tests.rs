@@ -894,7 +894,7 @@ fn codex_initial_text_and_mcp_search_payloads_are_preserved() {
         .iter()
         .find(|e| e["itemType"] == "web_search")
         .expect("web start");
-    assert_eq!(web["payload"]["query"], "one В· two");
+    assert_eq!(web["payload"]["query"], "one · two");
     assert_eq!(web["payload"]["action"], "search");
 }
 
