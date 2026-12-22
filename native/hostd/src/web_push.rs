@@ -788,24 +788,13 @@ impl PushCoordinator {
         }
     }
 
+    /// Whether to send, and whether to hide thread titles. Settings that
+    /// cannot be read must not send what the user may have turned off.
     fn read_notification_settings(&self) -> (bool, bool) {
-        let Ok((doc, _)) = read_compat_shared_object(self.settings.as_deref(), Some(&self.db))
-        else {
-            return (true, false);
-        };
-        let enabled = doc
-            .pointer("/remotePush/enabled")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                doc.pointer("/notifications/pushEnabled")
-                    .and_then(Value::as_bool)
-            })
-            .unwrap_or(true);
-        let redact = doc
-            .pointer("/remotePush/redactContent")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        (enabled, redact)
+        match read_compat_shared_object(self.settings.as_deref(), Some(&self.db)) {
+            Ok((settings, _)) => notification_settings(&settings),
+            Err(_) => (false, true),
+        }
     }
 
     fn resolve_thread_title(&self, thread_id: &str) -> Option<String> {
@@ -850,10 +839,32 @@ fn unix_secs_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Defaults match `src/shared/settings.ts`.
+fn notification_settings(settings: &Value) -> (bool, bool) {
+    (
+        settings["remotePushEnabled"].as_bool().unwrap_or(true),
+        settings["remotePushRedactContent"]
+            .as_bool()
+            .unwrap_or(false),
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_honors_the_saved_privacy_settings() {
+        assert_eq!(notification_settings(&json!({})), (true, false));
+        assert_eq!(
+            notification_settings(
+                &json!({"remotePushEnabled":false,"remotePushRedactContent":true})
+            ),
+            (false, true)
+        );
+    }
+
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey as SigPublicKey};
     use std::collections::VecDeque;
     use std::io::{BufRead, BufReader, Read, Write};

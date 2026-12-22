@@ -477,9 +477,6 @@ impl DesktopRemoteAccessController {
             .revoke_session(session_id)
             .map_err(|e| ServiceRpcError::Failed(e.message))?;
         if revoked {
-            if let Some(listener) = &lock_unpoisoned(&self.state).active_listener {
-                crate::ws::revoke_ws_session(listener.server_state.ws_revocations(), session_id);
-            }
             self.deps.events.publish(json!({
                 "type": "auth-session-revoked",
                 "kind": "auth-session-revoked",

@@ -26,8 +26,7 @@ use super::detection::binary::{
 };
 use super::detection::capabilities::apply_status_overlay;
 use super::detection::providers::{
-    ConfiguredAgentInstance, parse_configured_agent_instances, probe_acp_generic,
-    probe_provider_runtime,
+    ConfiguredAgentInstance, configured_agent_instances, probe_acp_generic, probe_provider_runtime,
 };
 use super::detection::status_cache::{read_status_cache_at, write_status_cache_atomic};
 use super::usage::UsageService;
@@ -1349,10 +1348,6 @@ impl DetectionUsageService {
         self
     }
 
-    pub fn set_secret_storage_key(&self, key_b64: &str) {
-        self.usage.set_secret_storage_key(key_b64);
-    }
-
     pub fn clean_shutdown(&self) {
         self.discovery_cancelled.store(true, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
@@ -1626,7 +1621,7 @@ impl DetectionUsageService {
             self.settings.as_deref(),
             Some(&self.db),
         )?;
-        let configured_instances = parse_configured_agent_instances(&shared_settings);
+        let configured_instances = configured_agent_instances(&self.base_dir, &shared_settings);
         let disabled = shared_settings["disabledAgents"]
             .as_array()
             .is_some_and(|agents| {
@@ -4006,7 +4001,7 @@ fn run_native_discovery_sweep(
         })
         .unwrap_or_default();
 
-    let configured_instances = parse_configured_agent_instances(&shared_settings);
+    let configured_instances = configured_agent_instances(base_dir, &shared_settings);
     let is_mock = DetectionUsageService::is_mock_agents_mode();
 
     let filtered_specs: Vec<&'static AgentDetectionSpec> = AGENT_DETECTION_SPECS
@@ -5110,7 +5105,8 @@ mod tests {
                 "invalid": { "driver": "claude", "config": {} }
             }
         });
-        let instances = parse_configured_agent_instances(&settings);
+        let instances =
+            super::super::detection::providers::parse_configured_agent_instances(&settings);
         let work = instances
             .iter()
             .find(|i| i.kind == "claude:work")
@@ -5205,7 +5201,8 @@ mod tests {
                 "disabled": { "driver": "codex", "enabled": false }
             }
         });
-        let instances = parse_configured_agent_instances(&settings);
+        let instances =
+            super::super::detection::providers::parse_configured_agent_instances(&settings);
         assert_eq!(instances.len(), 2);
         let work = instances
             .iter()

@@ -3611,6 +3611,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             fence,
         }
     };
+    poracode_hostd::require_desktop_secret_key(&root);
     let manifest_namespace = (options.profile_namespace != "default"
         && !options.profile_namespace.trim().is_empty())
     .then_some(options.profile_namespace.as_str());
@@ -3655,7 +3656,9 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         }
     };
     let events = Arc::new(EventBus::new());
-    let _ = db.ensure_home_project(&events);
+    if let Err(error) = db.ensure_home_project(&events) {
+        eprintln!("poracode-hostd: could not create the Home project: {error}");
+    }
     let execd = build_execd_client(
         &root,
         options.execd.clone(),
@@ -3833,7 +3836,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             .with_remote_access(Arc::clone(&remote_access)),
     );
     service_ctx.set_listen_addr(http_addr);
-    let service_ctx_for_init = Arc::clone(&service_ctx);
     let remote_access_for_init = Arc::clone(&remote_access);
     let host_capabilities_for_init = Arc::clone(&host_capabilities);
 
@@ -3887,10 +3889,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         .with_event_bridge()
         .with_browser_sink(Arc::new(EventBusBrowserSink(Arc::clone(&events))))
         .with_on_initialize(Arc::new(move |init| {
-            let secret_key = init.supervisor.secret_storage_key.trim();
-            if !secret_key.is_empty() {
-                let _ = service_ctx_for_init.set_secret_storage_key(secret_key);
-            }
             if let Some(desktop) = &init.desktop {
                 remote_access_for_init.configure_desktop_init(
                     Some(&desktop.channel),

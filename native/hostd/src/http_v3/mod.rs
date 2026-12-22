@@ -2601,6 +2601,80 @@ mod tests {
     }
 
     #[test]
+    fn project_commands_bind_receipts_and_never_announce_an_unreadable_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        let db = EmbeddedDb::open(&path).unwrap();
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = EventBus::new();
+        let ctx = test_ctx(&db, &auth, &events);
+        for id in ["p", "other"] {
+            db.upsert_project(
+                &json!({"id":id,"name":id,"location":{"kind":"posix","path":dir.path()},
+                    "createdAt":"2026-01-01T00:00:00.000Z"}),
+                0,
+                &events,
+            )
+            .unwrap();
+        }
+        let scopes = ["session:read", "session:operate", "projects:manage"];
+        let (first, second) = (mint_token(&auth, &scopes), mint_token(&auth, &scopes));
+        let (_, published) = events.subscribe();
+        let post = |token: &str, id: &str, model: &str| {
+            let request = V3Request {
+                method: "POST",
+                path: "/api/projects/command",
+                query: &[],
+                headers: &[
+                    ("authorization".to_owned(), format!("Bearer {token}")),
+                    (
+                        REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                        crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                    ),
+                    (REMOTE_COMMAND_ID_HEADER.to_owned(), id.to_owned()),
+                ],
+                body: &serde_json::to_vec(&json!({"kind":"set-draft-config","projectId":"p",
+                    "lastDraftConfig":{"agentKind":"sample","config":{"model":model}}}))
+                .unwrap(),
+            };
+            let response = dispatch_v3_api(&request, &ctx).unwrap();
+            (
+                response.status,
+                serde_json::from_slice::<Value>(&response.body).unwrap(),
+            )
+        };
+        let announced = || {
+            published
+                .try_iter()
+                .filter(|(_, text)| text.contains("remote-projects-changed"))
+                .count()
+        };
+        let applied = post(&first, "c1", "a");
+        assert_eq!(applied.0, 200, "{}", applied.1);
+        assert_eq!(announced(), 1);
+        assert_eq!(post(&first, "c1", "a"), applied);
+        assert_eq!(
+            post(&first, "c1", "b").1["error"]["code"],
+            "command_id_conflict"
+        );
+        assert_eq!(
+            post(&second, "c1", "a").1["error"]["code"],
+            "command_id_conflict"
+        );
+
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE projects SET name=X'ff' WHERE id='other'", [])
+            .unwrap();
+        assert_eq!(post(&first, "c2", "b").0, 500);
+        assert_eq!(announced(), 0);
+        assert_eq!(
+            post(&first, "c2", "b").1["error"]["code"],
+            "command_outcome_uncertain"
+        );
+    }
+
+    #[test]
     fn forwarding_requires_authorization_and_a_configured_registry() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");

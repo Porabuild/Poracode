@@ -330,6 +330,32 @@ pub(crate) fn resolve(
     Ok((project_servers(global, local, overrides)?, project))
 }
 
+/// Open sealed environment values and headers. A server whose secret cannot be
+/// opened is left out, so it never receives the stored ciphertext.
+pub(super) fn open_secrets(
+    secrets: &crate::secret_keyring::SecretKeyring,
+    servers: &mut Vec<UserMcpServer>,
+) {
+    servers.retain_mut(|server| {
+        let values = match &mut server.transport {
+            UserMcpTransport::Stdio { env, .. } => env,
+            UserMcpTransport::Http { headers, .. } | UserMcpTransport::Sse { headers, .. } => {
+                headers
+            }
+        };
+        match secrets.open_all(values) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!(
+                    "[hostd] MCP server {} was not started: {error}",
+                    server.name
+                );
+                false
+            }
+        }
+    });
+}
+
 pub(super) fn apply_cached_tokens(service: &super::mcp::McpService, servers: &mut [UserMcpServer]) {
     let keys: Vec<&str> = servers
         .iter()

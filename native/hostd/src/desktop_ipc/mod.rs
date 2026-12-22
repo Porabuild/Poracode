@@ -242,10 +242,9 @@ impl DesktopHostRouter {
 
         self.supervisor.set_outbound_sender(Some(sender.clone()));
         self.native_requests.set_sender(Some(sender.clone()));
-        if let Some(native) = self.supervisor.native_supervisor()
-            && !payload.supervisor.secret_storage_key.trim().is_empty()
-        {
-            native.set_secret_storage_key(&payload.supervisor.secret_storage_key);
+        if !payload.supervisor.secret_storage_key.trim().is_empty() {
+            crate::secret_keyring::SecretKeyring::for_root(Path::new(&payload.base_dir))
+                .set_key_base64(&payload.supervisor.secret_storage_key)?;
         }
         if let Some(desktop) = &payload.desktop
             && let Some(assets) = &desktop.environment_assets
@@ -851,7 +850,7 @@ mod tests {
                         wsl_helpers_dir: "/tmp/wsl".into(),
                         bundled_skills_dir: None,
                         bundled_plugins_dir: None,
-                        secret_storage_key: "key".into(),
+                        secret_storage_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=".into(),
                         prefer_ui_responsiveness: None,
                     },
                     desktop: Some(DesktopInitConfig {

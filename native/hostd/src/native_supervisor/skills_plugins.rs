@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::skill_entries::SkillEntry;
 use crate::events::EventBus;
 
 const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
@@ -588,6 +589,14 @@ impl SkillsPluginsService {
         }))
     }
 
+    fn mutable_skill_entry(&self, path: &Path, params: &Value) -> Option<SkillEntry> {
+        let project = params.get("projectLocation").filter(|v| !v.is_null());
+        self.resolve_skill_roots(project)
+            .iter()
+            .filter(|(_, spec)| spec.mutable)
+            .find_map(|(root, _)| SkillEntry::find(path, root))
+    }
+
     fn set_skill_enabled(&self, params: &Value) -> Result<Value, String> {
         let abs_path = params["absolutePath"]
             .as_str()
@@ -595,55 +604,9 @@ impl SkillsPluginsService {
         let enabled = params["enabled"]
             .as_bool()
             .ok_or_else(|| "enabled is required".to_owned())?;
-        let path = PathBuf::from(abs_path);
-        if !path.is_absolute() || !path.exists() {
-            return Err("Skill directory does not exist".to_owned());
-        }
-        let project_loc = params.get("projectLocation").filter(|v| !v.is_null());
-        let roots = self.resolve_skill_roots(project_loc);
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("Cannot resolve skill path: {e}"))?;
-
-        // Check if skill lives inside a mutable root (or its `.disabled` dir)
-        for (root, spec) in &roots {
-            if !spec.mutable || !root.exists() {
-                continue;
-            }
-            let Ok(canon_root) = root.canonicalize() else {
-                continue;
-            };
-            if !canonical.starts_with(&canon_root) {
-                continue;
-            }
-            let disabled_dir = canon_root.join(".disabled");
-            if canonical == canon_root || canonical == disabled_dir {
-                return Err("Invalid skill directory".to_owned());
-            }
-            let folder_name = canonical
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or_else(|| "Invalid skill folder".to_owned())?
-                .to_owned();
-            let active_target = canon_root.join(&folder_name);
-            let disabled_target = disabled_dir.join(&folder_name);
-            let currently_disabled = canonical.starts_with(&disabled_dir);
-
-            if enabled && currently_disabled {
-                if active_target.exists() {
-                    return Err("An enabled skill with the same name already exists".to_owned());
-                }
-                fs::rename(&canonical, &active_target)
-                    .map_err(|e| format!("Failed enabling skill: {e}"))?;
-            } else if !enabled && !currently_disabled {
-                fs::create_dir_all(&disabled_dir)
-                    .map_err(|e| format!("Failed creating .disabled directory: {e}"))?;
-                if disabled_target.exists() {
-                    let _ = fs::remove_dir_all(&disabled_target);
-                }
-                fs::rename(&canonical, &disabled_target)
-                    .map_err(|e| format!("Failed disabling skill: {e}"))?;
-            }
+        let path = existing_skill_path(abs_path)?;
+        if let Some(entry) = self.mutable_skill_entry(&path, params) {
+            entry.set_enabled(enabled)?;
             self.events.publish(json!({
                 "type": "skills-changed",
                 "absolutePath": abs_path,
@@ -651,6 +614,9 @@ impl SkillsPluginsService {
             }));
             return Ok(Value::Null);
         }
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| format!("Cannot resolve skill path: {e}"))?;
 
         // Fallback for non-relocatable roots: persist disabled state in `<base_dir>/skills-state.json`
         let mut disabled = self.read_disabled_skill_paths();
@@ -674,37 +640,13 @@ impl SkillsPluginsService {
         let abs_path = params["absolutePath"]
             .as_str()
             .ok_or_else(|| "absolutePath is required".to_owned())?;
-        let path = PathBuf::from(abs_path);
-        if !path.is_absolute() || !path.exists() {
-            return Err("Skill directory does not exist".to_owned());
-        }
-        let project_loc = params.get("projectLocation").filter(|v| !v.is_null());
-        let roots = self.resolve_skill_roots(project_loc);
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("Cannot resolve skill path: {e}"))?;
-        let mut allowed = false;
-        for (root, spec) in &roots {
-            if !spec.mutable || !root.exists() {
-                continue;
-            }
-            if let Ok(canon_root) = root.canonicalize()
-                && canonical.starts_with(&canon_root)
-                && canonical != canon_root
-                && canonical != canon_root.join(".disabled")
-            {
-                allowed = true;
-                break;
-            }
-        }
-        if !allowed {
-            return Err(
-                "Refusing to delete skill outside a mutable Poracode skill root".to_owned(),
-            );
-        }
-        fs::remove_dir_all(&canonical).map_err(|e| format!("Failed deleting skill: {e}"))?;
+        let path = existing_skill_path(abs_path)?;
+        let entry = self.mutable_skill_entry(&path, params).ok_or_else(|| {
+            "Refusing to delete skill outside a mutable Poracode skill root".to_owned()
+        })?;
+        let canonical_str = entry.path().to_string_lossy().into_owned();
+        entry.delete()?;
         let mut disabled = self.read_disabled_skill_paths();
-        let canonical_str = canonical.to_string_lossy().into_owned();
         if disabled.remove(abs_path) || disabled.remove(&canonical_str) {
             let _ = self.write_disabled_skill_paths(&disabled);
         }
@@ -752,40 +694,20 @@ impl SkillsPluginsService {
                 self.home_dir().join(".agents").join("skills")
             };
 
-            fs::create_dir_all(&dest_root)
-                .map_err(|e| format!("Failed creating skill root: {e}"))?;
             let folder_name = source_path
                 .file_name()
                 .ok_or_else(|| "Invalid source skill folder".to_owned())?;
-            let destination = dest_root.join(folder_name);
-            let disabled_destination = dest_root.join(".disabled").join(folder_name);
-            if destination.symlink_metadata().is_ok()
-                || disabled_destination.symlink_metadata().is_ok()
-            {
-                if !replace {
-                    return Err(format!(
-                        "Destination skill already exists: {}",
-                        destination.display()
-                    ));
-                }
-                if destination.symlink_metadata().is_ok() {
-                    let _ = fs::remove_dir_all(&destination);
-                }
-                if disabled_destination.symlink_metadata().is_ok() {
-                    let _ = fs::remove_dir_all(&disabled_destination);
-                }
-            }
-
-            if mode == "link" {
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(&source_path, &destination)
-                    .map_err(|e| format!("Failed linking skill: {e}"))?;
-                #[cfg(windows)]
-                std::os::windows::fs::symlink_dir(&source_path, &destination)
-                    .map_err(|e| format!("Failed linking skill: {e}"))?;
-            } else {
-                copy_dir_safely(&source_path, &destination)?;
-            }
+            let destination =
+                super::skill_entries::install(&dest_root, folder_name, replace, |staged| {
+                    if mode != "link" {
+                        return copy_dir_safely(&source_path, staged);
+                    }
+                    #[cfg(unix)]
+                    let linked = std::os::unix::fs::symlink(&source_path, staged);
+                    #[cfg(windows)]
+                    let linked = std::os::windows::fs::symlink_dir(&source_path, staged);
+                    linked.map_err(|e| format!("Failed linking skill: {e}"))
+                })?;
             imported.push(destination.to_string_lossy().into_owned());
         }
         Ok(json!({ "imported": imported }))
@@ -942,7 +864,8 @@ impl SkillsPluginsService {
         let skill_name = entry["skillId"]
             .as_str()
             .or_else(|| entry["name"].as_str())
-            .ok_or_else(|| "Marketplace skill missing name".to_owned())?;
+            .filter(|name| is_valid_skill_name(name))
+            .ok_or_else(|| "Marketplace skill has no usable name".to_owned())?;
         let scope = params["destinationScope"].as_str().unwrap_or("global");
         let availability = params["availability"].as_str().unwrap_or("shared");
         let replace = params["replace"].as_bool().unwrap_or(false);
@@ -964,15 +887,6 @@ impl SkillsPluginsService {
             self.home_dir().join(".agents").join("skills")
         };
 
-        fs::create_dir_all(&dest_root).map_err(|e| format!("Failed creating dest root: {e}"))?;
-        let destination = dest_root.join(skill_name);
-        if destination.exists() {
-            if !replace {
-                return Err("Skill already installed at destination".to_owned());
-            }
-            let _ = fs::remove_dir_all(&destination);
-        }
-
         // Fetch SKILL.md from raw GitHub if source is owner/repo
         let raw_url =
             format!("https://raw.githubusercontent.com/{source}/HEAD/skills/{skill_name}/SKILL.md");
@@ -990,12 +904,19 @@ impl SkillsPluginsService {
         let mut bytes = Vec::new();
         resp.into_body()
             .as_reader()
-            .take(MAX_SKILL_FILE_BYTES)
+            .take(MAX_SKILL_FILE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| format!("Failed reading downloaded skill: {e}"))?;
-        fs::create_dir_all(&destination).map_err(|e| format!("Failed creating skill dir: {e}"))?;
-        fs::write(destination.join(SKILL_FILE_NAME), &bytes)
-            .map_err(|e| format!("Failed writing SKILL.md: {e}"))?;
+        if bytes.len() as u64 > MAX_SKILL_FILE_BYTES {
+            return Err("SKILL.md is too large to install.".to_owned());
+        }
+        let destination =
+            super::skill_entries::install(&dest_root, skill_name.as_ref(), replace, |staged| {
+                fs::create_dir_all(staged)
+                    .map_err(|e| format!("Failed creating skill dir: {e}"))?;
+                fs::write(staged.join(SKILL_FILE_NAME), &bytes)
+                    .map_err(|e| format!("Failed writing SKILL.md: {e}"))
+            })?;
 
         Ok(json!({ "installed": destination.to_string_lossy() }))
     }
@@ -2865,6 +2786,16 @@ fn copy_dir_safely(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A broken link still counts: it must be possible to delete one.
+fn existing_skill_path(path: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(path);
+    if path.is_absolute() && path.symlink_metadata().is_ok() {
+        Ok(path)
+    } else {
+        Err("Skill directory does not exist".to_owned())
+    }
 }
 
 fn extract_project_path(loc: &Value) -> Option<PathBuf> {

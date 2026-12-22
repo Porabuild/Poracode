@@ -251,6 +251,9 @@ struct AuthState {
 pub struct AuthStore {
     path: PathBuf,
     state: std::sync::Mutex<AuthState>,
+    /// Live connections by session. Held here so that every way of revoking a
+    /// session also ends its open WebSockets.
+    connections: crate::ws::WsRevocationRegistry,
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -369,6 +372,7 @@ impl AuthStore {
                 replay_grace_by_successor_token: HashMap::new(),
                 media_lifetimes: HashMap::new(),
             }),
+            connections: Default::default(),
         }
     }
 
@@ -798,6 +802,7 @@ impl AuthStore {
                             .iter()
                             .any(|session| session.id == session_id && session.ephemeral);
                         revoke_family(&mut state, &session_id);
+                        crate::ws::revoke_ws_session(&self.connections, &session_id);
                         if !ephemeral && let Err(error) = Self::persist(&state, &self.path) {
                             eprintln!(
                                 "poracode-hostd: failed to persist refresh-reuse revocation: {error}"
@@ -1196,7 +1201,21 @@ impl AuthStore {
     /// when a session with this id was already absent, and an error when the
     /// write failed; a failed write restores the prior in-memory state so a
     /// retry can still revoke.
+    ///
+    /// Open WebSockets of the session are closed as well.
     pub fn revoke_session(&self, session_id: &str) -> Result<bool, AuthError> {
+        let revoked = self.revoke_stored_session(session_id)?;
+        if revoked {
+            crate::ws::revoke_ws_session(&self.connections, session_id);
+        }
+        Ok(revoked)
+    }
+
+    pub(crate) fn connections(&self) -> &crate::ws::WsRevocationRegistry {
+        &self.connections
+    }
+
+    fn revoke_stored_session(&self, session_id: &str) -> Result<bool, AuthError> {
         if session_id.trim().is_empty() {
             return Ok(false);
         }

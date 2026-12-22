@@ -55,6 +55,8 @@ const CLOSE_POLICY_VIOLATION: u16 = 1008;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Poll sleep when non-Unix or unattached test socket is idle vs flushing buffered outbound bytes.
 const IDLE_POLL_MS: u64 = 10;
+/// How often each connection proves that its session and its peer still exist.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const FLUSH_POLL_MS: u64 = 1;
 const CLOSE_DRAIN_MS: u64 = 50;
 const MAX_RETAINED_OUTBOUND_CAPACITY: usize = 256 * 1024;
@@ -570,6 +572,7 @@ pub(crate) struct WsConnectionOptions {
     pub computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
     pub relay_nonce: Option<String>,
     pub session_live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    pub heartbeat_interval: Option<Duration>,
     pub desktop_internal: bool,
     pub notices_capable: bool,
     pub notice_db: Option<Arc<crate::db::EmbeddedDb>>,
@@ -710,6 +713,7 @@ pub(crate) fn serve_connection_v3(
         stream: outbound_stream,
         outbound: Vec::new(),
         outbound_pos: 0,
+        flushed_bytes: 0,
         max_outbound_bytes,
         permessage_deflate,
         closed: false,
@@ -959,6 +963,8 @@ pub(crate) fn serve_connection_v3(
         outbound: Arc::clone(&outbound),
         wake,
         has_shutdown_wake,
+        heartbeat: Heartbeat::new(options.heartbeat_interval.unwrap_or(HEARTBEAT_INTERVAL)),
+        session_live: options.session_live.clone(),
     };
     let mut fragment_opcode: Option<u8> = None;
     let mut fragment_compressed = false;
@@ -995,6 +1001,11 @@ pub(crate) fn serve_connection_v3(
             }
             FrameRead::Closed => break,
         };
+        // An expired session must not act, even between two heartbeats.
+        if !matches!(frame.opcode, OP_CLOSE | OP_PING | OP_PONG) && !reader.session_is_live() {
+            lock_outbound(&outbound).send_close_and_drain(CLOSE_POLICY_VIOLATION);
+            break;
+        }
         match frame.opcode {
             OP_CLOSE => {
                 lock_outbound(&outbound).send_raw_close_and_drain(&frame.payload);
@@ -1217,6 +1228,7 @@ struct WsOutbound {
     stream: crate::http::Connection,
     outbound: Vec<u8>,
     outbound_pos: usize,
+    flushed_bytes: u64,
     max_outbound_bytes: usize,
     permessage_deflate: bool,
     closed: bool,
@@ -1264,7 +1276,10 @@ impl WsOutbound {
         while self.outbound_pos < self.outbound.len() {
             match self.stream.write(&self.outbound[self.outbound_pos..]) {
                 Ok(0) => return false,
-                Ok(n) => self.outbound_pos += n,
+                Ok(n) => {
+                    self.outbound_pos += n;
+                    self.flushed_bytes += n as u64;
+                }
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                 Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => return false,
@@ -2073,6 +2088,49 @@ struct FrameReader {
     outbound: Arc<Mutex<WsOutbound>>,
     wake: Option<WsWake>,
     has_shutdown_wake: bool,
+    heartbeat: Heartbeat,
+    session_live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// Finds peers that vanished without closing. Each one would otherwise keep
+/// its connection slot, watches and event delivery for as long as the host runs.
+struct Heartbeat {
+    interval: Duration,
+    due: Instant,
+    /// Bytes arrived from the peer since the last ping.
+    heard: bool,
+    /// Bytes sent when the last ping was queued, and once it is on the wire. A
+    /// slow client still draining what is ahead of the ping cannot answer yet.
+    flushed: u64,
+    ping_sent_at: u64,
+}
+
+impl Heartbeat {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            due: Instant::now() + interval,
+            heard: true,
+            flushed: 0,
+            ping_sent_at: 0,
+        }
+    }
+
+    fn wait_ms(&self) -> i32 {
+        let left = self.due.saturating_duration_since(Instant::now());
+        i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
+    }
+
+    fn peer_is_alive(&self, flushed: u64) -> bool {
+        self.heard || (self.flushed < self.ping_sent_at && flushed > self.flushed)
+    }
+
+    fn pinged(&mut self, flushed: u64, pending: usize) {
+        self.heard = false;
+        self.flushed = flushed;
+        self.ping_sent_at = flushed + pending as u64;
+        self.due = Instant::now() + self.interval;
+    }
 }
 
 const MAX_COALESCED_OUTPUT_DATA_BYTES: usize = 64 * 1024;
@@ -2166,6 +2224,31 @@ enum ReadOutcome {
 }
 
 impl FrameReader {
+    fn session_is_live(&self) -> bool {
+        self.session_live.as_ref().is_none_or(|live| live())
+    }
+
+    /// Ends the connection when its session has expired or its peer is gone.
+    fn check_heartbeat(&mut self) -> Option<ReadOutcome> {
+        if Instant::now() < self.heartbeat.due {
+            return None;
+        }
+        if !self.session_is_live() {
+            return Some(ReadOutcome::Revoked);
+        }
+        let mut out = lock_outbound(&self.outbound);
+        if !self.heartbeat.peer_is_alive(out.flushed_bytes) {
+            out.close_abort();
+            return Some(ReadOutcome::Closed);
+        }
+        if !out.enqueue_frame(OP_PING, &[]) {
+            return Some(ReadOutcome::Closed);
+        }
+        self.heartbeat
+            .pinged(out.flushed_bytes, out.pending_outbound_bytes());
+        None
+    }
+
     /// Fill `out` fully, polling non-blocking I/O so the shutdown, revocation,
     /// and outbound flush paths stay responsive.
     fn read_exact(&mut self, out: &mut [u8], shutdown: &AtomicBool) -> ReadOutcome {
@@ -2180,6 +2263,9 @@ impl FrameReader {
             if self.closed_flag.load(Ordering::Acquire) {
                 return ReadOutcome::Closed;
             }
+            if let Some(ended) = self.check_heartbeat() {
+                return ended;
+            }
             if self.pos < self.buffer.len() {
                 let take = (self.buffer.len() - self.pos).min(out.len() - filled);
                 out[filled..filled + take].copy_from_slice(&self.buffer[self.pos..self.pos + take]);
@@ -2192,7 +2278,10 @@ impl FrameReader {
             } else {
                 match self.stream.read(&mut out[filled..]) {
                     Ok(0) => return ReadOutcome::Closed,
-                    Ok(count) => filled += count,
+                    Ok(count) => {
+                        filled += count;
+                        self.heartbeat.heard = true;
+                    }
                     Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                     Err(error)
                         if error.kind() == ErrorKind::WouldBlock
@@ -2229,7 +2318,7 @@ impl FrameReader {
                         #[cfg(any(unix, windows))]
                         if let Some(wake) = &self.wake {
                             let timeout_ms = if self.has_shutdown_wake {
-                                -1
+                                self.heartbeat.wait_ms()
                             } else if pending_bytes > 0 {
                                 FLUSH_POLL_MS as i32
                             } else {
@@ -2472,6 +2561,7 @@ mod tests {
             stream: server.into(),
             outbound: Vec::new(),
             outbound_pos: 0,
+            flushed_bytes: 0,
             max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
             permessage_deflate: false,
             closed: false,
@@ -2528,6 +2618,7 @@ mod tests {
             stream: server.into(),
             outbound: Vec::new(),
             outbound_pos: 0,
+            flushed_bytes: 0,
             max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
             permessage_deflate: false,
             closed: false,
@@ -3382,6 +3473,80 @@ mod tests {
         pair.join();
     }
 
+    fn heartbeat_options(live: Option<Arc<AtomicBool>>) -> WsConnectionOptions {
+        WsConnectionOptions {
+            scopes: ["session:read".to_owned()].into(),
+            heartbeat_interval: Some(Duration::from_millis(200)),
+            session_live: live.map(|live| {
+                Arc::new(move || live.load(Ordering::SeqCst)) as Arc<dyn Fn() -> bool + Send + Sync>
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_silent_peer_is_dropped_and_an_answering_peer_is_kept() {
+        let mut pair = spawn_pair_options(
+            Arc::new(EventBus::new()),
+            None,
+            None,
+            heartbeat_options(None),
+        );
+        for _ in 0..3 {
+            assert_eq!(pair.read_server_frame().0, OP_PING);
+            pair.send(&masked_frame(true, OP_PONG, b"", true));
+        }
+        // No more answers: one last ping, then the connection ends.
+        assert_eq!(pair.read_server_frame().0, OP_PING);
+        pair.join();
+        assert_eq!(pair.active.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_heartbeat_waits_for_a_client_that_is_still_draining_a_backlog() {
+        let mut heartbeat = Heartbeat::new(Duration::from_secs(30));
+        assert!(heartbeat.peer_is_alive(0));
+        heartbeat.pinged(100, 50);
+        assert!(heartbeat.peer_is_alive(120), "draining towards the ping");
+        assert!(!heartbeat.peer_is_alive(100), "stalled before the ping");
+        // The ping left at once, so later events do not prove anything.
+        heartbeat.pinged(150, 0);
+        assert!(!heartbeat.peer_is_alive(9_000));
+        heartbeat.heard = true;
+        assert!(heartbeat.peer_is_alive(150));
+    }
+
+    #[test]
+    fn an_expired_session_is_closed_without_waiting_for_a_message() {
+        let live = Arc::new(AtomicBool::new(true));
+        let mut pair = spawn_pair_options(
+            Arc::new(EventBus::new()),
+            None,
+            None,
+            heartbeat_options(Some(Arc::clone(&live))),
+        );
+        live.store(false, Ordering::SeqCst);
+        pair.expect_close(CLOSE_POLICY_VIOLATION);
+        pair.join();
+    }
+
+    #[test]
+    fn an_expired_session_cannot_act_between_heartbeats() {
+        let live = Arc::new(AtomicBool::new(true));
+        let mut options = heartbeat_options(Some(Arc::clone(&live)));
+        options.heartbeat_interval = None;
+        let mut pair = spawn_pair_options(Arc::new(EventBus::new()), None, None, options);
+        live.store(false, Ordering::SeqCst);
+        pair.send(&masked_frame(
+            true,
+            OP_TEXT,
+            br#"{"type":"ping","id":"late"}"#,
+            true,
+        ));
+        pair.expect_close(CLOSE_POLICY_VIOLATION);
+        pair.join();
+    }
+
     #[test]
     fn session_revocation_closes_1008_without_delivering_queued_events() {
         let mut pair = spawn_pair();
@@ -4021,6 +4186,7 @@ mod tests {
             stream: server.into(),
             outbound: vec![b'x'; MAX_RETAINED_OUTBOUND_CAPACITY + 32_768],
             outbound_pos: 0,
+            flushed_bytes: 0,
             max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
             permessage_deflate: false,
             closed: false,
@@ -4176,6 +4342,7 @@ mod tests {
             stream: server.into(),
             outbound: Vec::new(),
             outbound_pos: 0,
+            flushed_bytes: 0,
             max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
             permessage_deflate: false,
             closed: false,

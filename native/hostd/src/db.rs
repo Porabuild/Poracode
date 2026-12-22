@@ -342,6 +342,7 @@ pub struct EmbeddedDb {
     // Always acquired after the connection lock.
     runtime: Mutex<RuntimeEvidence>,
     profile: Mutex<poracode_hostdb_writer::reader::profile::Rollups>,
+    unsaved_settlements: crate::command_receipts::UnsavedSettlements,
 }
 
 impl EmbeddedDb {
@@ -358,7 +359,12 @@ impl EmbeddedDb {
             notice_generation: std::sync::atomic::AtomicU64::new(0),
             runtime: Mutex::default(),
             profile: Mutex::default(),
+            unsaved_settlements: Default::default(),
         })
+    }
+
+    pub(crate) fn unsaved_settlements(&self) -> &crate::command_receipts::UnsavedSettlements {
+        &self.unsaved_settlements
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -2396,7 +2402,14 @@ impl EmbeddedDb {
             Ok(())
         };
         if let Err(err) = persist_children() {
-            let _ = execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }));
+            if let Err(error) =
+                execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }))
+            {
+                eprintln!(
+                    "poracode-hostd: could not remove incomplete fork {thread_id}: {}",
+                    error.message
+                );
+            }
             return Err(err);
         }
 

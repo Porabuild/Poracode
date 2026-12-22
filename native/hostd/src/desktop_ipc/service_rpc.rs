@@ -844,7 +844,6 @@ pub struct HostdServiceContext {
     advertised_url: Mutex<Option<String>>,
     pairing: Mutex<Option<(String, String)>>,
     active_thread_ids: Mutex<Vec<String>>,
-    secret_storage_key: Mutex<Option<[u8; 32]>>,
 }
 
 impl HostdServiceContext {
@@ -866,62 +865,12 @@ impl HostdServiceContext {
             advertised_url: Mutex::new(None),
             pairing: Mutex::new(None),
             active_thread_ids: Mutex::new(Vec::new()),
-            secret_storage_key: Mutex::new(None),
         }
-    }
-
-    /// Configure the desktop-main AES-256-GCM key passed via `initialize`.
-    pub fn set_secret_storage_key(&self, raw: &str) -> Result<(), String> {
-        let key = crate::managed_secret::decode_secret_storage_key(raw)?;
-        *self
-            .secret_storage_key
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
-        Ok(())
-    }
-
-    fn resolve_secret_key(&self) -> Result<[u8; 32], ServiceRpcError> {
-        {
-            let guard = self
-                .secret_storage_key
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(key) = *guard {
-                return Ok(key);
-            }
-        }
-        if let Some(key) =
-            crate::managed_secret::configured_storage_key().map_err(ServiceRpcError::Failed)?
-        {
-            return Ok(key);
-        }
-        let key_path = self.support.base_dir.join("secret-key.headless");
-        if let Ok(raw) = std::fs::read_to_string(&key_path)
-            && let Ok(key) = crate::managed_secret::decode_secret_storage_key(&raw)
-        {
-            *self
-                .secret_storage_key
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
-            return Ok(key);
-        }
-        let mut key = [0u8; 32];
-        getrandom::fill(&mut key).map_err(|err| {
-            ServiceRpcError::Failed(format!("Failed to generate secret key: {err}"))
-        })?;
-        *self
-            .secret_storage_key
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
-        Ok(key)
     }
 
     fn seal_secret(&self, plaintext: &str) -> Result<String, ServiceRpcError> {
-        if crate::managed_secret::is_sealed_secret(plaintext) {
-            return Ok(plaintext.to_owned());
-        }
-        let key = self.resolve_secret_key()?;
-        crate::managed_secret::seal_secret_with_key(&key, plaintext)
+        crate::secret_keyring::SecretKeyring::for_root(&self.support.base_dir)
+            .seal(plaintext)
             .map_err(ServiceRpcError::Failed)
     }
 

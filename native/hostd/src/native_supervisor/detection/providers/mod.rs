@@ -380,6 +380,31 @@ fn parse_single_agent_instance(
     })
 }
 
+/// Configured instances with their sealed values opened for a local probe. A
+/// value that cannot be opened is left out rather than passed on sealed.
+pub fn configured_agent_instances(
+    root: &std::path::Path,
+    shared_settings: &Value,
+) -> Vec<ConfiguredAgentInstance> {
+    let secrets = crate::secret_keyring::SecretKeyring::for_root(root);
+    let mut instances = parse_configured_agent_instances(shared_settings);
+    for instance in &mut instances {
+        instance
+            .env
+            .retain(|name, value| match secrets.open(value) {
+                Ok(opened) => {
+                    *value = opened;
+                    true
+                }
+                Err(error) => {
+                    eprintln!("[hostd] saved value of {name} was skipped: {error}");
+                    false
+                }
+            });
+    }
+    instances
+}
+
 pub fn parse_configured_agent_instances(shared_settings: &Value) -> Vec<ConfiguredAgentInstance> {
     let Some(raw_instances) = shared_settings.get("agentInstances") else {
         return Vec::new();
@@ -411,6 +436,27 @@ pub fn probe_acp_generic(instance: &ConfiguredAgentInstance) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn probes_get_opened_values_and_never_ciphertext() {
+        let dir = tempfile::tempdir().expect("root");
+        let sealed = crate::secret_keyring::SecretKeyring::for_root(dir.path())
+            .seal("api-key")
+            .expect("seal");
+        let settings = json!({"agentInstances": {"work": {"id": "work", "driver": "claude", "environment": {
+            "KEY": {"value": sealed, "sensitive": true},
+            "PLAIN": {"value": "plain"},
+            "BROKEN": {"value": "lc-safe:v1:AAAA:AAAA:AAAA", "sensitive": true}
+        }}}});
+        let instances = configured_agent_instances(dir.path(), &settings);
+        assert_eq!(
+            instances[0].env,
+            BTreeMap::from([
+                ("KEY".to_owned(), "api-key".to_owned()),
+                ("PLAIN".to_owned(), "plain".to_owned()),
+            ])
+        );
+    }
 
     #[test]
     fn parses_agent_instances_object_map_with_env_commands_and_env_objects() {

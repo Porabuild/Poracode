@@ -9,7 +9,7 @@
 //! - controlled CLI runs (`run-*`)
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -200,7 +200,6 @@ pub struct HostAdminService {
     native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     hmac_secret: [u8; 32],
-    secret_key_cache: Mutex<Option<[u8; 32]>>,
     minted_pairings: Mutex<HashMap<String, String>>,
     exports: Mutex<HashMap<String, Arc<ExportSessionState>>>,
     runs: Mutex<HashMap<String, Arc<Mutex<HostRunState>>>>,
@@ -235,7 +234,6 @@ impl HostAdminService {
             native_supervisor: None,
             supervisor_bridge,
             hmac_secret,
-            secret_key_cache: Mutex::new(None),
             minted_pairings: Mutex::new(HashMap::new()),
             exports: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
@@ -543,57 +541,9 @@ impl HostAdminService {
         Ok(())
     }
 
-    fn resolve_secret_key(&self) -> Result<[u8; 32], String> {
-        if let Some(key) = crate::managed_secret::configured_storage_key()? {
-            return Ok(key);
-        }
-
-        let key_path = self.config.base_dir.join("secret-key.headless");
-        if let Ok(raw) = fs::read_to_string(&key_path) {
-            return crate::managed_secret::decode_secret_storage_key(&raw)
-                .map_err(|err| format!("Headless secret key file invalid: {err}"));
-        }
-
-        let mut cache = lock_mutex(&self.secret_key_cache);
-        if let Some(existing) = *cache {
-            return Ok(existing);
-        }
-
-        let mut key = [0u8; 32];
-        getrandom::fill(&mut key)
-            .map_err(|err| format!("Failed to generate secret encryption key: {err}"))?;
-        if self.config.base_dir.exists() {
-            let encoded = STANDARD.encode(key);
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            match opts.open(&key_path) {
-                Ok(mut file) => {
-                    let _ = file.write_all(encoded.as_bytes());
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if let Ok(existing_raw) = fs::read_to_string(&key_path)
-                        && let Ok(decoded) = STANDARD.decode(existing_raw.trim())
-                        && decoded.len() == 32
-                    {
-                        key.copy_from_slice(&decoded);
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-        *cache = Some(key);
-        Ok(key)
-    }
-
     fn seal_secret(&self, plaintext: &str) -> Result<String, String> {
         self.assert_can_persist_secrets()?;
-        let key_bytes = self.resolve_secret_key()?;
-        crate::managed_secret::seal_secret_with_key(&key_bytes, plaintext)
+        crate::secret_keyring::SecretKeyring::for_root(&self.config.base_dir).seal(plaintext)
     }
 
     fn call_bridge(&self, method: &str, payload: Value) -> Result<Value, String> {
@@ -1004,14 +954,13 @@ impl HostAdminService {
                 "Persisted session not found in this profile. Run sessions list.".to_owned(),
             );
         }
-        let _ = self.retire_thread_runtime(thread_id);
-        let updated = json!({
-            "status": "idle",
-            "updatedAt": current_iso_timestamp(),
-        });
-        let _ = self
-            .db
-            .update_thread_metadata(thread_id, &updated, &self.events);
+        // The runtime publishes and stores its own final thread state.
+        if !self.retire_thread_runtime(thread_id)? {
+            return Err(
+                "Session runtime retirement was not confirmed. Its persisted history was preserved; inspect the host diagnostics before retrying."
+                    .to_owned(),
+            );
+        }
         Ok(json!({
             "formatVersion": HOST_ADMIN_SESSION_FORMAT_VERSION,
             "scope": "persisted-profile",
@@ -1070,11 +1019,13 @@ impl HostAdminService {
         };
 
         let runtime_status = if retire_runtime {
-            if self.retire_thread_runtime(thread_id) {
-                "retired"
-            } else {
-                "unchanged"
+            if !self.retire_thread_runtime(thread_id)? {
+                return Err(
+                    "Session runtime retirement was not confirmed. Metadata was not changed."
+                        .to_owned(),
+                );
             }
+            "retired"
         } else {
             "unchanged"
         };
@@ -1118,9 +1069,10 @@ impl HostAdminService {
         }))
     }
 
-    fn retire_thread_runtime(&self, thread_id: &str) -> bool {
-        self.call_bridge("closeThread", json!({ "threadId": thread_id }))
-            .is_ok()
+    /// Returns whether the runtime proved that the session is gone.
+    fn retire_thread_runtime(&self, thread_id: &str) -> Result<bool, String> {
+        let result = self.call_bridge("closeThreadConfirmed", json!({ "threadId": thread_id }))?;
+        Ok(result["confirmed"] == true)
     }
 
     fn handle_sessions_export_start(
@@ -5493,6 +5445,85 @@ mod tests {
         assert!(stopped.load(Ordering::Acquire));
     }
 
+    #[test]
+    fn stopping_a_session_requires_confirmed_retirement() {
+        use crate::supervisor_bridge::SupervisorBridgeAddress;
+        use poracode_framing::{FrameLimit, encode_json_frame};
+        use std::io::{Read, Write};
+
+        fn read_frame(stream: &mut std::net::TcpStream) -> Value {
+            let mut header = [0; 5];
+            stream.read_exact(&mut header).expect("frame header");
+            let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+            let mut payload = vec![0; size as usize];
+            stream.read_exact(&mut payload).expect("frame payload");
+            serde_json::from_slice(&payload).expect("frame JSON")
+        }
+        fn write_frame(stream: &mut std::net::TcpStream, value: &Value) {
+            let frame = encode_json_frame(FrameLimit::new(1_000_000), value.to_string().as_bytes())
+                .expect("encode frame");
+            stream.write_all(&frame).expect("write frame");
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind supervisor");
+        let address = listener.local_addr().expect("supervisor address");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept supervisor");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("read timeout");
+            let _hello = read_frame(&mut stream);
+            write_frame(
+                &mut stream,
+                &json!({"kind": "hello", "protocolVersion": 1, "role": "supervisor"}),
+            );
+            for confirmed in [false, false, true] {
+                let request = read_frame(&mut stream);
+                assert_eq!(request["type"], "closeThreadConfirmed");
+                write_frame(
+                    &mut stream,
+                    &json!({"replyTo": request["id"], "ok": true, "data": {"confirmed": confirmed}}),
+                );
+            }
+        });
+        let mut fix = make_fixture();
+        fix.service.supervisor_bridge = Some(Arc::new(
+            SupervisorBridgeClient::connect(SupervisorBridgeAddress::Tcp(address), "test")
+                .expect("connect supervisor"),
+        ));
+        let events = EventBus::new();
+        fix.db
+            .upsert_project(
+                &json!({"id":"p","name":"P","location":{"kind":"posix","path":"/p"},
+                    "createdAt":"2026-01-01T00:00:00.000Z"}),
+                0,
+                &events,
+            )
+            .expect("project");
+        fix.db
+            .upsert_thread(
+                &json!({"id":"t","projectId":"p","title":"T","agentKind":"sample","config":{},
+                    "status":"working","attention":"none","canResumeWithConfig":false,
+                    "archived":false,"done":false,"starred":false,"presentationMode":"gui",
+                    "createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}),
+                0,
+                &events,
+            )
+            .expect("thread");
+        let stop = json!({"action": "sessions-stop", "threadId": "t"});
+        let archive =
+            json!({"action": "sessions-update", "threadId": "t", "change": {"kind": "archive"}});
+        assert!(exec_err(&fix.service, 8, stop.clone()).contains("not confirmed"));
+        assert!(exec_err(&fix.service, 18, archive).contains("Metadata was not changed"));
+        let thread = fix
+            .db
+            .execute_op("read_thread", &json!({"id": "t"}))
+            .expect("read thread");
+        assert_ne!(thread["archived"], json!(true));
+        assert_eq!(exec_ok(&fix.service, 8, stop)["retired"], json!(true));
+        server.join().expect("supervisor");
+    }
+
     struct TestFixture {
         _dir: TempDir,
         service: HostAdminService,
@@ -5564,6 +5595,34 @@ mod tests {
     }
 
     #[test]
+    fn commands_against_a_running_desktop_use_its_key_and_create_no_other() {
+        let fix = make_fixture();
+        let root = &fix.service.config.base_dir;
+        let keyring = crate::secret_keyring::SecretKeyring::for_root(root);
+        keyring.require_desktop_key();
+        let server = json!({"id": "docs", "name": "docs", "transport": {
+            "type": "http", "url": "https://docs.test/mcp", "headers": {"X-Key": "secret"}}});
+        let server = server.as_object().expect("server");
+        assert!(fix.service.validate_and_seal_mcp_server(server).is_err());
+
+        keyring
+            .set_key_base64(&STANDARD.encode([7u8; 32]))
+            .expect("desktop key");
+        let sealed = fix
+            .service
+            .validate_and_seal_mcp_server(server)
+            .expect("seal");
+        let value = sealed["transport"]["headers"]["X-Key"]
+            .as_str()
+            .expect("header");
+        assert_eq!(
+            crate::managed_secret::open_secret_with_key(&[7u8; 32], value).as_deref(),
+            Ok("secret")
+        );
+        assert!(!root.join("secret-key.headless").exists());
+    }
+
+    #[test]
     fn enforces_version_gate_and_readonly_classification() {
         let fix = make_fixture();
         assert!(
@@ -5629,12 +5688,15 @@ mod tests {
         let session_id = exchanged["sessionId"].as_str().expect("sid").to_owned();
         let clients = exec_ok(&fix.service, 1, json!({ "action": "clients-list" }));
         assert_eq!(clients["clients"].as_array().expect("clients").len(), 1);
+        let connection =
+            crate::ws::WsRevocation::register(fix.auth.connections(), session_id.to_string());
         let c_revoked = exec_ok(
             &fix.service,
             1,
             json!({ "action": "clients-revoke", "sessionId": session_id }),
         );
         assert_eq!(c_revoked["revoked"], json!(session_id));
+        assert!(connection.is_revoked(), "the open WebSocket must be closed");
     }
 
     #[test]
@@ -5713,12 +5775,15 @@ mod tests {
         );
         assert_eq!(s_upd["session"]["title"], json!("Renamed Title"));
 
-        let s_stop = exec_ok(
+        let refused = exec_err(
             &fix.service,
             8,
             json!({ "action": "sessions-stop", "threadId": thread_id }),
         );
-        assert_eq!(s_stop["retired"], json!(true));
+        assert!(
+            refused.contains("Supervisor runtime is unavailable"),
+            "{refused}"
+        );
 
         // Streaming export roundtrip
         let exp = exec_ok(
@@ -6096,7 +6161,10 @@ mod tests {
         );
         assert_eq!(logout["loggedOut"], json!(true));
 
-        // retire_thread_runtime invokes closeThread cleanly against NativeSupervisor.
-        assert!(service.retire_thread_runtime("nonexistent-thread"));
+        // A thread without a live session is already retired.
+        assert_eq!(
+            service.retire_thread_runtime("nonexistent-thread"),
+            Ok(true)
+        );
     }
 }
