@@ -1002,6 +1002,18 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
     assert_eq!(stdout(&stop_out).trim(), "stopped");
 }
 
+/// Installs the CLI at `to`, ready to run. Another process writes it: a file
+/// this one has open for writing leaks into children that other tests start at
+/// that moment, and the system then refuses to run it ("Text file busy").
+#[cfg(unix)]
+fn copy_cli(to: &Path) {
+    let copied = Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_poracode-cli"))
+        .arg(to)
+        .status();
+    assert!(copied.expect("run cp").success(), "copy cli binary");
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile() {
@@ -1030,7 +1042,7 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
     .expect("write standalone.json");
 
     let installed_exe = bin_sub.join("poracode");
-    std::fs::copy(env!("CARGO_BIN_EXE_poracode-cli"), &installed_exe).expect("copy cli binary");
+    copy_cli(&installed_exe);
     std::os::unix::fs::symlink(Path::new("releases").join(version), prefix.join("current"))
         .expect("symlink current");
 
