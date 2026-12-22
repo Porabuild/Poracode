@@ -155,8 +155,8 @@ pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount>
 }
 pub(super) use terminal::{
     Composer, HookCommand, OscStatusFn, SessionIds, SessionScope, SessionStore, TerminalAttach,
-    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState, is_session_id,
-    terminal_provider,
+    TerminalCompanion, TerminalLaunchRequest, TerminalPreparation, TerminalProvider,
+    TerminalSession, TerminalState, is_session_id, terminal_provider,
 };
 use worker::*;
 

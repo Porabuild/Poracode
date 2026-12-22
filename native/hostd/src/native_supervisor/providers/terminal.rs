@@ -12,6 +12,7 @@ mod attach;
 mod claude;
 mod codex;
 mod commandcode;
+mod companion;
 mod composer;
 mod copilot;
 mod devin;
@@ -28,6 +29,9 @@ mod session;
 mod status;
 
 pub(crate) use attach::{HookCommand, TerminalAttach, TerminalAttachFn};
+pub(crate) use companion::{
+    PreparedTerminal, TerminalCompanion, TerminalPreparation, TerminalPrepareFn,
+};
 pub(crate) use composer::{Composer, LaunchPrompt, Paste};
 pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
 
@@ -125,6 +129,9 @@ pub(crate) struct TerminalProvider {
     /// How MCP servers and status hooks reach the CLI; `None` when it only
     /// reads its own configuration.
     pub(crate) attach: Option<TerminalAttachFn>,
+    /// The CLI takes the saved choices only through a service it connects to,
+    /// so its session is set up there before it opens.
+    pub(crate) prepare: Option<TerminalPrepareFn>,
     /// Replaces the resolved executable, for shims that damage arguments.
     pub(crate) executable: Option<fn(PathBuf) -> PathBuf>,
     /// Narrows what the CLI may receive inside a WSL distribution; `None`

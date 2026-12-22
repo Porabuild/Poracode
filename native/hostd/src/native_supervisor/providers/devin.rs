@@ -163,31 +163,6 @@ pub(super) fn open_devin_session(
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
     let servers: Vec<_> = config.mcp_servers.iter().chain(user_mcp.iter()).collect();
-    let mut extra_env = BTreeMap::new();
-    if servers.iter().any(|server| match server {
-        McpServer::Http { url, .. } | McpServer::Sse { url, .. } => Url::parse(url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .is_some_and(|host| {
-                matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1")
-            }),
-        McpServer::Stdio { .. } => false,
-    }) {
-        let current = config
-            .env
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case("no_proxy"))
-            .map(|(_, value)| value.clone())
-            .or_else(|| std::env::var("NO_PROXY").ok())
-            .or_else(|| std::env::var("no_proxy").ok())
-            .unwrap_or_default();
-        let no_proxy = [current.as_str(), "127.0.0.1,localhost,::1"]
-            .into_iter()
-            .filter(|value| !value.is_empty())
-            .collect::<Vec<_>>()
-            .join(",");
-        extra_env.insert("NO_PROXY".to_owned(), no_proxy);
-    }
     let command = config
         .command_override
         .as_deref()
@@ -197,7 +172,7 @@ pub(super) fn open_devin_session(
         .args_override
         .clone()
         .unwrap_or_else(|| vec!["acp".to_owned()]);
-    let pipe = spawn_pipe_for_config(execd, "devin", command, args, config, extra_env)?;
+    let pipe = spawn_pipe_for_config(execd, "devin", command, args, config, BTreeMap::new())?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
 

@@ -8,11 +8,25 @@ use url::Url;
 
 use super::{McpServer, UserMcpServer, UserMcpTransport};
 
+/// What a session may do without asking, from the thread's approval choice.
+pub(super) fn approval_rules(approval: Option<&str>) -> Vec<Value> {
+    let effect = if matches!(approval, Some("never" | "yolo")) {
+        "allow"
+    } else {
+        "ask"
+    };
+    vec![
+        json!({"action":"*","resource":"*","effect":effect}),
+        json!({"action":"question","resource":"*","effect":"allow"}),
+    ]
+}
+
 pub(super) struct OpenCodeMcp {
     base: Url,
     directory: String,
     session: String,
-    approval: Option<String>,
+    /// The approval choice on the session; `None` until it is first set.
+    approval: Option<Option<String>>,
     authorization: Option<String>,
     known: BTreeSet<String>,
     applied: Option<BTreeMap<String, Value>>,
@@ -108,7 +122,6 @@ impl OpenCodeMcp {
         password: Option<&str>,
         directory: &str,
         session: &str,
-        approval: Option<&str>,
     ) -> Result<Self, String> {
         if !address.ip().is_loopback() {
             return Err("OpenCode MCP endpoint must be loopback.".to_owned());
@@ -119,7 +132,7 @@ impl OpenCodeMcp {
             base,
             directory: directory.to_owned(),
             session: session.to_owned(),
-            approval: approval.map(str::to_owned),
+            approval: None,
             authorization: password
                 .map(|p| format!("Basic {}", STANDARD.encode(format!("opencode:{p}")))),
             known: BTreeSet::new(),
@@ -194,10 +207,7 @@ impl OpenCodeMcp {
         deny_servers: &BTreeSet<String>,
         desired: &BTreeMap<String, Value>,
     ) -> Result<(), String> {
-        let mut rules = vec![
-            json!({"action":"*","resource":"*","effect":if matches!(approval, Some("never" | "yolo")) { "allow" } else { "ask" }}),
-            json!({"action":"question","resource":"*","effect":"allow"}),
-        ];
+        let mut rules = approval_rules(approval);
         for name in deny_servers {
             rules.push(
                 json!({"action":format!("{}_*", sanitize(name)),"resource":"*","effect":"deny"}),
@@ -228,11 +238,13 @@ impl OpenCodeMcp {
         let mut desired = configs(servers)?;
         desired.extend(builtin_configs(builtin_servers)?);
         let deadline = Instant::now() + Duration::from_secs(15);
+        let chosen = Some(approval.map(str::to_owned));
         if self.applied.as_ref() == Some(&desired) {
-            if self.approval.as_deref() != approval && !desired.is_empty() {
+            // Without servers too: the session's own rules would decide instead.
+            if self.approval != chosen {
                 self.permissions(deadline, approval, &BTreeSet::new(), &desired)?;
+                self.approval = chosen;
             }
-            self.approval = approval.map(str::to_owned);
             return Ok(());
         }
         let mut affected = self.known.clone();
@@ -272,7 +284,7 @@ impl OpenCodeMcp {
         self.permissions(deadline, approval, &BTreeSet::new(), &desired)?;
         self.known = desired.keys().cloned().collect();
         self.applied = Some(desired);
-        self.approval = approval.map(str::to_owned);
+        self.approval = chosen;
         Ok(())
     }
 }
@@ -400,6 +412,24 @@ mod tests {
     }
 
     #[test]
+    fn the_approval_choice_is_set_without_any_server() {
+        let fixture = Fixture::new();
+        let mut mcp = OpenCodeMcp::new(fixture.address, Some("pass"), "/project", "session")
+            .expect("create MCP manager");
+        for (approval, sent, effect) in [
+            (Some("on-request"), 1, "ask"),
+            (Some("on-request"), 1, "ask"),
+            (Some("yolo"), 2, "allow"),
+            (None, 3, "ask"),
+        ] {
+            mcp.sync(&[], &[], approval).expect("sync");
+            let requests = fixture.snapshot();
+            assert_eq!(requests.len(), sent, "{approval:?}");
+            assert_eq!(requests[sent - 1].1["permissions"][0]["effect"], effect);
+        }
+    }
+
+    #[test]
     fn scoped_sync_restricts_before_install_and_recovers_partial_failure() {
         let fixture = Fixture::new();
         let mut mcp = OpenCodeMcp::new(
@@ -407,7 +437,6 @@ mod tests {
             Some("pass"),
             "/project with spaces",
             "session",
-            None,
         )
         .expect("create MCP manager");
         let first = server("alpha", &["write"]);
@@ -493,7 +522,7 @@ mod tests {
             }],
         })
         .collect();
-        let mut mcp = OpenCodeMcp::new(fixture.address, Some("pass"), "/project", "session", None)
+        let mut mcp = OpenCodeMcp::new(fixture.address, Some("pass"), "/project", "session")
             .expect("create MCP manager");
         mcp.sync(&[], &builtins, None).expect("install builtin");
         mcp.sync(&[server("alpha", &[])], &builtins, None)
@@ -542,7 +571,7 @@ mod tests {
                 value: format!("Bearer {token}"),
             }],
         };
-        let mut mcp = OpenCodeMcp::new(fixture.address, Some("pass"), "/project", "session", None)
+        let mut mcp = OpenCodeMcp::new(fixture.address, Some("pass"), "/project", "session")
             .expect("create MCP manager");
         let chrome = builtin("chrome", 1236, "chrome-token");
         mcp.sync(
@@ -606,7 +635,6 @@ mod tests {
                 None,
                 "/",
                 "s",
-                None,
             )
             .is_err()
         );

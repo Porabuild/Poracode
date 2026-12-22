@@ -11,7 +11,7 @@ pub(super) struct FakeCli {
 
 impl FakeCli {
     /// Appends one line of arguments per launch, then runs the extra script.
-    fn new(cmd: &str, sh: &str) -> Self {
+    pub(super) fn new(cmd: &str, sh: &str) -> Self {
         let dir = TempDir::new().expect("fake CLI dir");
         #[cfg(windows)]
         let (name, body, _) = (
@@ -230,6 +230,85 @@ fn saved_mcp_servers_reach_a_terminal_cli() {
     h.run_terminal(&start_payload("with-mcp", "qoder", json!({})));
     let args = cli.args();
     assert!(args.contains("--mcp-config"), "{args}");
+}
+
+#[test]
+fn a_terminal_thread_names_the_mcp_servers_whose_secrets_could_not_be_opened() {
+    let (h, _cli) = fake_provider("qoder");
+    create_thread(&h, "locked", "qoder");
+    let server = json!({"id":"broken", "name":"broken", "enabled":true,
+        "transport":{"type":"http", "url":"https://example.test/mcp",
+            "headers":{"X-Key":"lc-safe:v1:AAAA:AAAA:AAAA"}}});
+    h.db.update_shared_settings(&json!({ "mcpServers": [server] }), None, &h.events)
+        .expect("settings");
+    h.drain_events();
+    h.start_terminal(&start_payload("locked", "qoder", json!({})));
+    h.service.flush_runtime_events("locked");
+    assert_eq!(
+        warning_messages(&h.drain_events()),
+        [json!(
+            "A saved secret could not be opened, so this terminal session runs without these MCP servers: broken. Enter the secret again in Settings."
+        )]
+    );
+}
+
+#[test]
+fn a_terminal_cli_behind_a_proxy_still_reaches_loopback() {
+    let (h, cli) = scripted_provider(
+        "gemini",
+        "echo [%NO_PROXY%] > \"%~f0.env\"",
+        "echo \"[$NO_PROXY]\" > \"$0.env\"",
+    );
+    let mut payload = start_payload("proxied", "gemini", json!({}));
+    payload["env"] = json!({"HTTP_PROXY":"http://proxy.invalid:9", "NO_PROXY":"internal.test"});
+    h.run_terminal(&payload);
+    let mut recorded = cli.path.clone().into_os_string();
+    recorded.push(".env");
+    let recorded = std::fs::read_to_string(recorded).expect("recorded environment");
+    for host in ["internal.test", "127.0.0.1", "localhost", "::1"] {
+        assert!(recorded.contains(host), "{host}: {recorded}");
+    }
+}
+
+#[test]
+fn removing_a_registry_install_stops_its_live_sessions() {
+    let cli = FakeCli::new("ping -n 30 127.0.0.1 >nul", "sleep 29");
+    let dir = TempDir::new().expect("host dir");
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+    let events = Arc::new(EventBus::new());
+    let host = crate::native_supervisor::NativeSupervisor::new_direct(
+        dir.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::clone(&events),
+        Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+            &db,
+        ))),
+        Arc::new(SupervisorSessionRegistry::new()),
+    );
+    db.update_shared_settings(
+        &json!({"acpRegistryInstalledAgents":
+            {"demo":{"id":"demo", "adapterKind":"acp-generic:demo"}}}),
+        None,
+        &events,
+    )
+    .expect("settings");
+    let dispatch = |method: &str, payload: &Value| {
+        host.dispatch(method, payload)
+            .unwrap_or_else(|| panic!("{method} is unhandled"))
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    };
+    for (thread, agent) in [
+        ("removed", "acp-generic:demo"),
+        ("kept", "acp-generic:other"),
+    ] {
+        let mut payload = start_payload(thread, agent, json!({}));
+        payload["commandOverride"] = json!(cli.path);
+        dispatch("startThread", &payload);
+    }
+    dispatch("removeAcpRegistryAgent", &json!({ "agentId": "demo" }));
+    assert!(host.sessions().get("removed").is_none());
+    assert!(host.sessions().get("kept").is_some());
+    dispatch("closeThread", &json!({ "threadId": "kept" }));
 }
 
 #[test]

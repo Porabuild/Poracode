@@ -40,7 +40,7 @@ use super::execd_client::{
 };
 use super::providers::{
     ProviderEventSink, ProviderExecutor, ProviderSessionConfig, ProviderSessionHandle,
-    codex_slash_command,
+    TerminalCompanion, codex_slash_command,
 };
 use super::terminal_buffer::{LiveScrollbackRing, Utf8StreamBuffer};
 use crate::app_controls::{
@@ -452,6 +452,9 @@ struct SessionsState {
     sessions_by_provider_session_id: HashMap<String, String>,
     follow_up_queues: HashMap<String, ThreadFollowUpQueue>,
     retained_terminals: RetainedTerminalCache,
+    /// Services running beside terminal CLIs, stopped when the thread's
+    /// runtime is retired.
+    companions: HashMap<String, (ExecutionGeneration, Arc<TerminalCompanion>)>,
     controlled_executions: HashMap<String, ControlledExecution>,
     controlled_owners: HashMap<String, String>,
     reservations: HashMap<String, ExecutionReservation>,
@@ -467,6 +470,21 @@ struct SessionsState {
     model_switch_items: HashMap<String, String>,
     /// Replaces the default wait for an interrupt to be confirmed.
     interrupt_deadline: Option<Duration>,
+}
+
+impl ThreadSessionInner {
+    /// Ask the service beside this launch's CLI to stop. It stays listed so
+    /// that retiring the thread waits for it.
+    fn request_companion_stop(&self, thread_id: &str, generation: ExecutionGeneration) {
+        let companion = lock_unpoisoned(&self.state)
+            .companions
+            .get(thread_id)
+            .filter(|(launched, _)| *launched == generation)
+            .map(|(_, companion)| Arc::clone(companion));
+        if let Some(companion) = companion {
+            companion.request_stop();
+        }
+    }
 }
 
 impl SessionsState {
@@ -1049,6 +1067,7 @@ impl ThreadSessionService {
         for (thread_id, events) in batches {
             self.inner.emit_runtime_events_batch(&thread_id, events);
         }
+        let companions;
         let drained: Vec<DrainedSession> = {
             // Wait for accepted events before detaching sessions. Never close a
             // provider handle under this lock, since close may invoke callbacks.
@@ -1076,6 +1095,7 @@ impl ThreadSessionService {
             }
             guard.follow_up_queues.clear();
             guard.retained_terminals.clear();
+            companions = std::mem::take(&mut guard.companions);
             guard.controlled_executions.clear();
             guard.controlled_owners.clear();
             guard.subagents.subscribed.clear();
@@ -1103,6 +1123,9 @@ impl ThreadSessionService {
                 let _ = handle.close();
             }
             let _ = self.inner.scrollback.flush_thread(&tid);
+        }
+        for (_, companion) in companions.into_values() {
+            companion.stop();
         }
         if let Some(cu) = lock_unpoisoned(&self.inner.computer_use).clone() {
             cu.stop_all_vision();

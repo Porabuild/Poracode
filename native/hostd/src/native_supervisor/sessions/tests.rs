@@ -502,6 +502,7 @@ use tempfile::TempDir;
 use super::super::execd_client::ExecdClientConfig;
 use crate::events::BusMessage;
 
+mod opencode_terminal;
 mod sidecar_events;
 mod terminal_launch;
 mod turns;
@@ -1324,13 +1325,13 @@ fn opencode_refresh_checks_launch_scope_and_current_handle() {
     assert_eq!(reloads, [vec![], vec!["docs".to_owned()]]);
 }
 
-/// The messages of the warnings put in a chat.
+/// The messages of the warnings a user sees: clients show only notices.
 fn warning_messages(published: &[Value]) -> Vec<Value> {
     published
         .iter()
         .filter_map(|batch| batch["events"].as_array())
         .flatten()
-        .filter(|event| event["type"] == "warning")
+        .filter(|event| event["type"] == "warning" && event["presentation"] == "notice")
         .map(|event| event["message"].clone())
         .collect()
 }
