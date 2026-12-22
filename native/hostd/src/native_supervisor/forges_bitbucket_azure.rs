@@ -2636,6 +2636,7 @@ mod tests {
             account: None,
             capabilities: forge.capabilities_json(true),
             place: Place::Host(PathBuf::from(".")),
+            gh_env: Vec::new(),
         }
     }
 

@@ -13,6 +13,7 @@ use crate::native_supervisor::{binary_exec, git_workspace, wsl};
 
 pub(in crate::native_supervisor) const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OUTPUT_BYTES: usize = 50 * 1024 * 1024;
+const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 
 /// The variables git, the source-host tools and their logins read.
 const ENV_KEYS: &[&str] = &[
@@ -83,6 +84,17 @@ impl Place {
                 cwd: field("linuxPath")?.to_owned(),
             }),
             _ => Err("Unsupported projectLocation.kind".to_owned()),
+        }
+    }
+
+    /// The user's home on the same machine.
+    pub(in crate::native_supervisor) fn home_of(&self) -> Self {
+        match self {
+            Self::Host(_) => Self::home(),
+            Self::Wsl { distro, .. } => Self::Wsl {
+                distro: distro.clone(),
+                cwd: "~".to_owned(),
+            },
         }
     }
 
@@ -159,6 +171,8 @@ pub(in crate::native_supervisor) trait ForgeRuntime:
     fn run(&self, place: &Place, invocation: &Invocation) -> Result<ToolOutput, RunError>;
     /// The `ENV_KEYS` variables as the project's tools see them.
     fn environment(&self, place: &Place) -> BTreeMap<String, String>;
+    /// `None` when there is no such file.
+    fn read_file(&self, place: &Place, path: &str) -> Result<Option<String>, String>;
 }
 
 /// The variables the distro's login shell set, briefly kept.
@@ -357,6 +371,42 @@ impl ForgeRuntime for SystemRuntime {
                 );
                 env.retain(|_, value| !value.is_empty());
                 env
+            }
+        }
+    }
+
+    fn read_file(&self, place: &Place, path: &str) -> Result<Option<String>, String> {
+        let unreadable = || "Source host login configuration could not be read.".to_owned();
+        match place {
+            Place::Host(_) => {
+                use std::io::Read as _;
+                let file = match std::fs::File::open(path) {
+                    Ok(file) => file,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(_) => return Err(unreadable()),
+                };
+                let mut text = String::new();
+                file.take(MAX_CONFIG_BYTES)
+                    .read_to_string(&mut text)
+                    .map_err(|_| unreadable())?;
+                Ok(Some(text))
+            }
+            Place::Wsl { .. } => {
+                let script = r#"[ -e "$1" ] || exit 44; exec head -c 2097152 -- "$1""#;
+                let invocation = Invocation::new("/bin/sh", &["-c", script, "sh", path]);
+                let output = self.run(place, &invocation).map_err(|_| unreadable())?;
+                match output.code {
+                    Some(0) => Ok(Some(output.stdout)),
+                    Some(44) => Ok(None),
+                    _ => Err(unreadable()),
+                }
             }
         }
     }

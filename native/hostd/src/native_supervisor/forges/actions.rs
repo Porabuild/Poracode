@@ -2,7 +2,7 @@ use super::*;
 
 impl ForgeService {
     pub(super) fn gh_list_workflows(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let out = self.run_gh(
             &repo,
             &[
@@ -32,14 +32,19 @@ impl ForgeService {
             .collect();
         let mut res = Map::new();
         res.insert("workflows".into(), Value::Array(workflows));
-        if let Some(acc) = &params["ghAccount"].as_object() {
-            res.insert("account".into(), Value::Object((*acc).clone()));
+        if !repo.gh_env.is_empty()
+            && let Some(account) = &repo.account
+        {
+            res.insert(
+                "account".into(),
+                json!({ "host": repo.host_header(), "login": account.login }),
+            );
         }
         Ok(Value::Object(res))
     }
 
     pub(super) fn gh_list_workflow_runs(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let wf_id = params["workflowId"].as_u64().map(|n| n.to_string());
         let fields = "attempt,conclusion,createdAt,databaseId,displayTitle,event,headBranch,headSha,name,number,startedAt,status,updatedAt,url,workflowDatabaseId,workflowName";
         let mut args = vec!["run", "list", "--limit", "50", "--json", fields];
@@ -58,7 +63,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_get_workflow_definition(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let workflow_id = params["workflowId"]
             .as_u64()
             .ok_or_else(|| "workflowId is required".to_owned())?;
@@ -125,7 +130,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_get_workflow_run(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?
@@ -138,7 +143,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_get_workflow_run_log(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?
@@ -177,7 +182,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_dispatch_workflow(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let workflow_id = params["workflowId"]
             .as_u64()
             .ok_or_else(|| "workflowId is required".to_owned())?
@@ -201,7 +206,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_rerun_workflow_run(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?
@@ -216,7 +221,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_cancel_workflow_run(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?
@@ -226,7 +231,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_delete_workflow_run(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
+        let repo = self.actions_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?

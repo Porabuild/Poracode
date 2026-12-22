@@ -24,8 +24,10 @@ use url::Url;
 
 use crate::events::EventBus;
 
+mod accounts;
 mod actions;
 mod capabilities;
+mod credentials;
 mod gh;
 mod http;
 mod mappers;
@@ -39,7 +41,9 @@ mod runtime;
 mod tests;
 mod util;
 
+use accounts::*;
 pub use capabilities::ForgeKind;
+use gh::*;
 use mappers::*;
 pub use remote::*;
 pub(in crate::native_supervisor) use runtime::*;
@@ -138,7 +142,8 @@ pub struct ForgeAccountRef {
     pub login: String,
 }
 
-#[derive(Clone, Debug)]
+/// No `Debug`: `gh_env` can hold a token.
+#[derive(Clone)]
 pub(super) struct ResolvedRepo {
     pub(super) forge: ForgeKind,
     pub(super) host: String,
@@ -147,6 +152,8 @@ pub(super) struct ResolvedRepo {
     pub(super) account: Option<ForgeAccountRef>,
     pub(super) capabilities: Value,
     pub(super) place: Place,
+    /// What makes `gh` act as the selected account.
+    pub(super) gh_env: Vec<(String, String)>,
 }
 
 impl ResolvedRepo {
@@ -183,6 +190,7 @@ pub struct ForgeService {
     events: Arc<EventBus>,
     http_agent: ureq::Agent,
     pub(super) runtime: Arc<dyn ForgeRuntime>,
+    accounts: AccountCache,
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
     pub(super) azure_patch_flights: super::forges_bitbucket_azure::AzurePatchFlights,
     viewed_files_lock: Mutex<()>,
@@ -216,6 +224,7 @@ impl ForgeService {
             events,
             http_agent,
             runtime: Arc::new(SystemRuntime::default()),
+            accounts: AccountCache::default(),
             polling_problems: Mutex::new(HashMap::new()),
             azure_patch_flights: Default::default(),
             viewed_files_lock: Mutex::new(()),
@@ -381,17 +390,23 @@ impl ForgeService {
             .ok_or_else(|| "Multiple git remotes found and no upstream/origin selected".to_owned())?
             .clone();
 
-        let requested_account = params
-            .get("forgeAccount")
-            .and_then(|v| serde_json::from_value::<ForgeAccountRef>(v.clone()).ok());
+        let requested = requested_account(params)?;
+        if let Some(account) = &requested {
+            // An unknown remote host can be an SSH alias of the account's.
+            if known_forge(&selected.host).is_some()
+                && !normalize_forge_host(&account.host)?.starts_with(&selected.host)
+            {
+                return Err(HOST_MISMATCH.to_owned());
+            }
+        }
 
-        let host = if let Some(acc) = &requested_account {
+        let host = if let Some(acc) = &requested {
             normalize_forge_host(&acc.host)?
         } else {
             selected.host.clone()
         };
 
-        let forge = requested_account
+        let forge = requested
             .as_ref()
             .and_then(|acc| ForgeKind::from_str_opt(&acc.forge))
             .or_else(|| known_forge(&host))
@@ -446,15 +461,44 @@ impl ForgeService {
             false
         };
 
-        Ok(Some(ResolvedRepo {
+        let mut repo = ResolvedRepo {
             forge,
             host,
             repository,
             remote: selected.remote,
-            account: requested_account,
+            account: requested,
             capabilities: forge.capabilities_json(auto_fix),
             place,
-        }))
+            gh_env: Vec::new(),
+        };
+        self.bind_account(&mut repo)?;
+        Ok(Some(repo))
+    }
+
+    /// Check the selected account, or record the one that would be used.
+    fn bind_account(&self, repo: &mut ResolvedRepo) -> Result<(), String> {
+        let login = match (&repo.account, repo.forge) {
+            (Some(account), ForgeKind::GitHub) => {
+                repo.gh_env = self.gh_account_env(&repo.place, &repo.host, &account.login)?;
+                return Ok(());
+            }
+            (Some(account), _) => {
+                return if self.principal(repo)? == account.login {
+                    Ok(())
+                } else {
+                    Err(ACCOUNT_MISMATCH.to_owned())
+                };
+            }
+            (None, ForgeKind::GitHub) => self.gh_active_login(&repo.place, &repo.host),
+            // Public repositories stay readable without a login.
+            (None, _) => self.principal(repo).ok(),
+        };
+        repo.account = login.map(|login| ForgeAccountRef {
+            forge: repo.forge.as_str().to_owned(),
+            host: repo.host.clone(),
+            login,
+        });
+        Ok(())
     }
 
     /// Run `git` in the project. A non-zero exit is the caller's to read.
@@ -484,4 +528,30 @@ impl ForgeService {
             "repository": repo.map(|r| r.to_repository_json())
         }))
     }
+}
+
+/// The account the request names: `forgeAccount`, or `ghAccount` from Actions.
+/// One that cannot be read is an error, not a reason to use another.
+fn requested_account(params: &Value) -> Result<Option<ForgeAccountRef>, String> {
+    let named = |key: &str| params.get(key).filter(|value| !value.is_null());
+    if let Some(account) = named("forgeAccount") {
+        return serde_json::from_value(account.clone())
+            .map(Some)
+            .map_err(|_| "forgeAccount is invalid".to_owned());
+    }
+    let Some(account) = named("ghAccount") else {
+        return Ok(None);
+    };
+    let field = |name: &str| {
+        account[name]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "ghAccount is invalid".to_owned())
+    };
+    Ok(Some(ForgeAccountRef {
+        forge: ForgeKind::GitHub.as_str().to_owned(),
+        host: field("host")?,
+        login: field("login")?,
+    }))
 }

@@ -24,6 +24,10 @@ impl ForgeRuntime for FakeRuntime {
     fn environment(&self, _place: &Place) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
+
+    fn read_file(&self, _place: &Place, _path: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
 }
 
 fn ok(stdout: &str) -> Result<ToolOutput, RunError> {
@@ -214,7 +218,13 @@ fn forge_get_repository_on_temp_git_repo() {
         .expect("git remote add");
     assert!(add_remote.status.success());
 
-    let svc = ForgeService::new(dir.path().to_path_buf(), Arc::new(EventBus::new()));
+    // A closed port stands in for the host, so no real login is asked about.
+    let svc = ForgeService::new_with_api_override(
+        dir.path().to_path_buf(),
+        Arc::new(EventBus::new()),
+        "http://127.0.0.1:9".to_owned(),
+        "Bearer test".to_owned(),
+    );
     assert!(svc.handles_method("forgeGetRepository"));
     assert!(svc.handles_method("ghListPullRequests"));
     assert!(!svc.handles_method("unknownMethod"));
@@ -237,4 +247,184 @@ fn forge_get_repository_on_temp_git_repo() {
     assert_eq!(repository["repository"], "acme/sub/proj");
     assert_eq!(repository["remote"], "origin");
     assert_eq!(repository["capabilities"]["viewedFiles"], "host");
+}
+
+/// `gh` with two signed-in accounts, `me` (active) and `work`, over `git`.
+/// Each account's token is its login with a `-token` suffix.
+fn two_accounts(invocation: &Invocation) -> Result<ToolOutput, RunError> {
+    if invocation.program == "git" {
+        return github_git(invocation);
+    }
+    let token = invocation
+        .env
+        .iter()
+        .rev()
+        .find(|(key, value)| key == "GH_TOKEN" && !value.is_empty())
+        .map(|(_, value)| value.as_str());
+    let args: Vec<&str> = invocation.args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [
+            "auth",
+            "token",
+            "--hostname",
+            "github.com",
+            "--user",
+            login @ ("me" | "work"),
+        ] => ok(&format!("{login}-token\n")),
+        ["auth", "token", ..] => fail(1, "no oauth token found for secret-in-stderr"),
+        ["auth", "status"] => ok(concat!(
+            "github.com\n",
+            "  \u{2713} Logged in to github.com account me (keyring)\n",
+            "  - Active account: true\n",
+            "  \u{2713} Logged in to github.com account work (keyring)\n",
+            "  - Active account: false\n",
+        )),
+        ["api", "user", ..] => ok(&format!(
+            "{}\n",
+            token.map_or("me", |token| token.trim_end_matches("-token"))
+        )),
+        ["repo", "view", ..] if token == Some("work-token") => ok("{}"),
+        ["repo", "view", ..] => fail(1, "HTTP 404: Not Found"),
+        _ => ok("[]"),
+    }
+}
+
+fn account(login: &str) -> Value {
+    json!({ "forge": "github", "host": "https://github.com", "login": login })
+}
+
+fn pr_calls(runtime: &FakeRuntime) -> Vec<Invocation> {
+    let calls = runtime.calls.lock().unwrap();
+    calls
+        .iter()
+        .filter(|(_, call)| call.program == "gh" && call.args[0] == "pr")
+        .map(|(_, call)| call.clone())
+        .collect()
+}
+
+#[test]
+fn a_selected_account_acts_with_its_own_token_and_never_shows_it() {
+    let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    service
+        .dispatch(
+            "forgePostPrComment",
+            &json!({
+                "projectLocation": wsl_project(),
+                "forgeAccount": account("work"),
+                "prNumber": 7,
+                "body": "hello",
+            }),
+        )
+        .unwrap();
+
+    let calls = runtime.calls.lock().unwrap();
+    let posted = &calls.last().unwrap().1;
+    assert_eq!(posted.args[0], "api");
+    assert!(
+        posted
+            .env
+            .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|(_, call)| call.args.iter().all(|arg| !arg.contains("-token")))
+    );
+}
+
+#[test]
+fn an_unavailable_or_mismatched_account_is_refused_without_a_fallback() {
+    let list = json!({ "projectLocation": wsl_project(), "forgeAccount": account("ghost") });
+
+    let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    let error = service.dispatch("forgeListPrs", &list).unwrap_err();
+    assert!(error.contains("\"ghost\""), "{error}");
+    assert!(!error.contains("secret-in-stderr"), "{error}");
+    assert!(pr_calls(&runtime).is_empty());
+
+    // The environment's token belongs to somebody else.
+    let (service, runtime, _dir) =
+        fake(
+            |_, invocation| match invocation.args.first().map(String::as_str) {
+                Some("auth") => ok("me-token"),
+                _ => two_accounts(invocation),
+            },
+        );
+    let error = service.dispatch("forgeListPrs", &list).unwrap_err();
+    assert!(error.contains("different account"), "{error}");
+    assert!(pr_calls(&runtime).is_empty());
+
+    let (service, _runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    let error = service
+        .dispatch(
+            "forgeListPrs",
+            &json!({
+                "projectLocation": wsl_project(),
+                "forgeAccount": {
+                    "forge": "github",
+                    "host": "https://corp.ghe.com",
+                    "login": "work",
+                },
+            }),
+        )
+        .unwrap_err();
+    assert!(error.contains("does not match"), "{error}");
+}
+
+#[test]
+fn a_repository_reports_the_account_that_would_be_used() {
+    let (service, _runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    let found = service
+        .dispatch(
+            "forgeGetRepository",
+            &json!({ "projectLocation": wsl_project() }),
+        )
+        .unwrap();
+    assert_eq!(found["repository"]["account"], account("me"));
+}
+
+#[test]
+fn actions_pick_the_account_that_can_see_the_repository() {
+    let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    let listed = service
+        .dispatch(
+            "ghListWorkflows",
+            &json!({ "projectLocation": wsl_project() }),
+        )
+        .unwrap();
+    assert_eq!(
+        listed["account"],
+        json!({ "host": "github.com", "login": "work" })
+    );
+    let calls = runtime.calls.lock().unwrap();
+    assert!(
+        calls
+            .last()
+            .unwrap()
+            .1
+            .env
+            .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
+    );
+}
+
+#[test]
+fn a_clone_uses_the_account_that_listed_the_repository() {
+    let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    service
+        .clone_github(
+            &wsl_project(),
+            &json!({ "host": "github.com", "login": "work" }),
+            "acme/app",
+            "app",
+        )
+        .unwrap();
+    let calls = runtime.calls.lock().unwrap();
+    let (place, clone) = calls.last().unwrap();
+    assert_eq!(clone.args, ["repo", "clone", "acme/app", "app"]);
+    assert!(
+        clone
+            .env
+            .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
+    );
+    assert!(matches!(place, Place::Wsl { .. }));
 }

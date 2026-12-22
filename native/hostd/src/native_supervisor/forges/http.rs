@@ -16,67 +16,6 @@ impl ForgeService {
         }
     }
 
-    pub(in crate::native_supervisor) fn api_auth_header(
-        &self,
-        repo: &ResolvedRepo,
-    ) -> Result<Option<String>, String> {
-        #[cfg(test)]
-        if let Some(override_auth) = &self.api_auth_override {
-            return Ok(Some(override_auth.clone()));
-        }
-        let vars = self.runtime.environment(&repo.place);
-        let var = |name: &str| vars.get(name).cloned();
-        let token = match repo.forge {
-            ForgeKind::GitLab => var("GITLAB_TOKEN")
-                .or_else(|| var("GITLAB_ACCESS_TOKEN"))
-                .or_else(|| var("GLAB_TOKEN")),
-            ForgeKind::Forgejo => var("FORGEJO_TOKEN"),
-            ForgeKind::Gitea => var("GITEA_TOKEN"),
-            ForgeKind::GitCafe => var("CAFE_TOKEN"),
-            ForgeKind::Bitbucket => {
-                if let Some(tok) = var("BITBUCKET_ACCESS_TOKEN") {
-                    return Ok(Some(format!("Bearer {tok}")));
-                }
-                if let (Some(email), Some(api_tok)) =
-                    (var("BITBUCKET_EMAIL"), var("BITBUCKET_API_TOKEN"))
-                {
-                    let encoded = base64::engine::general_purpose::STANDARD
-                        .encode(format!("{email}:{api_tok}"));
-                    return Ok(Some(format!("Basic {encoded}")));
-                }
-                None
-            }
-            ForgeKind::AzureDevOps => {
-                if let Some(pat) = var("AZURE_DEVOPS_EXT_PAT") {
-                    let org_ok = var("AZURE_DEVOPS_ORG_SERVICE_URL")
-                        .filter(|s| !s.trim().is_empty())
-                        .is_none_or(|org_url| {
-                            normalize_forge_host(&org_url).ok().as_deref()
-                                == Some(repo.host.as_str())
-                        });
-                    if org_ok {
-                        let encoded =
-                            base64::engine::general_purpose::STANDARD.encode(format!(":{pat}"));
-                        return Ok(Some(format!("Basic {encoded}")));
-                    }
-                }
-                return crate::native_supervisor::forges_bitbucket_azure::azure_cli_access_token(
-                    self,
-                    &repo.place,
-                )
-                .map(Some);
-            }
-            ForgeKind::GitHub => var("GH_TOKEN").or_else(|| var("GITHUB_TOKEN")),
-        };
-        Ok(token.filter(|t| !t.is_empty()).map(|t| {
-            if matches!(repo.forge, ForgeKind::Gitea | ForgeKind::Forgejo) {
-                format!("token {t}")
-            } else {
-                format!("Bearer {t}")
-            }
-        }))
-    }
-
     pub(in crate::native_supervisor) fn http_json(
         &self,
         repo: &ResolvedRepo,

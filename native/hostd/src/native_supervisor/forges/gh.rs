@@ -32,46 +32,74 @@ impl ForgeService {
     }
 
     pub(super) fn gh_list_repos(&self, params: &Value) -> Result<Value, String> {
-        let mut invocation = Invocation::new(
-            "gh",
-            &[
-                "repo",
-                "list",
-                "--limit",
-                "100",
-                "--json",
-                "nameWithOwner,owner,name,description,isPrivate,isFork,sshUrl,url,pushedAt",
-            ],
-        );
-        if let Some(host) = params["account"]["host"].as_str() {
-            invocation.env.push(("GH_HOST".to_owned(), host.to_owned()));
-        }
-        let output = self.run_tool(&request_place(params)?, &invocation)?;
-        let raw: Vec<Value> = serde_json::from_str(&output).unwrap_or_default();
-        let repos: Vec<Value> = raw
-            .into_iter()
-            .map(|r| {
-                let nwo = r["nameWithOwner"].as_str().unwrap_or_default().to_owned();
-                let owner = r["owner"]["login"]
+        const PAGE_SIZE: usize = 100;
+        const MAX_PAGES: usize = 5;
+        let account = |name: &str| {
+            params["account"][name]
+                .as_str()
+                .ok_or_else(|| format!("account.{name} is required"))
+        };
+        let place = request_place(params)?;
+        let env = self.gh_account_env(&place, account("host")?, account("login")?)?;
+        let mut repos = Vec::new();
+        let mut seen = BTreeSet::new();
+        for page in 1..=MAX_PAGES {
+            let path = format!(
+                "user/repos?per_page={PAGE_SIZE}&affiliation=owner,collaborator,organization_member&sort=pushed&page={page}"
+            );
+            let mut invocation = Invocation::new("gh", &["api", &path]);
+            invocation.env = env.clone();
+            let output = self.run_tool(&place, &invocation)?;
+            let rows: Vec<Value> = serde_json::from_str(&output)
+                .map_err(|_| "GitHub returned an unreadable repository list.".to_owned())?;
+            let count = rows.len();
+            for row in rows {
+                let text = |name: &str| row[name].as_str().unwrap_or_default().to_owned();
+                let full_name = text("full_name");
+                if full_name.is_empty() || !seen.insert(full_name.clone()) {
+                    continue;
+                }
+                let owner = row["owner"]["login"]
                     .as_str()
-                    .or_else(|| nwo.split('/').next())
-                    .unwrap_or_default()
-                    .to_owned();
-                let name = r["name"].as_str().unwrap_or_default().to_owned();
-                json!({
-                    "nameWithOwner": nwo,
+                    .or_else(|| full_name.split('/').next())
+                    .unwrap_or_default();
+                repos.push(json!({
+                    "nameWithOwner": full_name,
                     "owner": owner,
-                    "name": name,
-                    "description": r["description"].as_str().unwrap_or_default(),
-                    "isPrivate": r["isPrivate"].as_bool().unwrap_or(false),
-                    "isFork": r["isFork"].as_bool().unwrap_or(false),
-                    "sshUrl": r["sshUrl"].as_str().unwrap_or_default(),
-                    "httpsUrl": r["url"].as_str().unwrap_or_default(),
-                    "pushedAt": r["pushedAt"].as_str().unwrap_or_default(),
-                })
-            })
-            .collect();
+                    "name": text("name"),
+                    "description": text("description"),
+                    "isPrivate": row["private"] == true,
+                    "isFork": row["fork"] == true,
+                    "sshUrl": text("ssh_url"),
+                    "httpsUrl": text("clone_url"),
+                    "pushedAt": text("pushed_at"),
+                }));
+            }
+            if count < PAGE_SIZE {
+                break;
+            }
+        }
         Ok(json!({ "repos": repos }))
+    }
+
+    /// `gh repo clone` as the account that listed the repository.
+    pub(in crate::native_supervisor) fn clone_github(
+        &self,
+        parent: &Value,
+        account: &Value,
+        name_with_owner: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        let field = |name: &str| {
+            account[name]
+                .as_str()
+                .ok_or_else(|| format!("source.account.{name} is required"))
+        };
+        let place = Place::from_location(parent)?;
+        let mut invocation = Invocation::new("gh", &["repo", "clone", name_with_owner, name]);
+        invocation.env = self.gh_account_env(&place, field("host")?, field("login")?)?;
+        invocation.timeout = Duration::from_secs(600);
+        self.run_tool(&place, &invocation).map(drop)
     }
 
     pub(super) fn run_gh(&self, repo: &ResolvedRepo, args: &[&str]) -> Result<String, String> {
@@ -121,7 +149,7 @@ impl ForgeService {
 
 const GH_MISSING: &str =
     "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com";
-const GH_UNAUTHENTICATED: &str =
+pub(super) const GH_UNAUTHENTICATED: &str =
     "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal.";
 
 fn is_gh_auth_failure(stderr: &str) -> bool {
@@ -137,7 +165,7 @@ fn is_gh_auth_failure(stderr: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn gh_invocation(repo: &ResolvedRepo, args: &[&str]) -> Invocation {
+pub(super) fn gh_invocation(repo: &ResolvedRepo, args: &[&str]) -> Invocation {
     let mut invocation = Invocation::new("gh", args);
     if repo.forge == ForgeKind::GitHub {
         invocation.env = vec![
@@ -147,13 +175,17 @@ fn gh_invocation(repo: &ResolvedRepo, args: &[&str]) -> Invocation {
                 format!("{}/{}", repo.host_header(), repo.repository),
             ),
         ];
+        invocation.env.extend(repo.gh_env.iter().cloned());
     }
     invocation
 }
 
 /// Where a request that may name no project runs.
 fn request_place(params: &Value) -> Result<Place, String> {
-    match params.get("projectLocation") {
+    let location = params
+        .get("projectLocation")
+        .or_else(|| params.get("runtime"));
+    match location {
         Some(location) if !location.is_null() => Place::from_location(location),
         _ => Ok(Place::home()),
     }

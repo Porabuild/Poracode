@@ -552,7 +552,7 @@ impl GitWorkspaceService {
             "threadTransferGitHaves" => self.handle_thread_transfer_git_haves(payload),
             "threadTransferExportGit" => self.handle_thread_transfer_export_git(payload),
             "threadTransferImportGit" => self.handle_thread_transfer_import_git(payload),
-            "cloneRepo" => self.handle_clone_repo(payload),
+            "cloneRepo" => self.clone_repo(payload, None),
             "relocateProject" => self.handle_relocate_project(payload),
             "detectSetupScript" => self.handle_detect_setup_script(payload),
             // 3. File Checkpoints
@@ -855,7 +855,12 @@ impl GitWorkspaceService {
         .is_ok_and(|(st, _, _)| st.success())
     }
 
-    fn handle_clone_repo(&self, payload: &Value) -> Result<Value, String> {
+    /// `cloneRepo`. A GitHub source is cloned through the account that listed it.
+    pub(super) fn clone_repo(
+        &self,
+        payload: &Value,
+        forges: Option<&super::forges::ForgeService>,
+    ) -> Result<Value, String> {
         let parent: ProjectLocation = parse_field(payload, "parentLocation")?;
         let name = validate_entry_name(required_str(payload, "name")?)?;
         let source = payload
@@ -892,30 +897,14 @@ impl GitWorkspaceService {
                 if name_with_owner.starts_with('-') || name.starts_with('-') {
                     return Err("The repository or folder name is not valid.".to_owned());
                 }
-                let args = vec![
-                    "repo".to_owned(),
-                    "clone".to_owned(),
-                    name_with_owner.to_owned(),
-                    name.clone(),
-                ];
-                let (status, _, stderr) = run_command_bounded(
-                    "gh",
-                    &args,
-                    Path::new(&parent.fs_path()),
-                    &[],
-                    None,
-                    GIT_CLONE_TIMEOUT,
-                    1024 * 1024,
-                )
-                .map_err(|e| e.message)?;
-                if !status.success() {
-                    let msg = stderr.trim();
-                    return Err(if msg.is_empty() {
-                        format!("gh repo clone exited with status {status}")
-                    } else {
-                        msg.to_owned()
-                    });
-                }
+                forges
+                    .ok_or_else(|| "GitHub is not available.".to_owned())?
+                    .clone_github(
+                        &payload["parentLocation"],
+                        &source["account"],
+                        name_with_owner,
+                        &name,
+                    )?;
             }
             other => return Err(format!("Unsupported clone source kind: {other}")),
         }
