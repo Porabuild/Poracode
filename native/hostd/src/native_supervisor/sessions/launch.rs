@@ -157,7 +157,9 @@ impl ThreadSessionService {
         let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
         let result = match method {
             "startThread" => self.start_thread(payload, false),
-            "sendThreadInput" => self.send_thread_input(payload).map(|()| Value::Null),
+            "sendThreadInput" => self
+                .with_activity(payload, || self.send_thread_input(payload))
+                .map(|()| Value::Null),
             _ => Err(format!("Unknown thread command: {method}").into()),
         };
         if let Some(grant_id) = grant {

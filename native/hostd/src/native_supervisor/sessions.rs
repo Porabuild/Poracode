@@ -54,6 +54,7 @@ use crate::scrollback::{
     TerminalColumnChange, TerminalScrollbackPersistence,
 };
 
+mod activity;
 mod controlled;
 mod follow_ups;
 mod hook_launch;
@@ -818,9 +819,13 @@ impl ThreadSessionService {
                 .map(|()| Value::Null),
             "createRevertAnchor" => self.create_revert_anchor(payload),
             "restoreToRevertAnchor" => self.restore_to_revert_anchor(payload).map(|()| Value::Null),
-            "setPendingSteer" => self.set_pending_steer(payload).map(|()| Value::Null),
+            "setPendingSteer" => self
+                .with_activity(payload, || self.set_pending_steer(payload))
+                .map(|()| Value::Null),
             "clearPendingSteer" => self.clear_pending_steer(payload).map(|()| Value::Null),
-            "queueThreadFollowUp" => self.queue_thread_follow_up(payload).map(|()| Value::Null),
+            "queueThreadFollowUp" => self
+                .with_activity(payload, || self.queue_thread_follow_up(payload))
+                .map(|()| Value::Null),
             "removeQueuedThreadFollowUp" => self
                 .remove_queued_thread_follow_up(payload)
                 .map(|()| Value::Null),
@@ -838,7 +843,7 @@ impl ThreadSessionService {
             "getThreadFollowUpQueue" => self.get_thread_follow_up_queue(payload),
             "stageThreadInput" => self.stage_thread_input(payload).map(|()| Value::Null),
             "resolveThreadServerRequest" => self
-                .resolve_thread_server_request(payload)
+                .with_activity(payload, || self.resolve_thread_server_request(payload))
                 .map(|()| Value::Null),
             "reloadAgentMcpServers" => {
                 req_str(payload, "agentKind")?;

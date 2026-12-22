@@ -97,6 +97,32 @@ fn native_steer_paints_the_message_once_and_above_the_reply() {
 }
 
 #[test]
+fn acting_on_a_working_thread_moves_it_up_the_list() {
+    for method in ["sendThreadInput", "setPendingSteer", "queueThreadFollowUp"] {
+        let h = harness();
+        lock_unpoisoned(&h.backend.next_state).supports_native_steer = true;
+        chat(&h, "t");
+        let updated_at = || {
+            let thread =
+                h.db.execute_op("read_thread", &json!({"id":"t"}))
+                    .expect("read");
+            thread["updatedAt"].as_str().expect("time").to_owned()
+        };
+        let before = updated_at();
+        h.drain_events();
+        std::thread::sleep(Duration::from_millis(5));
+        send(&h, method, "t", "more");
+        assert!(updated_at() > before, "{method}");
+        let announced = h
+            .drain_events()
+            .iter()
+            .filter(|event| event["type"] == "remote-threads-changed")
+            .count();
+        assert_eq!(announced, 1, "{method}");
+    }
+}
+
+#[test]
 fn steering_a_queued_follow_up_paints_it_once() {
     let h = harness();
     lock_unpoisoned(&h.backend.next_state).supports_native_steer = true;
