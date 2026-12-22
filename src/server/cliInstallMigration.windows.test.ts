@@ -10,7 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { acquireServerUpgradeLock, readServerUpgradeLockRecord } from "./serverUpgradeLock";
+import {
+  acquireServerUpgradeLock,
+  readServerUpgradeLockRecord,
+  type ServerUpgradeLockRecord,
+} from "./serverUpgradeLock";
 import { migrateLegacyService } from "./cliInstallMigration";
 import { readCliInstallMigration } from "./cliInstallMigrationJournal";
 import {
@@ -20,6 +24,30 @@ import {
   type ServerServiceRegistration,
 } from "./serverServiceRegistration";
 import type { ServiceCliOptions, ServiceLifecycleDeps } from "./serverService";
+
+async function workerIdentity() {
+  const { dlopen } = await import("node:ffi");
+  using kernel = dlopen("kernel32.dll", {
+    GetCurrentProcess: { return: "pointer" },
+    GetProcessTimes: {
+      return: "int32",
+      arguments: ["pointer", "pointer", "pointer", "pointer", "pointer"],
+    },
+  });
+  // GetCurrentProcess returns a borrowed pseudo-handle. Each FILETIME is eight bytes.
+  const { GetCurrentProcess, GetProcessTimes } = kernel.functions;
+  const created = Buffer.alloc(8);
+  const ok = GetProcessTimes(
+    GetCurrentProcess(),
+    created,
+    Buffer.alloc(8),
+    Buffer.alloc(8),
+    Buffer.alloc(8),
+  );
+  if (!ok) throw new Error("Cannot read the Windows test worker's creation time");
+  // Upgrade locks use .NET ticks since year 1. FILETIME counts from 1601.
+  return `win32:${created.readBigUInt64LE() + 504_911_232_000_000_000n}`;
+}
 
 describe.runIf(process.platform === "win32")("Windows in-place service profile migration", () => {
   it("requires a stopped task before moving to the nightly profile, preserving stable data", async () => {
@@ -75,8 +103,8 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
       writeServiceRegistration(registration(stable, "c".repeat(48)));
       let running = true;
       let interrupt = false;
-      const lockPids: (number | undefined)[] = [];
-      let processIdentity: string | null = null;
+      const locks: (ServerUpgradeLockRecord | null | undefined)[] = [];
+      const processIdentity = await workerIdentity();
       const actions: string[] = [];
       const service = async (
         profile: string,
@@ -85,13 +113,10 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
       ) => {
         actions.push(options.action);
         if (options.action === "status") {
-          // The first attempt already queried PowerShell for both locks. Reuse
-          // the live worker's creation time instead of racing a third startup.
           if (actions.length === 1) {
             const target = deps?.existingLock?.record;
             const migration = readServerUpgradeLockRecord(join(prefix, ".legacy-migration"));
-            lockPids.push(target?.pid, migration?.pid);
-            processIdentity = target?.processIdentity ?? migration?.processIdentity ?? null;
+            locks.push(target, migration);
           }
           return {
             native: {
@@ -125,14 +150,7 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
         service,
         assertTargetAvailable: async () => ({ assertActive() {}, release() {} }),
       };
-      await expect(migrateLegacyService(input)).rejects.toThrow(/Stop the existing service with/u);
-      expect(actions).toEqual(["status"]);
-      expect(readServiceRegistration(prefix)?.profileNamespace).toBe(stable);
-      expect(lockPids).toEqual([process.pid, process.pid]);
-      expect(processIdentity, "Neither Windows lock recorded the worker creation time").toMatch(
-        /^win32:\d+$/u,
-      );
-      const retry = async () => {
+      const migrate = async () => {
         const migrationLock = acquireServerUpgradeLock({
           prefix: join(prefix, ".legacy-migration"),
           releaseId: "legacy-install",
@@ -153,15 +171,21 @@ describe.runIf(process.platform === "win32")("Windows in-place service profile m
           migrationLock.release();
         }
       };
+      expect(processIdentity).toMatch(/^win32:\d+$/u);
+      await expect(migrate()).rejects.toThrow(/Stop the existing service with/u);
+      expect(actions).toEqual(["status"]);
+      expect(readServiceRegistration(prefix)?.profileNamespace).toBe(stable);
+      const owner = { pid: process.pid, processIdentity };
+      expect(locks).toMatchObject([owner, owner]);
       running = false;
       interrupt = true;
-      await expect(retry()).rejects.toThrow(/interrupted before retirement/u);
+      await expect(migrate()).rejects.toThrow(/interrupted before retirement/u);
       expect(readCliInstallMigration(prefix, "profile")?.phase).toBe("prepared");
       running = true;
-      await expect(retry()).rejects.toThrow(/Stop the existing service with/u);
+      await expect(migrate()).rejects.toThrow(/Stop the existing service with/u);
       expect(readServiceRegistration(prefix)?.profileNamespace).toBe(stable);
       running = false;
-      await retry();
+      await migrate();
       expect(readServiceRegistration(prefix)?.profileNamespace).toBe(nightly);
       expect(actions).toEqual([
         "status",
