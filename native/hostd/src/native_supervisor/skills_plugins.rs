@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use poracode_forge_http::tls_config;
@@ -23,8 +23,10 @@ use uuid::Uuid;
 use super::skill_entries::SkillEntry;
 use crate::events::EventBus;
 
+mod manifest;
+mod marketplace;
+
 const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
-const MARKETPLACE_CACHE_TTL_SECS: u64 = 300;
 const PLUGIN_CATALOG_STORE_VERSION: u32 = 3;
 const PLUGIN_ACCOUNT_STORE_VERSION: u32 = 1;
 const RECEIPT_FILE: &str = ".poracode-install.json";
@@ -224,16 +226,15 @@ pub struct SkillsPluginsService {
     base_dir: PathBuf,
     configured_plugins_dir: Option<PathBuf>,
     events: Arc<EventBus>,
-    http_agent: ureq::Agent,
-    marketplace_cache: Mutex<HashMap<String, (Instant, Value)>>,
-    marketplace_skills: Mutex<HashMap<String, Value>>,
+    http: Arc<dyn marketplace::Fetch>,
+    marketplace: marketplace::Marketplace,
     catalog_lock: Mutex<()>,
     accounts_lock: Mutex<()>,
 }
 
 impl SkillsPluginsService {
     pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
-        let http_agent = match tls_config() {
+        let http_agent: ureq::Agent = match tls_config() {
             Ok(tls) => ureq::Agent::config_builder()
                 .http_status_as_error(false)
                 .max_redirects(3)
@@ -252,9 +253,8 @@ impl SkillsPluginsService {
             base_dir,
             configured_plugins_dir: env::var_os("PORACODE_BUNDLED_PLUGINS_DIR").map(PathBuf::from),
             events,
-            http_agent,
-            marketplace_cache: Mutex::new(HashMap::new()),
-            marketplace_skills: Mutex::new(HashMap::new()),
+            http: Arc::new(http_agent),
+            marketplace: marketplace::Marketplace::default(),
             catalog_lock: Mutex::new(()),
             accounts_lock: Mutex::new(()),
         };
@@ -267,12 +267,7 @@ impl SkillsPluginsService {
     }
 
     pub fn clean_shutdown(&self) {
-        if let Ok(mut c) = self.marketplace_cache.lock() {
-            c.clear();
-        }
-        if let Ok(mut s) = self.marketplace_skills.lock() {
-            s.clear();
-        }
+        self.marketplace.clear();
     }
 
     pub fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
@@ -281,7 +276,7 @@ impl SkillsPluginsService {
             "setSkillEnabled" => self.set_skill_enabled(params),
             "deleteSkill" => self.delete_skill(params),
             "importSkills" => self.import_skills(params),
-            "listSkillMarketplace" => self.list_skill_marketplace(params),
+            "listSkillMarketplace" => self.marketplace.list(self.http.as_ref(), params),
             "installMarketplaceSkill" => self.install_marketplace_skill(params),
             "listPlugins" | "refreshPlugins" => self.list_plugins(params),
             "pluginCatalog" => self.plugin_catalog(params),
@@ -705,159 +700,18 @@ impl SkillsPluginsService {
         Ok(json!({ "imported": imported }))
     }
 
-    fn list_skill_marketplace(&self, params: &Value) -> Result<Value, String> {
-        let marketplace = params["marketplace"].as_str().unwrap_or("skills-sh");
-        let query = params["query"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let sort = params["sort"].as_str().unwrap_or("rank");
-
-        let cached_all = {
-            let guard = self
-                .marketplace_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            guard.get(marketplace).and_then(|(at, val)| {
-                (at.elapsed() < Duration::from_secs(MARKETPLACE_CACHE_TTL_SECS))
-                    .then(|| val.clone())
-            })
-        };
-
-        let all_skills: Vec<Value> = if let Some(val) = cached_all {
-            val.as_array().cloned().unwrap_or_default()
-        } else {
-            let url = if marketplace == "skills-directory" {
-                "https://www.skillsdirectory.com/"
-            } else {
-                "https://www.skills.sh/"
-            };
-            let fetched = self.fetch_marketplace_entries(url, marketplace);
-            if let Ok(mut guard) = self.marketplace_cache.lock() {
-                guard.insert(
-                    marketplace.to_owned(),
-                    (Instant::now(), Value::Array(fetched.clone())),
-                );
-            }
-            if let Ok(mut sguard) = self.marketplace_skills.lock() {
-                for s in &fetched {
-                    if let Some(id) = s["id"].as_str() {
-                        sguard.insert(id.to_owned(), s.clone());
-                    }
-                }
-            }
-            fetched
-        };
-
-        let mut filtered: Vec<Value> = all_skills
-            .into_iter()
-            .filter(|s| {
-                if query.is_empty() {
-                    return true;
-                }
-                let name = s["name"].as_str().unwrap_or("").to_ascii_lowercase();
-                let desc = s["description"].as_str().unwrap_or("").to_ascii_lowercase();
-                let src = s["source"].as_str().unwrap_or("").to_ascii_lowercase();
-                name.contains(&query) || desc.contains(&query) || src.contains(&query)
-            })
-            .collect();
-
-        match sort {
-            "stars" => filtered.sort_by(|a, b| {
-                b["stars"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .cmp(&a["stars"].as_u64().unwrap_or(0))
-            }),
-            "votes" => filtered.sort_by(|a, b| {
-                b["votes"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .cmp(&a["votes"].as_u64().unwrap_or(0))
-            }),
-            _ => filtered.sort_by(|a, b| {
-                a["rank"]
-                    .as_u64()
-                    .unwrap_or(u64::MAX)
-                    .cmp(&b["rank"].as_u64().unwrap_or(u64::MAX))
-            }),
-        }
-
-        let total = filtered.len();
-        Ok(json!({
-            "marketplace": marketplace,
-            "skills": filtered,
-            "total": total,
-        }))
-    }
-
-    fn fetch_marketplace_entries(&self, url: &str, marketplace: &str) -> Vec<Value> {
-        let Ok(resp) = self.http_agent.get(url).call() else {
-            return Vec::new();
-        };
-        if resp.status().as_u16() >= 400 {
-            return Vec::new();
-        }
-        let mut raw = Vec::new();
-        if resp
-            .into_body()
-            .as_reader()
-            .take(5 * 1024 * 1024)
-            .read_to_end(&mut raw)
-            .is_err()
-        {
-            return Vec::new();
-        }
-        let body = String::from_utf8_lossy(&raw);
-        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&body) {
-            return arr
-                .into_iter()
-                .enumerate()
-                .filter_map(|(idx, item)| {
-                    let name = item["name"].as_str()?.to_owned();
-                    let source = item["source"].as_str().unwrap_or("unknown/repo").to_owned();
-                    let skill_id = item["skillId"].as_str().unwrap_or(&name).to_owned();
-                    let id = item["id"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("{marketplace}:{source}/{skill_id}"));
-                    Some(json!({
-                        "id": id,
-                        "marketplace": marketplace,
-                        "name": name,
-                        "description": item["description"].as_str(),
-                        "source": source,
-                        "skillId": skill_id,
-                        "official": item["official"].as_bool().unwrap_or(false),
-                        "rank": item["rank"].as_u64().unwrap_or((idx + 1) as u64),
-                    }))
-                })
-                .collect();
-        }
-        Vec::new()
-    }
-
     fn install_marketplace_skill(&self, params: &Value) -> Result<Value, String> {
+        let marketplace = params["marketplace"].as_str().unwrap_or("skills-sh");
         let skill_id = params["marketplaceSkillId"]
             .as_str()
             .ok_or_else(|| "marketplaceSkillId is required".to_owned())?;
         let entry = self
-            .marketplace_skills
-            .lock()
-            .ok()
-            .and_then(|m| m.get(skill_id).cloned())
+            .marketplace
+            .listed(marketplace, skill_id)
             .ok_or_else(|| {
                 "Marketplace skill not found in cache; refresh marketplace first".to_owned()
             })?;
-        let source = entry["source"]
-            .as_str()
-            .ok_or_else(|| "Marketplace skill missing source repository".to_owned())?;
-        let skill_name = entry["skillId"]
-            .as_str()
-            .or_else(|| entry["name"].as_str())
-            .filter(|name| is_valid_skill_name(name))
-            .ok_or_else(|| "Marketplace skill has no usable name".to_owned())?;
+        let skill_name = marketplace::install_name(&entry)?;
         let scope = params["destinationScope"].as_str().unwrap_or("global");
         let availability = params["availability"].as_str().unwrap_or("shared");
         let replace = params["replace"].as_bool().unwrap_or(false);
@@ -879,35 +733,9 @@ impl SkillsPluginsService {
             self.home_dir().join(".agents").join("skills")
         };
 
-        // Fetch SKILL.md from raw GitHub if source is owner/repo
-        let raw_url =
-            format!("https://raw.githubusercontent.com/{source}/HEAD/skills/{skill_name}/SKILL.md");
-        let resp = self
-            .http_agent
-            .get(&raw_url)
-            .call()
-            .map_err(|e| format!("Failed downloading skill: {e}"))?;
-        if resp.status().as_u16() >= 400 {
-            return Err(format!(
-                "Marketplace download failed with HTTP {}",
-                resp.status()
-            ));
-        }
-        let mut bytes = Vec::new();
-        resp.into_body()
-            .as_reader()
-            .take(MAX_SKILL_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("Failed reading downloaded skill: {e}"))?;
-        if bytes.len() as u64 > MAX_SKILL_FILE_BYTES {
-            return Err("SKILL.md is too large to install.".to_owned());
-        }
         let destination =
             super::skill_entries::install(&dest_root, skill_name.as_ref(), replace, |staged| {
-                fs::create_dir_all(staged)
-                    .map_err(|e| format!("Failed creating skill dir: {e}"))?;
-                fs::write(staged.join(SKILL_FILE_NAME), &bytes)
-                    .map_err(|e| format!("Failed writing SKILL.md: {e}"))
+                marketplace::download(self.http.as_ref(), &entry, staged)
             })?;
 
         Ok(json!({ "installed": destination.to_string_lossy() }))

@@ -57,6 +57,7 @@ pub mod mdns;
 pub mod native_supervisor;
 pub mod ownership;
 mod packaged_assets;
+mod portable_path;
 pub mod profile_service;
 pub mod project_commands;
 pub mod promotion;
