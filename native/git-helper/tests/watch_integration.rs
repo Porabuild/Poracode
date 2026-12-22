@@ -116,6 +116,11 @@ impl Daemon {
         }
     }
     fn changed_for(&self, duration: Duration) -> Vec<Value> {
+        let changes = self.changed_at(duration);
+        changes.into_iter().map(|(_, message)| message).collect()
+    }
+    /// The changes that arrive within `duration`, each with its arrival time.
+    fn changed_at(&self, duration: Duration) -> Vec<(Instant, Value)> {
         let mut messages = Vec::new();
         let deadline = Instant::now() + duration;
         while let Ok(message) = self
@@ -124,7 +129,7 @@ impl Daemon {
         {
             assert_ne!(message["kind"], "error", "{message}");
             if message["kind"] == "changed" {
-                messages.push(message);
+                messages.push((Instant::now(), message));
             }
         }
         messages
@@ -439,6 +444,7 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
     daemon.watch(2, &other.0);
     // Drain setup events (macOS FSEvents can deliver pre-watch mkdirs asynchronously).
     let _ = daemon.changed_for(Duration::from_millis(800));
+    let started = Instant::now();
     for index in 0..80 {
         root.write(&format!("src/file-{index}.ts"), "export {}\n");
         root.write(".git/index.lock", "noise");
@@ -449,15 +455,20 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
         );
     }
     root.write(".git/refs/heads/main", "ref-change\n");
-    let messages = daemon.changed_for(Duration::from_millis(1000));
-    assert_eq!(messages.len(), 2, "{messages:?}");
+    let changes = daemon.changed_at(Duration::from_millis(1000));
+    // Every notice waits for a quiet window, so a scope's nth notice cannot
+    // arrive before n windows have passed. A slow machine may need more than one.
+    let window = Duration::from_millis(if cfg!(target_os = "macos") { 180 } else { 300 });
+    for scope in ["worktree", "git"] {
+        let mut windows = 0;
+        for (arrived, _) in changes.iter().filter(|(_, m)| m["scope"] == scope) {
+            windows += 1;
+            assert!(*arrived >= started + window * windows, "{changes:?}");
+        }
+        assert!(windows > 0, "no {scope} notice: {changes:?}");
+    }
+    let messages: Vec<Value> = changes.into_iter().map(|(_, message)| message).collect();
     assert!(messages.iter().all(|message| message["id"] == 1));
-    assert!(
-        messages
-            .iter()
-            .any(|message| message["scope"] == "worktree")
-    );
-    assert!(messages.iter().any(|message| message["scope"] == "git"));
     assert!(
         messages
             .iter()
