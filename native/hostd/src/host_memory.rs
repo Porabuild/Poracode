@@ -21,6 +21,7 @@ pub(crate) struct MemorySettings {
     pub archive_unused_days: i64,
     pub session_token_budget: u64,
     pub suppress_native: bool,
+    pub spool_on_delete: bool,
 }
 
 impl MemorySettings {
@@ -50,6 +51,7 @@ impl MemorySettings {
                 .filter(|value| (200..=8000).contains(value))
                 .unwrap_or(2000),
             suppress_native: flag("suppressNative", false),
+            spool_on_delete: memory["deletePolicy"] != "forget",
         }
     }
 }

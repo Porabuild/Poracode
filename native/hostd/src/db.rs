@@ -20,6 +20,8 @@ use poracode_hostdb_writer::migrations::transforms::sqlite_value_to_json;
 use poracode_hostdb_writer::writer::{OpError, RuntimeEpoch, execute_op};
 
 use crate::events::EventBus;
+use crate::host_memory::MemorySettings;
+use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 
 /// Estimated read payload threshold (256 KiB) above which SQLite page cache
 /// and OS heap pages are trimmed after a read completes.
@@ -340,6 +342,8 @@ pub struct EmbeddedDb {
     runtime: Mutex<RuntimeEvidence>,
     profile: Mutex<poracode_hostdb_writer::reader::profile::Rollups>,
     unsaved_settlements: crate::command_receipts::UnsavedSettlements,
+    // Attached once the settings file is open; until then the database copy is read.
+    settings: std::sync::OnceLock<Arc<SettingsAuthority>>,
 }
 
 impl EmbeddedDb {
@@ -357,6 +361,7 @@ impl EmbeddedDb {
             runtime: Mutex::default(),
             profile: Mutex::default(),
             unsaved_settlements: Default::default(),
+            settings: Default::default(),
         })
     }
 
@@ -573,6 +578,16 @@ impl EmbeddedDb {
     /// `poracode-hostdb-writer` process exposes) against the embedded
     /// connection.
     pub fn execute_op(&self, op: &str, params: &Value) -> Result<Value, OpError> {
+        // Deleting threads copies their unread notes aside first, if the user
+        // asked for that. Settings are read before the connection is taken.
+        let spooled;
+        let params = match self.deletes_threads(op, params) {
+            true => {
+                spooled = self.with_memory_spool(params);
+                &spooled
+            }
+            false => params,
+        };
         let conn = self.lock();
         if matches!(
             op,
@@ -651,6 +666,51 @@ impl EmbeddedDb {
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         result
+    }
+
+    pub fn use_settings(&self, settings: Arc<SettingsAuthority>) {
+        // The first authority stays; a host root has exactly one.
+        let _ = self.settings.set(settings);
+    }
+
+    pub(crate) fn settings_authority(&self) -> Option<&SettingsAuthority> {
+        self.settings.get().map(Arc::as_ref)
+    }
+
+    /// Must not be called while the connection is held.
+    pub(crate) fn memory_settings(&self) -> Result<MemorySettings, String> {
+        let authority = self.settings_authority();
+        let shared = match authority.and_then(|a| a.persisted_settings_for_keys(&["memory"])) {
+            Some(shared) => shared,
+            None => read_compat_shared_object(authority, Some(self))?.0,
+        };
+        Ok(MemorySettings::from_shared(&shared))
+    }
+
+    fn deletes_threads(&self, op: &str, params: &Value) -> bool {
+        let listed = |key: &str| params[key].as_array().is_some_and(|ids| !ids.is_empty());
+        match op {
+            "delete_thread"
+            | "delete_thread_reviewed"
+            | "delete_project"
+            | "delete_project_reviewed"
+            | "sync_all" => true,
+            "sync_changes" => listed("deletedThreadIds") || listed("deletedProjectIds"),
+            "experiment_intent" => params["phase"] == "apply",
+            _ => false,
+        }
+    }
+
+    fn with_memory_spool(&self, params: &Value) -> Value {
+        let mut params = params.clone();
+        match self.memory_settings() {
+            Ok(memory) if memory.enabled && memory.learning && memory.spool_on_delete => {
+                params["memorySpoolAt"] = json!(poracode_hostdb_writer::writer::now_iso());
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("deleted chats were not kept for memory: {error}"),
+        }
+        params
     }
 
     fn forget_deleted_runtime_evidence(&self, conn: &Connection) {
@@ -2122,10 +2182,10 @@ impl EmbeddedDb {
         if project_id.trim().is_empty() {
             return Err("project id must be a non-empty string".to_owned());
         }
+        let params = self.with_memory_spool(&json!({ "projectId": project_id }));
         let conn = self.lock();
         let existed = project_row_exists_locked(&conn, project_id)?;
-        execute_op(&conn, "delete_project", &json!({ "projectId": project_id }))
-            .map_err(|error| error.message)?;
+        execute_op(&conn, "delete_project", &params).map_err(|error| error.message)?;
         self.forget_deleted_runtime_evidence(&conn);
         if existed {
             self.notice_generation
@@ -2464,10 +2524,10 @@ impl EmbeddedDb {
         if thread_id.trim().is_empty() {
             return Err("thread id must be a non-empty string".to_owned());
         }
+        let params = self.with_memory_spool(&json!({ "threadId": thread_id }));
         let conn = self.lock();
         let existed = thread_row_locked(&conn, thread_id)?.is_some();
-        execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }))
-            .map_err(|error| error.message)?;
+        execute_op(&conn, "delete_thread", &params).map_err(|error| error.message)?;
         self.forget_deleted_runtime_evidence(&conn);
         if existed {
             self.notice_generation

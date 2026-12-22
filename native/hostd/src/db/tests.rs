@@ -2040,3 +2040,67 @@ fn history_page_does_not_materialize_the_extra_row() {
     assert_eq!(bytes, "payload".len() + "small".len());
     assert!(has_more);
 }
+
+#[test]
+fn deleting_a_chat_keeps_its_unread_notes_only_when_the_user_asked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open");
+    let events = EventBus::new();
+    db.upsert_project(
+        &json!({"id":"p","name":"P","location":{"kind":"posix","path":"/tmp/p"}}),
+        0,
+        &events,
+    )
+    .expect("project");
+    let chat = |id: &str| {
+        db.upsert_thread(
+            &json!({
+                "id": id, "projectId": "p", "title": "T", "agentKind": "codex", "config": {},
+                "status": "idle", "attention": "none",
+                "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("thread");
+        db.execute_op(
+            "replace_thread_runtime_items",
+            &json!({"threadId": id, "items": [{
+                "id": format!("{id}-u"), "position": 1, "type": "user_message",
+                "state": "completed", "payload": {"text": "Always run the formatter first"}
+            }]}),
+        )
+        .expect("item");
+    };
+    let spooled = || {
+        db.execute_op("read_memory_spool", &json!({}))
+            .expect("spool")
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["threadId"].as_str().expect("thread").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let settings = |memory: serde_json::Value| {
+        db.update_shared_settings(&json!({ "memory": memory }), None, &events)
+            .expect("settings");
+    };
+
+    chat("off");
+    db.delete_thread("off", &events).expect("delete");
+    settings(json!({"enabled": true, "deletePolicy": "forget"}));
+    chat("forgotten");
+    db.delete_thread("forgotten", &events).expect("delete");
+    assert!(spooled().is_empty());
+
+    // `spool` is the schema default.
+    settings(json!({"enabled": true}));
+    chat("single");
+    db.delete_thread("single", &events).expect("delete");
+    chat("reviewed");
+    db.execute_op("delete_thread_reviewed", &json!({"threadId": "reviewed"}))
+        .expect("delete");
+    chat("with-project");
+    db.delete_project("p", &events).expect("delete");
+    assert_eq!(spooled(), ["single", "reviewed", "with-project"]);
+}

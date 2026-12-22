@@ -2455,6 +2455,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("settings authority refused: {error}"));
         }
     };
+    db.use_settings(Arc::clone(&settings));
     let tls = match resolve_serve_tls_config(&root, &settings, &options) {
         Ok(tls) => tls,
         Err(error) => {
@@ -3668,6 +3669,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             return Err(format!("settings authority refused: {error}"));
         }
     };
+    db.use_settings(Arc::clone(&settings));
     let events = Arc::new(EventBus::new());
     if let Err(error) = db.ensure_home_project(&events) {
         eprintln!("poracode-hostd: could not create the Home project: {error}");

@@ -1179,3 +1179,23 @@ fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
     assert!(missing_err.contains("missing-proj#99"));
     lease.release();
 }
+
+#[test]
+fn notes_spooled_from_deleted_chats_are_captured_by_default() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease) = test_services(tmp.path());
+    svc.db
+        .update_shared_settings(&json!({"memory": {"enabled": true}}), None, &svc.events)
+        .expect("enable memory");
+    svc.db
+        .execute_op(
+            "spool_memory_capture",
+            &json!({"threadId": "gone", "projectId": "p", "text": "Always use bun here",
+                "createdAt": "2026-01-01T00:00:00.000Z"}),
+        )
+        .expect("spool");
+    let stats = svc
+        .run_memory_capture_pass(2_000_000_000_000)
+        .expect("pass");
+    assert_eq!(stats.spooled, 1);
+}
