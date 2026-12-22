@@ -79,6 +79,9 @@ pub struct StatusOptions {
 pub struct ServiceStatusOptions {
     /// Explicit host root; `None` resolves the profile default at run time.
     pub root: Option<PathBuf>,
+    /// `service status` only: the install prefix whose registered service to
+    /// report. Excludes `root`.
+    pub prefix: Option<PathBuf>,
     /// Emit one JSON document.
     pub json: bool,
 }
@@ -235,7 +238,7 @@ Usage:
   {HELPER_NAME} version [--json]
   {HELPER_NAME} logs [--root <dir>] [--lines <n>]
   {HELPER_NAME} status [--root <dir>] [--json]
-  {HELPER_NAME} service status [--root <dir>] [--json]
+  {HELPER_NAME} service status [--root <dir> | --prefix <dir>] [--json]
   {HELPER_NAME} backup [--root <dir>] --out <dir> [--json] [--allow-live]
   {HELPER_NAME} doctor [--root <dir>] [--resources <dir>] [--json]
   {HELPER_NAME} serve [--root <dir>] [--host <ip>] [--port <port>] [--framed-ipc] [-- <hostd args>]
@@ -407,9 +410,11 @@ fn parse_service(mut parser: Parser) -> Result<Command, String> {
         .ok_or_else(|| "service requires a subcommand: status".to_owned())?;
     match subcommand.as_str() {
         "status" => parse_service_status(parser),
-        "uninstall" => parse_service_status(parser).map(|command| match command {
-            Command::ServiceStatus(options) => Command::ServiceUninstall(options),
-            _ => unreachable!(),
+        "uninstall" => parse_service_status(parser).and_then(|command| match command {
+            Command::ServiceStatus(options) if options.prefix.is_none() => {
+                Ok(Command::ServiceUninstall(options))
+            }
+            _ => Err("unknown service status argument: --prefix".to_owned()),
         }),
         other => Err(format!("unknown service command: {other}")),
     }
@@ -418,6 +423,7 @@ fn parse_service(mut parser: Parser) -> Result<Command, String> {
 fn parse_service_status(mut parser: Parser) -> Result<Command, String> {
     let mut options = ServiceStatusOptions {
         root: None,
+        prefix: None,
         json: false,
     };
     while let Some(argument) = parser.next() {
@@ -426,9 +432,15 @@ fn parse_service_status(mut parser: Parser) -> Result<Command, String> {
             "--root" => {
                 options.root = Some(PathBuf::from(parser.value(inline, "--root")?));
             }
+            "--prefix" => {
+                options.prefix = Some(PathBuf::from(parser.value(inline, "--prefix")?));
+            }
             "--json" if inline.is_none() => options.json = true,
             _ => return Err(format!("unknown service status argument: {argument}")),
         }
+    }
+    if options.root.is_some() && options.prefix.is_some() {
+        return Err("service status takes --root or --prefix, not both".to_owned());
     }
     Ok(Command::ServiceStatus(options))
 }
@@ -899,6 +911,7 @@ mod tests {
             parse_ok(&["service", "status"]),
             Command::ServiceStatus(ServiceStatusOptions {
                 root: None,
+                prefix: None,
                 json: false,
             })
         );
@@ -906,6 +919,7 @@ mod tests {
             parse_ok(&["service", "status", "--root", "/tmp/root", "--json"]),
             Command::ServiceStatus(ServiceStatusOptions {
                 root: Some(PathBuf::from("/tmp/root")),
+                prefix: None,
                 json: true,
             })
         );
@@ -920,6 +934,22 @@ mod tests {
         assert_eq!(
             parse_err(&["service", "status", "--bogus"]),
             "unknown service status argument: --bogus"
+        );
+        assert_eq!(
+            parse_ok(&["service", "status", "--prefix", "/tmp/prefix"]),
+            Command::ServiceStatus(ServiceStatusOptions {
+                root: None,
+                prefix: Some(PathBuf::from("/tmp/prefix")),
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_err(&["service", "status", "--root", "/a", "--prefix", "/b"]),
+            "service status takes --root or --prefix, not both"
+        );
+        assert_eq!(
+            parse_err(&["service", "uninstall", "--prefix", "/b"]),
+            "unknown service status argument: --prefix"
         );
     }
 
