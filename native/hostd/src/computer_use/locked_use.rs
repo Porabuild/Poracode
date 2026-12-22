@@ -201,15 +201,24 @@ impl LockedUseAuditWriter {
 
     /// Waits briefly for all previously queued audit entries to hit disk.
     pub fn flush(&self) {
-        let maybe_tx = {
-            let guard = lock_unpoisoned(&self.sender);
-            guard.clone()
-        };
-        if let Some(tx) = maybe_tx {
-            let (ack_tx, ack_rx) = mpsc::channel();
-            if tx.send(AuditCommand::Flush(ack_tx)).is_ok() {
-                let _ = ack_rx.recv_timeout(Duration::from_secs(2));
-            }
+        if let Some(written) = self.request_flush() {
+            let _ = written.recv_timeout(Duration::from_secs(2));
+        }
+    }
+
+    /// The receiver answers once every entry queued so far has been written.
+    fn request_flush(&self) -> Option<mpsc::Receiver<()>> {
+        let tx = lock_unpoisoned(&self.sender).clone()?;
+        let (ack_tx, ack_rx) = mpsc::channel();
+        tx.send(AuditCommand::Flush(ack_tx)).ok()?;
+        Some(ack_rx)
+    }
+
+    /// Unlike [`Self::flush`], waits as long as the disk needs.
+    #[cfg(test)]
+    fn flush_fully(&self) {
+        if let Some(written) = self.request_flush() {
+            assert!(written.recv().is_ok(), "the audit writer stopped");
         }
     }
 }
@@ -1444,7 +1453,7 @@ impl LockedUseCoordinator {
 
     #[cfg(test)]
     fn flush_audit_for_test(&self) {
-        self.inner.audit_writer.flush();
+        self.inner.audit_writer.flush_fully();
     }
 }
 
@@ -2328,7 +2337,7 @@ mod tests {
                 reason: None,
             });
         }
-        writer.flush();
+        writer.flush_fully();
 
         let path = state_dir.join(LOCKED_USE_AUDIT_FILE_NAME);
         let mut rotated_os = path.as_os_str().to_os_string();
