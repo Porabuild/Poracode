@@ -509,7 +509,7 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
         url: "http://127.0.0.1/mcp".to_owned(),
         headers: vec![HttpHeader {
             name: "Authorization".to_owned(),
-            value: "Bearer private".to_owned(),
+            value: "Bearer fixture-token".to_owned(),
         }],
     };
     for (provider, flag, url_key) in [
@@ -532,7 +532,10 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
         })
         .expect("MCP launch");
         assert_eq!(args[0], flag, "{provider}");
-        assert!(!args.join(" ").contains("private"), "{provider}: {args:?}");
+        assert!(
+            !args.join(" ").contains("fixture-token"),
+            "{provider}: {args:?}"
+        );
         let path = args[1].trim_start_matches('@');
         let config: Value =
             serde_json::from_slice(&std::fs::read(path).expect("config")).expect("JSON");
@@ -542,9 +545,9 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
         let header = server["headers"]["Authorization"].as_str().expect("header");
         if provider == "copilot" {
             let variable = header.trim_start_matches("${").trim_end_matches('}');
-            assert_eq!(env[variable], "Bearer private");
+            assert_eq!(env[variable], "Bearer fixture-token");
         } else {
-            assert_eq!(header, "Bearer private", "{provider}");
+            assert_eq!(header, "Bearer fixture-token", "{provider}");
         }
     }
 }
