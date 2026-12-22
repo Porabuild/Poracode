@@ -19,6 +19,8 @@ pub(crate) struct MemorySettings {
     pub suggest_skills: bool,
     pub skill_threshold: u64,
     pub archive_unused_days: i64,
+    pub session_token_budget: u64,
+    pub suppress_native: bool,
 }
 
 impl MemorySettings {
@@ -43,6 +45,11 @@ impl MemorySettings {
                 .as_i64()
                 .filter(|value| (0..=3650).contains(value))
                 .unwrap_or(60),
+            session_token_budget: memory["sessionTokenBudget"]
+                .as_u64()
+                .filter(|value| (200..=8000).contains(value))
+                .unwrap_or(2000),
+            suppress_native: flag("suppressNative", false),
         }
     }
 }
