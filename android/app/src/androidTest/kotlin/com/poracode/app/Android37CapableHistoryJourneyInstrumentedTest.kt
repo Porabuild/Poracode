@@ -93,7 +93,7 @@ class Android37CapableHistoryJourneyInstrumentedTest {
 
     @After
     fun tearDown() {
-        launchedActivity?.let { instrumentation.runOnMainSync { it.finish() } }
+        launchedActivity?.let(instrumentation::finishAndAwaitDestroyed)
     }
 
     @Test

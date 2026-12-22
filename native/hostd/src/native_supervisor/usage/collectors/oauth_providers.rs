@@ -1897,8 +1897,11 @@ mod gemini_billing_tests {
         };
         assert!(super::super::local_activity::read(&ctx).is_none());
         assert_eq!(super::collect_gemini(&ctx)["status"], "auth-missing");
-        ctx.secrets
-            .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        assert!(
+            ctx.secrets
+                .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .is_ok()
+        );
         ctx.set_secret(
             "aiStudioPrepay",
             r#"{"cents":123,"gcpCents":456,"capturedAt":100}"#,

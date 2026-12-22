@@ -9,6 +9,7 @@ pub mod app_controls;
 pub mod attachments;
 pub mod auth;
 pub mod child_media;
+mod command_receipts;
 pub mod computer_use;
 mod cross_host;
 pub mod db;
@@ -54,6 +55,7 @@ pub mod native_supervisor;
 pub mod ownership;
 mod packaged_assets;
 pub mod profile_service;
+pub mod project_commands;
 pub mod promotion;
 pub mod provider_registry;
 pub mod provider_store;
@@ -65,6 +67,7 @@ pub mod remote_http_bridge;
 pub mod remote_profile;
 pub mod runtime_download;
 pub mod scrollback;
+mod secret_keyring;
 pub mod settings_authority;
 pub mod shutdown;
 pub mod sqlite_ops;
@@ -76,8 +79,14 @@ pub mod usage_http;
 #[cfg(windows)]
 mod windows_file;
 pub mod windows_path;
+mod worktree_location;
 pub mod ws;
 pub mod ws_scoping;
+
+/// The desktop app owns this root's secret key and supplies it on `initialize`.
+pub fn require_desktop_secret_key(root: &std::path::Path) {
+    secret_keyring::SecretKeyring::for_root(root).require_desktop_key();
+}
 
 use poracode_hello::Hello;
 use serde_json::{Value, json};

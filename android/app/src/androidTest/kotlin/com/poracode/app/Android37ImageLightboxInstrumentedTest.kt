@@ -74,7 +74,7 @@ class Android37ImageLightboxInstrumentedTest {
 
     @After
     fun tearDown() {
-        launchedActivity?.let { instrumentation.runOnMainSync { it.finish() } }
+        launchedActivity?.let(instrumentation::finishAndAwaitDestroyed)
     }
 
     @Test

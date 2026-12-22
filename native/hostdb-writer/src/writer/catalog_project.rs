@@ -14,6 +14,16 @@ fn read(tx: &Transaction<'_>, id: &str) -> OpResult<Value> {
         .ok_or_else(|| failed("Project no longer exists."))
 }
 
+/// The catalog read leaves MCP definitions out, so an edit compares and
+/// returns the complete row instead.
+fn read_complete(tx: &Transaction<'_>, id: &str) -> OpResult<Value> {
+    let project = crate::reader::lookup::project(tx, &json!({ "id": id }))?;
+    if project.is_null() {
+        return Err(failed("Project no longer exists."));
+    }
+    Ok(project)
+}
+
 /// Scan only location columns. Home has a distinct identity even if its
 /// backing directory is also registered as a user project.
 fn find_location(
@@ -130,7 +140,7 @@ pub(super) fn patch(conn: &Connection, input: &Value) -> OpResult<Value> {
     } = Patch::deserialize(input).map_err(|_| failed("Invalid project edit."))?;
     let tx =
         Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
-    let mut project = read(&tx, &id)?;
+    let mut project = read_complete(&tx, &id)?;
     if project["createdAt"] != created_at {
         return Err(failed("The project was replaced. Refresh before editing."));
     }
@@ -196,7 +206,7 @@ pub(super) fn patch(conn: &Connection, input: &Value) -> OpResult<Value> {
         )
         .map_err(sql_failed)?;
     }
-    let saved = read(&tx, &id)?;
+    let saved = read_complete(&tx, &id)?;
     tx.commit().map_err(sql_failed)?;
     Ok(saved)
 }
@@ -247,6 +257,33 @@ mod tests {
             )
             .map_err(|e| e.to_string())?;
         assert_eq!(raw, ("New".into(), future.into(), 2.5));
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_edits_compare_the_stored_definitions() -> Result<(), String> {
+        let db = thread_fixture()?;
+        let (first, second) = (json!([{"id":"a"}]), json!([{"id":"b"}]));
+        execute_op(
+            &db,
+            "upsert_project",
+            &json!({"project":{"id":"p1","createdAt":"now","name":"P",
+                "location":{"kind":"posix","path":"/tmp/p1"},"mcpServers":first},"sortOrder":0}),
+        )
+        .map_err(|e| e.message)?;
+        let created = read_complete(
+            &db.unchecked_transaction().map_err(|e| e.to_string())?,
+            "p1",
+        )
+        .map_err(|e| e.message)?["createdAt"]
+            .clone();
+        let edit = json!({"id":"p1","createdAt":created,
+            "changes":{"mcpServers":{"before":first,"after":second}}});
+        assert_eq!(
+            patch(&db, &edit).map_err(|e| e.message)?["mcpServers"],
+            second
+        );
+        assert!(patch(&db, &edit).is_err());
         Ok(())
     }
 

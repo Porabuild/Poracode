@@ -3407,11 +3407,11 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
         "PUT",
         "/api/settings",
         Some(&access),
-        Some(json!({ "theme": "light" })),
+        Some(json!({ "prMergeMethod": "rebase" })),
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["version"], json!(1), "{body}");
-    assert_eq!(body["settings"]["theme"], json!("light"), "{body}");
+    assert_eq!(body["settings"]["prMergeMethod"], json!("rebase"), "{body}");
     let frame = read_ws_json(&mut ws);
     assert_eq!(frame["type"], json!("event"), "{frame}");
     assert_eq!(frame["event"]["type"], json!("settings-updated"), "{frame}");
@@ -3423,7 +3423,7 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
         "PUT",
         "/api/settings",
         Some(&access),
-        Some(json!({ "theme": "dark", "expectedVersion": 0 })),
+        Some(json!({ "prMergeMethod": "merge", "expectedVersion": 0 })),
     );
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"]["code"], json!("settings_conflict"), "{body}");
@@ -3434,12 +3434,16 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
         "PUT",
         "/api/settings",
         Some(&access),
-        Some(json!({ "fontSize": 14, "expectedVersion": 1 })),
+        Some(json!({ "staleThreadUnloadMinutes": 14, "expectedVersion": 1 })),
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["version"], json!(2), "{body}");
-    assert_eq!(body["settings"]["theme"], json!("light"), "{body}");
-    assert_eq!(body["settings"]["fontSize"], json!(14), "{body}");
+    assert_eq!(body["settings"]["prMergeMethod"], json!("rebase"), "{body}");
+    assert_eq!(
+        body["settings"]["staleThreadUnloadMinutes"],
+        json!(14),
+        "{body}"
+    );
     // Drain the second live broadcast before the ping/pong exchange below.
     let frame = read_ws_json(&mut ws);
     assert_eq!(frame["event"]["version"], json!(2), "{frame}");
@@ -3461,11 +3465,11 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
     // Malformed expectedVersion values are refused (400), never silently
     // treated as "no CAS expectation".
     for malformed in [
-        json!({ "theme": "x", "expectedVersion": "soon" }),
-        json!({ "theme": "x", "expectedVersion": true }),
-        json!({ "theme": "x", "expectedVersion": 1.5 }),
-        json!({ "theme": "x", "expectedVersion": -1 }),
-        json!({ "theme": "x", "expectedVersion": [2] }),
+        json!({ "prMergeMethod": "x", "expectedVersion": "soon" }),
+        json!({ "prMergeMethod": "x", "expectedVersion": true }),
+        json!({ "prMergeMethod": "x", "expectedVersion": 1.5 }),
+        json!({ "prMergeMethod": "x", "expectedVersion": -1 }),
+        json!({ "prMergeMethod": "x", "expectedVersion": [2] }),
     ] {
         let (status, body) = http_json(
             &addr,
@@ -3498,12 +3502,12 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["version"], json!(2), "{body}");
     assert_eq!(
-        body["settings"]["shared-settings"]["theme"],
-        json!("light"),
+        body["settings"]["shared-settings"]["prMergeMethod"],
+        json!("rebase"),
         "{body}"
     );
     assert_eq!(
-        body["settings"]["shared-settings"]["fontSize"],
+        body["settings"]["shared-settings"]["staleThreadUnloadMinutes"],
         json!(14),
         "{body}"
     );
@@ -4644,7 +4648,10 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let access = mint_access(&addr, &running);
 
     // Two mutations with no WS client connected: seq 1 and seq 2.
-    for patch in [json!({ "theme": "light" }), json!({ "fontSize": 14 })] {
+    for patch in [
+        json!({ "prMergeMethod": "rebase" }),
+        json!({ "staleThreadUnloadMinutes": 14 }),
+    ] {
         let (status, body) = http_json(&addr, "PUT", "/api/settings", Some(&access), Some(patch));
         assert_eq!(status, 200, "{body}");
     }
@@ -4689,7 +4696,7 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
         "{replay}"
     );
     assert_eq!(
-        replay["event"]["settings"]["fontSize"],
+        replay["event"]["settings"]["staleThreadUnloadMinutes"],
         json!(14),
         "{replay}"
     );

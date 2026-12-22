@@ -1,0 +1,98 @@
+//! Shared session worker plumbing.
+
+use super::*;
+
+pub(super) enum WorkerCommand {
+    Prompt {
+        turn_id: String,
+        prompt: String,
+        segments: Option<Value>,
+        settings: Option<Box<CodexPromptSettings>>,
+        turn_config: Option<Box<Value>>,
+        claude_mcp: Option<Value>,
+    },
+    Rollback {
+        num_turns: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    HydrateGoal {
+        goal: Value,
+    },
+    PipeReady,
+    Close,
+}
+
+pub(super) fn wake_pipe_worker(tx: &mpsc::Sender<WorkerCommand>, pending: &AtomicBool) {
+    if !pending.swap(true, Ordering::AcqRel) {
+        let _ = tx.send(WorkerCommand::PipeReady);
+    }
+}
+
+pub(super) fn install_pipe_wake(
+    core: &PipeStreamCore,
+    tx: mpsc::Sender<WorkerCommand>,
+) -> Arc<AtomicBool> {
+    let pending = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&pending);
+    let _ = core
+        .wake
+        .set(Box::new(move || wake_pipe_worker(&tx, &signal)));
+    pending
+}
+
+pub(super) fn pipe_has_data(core: &PipeStreamCore) -> bool {
+    let state = lock_unpoisoned(&core.state);
+    state.newlines > 0 || state.eof || state.error.is_some()
+}
+
+pub(super) type CancelSessionFn =
+    Box<dyn Fn(&ExecdPipeWriter, Option<&str>, Option<&str>) -> Result<(), String> + Send + Sync>;
+
+pub(super) type SteerSessionFn = Box<
+    dyn Fn(
+            &ExecdPipeWriter,
+            Option<&str>,
+            &str,
+            &str,
+            Option<&Value>,
+            Option<&Value>,
+        ) -> Result<(), String>
+        + Send
+        + Sync,
+>;
+
+pub(super) type RollbackSessionFn = Box<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
+
+pub(super) type CreateAnchorFn = Box<dyn Fn(u64) -> Result<Option<Value>, String> + Send + Sync>;
+
+pub(super) type RestoreAnchorFn = Box<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
+
+pub(super) type GoalSessionFn = Box<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
+
+pub(super) fn spawn_pipe_for_config(
+    execd: &ExecdClient,
+    scope_prefix: &str,
+    command: &str,
+    args: Vec<String>,
+    config: &ProviderSessionConfig,
+    extra_env: BTreeMap<String, String>,
+) -> Result<ExecdPipeIo, String> {
+    let (resolved_cmd, resolved_args) =
+        super::super::binary_exec::resolve_launch_command(command, &args);
+    let mut params = ExecdStartParams::new(
+        format!("{scope_prefix}:{}", config.thread_id),
+        resolved_cmd,
+        &config.cwd,
+    );
+    params.mode = StartMode::Pipe;
+    params.args = resolved_args;
+    params.env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
+    for (k, v) in &config.env {
+        params.env.insert(k.clone(), v.clone());
+    }
+    for (k, v) in extra_env {
+        params.env.retain(|key, _| !key.eq_ignore_ascii_case(&k));
+        params.env.insert(k, v);
+    }
+    ExecdPipeIo::open(execd, params)
+}

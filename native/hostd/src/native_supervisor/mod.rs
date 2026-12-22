@@ -37,6 +37,7 @@ mod private_mcp;
 pub mod providers;
 pub mod sessions;
 pub mod sidecar_host;
+mod skill_entries;
 pub mod skills_plugins;
 pub(crate) mod subagent_runs;
 pub mod terminal;
@@ -339,12 +340,6 @@ impl NativeSupervisor {
             dispatcher,
             disposed: AtomicBool::new(false),
         }
-    }
-
-    /// Forward the Electron `safeStorage`-derived secret-sealing key to
-    /// runtime subsystems that decrypt stored provider secrets.
-    pub fn set_secret_storage_key(&self, key_b64: &str) {
-        self.detection_usage.set_secret_storage_key(key_b64);
     }
 
     /// Register the loopback app-controls ingress for session-scoped grants.

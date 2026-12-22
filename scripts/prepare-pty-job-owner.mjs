@@ -214,6 +214,6 @@ if (
       "Usage: prepare-pty-job-owner.mjs [--if-supported] [--host-only] [--out-dir PATH]",
     );
   process.stdout.write(
-    `${JSON.stringify(preparePtyJobOwner({ ifSupported, hostOnly, ...(args.length ? { outDir: resolve(args[1]) } : {}) }))}\n`,
+    `${JSON.stringify(preparePtyJobOwner({ ifSupported, hostOnly: hostOnly || process.env.PORACODE_EXECD_HOST_ONLY === "1", ...(args.length ? { outDir: resolve(args[1]) } : {}) }))}\n`,
   );
 }

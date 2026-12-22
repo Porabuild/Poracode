@@ -4081,13 +4081,13 @@ mod tests {
                 exited = true;
             }
         }
-        let empty = if exited {
-            let _ = controller.custody_empty();
+        // A killed job stays visible until its new parent reaps it, so poll as the
+        // runtime does.
+        let mut empty = false;
+        while exited && !empty && Instant::now() < deadline {
+            empty = controller.custody_empty();
             thread::sleep(Duration::from_millis(30));
-            controller.custody_empty()
-        } else {
-            false
-        };
+        }
         let child_exited = child_fd.as_ref().is_some_and(|fd| {
             let mut poll = libc::pollfd {
                 fd: fd.as_raw_fd(),

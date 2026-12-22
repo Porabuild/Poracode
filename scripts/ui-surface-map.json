@@ -37,7 +37,7 @@
       "sourcePrefixes": [
         "src/renderer/components/thread/ChatPane/",
         "src/renderer/state/remote/",
-        "native/hostd/src/native_supervisor/sessions.rs"
+        "native/hostd/src/native_supervisor/sessions"
       ]
     },
     {

@@ -1,0 +1,146 @@
+//! Stopping sessions.
+
+use super::*;
+
+impl ThreadSessionService {
+    // -----------------------------------------------------------------------
+    // Close & Subagent Subscriptions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn close_worktree_sessions(&self, path: &str) -> Result<(), String> {
+        let (state, wait) = self
+            .inner
+            .agent_started
+            .wait_timeout_while(
+                lock_unpoisoned(&self.inner.state),
+                std::time::Duration::from_secs(10),
+                |s| {
+                    s.pending_starts
+                        .values()
+                        .any(|cwd| super::super::git_workspace::worktree_contains(path, cwd))
+                },
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if wait.timed_out() {
+            return Err(format!("Agent still starting in {path}."));
+        }
+        let ids: Vec<_> = state
+            .sessions
+            .iter()
+            .filter(|(_, session)| {
+                super::super::git_workspace::worktree_contains(path, &session.cwd)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        drop(state);
+        let mut result = Ok(());
+        for id in ids {
+            if !matches!(self.retire_thread_runtime(&id), Ok(true)) {
+                result = Err(format!("Could not confirm agent {id} stopped in {path}."));
+            }
+        }
+        result
+    }
+
+    pub(super) fn close_thread(&self, payload: &Value) -> Result<(), String> {
+        let thread_id = req_str(payload, "threadId")?;
+        let _ = self.retire_thread_runtime(thread_id)?;
+        Ok(())
+    }
+
+    pub(super) fn close_thread_confirmed(&self, payload: &Value) -> Result<Value, String> {
+        let thread_id = req_str(payload, "threadId")?;
+        if payload["waitForStart"] == true {
+            let (_state, wait) = self
+                .inner
+                .agent_started
+                .wait_timeout_while(
+                    lock_unpoisoned(&self.inner.state),
+                    std::time::Duration::from_secs(10),
+                    |state| state.pending_starts.contains_key(thread_id),
+                )
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if wait.timed_out() {
+                return Ok(json!({ "confirmed": false }));
+            }
+        }
+        let confirmed = self.retire_thread_runtime(thread_id)? && {
+            let state = lock_unpoisoned(&self.inner.state);
+            !state.pending_starts.contains_key(thread_id) && !state.sessions.contains_key(thread_id)
+        };
+        Ok(json!({ "confirmed": confirmed }))
+    }
+
+    pub(super) fn retire_thread_runtime(&self, thread_id: &str) -> Result<bool, String> {
+        self.inner.events.publish(json!({
+            "type": "cross-host-thread-grants-retired",
+            "threadId": thread_id,
+        }));
+
+        let routing = lock_unpoisoned(&self.inner.runtime_routing);
+        let batches = lock_unpoisoned(&self.inner.state)
+            .subagents
+            .drain_buffers(Some(thread_id));
+        for (thread_id, events) in batches {
+            self.inner.emit_runtime_events_batch(&thread_id, events);
+        }
+        let removed = {
+            let mut guard = lock_unpoisoned(&self.inner.state);
+            guard.follow_up_queues.remove(thread_id);
+            guard.subagents.clear_thread(thread_id);
+            let Some(mut session) = guard.sessions.remove(thread_id) else {
+                drop(guard);
+                drop(routing);
+                return Ok(self.inner.backend.execd().thread_scopes_clear(thread_id));
+            };
+            if let Some(sid) = session.provider_session_id().map(str::to_owned) {
+                guard.index_session_ref(thread_id, Some(&sid), None);
+            }
+            session.status = ThreadStatus::Inactive;
+            session.attention = ThreadAttention::None;
+            session.active_turn_id = None;
+            session.last_completed_event_turn_id = None;
+            session.pending_steer = None;
+            let state_event = session.thread_state_event(true);
+            let structured = session.structured_handle.take();
+            let pty = session.terminal.take().and_then(|mut t| {
+                t.exited = true;
+                t.handle.take()
+            });
+            Some((session.generation, state_event, structured, pty))
+        };
+        drop(routing);
+
+        let Some((generation, state_event, structured, pty)) = removed else {
+            return Ok(true);
+        };
+
+        let _ = self.inner.sessions_registry.remove(thread_id, generation);
+        self.inner.publish_thread_state(&state_event);
+
+        let mut confirmed = true;
+        if let Some(handle) = structured
+            && handle.close().is_err()
+        {
+            confirmed = false;
+        }
+        if let Some(handle) = pty {
+            match handle.close() {
+                Ok(c) => {
+                    if !c {
+                        confirmed = false;
+                    }
+                }
+                Err(_) => confirmed = false,
+            }
+            let _ = self.inner.scrollback.handle_event(
+                crate::scrollback::ScrollbackEvent::ThreadExited {
+                    thread_id: thread_id.to_owned(),
+                },
+            );
+        }
+
+        let _ = &self.inner.base_dir;
+        Ok(confirmed && self.inner.backend.execd().thread_scopes_clear(thread_id))
+    }
+}
