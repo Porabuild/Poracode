@@ -279,6 +279,8 @@ mod tests {
 }
 
 mod private_file;
+#[cfg(all(test, unix))]
+mod test_script;
 
 pub mod device_workspace;
 pub mod environment_proxy;

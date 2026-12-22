@@ -50,16 +50,13 @@ fn gemini_startup_reuses_only_compatible_dynamic_inventory() {
 #[cfg(unix)]
 #[test]
 fn grok_startup_does_not_authenticate_but_refresh_can() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let bin = dir.path().join("grok-fixture");
     let invoked = dir.path().join("grok-fixture.invoked");
-    std::fs::write(
+    crate::test_script::write_executable(
         &bin,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
-    )
-    .expect("fixture");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).expect("permissions");
+    );
     let spec = find_detection_spec("grok").expect("grok spec");
     let instance = ConfiguredAgentInstance {
         kind: "grok:fixture".to_owned(),
@@ -84,16 +81,13 @@ fn grok_startup_does_not_authenticate_but_refresh_can() {
 #[cfg(unix)]
 #[test]
 fn gemini_startup_does_not_launch_acp_but_refresh_can() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let bin = dir.path().join("gemini-fixture");
     let invoked = dir.path().join("gemini-fixture.invoked");
-    std::fs::write(
+    crate::test_script::write_executable(
         &bin,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
-    )
-    .expect("fixture");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).expect("permissions");
+    );
     let spec = find_detection_spec("gemini").expect("gemini spec");
     let instance = ConfiguredAgentInstance {
         kind: "gemini:fixture".to_owned(),
@@ -340,16 +334,11 @@ fn latest_version_cache_expires_and_evicts_oldest_entries() {
 #[cfg(unix)]
 #[test]
 fn probes_declarative_agent_detection_spec() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let bin_dir = dir.path().join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_bin = bin_dir.join("claude");
-    fs::write(&fake_bin, "#!/bin/sh\necho \"claude 2.1.42\"\n").unwrap();
-    let mut perms = fs::metadata(&fake_bin).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&fake_bin, perms).unwrap();
+    crate::test_script::write_executable(&fake_bin, "#!/bin/sh\necho \"claude 2.1.42\"\n");
 
     let spec = find_detection_spec("claude").expect("claude spec exists");
     let status = probe_spec_native(spec, Some(&[bin_dir]));

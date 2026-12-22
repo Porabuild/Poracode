@@ -1037,13 +1037,10 @@ mod tests {
         std::fs::write(&binary, "@echo off\r\necho invoked > \"%~dp0invoked\"\r\n")
             .expect("fake agy");
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(&binary, "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\n")
-                .expect("fake agy");
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
-                .expect("executable");
-        }
+        crate::test_script::write_executable(
+            &binary,
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\n",
+        );
         let probe = |version| {
             probe_with_auth_context(Some(&binary), Some(version), false, Some(dir.path()))
         };

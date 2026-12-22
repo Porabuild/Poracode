@@ -2522,21 +2522,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn os_system_probe_timeout_kills_and_reaps_slow_installer() {
-        use std::os::unix::fs::PermissionsExt;
-
         let temp = tempfile::tempdir().expect("tempdir");
 
         // Fast script outputting JSON.
         let fast = temp.path().join("fast-installer");
-        fs::write(&fast, "#!/bin/sh\nprintf '{\"installed\":true}'\n").expect("write fast");
-        fs::set_permissions(&fast, fs::Permissions::from_mode(0o700)).expect("chmod fast");
+        crate::test_script::write_executable(&fast, "#!/bin/sh\nprintf '{\"installed\":true}'\n");
         let out = OsSystemProbe::run_installer_status_with_timeout(&fast, Duration::from_secs(1));
         assert_eq!(out.as_deref(), Some("{\"installed\":true}"));
 
         // Non-zero exit returns None.
         let failing = temp.path().join("fail-installer");
-        fs::write(&failing, "#!/bin/sh\nexit 1\n").expect("write fail");
-        fs::set_permissions(&failing, fs::Permissions::from_mode(0o700)).expect("chmod fail");
+        crate::test_script::write_executable(&failing, "#!/bin/sh\nexit 1\n");
         assert_eq!(
             OsSystemProbe::run_installer_status_with_timeout(&failing, Duration::from_secs(1)),
             None
@@ -2544,8 +2540,7 @@ mod tests {
 
         // Hanging script is killed and reaped on timeout.
         let slow = temp.path().join("slow-installer");
-        fs::write(&slow, "#!/bin/sh\nexec sleep 10\n").expect("write slow");
-        fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).expect("chmod slow");
+        crate::test_script::write_executable(&slow, "#!/bin/sh\nexec sleep 10\n");
         let started = Instant::now();
         let res =
             OsSystemProbe::run_installer_status_with_timeout(&slow, Duration::from_millis(60));
