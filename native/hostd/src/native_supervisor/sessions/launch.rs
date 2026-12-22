@@ -1107,9 +1107,6 @@ impl ThreadSessionService {
                     config: &config,
                     agent_settings,
                     model_pinned: profile_args.iter().any(|arg| arg == "--model"),
-                    home_scope: super::super::providers::is_home_location(
-                        &payload["projectLocation"],
-                    ),
                     session: match (&saved_session_id, &assigned_session_id) {
                         (Some(id), _) => TerminalSession::Resume(id),
                         (None, Some(id)) => TerminalSession::Assigned(id),

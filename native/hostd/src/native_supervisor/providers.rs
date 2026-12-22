@@ -125,7 +125,6 @@ use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
 use codex_voice::*;
-pub(super) use deepseek::deepseek_home_location as is_home_location;
 use deepseek::*;
 use devin::*;
 pub(crate) use mcp_config::*;

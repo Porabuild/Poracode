@@ -281,7 +281,11 @@ describe("parseAdminCli", () => {
 });
 
 describe("buildAdminCommand", () => {
-  it.each([
+  it.each<{
+    name: string;
+    input: Parameters<typeof buildAdminCommand>[0];
+    error: { name: string; message: string };
+  }>([
     {
       name: "rename without a title",
       input: {

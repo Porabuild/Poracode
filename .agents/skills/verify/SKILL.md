@@ -44,11 +44,11 @@ covered by a passing branch run on the same inputs.
 
 1. Lint and format the touched files:
    ```sh
-   bun run cross-env npm_lifecycle_event=lint bun lint --deny-warnings <files>
-   bun run cross-env npm_lifecycle_event=lint bun lint --type-aware --deny-warnings -c .oxlintrc.type-aware.json <files>
-   bun run cross-env npm_lifecycle_event=fmt bun fmt --check <files>
+   bun lint --no-script --deny-warnings <files>
+   bun lint --no-script --type-aware --deny-warnings -c .oxlintrc.type-aware.json <files>
+   bun fmt --no-script --check <files>
    ```
-   The pinned Bun preview uses `npm_lifecycle_event` to select the built-in command instead of a same-named package script.
+   `--no-script` selects the built-in Bun command instead of a same-named package script.
 2. Run the nearby tests: the touched files' `*.test.ts(x)` plus tests for direct callers.
    ```sh
    bun run vitest run <test paths or dirs>
