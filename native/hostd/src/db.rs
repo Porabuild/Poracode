@@ -862,6 +862,29 @@ impl EmbeddedDb {
         Ok(paths)
     }
 
+    /// Keep both authorization reads under the same lock without materializing
+    /// the thread catalog or its configs for every project procedure.
+    pub(crate) fn workspace_location_rows(&self) -> Result<(Vec<Value>, Vec<Value>), String> {
+        let conn = self.lock();
+        let projects = query_rows(
+            &conn,
+            "SELECT id, location_kind, location_path, location_distro, location_linux_path, \
+                    location_unc_path FROM projects ORDER BY sort_order, id",
+            &[],
+        )?;
+        let worktrees = query_rows(
+            &conn,
+            "SELECT project_id AS projectId, worktree_path AS worktreePath FROM threads \
+             WHERE worktree_path <> '' ORDER BY sort_order, id",
+            &[],
+        )?;
+        drop(conn);
+        Ok((
+            projects.into_iter().map(with_camel_aliases).collect(),
+            worktrees,
+        ))
+    }
+
     /// Threads in catalog order, optionally narrowed to one project.
     pub fn threads(&self, project_id: Option<&str>) -> Result<Value, String> {
         let conn = self.lock();

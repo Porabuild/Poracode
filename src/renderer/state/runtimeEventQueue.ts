@@ -310,6 +310,11 @@ export class RuntimeEventQueue {
     return this.pending.has(threadId);
   }
 
+  singlePendingEvent(threadId: string): RuntimeEvent | undefined {
+    const entries = this.pending.get(threadId)?.events;
+    return entries?.length === 1 ? entries[0]?.event : undefined;
+  }
+
   discard(threadId: string): void {
     const pending = this.pending.get(threadId);
     if (pending) this.removePending(threadId, pending);

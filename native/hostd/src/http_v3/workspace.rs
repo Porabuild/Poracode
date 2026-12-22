@@ -456,7 +456,7 @@ fn collect_registered_locations(
             "Project ownership could not be verified.",
         )
     })?;
-    let snapshot = db.snapshot().map_err(|_| {
+    let (projects, worktrees) = db.workspace_location_rows().map_err(|_| {
         V3Response::error(
             503,
             "project_registry_unavailable",
@@ -465,38 +465,34 @@ fn collect_registered_locations(
     })?;
     let mut locations: Vec<(String, Value)> = Vec::new();
     let mut project_locs: HashMap<String, Value> = HashMap::new();
-    if let Some(projects) = snapshot.get("projects").and_then(Value::as_array) {
-        for project in projects {
-            let Some(id) = project.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            if !include_home && id == crate::db::HOME_PROJECT_ID {
-                continue;
-            }
-            let Some(loc) = project.get("location").filter(|v| v.is_object()) else {
-                continue;
-            };
-            project_locs.insert(id.to_owned(), loc.clone());
-            locations.push((id.to_owned(), loc.clone()));
+    for project in projects {
+        let Some(id) = project.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !include_home && id == crate::db::HOME_PROJECT_ID {
+            continue;
         }
+        let Some(loc) = project.get("location").filter(|v| v.is_object()) else {
+            continue;
+        };
+        project_locs.insert(id.to_owned(), loc.clone());
+        locations.push((id.to_owned(), loc.clone()));
     }
-    if let Some(threads) = snapshot.get("threads").and_then(Value::as_array) {
-        for thread in threads {
-            let Some(project_id) = thread.get("projectId").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(wt_path) = thread
-                .get("worktreePath")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if let Some(project_loc) = project_locs.get(project_id)
-                && let Some(wt_loc) = build_worktree_location(project_loc, wt_path)
-            {
-                locations.push((project_id.to_owned(), wt_loc));
-            }
+    for thread in worktrees {
+        let Some(project_id) = thread.get("projectId").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(wt_path) = thread
+            .get("worktreePath")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Some(project_loc) = project_locs.get(project_id)
+            && let Some(wt_loc) = build_worktree_location(project_loc, wt_path)
+        {
+            locations.push((project_id.to_owned(), wt_loc));
         }
     }
     Ok(locations)

@@ -72,10 +72,11 @@ fn grok_startup_does_not_authenticate_but_refresh_can() {
         ]),
         ..ConfiguredAgentInstance::default()
     };
-    let status = probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
+    let status =
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
     assert_eq!(status["authState"], "authenticated");
     assert!(!invoked.exists());
-    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
+    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false, None);
     assert!(invoked.exists());
 }
 
@@ -106,9 +107,9 @@ fn gemini_startup_does_not_launch_acp_but_refresh_can() {
         ]),
         ..ConfiguredAgentInstance::default()
     };
-    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
+    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
     assert!(!invoked.exists());
-    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
+    probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false, None);
     assert!(invoked.exists());
 }
 

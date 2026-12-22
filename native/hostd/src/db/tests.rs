@@ -207,6 +207,35 @@ fn missing_required_trigger_refuses_runtime_epoch_without_advancing_it() {
 }
 
 #[test]
+fn workspace_locations_only_load_registered_paths_in_catalog_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open database");
+    db.lock().execute_batch(
+        r"INSERT INTO projects(id,name,location_kind,location_distro,location_linux_path,location_unc_path,created_at)
+         VALUES ('p','P','wsl','Ubuntu','/repo','\\wsl.localhost\Ubuntu\repo','now');
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+         INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,worktree_path,created_at,updated_at)
+         SELECT 't'||i,'p','Title','codex','{}','inactive','none',i,
+                CASE i WHEN 2 THEN '/first' WHEN 3 THEN '' WHEN 10 THEN '/second' END,'now','now' FROM n;"
+    ).expect("seed catalog");
+    let (projects, worktrees) = db.workspace_location_rows().expect("locations");
+    assert_eq!(
+        projects[0]["location"],
+        json!({
+            "kind": "wsl", "path": null, "distro": "Ubuntu", "linuxPath": "/repo",
+            "uncPath": r"\\wsl.localhost\Ubuntu\repo"
+        })
+    );
+    assert_eq!(
+        worktrees,
+        [
+            json!({"projectId": "p", "worktreePath": "/first"}),
+            json!({"projectId": "p", "worktreePath": "/second"}),
+        ]
+    );
+}
+
+#[test]
 fn embedded_round_trip_through_writer_ops() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");

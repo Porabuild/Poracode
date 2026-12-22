@@ -129,6 +129,53 @@ describe("supervisorEventReducer — shared core semantics", () => {
     expect(itemIds()).toEqual(["item-1"]);
   });
 
+  it("pairs long reply appends without delaying first text, completion or sync reads", () => {
+    vi.useFakeTimers();
+    const view = useAppStore.getState().view;
+    try {
+      const threadId = "thread-1";
+      const itemId = "reply";
+      useAppStore.setState({ view: { kind: "thread", panes: [threadId] } });
+      const append = (delta: string) =>
+        reducer.dispatch({
+          type: "thread-runtime-event",
+          threadId,
+          event: { type: "content.delta", threadId, itemId, stream: "assistant_text", delta },
+        });
+      const item = () => useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[itemId];
+      const start = "a".repeat(8192);
+      reducer.dispatch(runtimeEvent(threadId, itemId));
+      append(start);
+      vi.advanceTimersToNextFrame();
+      expect(item()?.streams.assistant_text).toBe(start);
+      append("b");
+      vi.advanceTimersByTime(35);
+      expect(item()?.streams.assistant_text).toBe(start);
+      append("c");
+      vi.advanceTimersToNextFrame();
+      expect(item()?.streams.assistant_text).toBe(start + "bc");
+      append("d");
+      vi.advanceTimersByTime(70);
+      expect(item()?.streams.assistant_text).toBe(start + "bcd");
+      append("e");
+      reducer.flushSync(threadId);
+      expect(item()?.streams.assistant_text).toBe(start + "bcde");
+      append("f");
+      reducer.dispatch({
+        type: "thread-runtime-event",
+        threadId,
+        event: { type: "item.completed", threadId, itemId },
+      });
+      vi.advanceTimersToNextFrame();
+      expect(item()?.state).toBe("completed");
+      expect(item()?.streams.assistant_text).toBe(start + "bcdef");
+    } finally {
+      reducer.clear();
+      useAppStore.setState({ view });
+      vi.useRealTimers();
+    }
+  });
+
   // The parent process is gone on thread-state error, so native sub-agents
   // can never complete; Crossagent runs are supervisor-owned and keep working
   // through the parent error — their rows must survive to their settle tile.

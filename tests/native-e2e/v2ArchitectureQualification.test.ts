@@ -28,7 +28,11 @@ import {
 } from "./helpers/managedAppSession.ts";
 import { createManagedHostHandle } from "./helpers/managedHostHandle.ts";
 import { terminalRenderingVerdict } from "./helpers/terminalRenderingVerdict.ts";
-import { acquireDeviceCredential, allocateLoopbackPort } from "./helpers/profileClientFactory.ts";
+import {
+  acquireDeviceCredential,
+  allocateLoopbackPort,
+  type DeviceCredential,
+} from "./helpers/profileClientFactory.ts";
 import {
   buildPaneSetupScript,
   buildProducerStreams,
@@ -519,6 +523,7 @@ async function runRetentionScenarioDrivers(input: {
 
 let armRecord: ArmRecord | undefined;
 let session: ManagedAppSession | undefined;
+let launchingSessionFile: string | undefined;
 let cdp: ManagedCdpClient | undefined;
 let fixture: QualificationFixture | undefined;
 let hostLoad: HostLoadSampler | undefined;
@@ -548,7 +553,7 @@ let trustedInput: TrustedInputProtocolResult | undefined;
 let fixtureStore: Awaited<ReturnType<typeof waitForFixtureThreadsInStore>> | undefined;
 let preflightObserver: Record<string, unknown> | undefined;
 let managedHandle: Awaited<ReturnType<typeof createManagedHostHandle>> | undefined;
-let accessToken: string | undefined;
+let credential: DeviceCredential;
 let legacyLabel: string | null = null;
 let slowClientEvidence: Record<string, unknown> | undefined;
 let reconnectClientEvidence: Record<string, unknown> | undefined;
@@ -699,6 +704,9 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
     }
 
     mark("launchStart");
+    // The launcher publishes its manifest before building. A setup timeout can
+    // otherwise leave a session running before we receive the ready handle.
+    launchingSessionFile = join(sessionRoot, "session.json");
     session = await launchManagedAppSession({
       armRoot: ARM_ROOT,
       sessionRoot,
@@ -707,6 +715,10 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         PORACODE_PERF_OUTPUT_DIR: perfDir,
         PORACODE_SMOKE_CATALOG_THREADS: String(spec.catalogThreads),
         PORACODE_PERF_INTERVAL_MS: "1000",
+        // A day of one-second app metrics writes ~190 MiB, beyond the default 64 MiB.
+        ...(spec.durationMs >= 86_400_000
+          ? { PORACODE_PERF_MAX_BYTES: String(256 * 1024 * 1024) }
+          : {}),
         PORACODE_REMOTE_ACCESS_PORT: String(remotePort),
         // A PTY producer runs on a headless supervisor PTY with no terminal
         // emulator answering capability queries. The reference machine's login
@@ -923,8 +935,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
     }
     mark("producersStarted");
 
-    const credential = await acquireDeviceCredential(hostHandle, "v2q-profile");
-    accessToken = credential.accessToken;
+    credential = await acquireDeviceCredential(hostHandle, "v2q-profile");
     for (let index = 0; index < spec.clients; index += 1) {
       const label = `v2q-c${String(index + 1).padStart(2, "0")}`;
       const clientAccounting = new FrameClassAccounting();
@@ -967,7 +978,11 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           ...streams.map((stream) => stream.shellId),
         ];
         for (const terminalId of terminalIds) {
-          await client.watchTerminalReliable(terminalId, `${label}-watch-${terminalId}`);
+          await client.watchTerminalReliable(
+            terminalId,
+            `${label}-watch-${terminalId}`,
+            "cursor-only",
+          );
         }
       }
     }
@@ -1119,17 +1134,18 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
       // Best-effort cleanup; the session stop below owns process teardown.
     }
     try {
-      if (session && ARM_ROOT) {
+      const sessionFile = session?.sessionFile ?? launchingSessionFile;
+      if (sessionFile && ARM_ROOT && (session || existsSync(sessionFile))) {
         mark("stopStart");
-        await stopManagedAppSession({ armRoot: ARM_ROOT, sessionFile: session.sessionFile });
+        await stopManagedAppSession({ armRoot: ARM_ROOT, sessionFile });
         mark("stopped");
-        const finalState = existsSync(session.sessionFile)
-          ? (JSON.parse(readFileSync(session.sessionFile, "utf8")) as { state?: unknown }).state
+        const finalState = existsSync(sessionFile)
+          ? (JSON.parse(readFileSync(sessionFile, "utf8")) as { state?: unknown }).state
           : "missing";
         writeJson(join(evidenceDir, "teardown.json"), {
           stopAcknowledged: true,
           finalSessionState: finalState,
-          sessionManifestSha256: fileHash(session.sessionFile),
+          sessionManifestSha256: fileHash(sessionFile),
         });
         if (finalState !== "stopped") {
           throw new Error(
@@ -1400,7 +1416,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         // Independent harness watch on the same app-owned shell: this proves
         // whether the host streams terminal frames for the id, independent of
         // the renderer surface's own watch.
-        if (managedHandle && accessToken) {
+        if (managedHandle) {
           const probeAccounting = new FrameClassAccounting();
           terminalProbeAccounting = probeAccounting;
           accounting.set("v2q-termprobe", probeAccounting);
@@ -1410,7 +1426,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           terminalProbeClient = await ProfileClient.create({
             handle: managedHandle,
             label: "v2q-termprobe",
-            accessToken,
+            accessToken: credential.accessToken,
             onMessage: (frame) => {
               const classified = classifyServerFrame(frame.message);
               probeAccounting.record(frame.bytes, classified);
@@ -1424,7 +1440,11 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
               }
             },
           });
-          await terminalProbeClient.watchTerminalReliable(panelShellId, "v2q-termprobe-watch");
+          await terminalProbeClient.watchTerminalReliable(
+            panelShellId,
+            "v2q-termprobe-watch",
+            "cursor-only",
+          );
           clients.push(terminalProbeClient);
         }
         // The typed text assigns the token to a variable and expands it, so the
@@ -1633,8 +1653,18 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         }
         const client = clients[0];
         if (!client) return;
+        await credential.refreshIfNeeded();
         const started = performance.now();
-        await client.fetchJson("snapshot-refresh", "/api/snapshot?threadLimit=100");
+        const snapshot = await client.fetchJson(
+          "snapshot-refresh",
+          "/api/snapshot?threadLimit=100",
+          {
+            accessToken: credential.accessToken,
+          },
+        );
+        if (snapshot.status !== 200) {
+          throw new Error(`Snapshot refresh failed (HTTP ${String(snapshot.status)}).`);
+        }
         controlLatencies.push(performance.now() - started);
         await client.ping();
         refreshIndex += 1;
@@ -1873,7 +1903,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
       });
       mark("renderedEvidenceCaptured");
 
-      if (reconnectIndex >= 0 && managedHandle && accessToken) {
+      if (reconnectIndex >= 0 && managedHandle) {
         const client = clients[reconnectIndex];
         if (client) {
           const lastSeenSeq = client.metrics.lastEventSeq ?? client.metrics.readySeq ?? 0;
@@ -1901,7 +1931,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
             recovered = await ProfileClient.create({
               handle: managedHandle,
               label: recoveredLabel,
-              accessToken,
+              accessToken: credential.accessToken,
               lastSeenSeq,
               onMessage: (frame) =>
                 recoveredAccounting.record(frame.bytes, classifyServerFrame(frame.message)),
@@ -1909,6 +1939,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
             await recovered.watchTerminalReliable(
               fixture.terminalThreadId,
               `${recoveredLabel}-watch-visible-terminal`,
+              "cursor-only",
             );
           } catch (cause) {
             // A half-recovered socket is live but in no roster; close it so

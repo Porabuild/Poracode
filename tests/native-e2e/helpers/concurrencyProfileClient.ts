@@ -345,6 +345,7 @@ export class ProfileClient {
     operation: string,
     path: string,
     init?: {
+      readonly accessToken?: string;
       readonly method?: string;
       readonly body?: unknown;
     },
@@ -361,7 +362,7 @@ export class ProfileClient {
           ...(init?.method ? { method: init.method } : {}),
           ...(requestBody === undefined ? {} : { body: requestBody }),
           headers: {
-            authorization: `Bearer ${this.accessToken}`,
+            authorization: `Bearer ${init?.accessToken ?? this.accessToken}`,
             ...currentClientProtocolHeaders(init?.method),
             ...(init?.body === undefined ? {} : { "content-type": "application/json" }),
             host: this.handle.originHostHeader,
@@ -371,7 +372,7 @@ export class ProfileClient {
           ...(init?.method ? { method: init.method } : {}),
           ...(requestBody === undefined ? {} : { body: requestBody }),
           headers: {
-            authorization: `Bearer ${this.accessToken}`,
+            authorization: `Bearer ${init?.accessToken ?? this.accessToken}`,
             ...currentClientProtocolHeaders(init?.method),
             ...(init?.body === undefined ? {} : { "content-type": "application/json" }),
           },
@@ -441,11 +442,13 @@ export class ProfileClient {
   async watchTerminalReliable(
     terminalId: string,
     watchId: string,
+    retention: TerminalWatchState["retention"] = "full",
   ): Promise<Record<string, unknown>> {
     return this.terminal.install({
       label: this.label,
       terminalId,
       watchId,
+      retention,
       send: (message) => this.sendJson(message),
     });
   }

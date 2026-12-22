@@ -691,7 +691,10 @@ export class ManagedCdpClient {
     if (this.captureEnabled) return;
     this.captureEnabled = true;
     for (const method of ["Runtime.enable", "Log.enable", "Page.enable", "Network.enable"]) {
-      await this.send(method, {}, 10_000).catch(() => undefined);
+      // We consume request origins and failures, never the response bodies.
+      const params =
+        method === "Network.enable" ? { maxTotalBufferSize: 0, maxResourceBufferSize: 0 } : {};
+      await this.send(method, params, 10_000).catch(() => undefined);
     }
   }
 
