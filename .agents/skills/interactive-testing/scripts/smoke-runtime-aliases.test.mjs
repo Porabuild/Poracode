@@ -1,6 +1,16 @@
 // In-process package/FS fixtures only: no server, build, Git, native app or child.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -27,6 +37,26 @@ async function fixture(run) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+void test("chunked runtime hashing preserves the single-read digest across partial and empty files", async () => {
+  await fixture(async ({ appRoot }) => {
+    const expected = createHash("sha256");
+    const names = new Set(["binary", "empty"]);
+    const bytes = 1024 * 1024 + 37;
+    for (const name of names) {
+      const path = join(appRoot, name);
+      const body = Buffer.alloc(name === "empty" ? 0 : bytes, 42);
+      await writeFile(path, body);
+      const mode = (await lstat(path)).mode & 0o777;
+      expected.update(`file:${name}\0${mode}\0${body.length}\0`).update(body);
+    }
+    assert.deepEqual(await hashTree(appRoot, new Set(), names), {
+      sha256: expected.digest("hex"),
+      files: 2,
+      bytes,
+    });
+  });
+});
 
 async function installed(owner, key, manifest, source = 'module.exports="fixture";') {
   const path = join(owner, "node_modules", key);

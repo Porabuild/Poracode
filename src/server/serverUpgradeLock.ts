@@ -116,6 +116,7 @@ export interface ProcessIdentityDeps {
 }
 
 const WIN32_IDENTITY_TIMEOUT_MS = 5_000;
+let windowsSelfIdentity: string | undefined;
 
 function defaultRun(command: string, args: readonly string[], timeoutMs: number): string {
   return execFileSync(command, [...args], {
@@ -130,6 +131,9 @@ export function readProcessIdentity(pid: number, deps: ProcessIdentityDeps = {})
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   const platform = deps.platform ?? process.platform;
   if (platform === "win32") {
+    // Only our own PID cannot be reused while this process is running.
+    const self = pid === process.pid && !deps.run;
+    if (self && windowsSelfIdentity !== undefined) return windowsSelfIdentity;
     // Process creation time in .NET ticks (UTC) distinguishes a reused PID.
     // Any failure (no PowerShell, constrained language mode, timeout) is null:
     // callers then keep the conservative "live PID is the holder" behavior.
@@ -139,7 +143,10 @@ export function readProcessIdentity(pid: number, deps: ProcessIdentityDeps = {})
         ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().Ticks`],
         WIN32_IDENTITY_TIMEOUT_MS,
       ).trim();
-      return /^\d{10,20}$/u.test(output) ? `win32:${output}` : null;
+      if (!/^\d{10,20}$/u.test(output)) return null;
+      const identity = `win32:${output}`;
+      if (self) windowsSelfIdentity = identity;
+      return identity;
     } catch {
       return null;
     }

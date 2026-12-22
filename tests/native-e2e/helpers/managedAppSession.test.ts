@@ -412,9 +412,16 @@ describe("ManagedCdpClient over a loopback CDP endpoint", () => {
 
   it("connects, evaluates values, and reports renderer exceptions", async () => {
     const appUrl = "http://127.0.0.1:1/";
-    const { port } = await startFakeCdp(appUrl);
+    let network: FakeCdpRequest | undefined;
+    const { port } = await startFakeCdp(appUrl, {
+      script(request) {
+        if (request.method === "Network.enable") network = request;
+        return { handled: false };
+      },
+    });
     const cdp = await ManagedCdpClient.connect({ cdpPort: port, appUrl, timeoutMs: 5_000 });
     try {
+      expect(network?.params).toMatchObject({ maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
       expect(await cdp.evaluate<number>("1 + 1")).toBe(42);
       await expect(cdp.evaluate("renderer-exception")).rejects.toThrow("script blew up");
       expect(await cdp.hasDevBridge()).toBe(true);

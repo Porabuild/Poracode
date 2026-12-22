@@ -29,7 +29,10 @@ use super::detection::providers::{
     ConfiguredAgentInstance, parse_configured_agent_instances, probe_acp_generic,
     probe_provider_runtime,
 };
-use super::detection::status_cache::{read_status_cache_at, write_status_cache_atomic};
+use super::detection::status_cache::{
+    StartupVersions, read_status_cache_at, write_status_cache_atomic,
+    write_status_cache_with_versions,
+};
 use super::usage::UsageService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
@@ -2092,7 +2095,11 @@ impl DetectionUsageService {
         };
 
         if self.status_cache_complete.load(Ordering::Acquire) {
-            write_status_cache_atomic(&self.base_dir, &windows_out, &wsl_out);
+            if env_kind == "wsl" {
+                write_status_cache_with_versions(&self.base_dir, &windows_out, &wsl_out, None);
+            } else {
+                write_status_cache_atomic(&self.base_dir, &windows_out, &wsl_out);
+            }
         }
         self.events.publish(json!({
             "type": "agent-status-updated",
@@ -4019,6 +4026,11 @@ fn run_native_discovery_sweep(
         .collect();
 
     let mut windows_probed: Vec<Value> = Vec::new();
+    let versions = if passive_startup && include_native && !is_mock {
+        StartupVersions::load(base_dir)
+    } else {
+        StartupVersions::default()
+    };
     if include_native {
         let mut targets: Vec<SweepTarget> = Vec::new();
         for &spec in &filtered_specs {
@@ -4074,6 +4086,7 @@ fn run_native_discovery_sweep(
                                         path_override,
                                         None,
                                         passive_startup,
+                                        (!is_mock).then_some(&versions),
                                     ),
                                     SweepTarget::Profile(spec, inst) => probe_spec_instance_mode(
                                         spec,
@@ -4081,6 +4094,7 @@ fn run_native_discovery_sweep(
                                         path_override,
                                         Some(base_dir),
                                         passive_startup,
+                                        None,
                                     ),
                                     SweepTarget::AcpGeneric(inst) => probe_acp_generic(inst),
                                 }
@@ -4187,7 +4201,12 @@ fn run_native_discovery_sweep(
 
             if (include_native && scope_kinds.is_none()
                 || status_cache_complete.load(Ordering::Acquire))
-                && write_status_cache_atomic(base_dir, &guard.0, &guard.1)
+                && write_status_cache_with_versions(
+                    base_dir,
+                    &guard.0,
+                    &guard.1,
+                    include_native.then_some(&versions),
+                )
             {
                 status_cache_complete.store(true, Ordering::Release);
             }
@@ -4338,7 +4357,7 @@ fn probe_spec_instance(
     path_override: Option<&[PathBuf]>,
     base_dir: Option<&Path>,
 ) -> Value {
-    probe_spec_instance_mode(spec, instance, path_override, base_dir, false)
+    probe_spec_instance_mode(spec, instance, path_override, base_dir, false, None)
 }
 
 fn probe_spec_instance_mode(
@@ -4347,6 +4366,7 @@ fn probe_spec_instance_mode(
     path_override: Option<&[PathBuf]>,
     base_dir: Option<&Path>,
     passive_startup: bool,
+    versions: Option<&StartupVersions>,
 ) -> Value {
     let is_mock = path_override.is_none() && DetectionUsageService::is_mock_agents_mode();
     let mut local_model = None;
@@ -4415,7 +4435,12 @@ fn probe_spec_instance_mode(
         Duration::from_secs(2)
     };
     let version = resolved_bin.as_ref().and_then(|bin| {
-        read_binary_version_bounded(bin, spec.version_args, &probe_env, version_timeout)
+        let run =
+            || read_binary_version_bounded(bin, spec.version_args, &probe_env, version_timeout);
+        match versions {
+            Some(cache) => cache.probe(spec.kind, bin, now_ms(), run),
+            None => run(),
+        }
     });
     let auth_state = if is_mock || profile_env.is_some() {
         "unknown"
@@ -5049,10 +5074,11 @@ mod tests {
             ]),
             ..ConfiguredAgentInstance::default()
         };
-        let status = probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
+        let status =
+            probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
         assert_eq!(status["authState"], "authenticated");
         assert!(!invoked.exists());
-        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false, None);
         assert!(invoked.exists());
     }
 
@@ -5087,9 +5113,9 @@ mod tests {
             ]),
             ..ConfiguredAgentInstance::default()
         };
-        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
         assert!(!invoked.exists());
-        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false, None);
         assert!(invoked.exists());
     }
 

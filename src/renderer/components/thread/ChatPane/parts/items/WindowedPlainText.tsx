@@ -20,7 +20,7 @@ export function WindowedPlainText({
 
   return (
     <div>
-      <div className="whitespace-pre-wrap break-words text-[length:var(--lc-chat-font-size)] leading-snug text-foreground">
+      <div className="whitespace-pre-wrap break-words text-[length:var(--lc-chat-font-size)] leading-snug text-foreground [contain:layout_paint] [overflow-clip-margin:1em]">
         {text}
       </div>
       {hasEarlier || isBrowsingEarlier ? (

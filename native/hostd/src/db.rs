@@ -778,6 +778,29 @@ impl EmbeddedDb {
         Ok(paths)
     }
 
+    /// Keep both authorization reads under the same lock without materializing
+    /// the thread catalog or its configs for every project procedure.
+    pub(crate) fn workspace_location_rows(&self) -> Result<(Vec<Value>, Vec<Value>), String> {
+        let conn = self.lock();
+        let projects = query_rows(
+            &conn,
+            "SELECT id, location_kind, location_path, location_distro, location_linux_path, \
+                    location_unc_path FROM projects ORDER BY sort_order, id",
+            &[],
+        )?;
+        let worktrees = query_rows(
+            &conn,
+            "SELECT project_id AS projectId, worktree_path AS worktreePath FROM threads \
+             WHERE worktree_path <> '' ORDER BY sort_order, id",
+            &[],
+        )?;
+        drop(conn);
+        Ok((
+            projects.into_iter().map(with_camel_aliases).collect(),
+            worktrees,
+        ))
+    }
+
     /// Threads in catalog order, optionally narrowed to one project.
     pub fn threads(&self, project_id: Option<&str>) -> Result<Value, String> {
         let conn = self.lock();
@@ -3890,6 +3913,35 @@ mod tests {
             .expect("epoch state");
         assert_eq!(state, (41, 0, 1));
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn workspace_locations_only_load_registered_paths_in_catalog_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open database");
+        db.lock().execute_batch(
+            r"INSERT INTO projects(id,name,location_kind,location_distro,location_linux_path,location_unc_path,created_at)
+             VALUES ('p','P','wsl','Ubuntu','/repo','\\wsl.localhost\Ubuntu\repo','now');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+             INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,worktree_path,created_at,updated_at)
+             SELECT 't'||i,'p','Title','codex','{}','inactive','none',i,
+                    CASE i WHEN 2 THEN '/first' WHEN 3 THEN '' WHEN 10 THEN '/second' END,'now','now' FROM n;"
+        ).expect("seed catalog");
+        let (projects, worktrees) = db.workspace_location_rows().expect("locations");
+        assert_eq!(
+            projects[0]["location"],
+            json!({
+                "kind": "wsl", "path": null, "distro": "Ubuntu", "linuxPath": "/repo",
+                "uncPath": r"\\wsl.localhost\Ubuntu\repo"
+            })
+        );
+        assert_eq!(
+            worktrees,
+            [
+                json!({"projectId": "p", "worktreePath": "/first"}),
+                json!({"projectId": "p", "worktreePath": "/second"}),
+            ]
+        );
     }
 
     #[test]

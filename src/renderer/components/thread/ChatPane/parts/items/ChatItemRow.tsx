@@ -4,7 +4,7 @@ import {
 } from "@/renderer/state/slices/runtimeEventSlice";
 import type { ToolCallPayload } from "@/shared/contracts";
 import { memo } from "react";
-import { useThreadRuntimeItem } from "@/renderer/state/useThreadRuntimeItem";
+import { useThreadRuntimeItemSelector } from "@/renderer/state/useThreadRuntimeItem";
 import type { CheckpointRevertRequest } from "../CheckpointRevertControls";
 import type { ChatTimelineEntry } from "../../chatPaneSelectors";
 import { AssistantMessage } from "./AssistantMessage";
@@ -96,17 +96,23 @@ const SingleChatItemRow = memo(function SingleChatItemRow({
   isReasoningLive: boolean;
   checkpointRevert: CheckpointRevertRequest | null;
 }) {
-  const item = useThreadRuntimeItem(threadId, itemId);
+  // AssistantMessage subscribes to the body itself. Only track its lifecycle here.
+  const item = useThreadRuntimeItemSelector(threadId, itemId, (value) =>
+    value?.type === "assistant_message" ? value.state : value,
+  );
   useRememberToolCallItems(itemId);
   if (import.meta.env.DEV && window.localStorage.getItem("lc-chat-debug-renders") === "1") {
     console.log("[lc-chat-debug] ChatItemRow render", {
       threadId,
       itemId,
-      type: item?.type ?? "(missing)",
-      state: item?.state ?? "(n/a)",
+      type: typeof item === "string" ? "assistant_message" : (item?.type ?? "(missing)"),
+      state: typeof item === "string" ? item : (item?.state ?? "(n/a)"),
     });
   }
   if (!item) return null;
+  if (typeof item === "string") {
+    return <AssistantMessage threadId={threadId} itemId={itemId} isTurnActive={isTurnActive} />;
+  }
   if (item.type === "reasoning") {
     return <Reasoning item={item} isLive={isReasoningLive} />;
   }
@@ -119,7 +125,7 @@ const SingleChatItemRow = memo(function SingleChatItemRow({
   const videos = completedToolVideoSources(item);
   return (
     <>
-      {renderItem(threadId, item, isTurnActive, checkpointRevert)}
+      {renderItem(threadId, item, checkpointRevert)}
       {videos.map((video) => (
         <MarkdownVideo key={video.src} {...video} />
       ))}
@@ -130,7 +136,6 @@ const SingleChatItemRow = memo(function SingleChatItemRow({
 function renderItem(
   threadId: string,
   item: RuntimeChatItem,
-  isTurnActive: boolean,
   checkpointRevert: CheckpointRevertRequest | null,
 ) {
   switch (item.type) {
@@ -140,8 +145,6 @@ function renderItem(
       );
     case "question_answer":
       return <QuestionAnswer item={item} checkpointRevert={checkpointRevert} />;
-    case "assistant_message":
-      return <AssistantMessage threadId={threadId} itemId={item.id} isTurnActive={isTurnActive} />;
     case "plan":
       return <PlanItem item={item} />;
     case "command_execution":

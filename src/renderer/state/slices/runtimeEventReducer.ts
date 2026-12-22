@@ -99,6 +99,7 @@ export function applyRuntimeEventBatchesToState(
   let changed = false;
   const structuralBumpThreadIds = new Set<string>();
   const itemChangedThreadIds = new Set<string>();
+  let deltaItemId: string | undefined;
   const structuralChangedItemIdsByThread = new Map<string, Set<string> | null>();
   const bytesByThread = new Map<string, number>();
   /** Live item+id bytes per thread; older states without it are measured once. */
@@ -121,6 +122,10 @@ export function applyRuntimeEventBatchesToState(
     const { threadId, events } = batch;
     const previousItems = nextState.runtimeItemsByIdByThread;
     const coalescedEvents = coalesceRuntimeEvents(events);
+    if (batches.length === 1 && coalescedEvents.length === 1) {
+      const single = coalescedEvents[0]!;
+      if (single.type === "content.delta") deltaItemId = single.itemId;
+    }
     let batchChanged = false;
     for (let eventIndex = 0; eventIndex < coalescedEvents.length;) {
       const event = coalescedEvents[eventIndex]!;
@@ -216,6 +221,7 @@ export function applyRuntimeEventBatchesToState(
       state.runtimeItemsByIdByThread,
       nextState.runtimeItemsByIdByThread,
       itemChangedThreadIds,
+      deltaItemId,
     );
   }
   if (structuralBumpThreadIds.size > 0) {
