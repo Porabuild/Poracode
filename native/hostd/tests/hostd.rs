@@ -3725,7 +3725,9 @@ fn v1_stateful_mutations_round_trip_and_broadcast_ws_events() {
                 "projectId": "p-seed",
                 "prNumber": 7,
                 "headBranch": "feat/v1",
-                "watchEnabled": true
+                // An enabled watch is evaluated at once and reports its
+                // missing source scope with a second upsert event.
+                "watchEnabled": false
             }
         })),
     );
