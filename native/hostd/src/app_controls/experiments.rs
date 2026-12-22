@@ -41,6 +41,12 @@ impl AppControlsMcpServer {
                     record.remove("prompt");
                     record.remove("segments");
                 }
+                // The owner token is what proves a worktree may be removed.
+                for candidate in record["candidates"].as_array_mut().into_iter().flatten() {
+                    if let Some(candidate) = candidate.as_object_mut() {
+                        candidate.remove("worktreeOwnerToken");
+                    }
+                }
                 Ok(json!({ "revision": revision, "experiment": record }))
             }
             "cancel_judge" => {

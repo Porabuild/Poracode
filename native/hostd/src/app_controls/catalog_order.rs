@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 
 use super::host::{arg, object, text};
 use super::*;
+use crate::command_receipts::CommandReceipt;
+
+const ORDER_ROUTE: &str = "app-controls:catalog-order";
+const DRAFT_ROUTE: &str = "app-controls:project-draft-config";
 
 impl AppControlsMcpServer {
     pub(super) fn catalog_order_tool(
@@ -20,7 +24,52 @@ impl AppControlsMcpServer {
         Some(self.check_args(name, args).and_then(|()| run(self, args)))
     }
 
+    /// Applies one edit per `operationKey`: a retry gets the first answer
+    /// instead of moving rows again.
+    fn once(
+        &self,
+        route: &str,
+        args: &Value,
+        edit: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<Value, String> {
+        let command = format!("{route}:{}", arg(args, "operationKey"));
+        let receipt = match CommandReceipt::claim_as(
+            Some((&self.db, &command)),
+            route,
+            Some("app-controls"),
+            args,
+        ) {
+            Ok(receipt) => receipt,
+            Err(earlier) if earlier.status == 200 => {
+                return serde_json::from_slice(&earlier.body).map_err(|error| error.to_string());
+            }
+            Err(earlier) => {
+                return Err(earlier
+                    .error_message()
+                    .unwrap_or_else(|| "The operation could not be started.".to_owned()));
+            }
+        };
+        // The writer applies an edit whole or not at all, so a refusal leaves
+        // the key usable.
+        let changed = edit().inspect_err(|_| receipt.reset())?;
+        let answer = json!({ "changed": changed });
+        receipt.complete(&answer);
+        Ok(answer)
+    }
+
     fn reorder_project(&self, args: &Value) -> Result<Value, String> {
+        self.once(ORDER_ROUTE, args, || self.move_project(args))
+    }
+
+    fn reorder_thread(&self, args: &Value) -> Result<Value, String> {
+        self.once(ORDER_ROUTE, args, || self.move_threads(args))
+    }
+
+    fn set_project_draft_config(&self, args: &Value) -> Result<Value, String> {
+        self.once(DRAFT_ROUTE, args, || self.save_draft_config(args))
+    }
+
+    fn move_project(&self, args: &Value) -> Result<bool, String> {
         let result = self.catalog_intent(json!({
             "kind": "reorder-project",
             "projectId": args["projectId"],
@@ -32,10 +81,10 @@ impl AppControlsMcpServer {
             self.events
                 .publish(json!({ "type": "remote-projects-changed" }));
         }
-        Ok(json!({ "changed": changed }))
+        Ok(changed)
     }
 
-    fn reorder_thread(&self, args: &Value) -> Result<Value, String> {
+    fn move_threads(&self, args: &Value) -> Result<bool, String> {
         let thread = arg(args, "threadId");
         let flat = args["scope"] == "catalog";
         if flat && args.get("threadIds").is_some() {
@@ -64,10 +113,10 @@ impl AppControlsMcpServer {
                 .collect();
             self.publish_threads_changed(&ids);
         }
-        Ok(json!({ "changed": changed }))
+        Ok(changed)
     }
 
-    fn set_project_draft_config(&self, args: &Value) -> Result<Value, String> {
+    fn save_draft_config(&self, args: &Value) -> Result<bool, String> {
         let id = arg(args, "projectId");
         self.require_project(id)?;
         if args["lastDraftConfig"].get("importedFrom").is_some() {
@@ -82,7 +131,7 @@ impl AppControlsMcpServer {
             self.events
                 .publish(json!({ "type": "remote-projects-changed" }));
         }
-        Ok(json!({ "changed": changed == true }))
+        Ok(changed == true)
     }
 }
 

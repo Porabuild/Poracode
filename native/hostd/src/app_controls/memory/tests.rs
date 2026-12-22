@@ -143,7 +143,7 @@ fn a_thread_named_in_the_url_is_not_trusted() {
         _ => panic!("HTTP grant required"),
     };
     let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-        "name":"poracode_read",
+        "name":"poracode_run",
         "arguments":{"operation":"search_memory","params":{"query":"rule"}}}})
     .to_string();
     let response =

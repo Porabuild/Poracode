@@ -477,7 +477,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "search_memory",
             "memory",
             "Search global memory and the calling thread's project memories across providers. Pass a short query. Returns at most eight matching summaries.",
-            true,
+            false,
             false,
             json!({
                 "type": "object",

@@ -104,3 +104,35 @@ fn the_sidebar_order_and_the_saved_draft_change_through_the_catalog() {
     let draft = json!({"projectId": "p", "lastDraftConfig": null, "operationKey": "draft-001"});
     call(&mcp, "set_project_draft_config", draft).unwrap();
 }
+
+#[test]
+fn a_retried_order_change_does_not_move_rows_again() {
+    let (_dir, mcp, _) = server();
+    seed_project(&mcp, "q", json!({"kind": "posix", "path": "/q"}));
+    let moved = json!({"projectId": "q", "targetProjectId": "p", "placement": "before",
+                       "operationKey": "order-0001"});
+    let first = call(&mcp, "reorder_project", moved.clone()).unwrap();
+    let back = json!({"projectId": "q", "targetProjectId": "p", "placement": "after",
+                      "operationKey": "order-0002"});
+    call(&mcp, "reorder_project", back).unwrap();
+    assert_eq!(call(&mcp, "reorder_project", moved.clone()).unwrap(), first);
+    // Had the retry moved `q` again, this would be a no-op.
+    let again = json!({"projectId": "q", "targetProjectId": "p", "placement": "before",
+                       "operationKey": "order-0003"});
+    assert_eq!(
+        call(&mcp, "reorder_project", again).unwrap(),
+        json!({"changed": true})
+    );
+    let mut reused = moved;
+    reused["placement"] = json!("after");
+    assert!(call(&mcp, "reorder_project", reused).is_err());
+
+    let draft = json!({"projectId": "p", "lastDraftConfig": {"model": "m"},
+                       "operationKey": "draft-001"});
+    let saved = call(&mcp, "set_project_draft_config", draft.clone()).unwrap();
+    assert_eq!(saved, json!({"changed": true}));
+    assert_eq!(
+        call(&mcp, "set_project_draft_config", draft).unwrap(),
+        saved
+    );
+}

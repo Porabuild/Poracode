@@ -72,7 +72,9 @@ fn effect(name: &str) -> Option<Effect> {
         | "create_project_directory"
         | "set_project_draft_config"
         | "create_workspace"
-        | "notify_user" => LocalNonDestructive,
+        | "notify_user"
+        // A search records when the notes it returned were last used.
+        | "search_memory" => LocalNonDestructive,
         "open_device"
         | "delete_schedule"
         | "archive_schedule_run"
@@ -173,7 +175,6 @@ fn effect(name: &str) -> Option<Effect> {
         | "import_skill"
         | "manage_memory"
         | "manage_experiment" => ExternalChange,
-        "search_memory" => LocalRead,
         _ => return None,
     })
 }
@@ -201,6 +202,22 @@ pub(super) fn annotations(name: &str, read_only: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A search saves when each note was used, so it is not a read.
+    #[test]
+    fn a_memory_search_is_a_local_non_destructive_change() {
+        let spec = super::super::catalog::build_tool_catalog()
+            .into_iter()
+            .find(|tool| tool.name == "search_memory")
+            .map(|tool| (tool.read_only, annotations(tool.name, tool.read_only)));
+        assert_eq!(
+            spec,
+            Some((
+                false,
+                json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false })
+            ))
+        );
+    }
 
     /// `poracode_read` runs what a spec marks read-only, so the two must agree.
     #[test]

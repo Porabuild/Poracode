@@ -37,6 +37,7 @@ fn an_experiment_is_read_renamed_and_crowned_at_its_revision() {
     assert_eq!(listed["experiments"][0]["candidateCount"], 2);
     let read = || call(json!({"action": "get", "experimentId": "e"})).unwrap();
     assert!(read()["experiment"].get("prompt").is_none());
+    assert!(!read().to_string().contains("worktreeOwnerToken"));
 
     let first = read()["revision"].clone();
     let rename = json!({"action":"rename","experimentId":"e","revision":first,"title":" New "});
