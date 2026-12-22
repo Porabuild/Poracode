@@ -272,7 +272,8 @@ fn a_terminal_cli_behind_a_proxy_still_reaches_loopback() {
 
 #[test]
 fn removing_a_registry_install_stops_its_live_sessions() {
-    let cli = FakeCli::new("ping -n 30 127.0.0.1 >nul", "sleep 29");
+    // It runs until its input closes, and starts nothing that could outlive it.
+    let cli = FakeCli::new("set /p line=", "read line");
     let dir = TempDir::new().expect("host dir");
     let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
     let events = Arc::new(EventBus::new());

@@ -465,6 +465,7 @@ impl Drop for LocalDescriptor {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 pub(crate) mod tests {
     use super::*;
     use windows::Win32::{
