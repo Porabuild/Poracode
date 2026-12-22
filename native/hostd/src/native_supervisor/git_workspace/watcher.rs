@@ -58,7 +58,9 @@ pub(super) enum WatcherInput {
     Wake,
 }
 
-pub(super) fn strip_windows_verbatim(path: &Path) -> PathBuf {
+/// Windows `canonicalize` returns a `\\?\` path. Saved projects and most tools
+/// use the plain form.
+pub(crate) fn strip_windows_verbatim(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let raw = path.to_string_lossy();
@@ -565,7 +567,11 @@ impl WatcherActor {
                 })
             })
         {
-            let _ = ack.send(());
+            // The caller stops waiting after a while and reads its baseline
+            // without the watch. Report again so an edit in between is seen.
+            if ack.send(()).is_err() {
+                self.mark_targets_dirty();
+            }
         }
         false
     }
@@ -819,15 +825,8 @@ pub(super) fn wsl_watch_command(distro: &str) -> Result<Command, String> {
             program: "wsl.exe".into(),
             args: Vec::new(),
         });
-    command.args([
-        "-d",
-        distro,
-        "--exec",
-        "/bin/sh",
-        "-c",
-        WSL_WATCH_START,
-        "poracode-watch",
-    ]);
+    let watch = ["/bin/sh", "-c", WSL_WATCH_START, "poracode-watch"];
+    command.args(super::super::wsl::exec_args(distro, None, watch));
     let mut available = false;
     for target in ["linux-x64", "linux-arm64"] {
         let binary = base.join("wslexec").join(target).join("poracode-wslexec");
@@ -1257,7 +1256,9 @@ impl GitWorkspaceService {
         let project_id = required_str(payload, "projectId")?;
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-        watches.local.insert(project_id.to_owned(), location);
+        let watch = watches.local.entry(project_id.to_owned()).or_default();
+        watch.location = Some(location);
+        watch.roots.insert(watch_owner(payload));
         if !watches.apply(&self.watcher, project_id) {
             return Err("Git project watch unavailable".into());
         }
@@ -1275,19 +1276,40 @@ impl GitWorkspaceService {
             .map(str::to_owned)
             .collect();
         let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-        watches
-            .local_paths
-            .insert(project_id.to_owned(), worktree_paths);
+        let watch = watches.local.entry(project_id.to_owned()).or_default();
+        watch.paths.insert(watch_owner(payload), worktree_paths);
         watches.apply_paths(&self.watcher, project_id);
         Ok(Value::Null)
     }
 
     pub(super) fn handle_git_unwatch_project(&self, payload: &Value) -> Result<Value, String> {
         let project_id = required_str(payload, "projectId")?;
-        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-        watches.local.remove(project_id);
-        watches.local_paths.remove(project_id);
-        watches.apply(&self.watcher, project_id);
+        let leaving = watch_owner(payload);
+        self.watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain_owners(&self.watcher, |id, owner| {
+                id != project_id || owner != leaving
+            });
         Ok(Value::Null)
     }
+
+    /// Ends the watches of clients that are gone, such as a revoked session.
+    pub(crate) fn retain_watch_owners(&self, alive: impl Fn(&str) -> bool) {
+        self.watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain_owners(&self.watcher, |_, owner| {
+                owner == HOST_WATCH_OWNER || alive(owner)
+            });
+    }
 }
+
+/// The host sets this field from the authenticated session. Its own calls
+/// leave it out.
+fn watch_owner(payload: &Value) -> String {
+    let owner = payload["watchOwner"].as_str();
+    owner.unwrap_or(HOST_WATCH_OWNER).to_owned()
+}
+
+const HOST_WATCH_OWNER: &str = "host";

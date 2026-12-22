@@ -1,5 +1,8 @@
 # Storage shadowing plane plan
 
+> Historical record. The shadow harness was deleted when Rust took over storage
+> (see [versioning](versioning.md)), so the paths below may no longer exist.
+
 Binding design for phase 4 of the Rust migration (`rust-migration.md` phase
 4: "Compare Rust projections against owner-supplied consistent snapshots,
 including old databases and crash/restart fixtures. TS remains the sole

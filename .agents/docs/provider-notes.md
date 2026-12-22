@@ -4,15 +4,23 @@ Per-provider behavior that the code alone does not explain. Read the section for
 a provider before changing its adapter or renderer plugin. Rules that apply to
 every provider are in [Agent Adapter Rules](agent-adapters.md).
 
+These notes were written against the TypeScript adapters, which were deleted with
+the Node supervisor. Provider code is now in the Rust host
+(`native/hostd/src/native_supervisor/`,
+`native/crates/poracode-supervisor/src/<kind>_client.rs`). A TypeScript file
+named below that no longer exists is history, and the behavior described with it
+may not exist in Rust. Confirm in the code.
+
 ## Finding provider facts
 
-- **Built-in providers:** `builtIns` in `src/supervisor/agents/registry.ts`;
-  each has a folder under `src/supervisor/agents/<kind>/`.
-- **Models, efforts, modes:** the provider's `detection.ts`. Many providers
-  declare empty lists and fill them from a runtime capabilities probe (ACP,
-  SDK, app-server, or a CLI `--list-models`), so read the probe rather than
-  trusting a static default.
-- **GUI (structured) presentation:** inspect `createStructuredSession` together with detected per-environment presentation capabilities, version gates, and resume/runtime restrictions. A method's presence alone does not qualify every version or saved session. The actual transport is visible in the provider's launch/session code.
+- **Built-in providers:** `AGENT_DETECTION_SPECS` in
+  `native/hostd/src/native_supervisor/detection_usage.rs`.
+- **Models, efforts, modes:** the defaults on the detection spec, then the
+  provider's probe under `native_supervisor/detection/`. Read the probe rather
+  than trusting a static default.
+- **GUI (structured) presentation:** `presentation_modes` on the spec together
+  with version gates and resume/runtime restrictions. A declared mode alone does
+  not qualify every version or saved session.
 - **Cross-provider lessons:** [integration lessons](provider-integration-lessons.md) records the audited provider/profile inventory and reusable source/test-backed checks.
 
 ## Antigravity
@@ -64,7 +72,8 @@ turns can still detect background-wait holds without re-triggering on older
 transcript steps. The runtime is never pinned:
 it is whatever `agy` version the user has installed.
 
-**Turn hold.** `agy_acp_server` keeps `session/prompt` open until every
+**Turn hold.** Gap: the Rust host has no turn-hold detector; this describes the
+deleted adapter. `agy_acp_server` keeps `session/prompt` open until every
 background task exits. From 1.4.1 its only stderr boundary
 (`RAW WS MSG: {"trajectoryStateUpdate":{..."STATE_WAITING_FOR_TASKS"}...}`) is
 debug-level and absent at the default verbosity, so the primary detector in
@@ -80,8 +89,8 @@ and about 380 KB per process start.
 **Subagents.** The protocol's stable subagent sessions (`subagent_update`, ACP
 v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.18, and the
 shared client does not advertise `clientCapabilities.subagents`. Antigravity's
-own launches (`invoke_subagent` and `browser_subagent`) are bridged in
-`src/supervisor/agents/antigravity/acpSubagents.ts`. The wire carries the launch
+own launches (`invoke_subagent` and `browser_subagent`) were bridged by the
+deleted adapter. Gap: the Rust host does not bridge them. The wire carries the launch
 as a `tool_call` titled `Running invoke_subagent` (1.4.1–1.5.2, empty `rawInput`)
 or `Run invoke_subagent` (1.5.18+, carrying either a `Subagents` array or a flat
 single-subagent `{ Prompt, Role, TypeName }` spec), closes it within
@@ -304,8 +313,8 @@ CLI/ACP references cannot resume and their saved history remains available.
   live; a paused snapshot would display as Paused.
 - Both Terminal and structured Chat default to Bypass permissions (`Plan` still
   selects the ACP plan mode). Signed-in ACP also advertises Smart and Ask;
-  Bypass remains the default policy. The adapter declares a `resolveMode` hook
-  for this mapping; shared ACP code has no provider-specific mode rules.
+  Bypass remains the default policy. `devin_mode` (`providers/devin.rs`) does
+  this mapping; shared ACP code has no provider-specific mode rules.
 - ACP runs only for GUI threads, because `session/new` alone does not persist a
   native session. Terminal launches use native SQLite ID discovery without
   reading transcript content; overlapping discoveries in the same cwd stay
@@ -430,9 +439,11 @@ relay remains provider-declared and retries only the exact legacy rejection;
 
 ## Shared ACP agent processes
 
+Gap: the Rust host does not pool ACP processes. What follows records what the
+deleted adapters did and what was qualified live.
+
 GUI threads of these providers share one pooled ACP process per launch
-identity (pool mechanics live in `provider-runtime.md` "Shared agent
-processes"; each adapter scopes the pool to its own kind and keeps WSL on
+identity (each adapter scopes the pool to its own kind and keeps WSL on
 the dedicated per-thread path). Qualified live with two concurrent sessions
 in different project directories — isolated cwd/config/MCP, per-session
 cancel/close, `session/load` replay to the addressed id only:
@@ -474,7 +485,8 @@ installs `@opencode/cli` with npm `--prefix "$HOME/.opencode2"` (Windows:
 real binary is `bin/opencode.exe`. Upgrading an older install can leave
 `opencode2.cjs` behind as a migration notice, which the resolver unwraps before
 validating the version. The minimum CLI is
-`OPENCODE_MIN_VERSION` (`src/supervisor/agents/opencode/binary.ts`), kept in
+`OPENCODE_MIN_VERSION`
+(`native/hostd/src/native_supervisor/detection/providers/opencode.rs`), kept in
 step with the `@opencode/client` version in `package.json` and the install
 commands in `src/renderer/components/providers/opencode/installCommands.ts`.
 

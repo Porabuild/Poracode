@@ -1,5 +1,7 @@
 # ADR: Server-Owned Execution Environments (C1)
 
+> Historical record. Paths named below may no longer exist.
+
 Status: Accepted, implemented (host side in `src/host/environments/` and `src/host/remote/environments/`).
 Audited revision: `36e1649f017aeccebc202bb9d5c9c6ab0f797709` (`poracode/v2`).
 Citations of "the plan" refer to `docs/V2_SERVER_ARCHITECTURE_PRODUCTION_PLAN.md` and "companion design note" to a local design note; both are in git history only.

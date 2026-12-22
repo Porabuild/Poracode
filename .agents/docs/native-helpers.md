@@ -4,7 +4,7 @@ Read this before writing a new standalone process or optimizing a module's
 memory, CPU, startup, or latency. `AGENTS.md` states the rule; this doc holds
 the decision guide and the procedure.
 
-For the longer-term ownership and migration contract, see
+The history of the migration contract is in
 [Rust migration](rust-migration.md). This guide remains the procedure for
 individual helpers.
 
@@ -63,7 +63,7 @@ workload and again after an idle minute, because V8 heaps shrink late.
 - `native/poracode-hook` (`poracode-hook`, `resources/wsl-helpers/hook/<target>/`): provider-neutral hook envelope forwarder (stdin JSONL to HTTP intent); required for command-based provider hooks.
 - `native/usage-scanner` (`poracode-usage-scanner`, `resources/wsl-helpers/usage-scanner/<target>/`): provider-neutral streaming JSONL usage and cost scanner (`--scan`, `USAGE_SCANNER_PROTOCOL_VERSION = 2`); without a binary, cost estimate throws/is unavailable (no JS scan fallback), though provider API usage remains available.
 - `native/wslfs` (`poracode-wslfs`, `resources/wsl-helpers/wslfs/linux-<arch>/`): WSL distro filesystem service (`--serve-v2`, `WSLFS_PROTOCOL_VERSION = 2`); without a binary, the distro is pinned unsupported and filesystem verbs fall back to `poracode-wslexec`.
-- `native/wslexec` (`poracode-wslexec`, `resources/wsl-helpers/wslexec/linux-<arch>/`): WSL command execution custody and bridge (`--serve-v1`, `--serve-v2`); without a binary, the distro is pinned unsupported and controlled WSL terminal execution refuses cleanly.
+- `native/wslexec` (`poracode-wslexec`, `resources/wsl-helpers/wslexec/linux-<arch>/`): WSL command execution custody and bridge (`--serve-v1`, `--serve-v2`); without a binary, the distro is pinned unsupported and controlled WSL terminal execution refuses cleanly. Gap: the Rust host starts `wslexec` only for file watching; it has no client for the `wslexec` bridge or for `wslfs`.
 - `native/crates/poracode-forge-http` (`poracode-forge-http`, `resources/wsl-helpers/forge-http/linux-<arch>/`): bounded no-redirect HTTPS transport for WSL forge calls (`--forge-http-stdio`) and shared TLS/HTTP crate linked by `poracode-hostd`; without a binary, WSL forge HTTP requests fail closed.
 - `native/hostdb-writer` (`poracode-hostdb-writer`, `resources/hostdb-writer/<target>/`): SQLite migration engine, live runtime-event writer, Chromium import (`--chromium-import-stdio`), session export, and transfer import; embedded in `poracode-hostd` for managed host DB, while Chromium import, native transfer, and export require the helper.
 - `native/hostd` (`poracode-hostd`, `resources/hostd/<target>/`): sole host/supervisor daemon (`--own-desktop-v2`, `--own-headless-v1`, `--desktop-ipc`, `--managed-stdio-v2`, `--tls-probe-stdio`, `--shell-listeners-v1`, `--remote-http-bridge-v1`, `--wsl-staging-v1`, `--ssh-environment-v1`, `--serve`) embedding `poracode-supervisor` and `poracode-hostdb-writer`; without a binary, desktop and server startup fail.

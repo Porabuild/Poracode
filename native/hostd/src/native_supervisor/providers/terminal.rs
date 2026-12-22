@@ -1,0 +1,183 @@
+//! What each provider contributes to an interactive (PTY) launch. The shared
+//! launch code only composes these pieces; flags and file formats live in the
+//! per-provider modules.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+mod antigravity;
+mod attach;
+mod claude;
+mod codex;
+mod commandcode;
+mod composer;
+mod copilot;
+mod devin;
+mod fx;
+mod gemini;
+mod grok;
+mod kimi;
+mod muse;
+mod opencode;
+mod pi;
+mod qoder;
+mod qwen;
+mod session;
+mod status;
+
+pub(crate) use attach::{HookCommand, TerminalAttach, TerminalAttachFn};
+pub(crate) use composer::{Composer, LaunchPrompt, Paste};
+pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
+
+pub(crate) use status::{OscStatusFn, TerminalState, TerminalStatus};
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod tests;
+
+/// The saved choices one launch has to honour.
+pub(crate) struct TerminalLaunchRequest<'a> {
+    /// The thread's saved composer config.
+    pub(crate) config: &'a Value,
+    /// `agentSettings.<provider>` from the host settings.
+    pub(crate) agent_settings: &'a Value,
+    /// A profile already fixed the model (a local endpoint).
+    pub(crate) model_pinned: bool,
+    /// The project is the user's home directory.
+    pub(crate) home_scope: bool,
+    /// Status hooks are attached, so their settings carry the session flags.
+    pub(crate) hooked: bool,
+    pub(crate) session: TerminalSession<'a>,
+    pub(crate) scope: &'a SessionScope,
+}
+
+impl<'a> TerminalLaunchRequest<'a> {
+    fn text(&self, key: &str) -> Option<&'a str> {
+        self.config[key]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+    }
+
+    fn model(&self) -> Option<&'a str> {
+        self.text("model").filter(|_| !self.model_pinned)
+    }
+
+    fn effort(&self) -> Option<&'a str> {
+        self.text("effort").or_else(|| self.text("reasoningEffort"))
+    }
+
+    fn approval_policy(&self) -> Option<&'a str> {
+        self.text("approvalPolicy")
+    }
+
+    fn plan_mode(&self) -> bool {
+        self.config["mode"] == "plan"
+    }
+}
+
+/// The provider's part of the command line.
+#[derive(Default)]
+pub(crate) struct TerminalArgv {
+    /// Subcommand and options. Profile, MCP and user arguments follow them.
+    pub(crate) options: Vec<String>,
+    /// Arguments the CLI only accepts after all of those.
+    pub(crate) trailing: Vec<String>,
+    pub(crate) env: BTreeMap<String, String>,
+}
+
+impl TerminalArgv {
+    fn push(&mut self, args: &[&str]) {
+        self.options
+            .extend(args.iter().map(|arg| (*arg).to_owned()));
+    }
+
+    fn flag(&mut self, flag: &str, value: Option<&str>) {
+        if let Some(value) = value {
+            self.push(&[flag, value]);
+        }
+    }
+
+    /// The session flags of CLIs that take the id as an option value.
+    fn session(&mut self, session: TerminalSession<'_>, assign: &str, resume: &str) {
+        match session {
+            TerminalSession::Fresh => {}
+            TerminalSession::Assigned(id) => self.push(&[assign, id]),
+            TerminalSession::Resume(id) => self.push(&[resume, id]),
+        }
+    }
+
+    fn set_env(&mut self, key: &str, value: impl Into<String>) {
+        self.env.insert(key.to_owned(), value.into());
+    }
+}
+
+pub(crate) type WslEnvFn =
+    fn(&BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String>;
+
+pub(crate) struct TerminalProvider {
+    pub(crate) argv: fn(&TerminalLaunchRequest<'_>) -> TerminalArgv,
+    pub(crate) session_ids: SessionIds,
+    /// What the CLI prints when it cannot resume an id, lowercase without
+    /// whitespace.
+    pub(crate) invalid_resume: &'static [&'static str],
+    /// How MCP servers and status hooks reach the CLI; `None` when it only
+    /// reads its own configuration.
+    pub(crate) attach: Option<TerminalAttachFn>,
+    /// Replaces the resolved executable, for shims that damage arguments.
+    pub(crate) executable: Option<fn(PathBuf) -> PathBuf>,
+    /// Narrows what the CLI may receive inside a WSL distribution; `None`
+    /// passes everything the launch adds.
+    pub(crate) wsl_env: Option<WslEnvFn>,
+    pub(crate) status: TerminalStatus,
+    /// The CLI accepts status hooks for one launch.
+    pub(crate) takes_hooks: bool,
+    pub(crate) launch_prompt: LaunchPrompt,
+    pub(crate) composer: Composer,
+}
+
+impl TerminalProvider {
+    /// Whether `output` of a resume launch says the conversation is gone.
+    pub(crate) fn rejected_resume(&self, output: &str) -> bool {
+        let text: String = output
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect();
+        self.invalid_resume
+            .iter()
+            .any(|phrase| text.contains(phrase))
+    }
+}
+
+/// Providers without an interactive CLI launch have no entry.
+pub(crate) fn terminal_provider(provider: &str) -> Option<&'static TerminalProvider> {
+    Some(match provider {
+        "antigravity" => &antigravity::TERMINAL,
+        "claude" => &claude::TERMINAL,
+        "codex" => &codex::TERMINAL,
+        "commandcode" => &commandcode::TERMINAL,
+        "copilot" => &copilot::TERMINAL,
+        "devin" => &devin::TERMINAL,
+        "fx" => &fx::TERMINAL,
+        "gemini" => &gemini::TERMINAL,
+        "grok" => &grok::TERMINAL,
+        "kimi" => &kimi::TERMINAL,
+        "muse" => &muse::TERMINAL,
+        "opencode" => &opencode::TERMINAL,
+        "pi" => &pi::TERMINAL,
+        "qoder" => &qoder::TERMINAL,
+        "qwen" => &qwen::TERMINAL,
+        _ => return None,
+    })
+}
+
+/// Whether a saved id is safe on a command line: a Windows shim can hand it to
+/// `cmd.exe`, and a leading dash would read as a flag.
+pub(crate) fn is_session_id(id: &str) -> bool {
+    !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._:-".contains(c))
+}

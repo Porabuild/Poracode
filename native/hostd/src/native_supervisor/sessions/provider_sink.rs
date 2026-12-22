@@ -40,6 +40,14 @@ impl ProviderEventSink for SessionProviderSink {
             .publish(json!({ "type": "thread-voice", "threadId": self.thread_id, "event": event }));
     }
 
+    fn take_message_boundary(&self) -> bool {
+        self.inner.upgrade().is_some_and(|inner| {
+            lock_unpoisoned(&inner.state)
+                .message_boundaries
+                .remove(&self.thread_id)
+        })
+    }
+
     fn on_runtime_event(&self, mut event: Value) {
         let Some(inner) = self.inner.upgrade() else {
             return;
@@ -49,11 +57,13 @@ impl ProviderEventSink for SessionProviderSink {
                 .or_insert_with(|| json!(self.thread_id));
         }
 
-        let _routing = lock_unpoisoned(&inner.runtime_routing);
+        let routing = lock_unpoisoned(&inner.runtime_routing);
         if inner.disposed.load(Ordering::Acquire) {
             return;
         }
         let mut thread_state_event: Option<Value> = None;
+        let mut queue_event = None;
+        let mut confirmed_stop = false;
         let decision = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
@@ -64,6 +74,7 @@ impl ProviderEventSink for SessionProviderSink {
             }
 
             let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+            let mut failed = event_type == "error";
             match event_type {
                 "turn.started" if session.active_turn_id.is_none() => {
                     if let Some(turn_id) = event.get("turnId").and_then(Value::as_str) {
@@ -110,14 +121,26 @@ impl ProviderEventSink for SessionProviderSink {
                     }
                 }
                 "turn.completed" => {
+                    confirmed_stop = session.interrupting.take().is_some();
                     if event
                         .get("turnId")
                         .and_then(Value::as_str)
                         .is_some_and(|id| session.active_turn_id.as_deref() != Some(id))
                     {
+                        if confirmed_stop {
+                            drop(guard);
+                            drop(routing);
+                            inner.maybe_drain_pending_steer(&self.thread_id);
+                        }
                         return;
                     }
                     session.pending_requests.clear();
+                    // A cancel that makes way for a staged steer is not a failure.
+                    failed = match event["state"].as_str() {
+                        Some("failed") => true,
+                        Some("cancelled" | "interrupted") => session.pending_steer.is_none(),
+                        _ => false,
+                    };
                     if let Some(tid) = event.get("turnId").and_then(Value::as_str) {
                         session.last_completed_event_turn_id = Some(tid.to_owned());
                     }
@@ -148,6 +171,9 @@ impl ProviderEventSink for SessionProviderSink {
                 _ => {}
             }
 
+            if failed {
+                queue_event = guard.pause_follow_ups(&self.thread_id);
+            }
             guard
                 .subagents
                 .route_event(&self.thread_id, &mut event, now_ms())
@@ -167,6 +193,13 @@ impl ProviderEventSink for SessionProviderSink {
         }
         if let Some(ev) = thread_state_event {
             inner.publish_thread_state(&ev);
+        }
+        if let Some(ev) = queue_event {
+            inner.events.publish(ev);
+        }
+        if confirmed_stop {
+            drop(routing);
+            inner.maybe_drain_pending_steer(&self.thread_id);
         }
     }
 
@@ -230,6 +263,12 @@ impl ProviderEventSink for SessionProviderSink {
             }
             session.status = status;
             session.attention = attention;
+            if matches!(
+                status,
+                ThreadStatus::Idle | ThreadStatus::Finished | ThreadStatus::Error
+            ) {
+                session.interrupting = None;
+            }
             if status != ThreadStatus::Error {
                 session.error_message = None;
             }
@@ -239,6 +278,9 @@ impl ProviderEventSink for SessionProviderSink {
             session.thread_state_event(false)
         };
         inner.publish_thread_state(&state_event);
+        if status == ThreadStatus::Error {
+            inner.pause_follow_ups(&self.thread_id);
+        }
         if is_steer_drainable_status(status) {
             inner.maybe_drain_pending_steer(&self.thread_id);
         }
@@ -259,11 +301,16 @@ impl ProviderEventSink for SessionProviderSink {
             if session.generation != self.generation || session.persistence_failed {
                 return;
             }
+            let confirmed_stop = session.interrupting.take().is_some();
             if session.last_completed_event_turn_id.as_deref() == Some(turn_id) {
                 session.last_completed_event_turn_id = None;
                 None
             } else {
                 if session.active_turn_id.as_deref() != Some(turn_id) {
+                    if confirmed_stop {
+                        drop(guard);
+                        inner.maybe_drain_pending_steer(&self.thread_id);
+                    }
                     return;
                 }
                 session.active_turn_id = None;
@@ -335,6 +382,7 @@ impl ProviderEventSink for SessionProviderSink {
             .sessions_registry
             .remove(&self.thread_id, self.generation);
         inner.publish_thread_state(&state_event);
+        inner.pause_follow_ups(&self.thread_id);
         drop(retired);
         inner.events.publish(json!({
             "type": "thread-exited",

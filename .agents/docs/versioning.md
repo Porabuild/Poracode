@@ -110,16 +110,28 @@ launch; old supervisors loud-refuse the name or version. Version 1 and future
 versions refuse without launch or reply effects. Replies require the execution
 operation, thread, live request ID and token;
 cancelled/resolved/duplicate requests refuse, and retirement joins outstanding
-reply promises after process close. Existing control/reservation version-1
-contracts, hop 18 and remote 14 stay unchanged under additive-name compatibility.
+reply promises after process close. The procedure was additive and changed no
+other control, hop or remote version.
 Regenerate the local procedure inventory and fingerprint canonically. No database,
 settings, credential or deployed-helper format changes are required.
 
-Current values live in the referenced constants; read them rather than relying on
-numbers in prose. Paths are relative to the repository root; a bare file name sits
-beside the file named earlier in the same row.
+The constants are the source of truth; numbers in brackets were read from them.
+Paths are relative to the repository root; a bare file name sits beside the file
+named earlier in the same row. "Gap" marks behavior that the Rust host does not
+have.
 
 ### Persisted state
+
+Scheduled task ids are bare UUIDs, as the client schemas require. Early native
+hosts stored `sched_<uuid>`; `normalize_schedule_ids` strips the prefix from
+`scheduled_tasks.id` and `scheduled_task_runs.schedule_id` when the host starts
+its background services. It is idempotent and needs no schema version bump. A
+one-time schedule whose `lastRunAt` is at or after its `runAt` has already fired
+and is disabled instead of launched.
+
+Those hosts also stored a run `result` of only `version`, `unread` and
+`archivedAt` from the moment the run started. The run reader completes such a
+row from its status (a running one reads as no result), so no rows are rewritten.
 
 Native terminal font selection uses the device-local UserDefaults string slot
 `poracode.terminal-font.v1` (`TerminalFontPreference.swift`). Empty or absent names
@@ -139,18 +151,19 @@ slot `poracode.desktop-font-access-prompt.v1`. The only version-1 value is
 artifacts.
 
 CLI session replay records a provisional thread in the
-`host-session-import-pending:v1:` namespace of `app_state`. The writer clears
-that record after flushing replay. A new writer can discard a marked replay
+`host-session-import-pending:v2:` namespace of `app_state`
+(`native/hostdb-writer/src/writer/imports.rs`; v1 records are still read). The
+writer clears that record after flushing replay. A new writer can discard a marked replay
 row that has no later conversation items. Imports saved by older builds have
 no marker and keep their existing meaning. Validate-only and read-only opens
 preserve the marker. The journal uses the existing SQLite tables and has no
 wire representation.
 
-Host project icon discovery caches portable `data:image/...;base64,...` URLs
-(<= 64 KiB) in `app_state` under `project-icon-cache:v1` (`src/host/projectIcons/projectIconCache.ts`,
-`PROJECT_ICON_DISCOVERY_VERSION`). The cache is derived and disposable: missing
-or outdated entries are recomputed in the background without a SQLite schema
-migration. Projects carry the resolved value on the additive optional wire
+Project icons are cached as portable `data:image/...;base64,...` URLs
+(<= 64 KiB) in `app_state` under `project-icon-cache:v1`
+(`PROJECT_ICON_CACHE_KEY` in `native/hostdb-writer/src/reader.rs`). The cache is
+derived and disposable. Gap: nothing in the Rust host discovers icons or writes
+this cache. Projects carry the resolved value on the additive optional wire
 field `Project.iconDataUrl`; older clients ignore it and newer clients fall
 back to local probes or deterministic tinted monograms when absent.
 
@@ -159,79 +172,79 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Electron windows and web/PWA use device-local storage; host/native formats stay unchanged
   - Old artifacts: V2 uses a separate metadata namespace for client asset references. Retain v1 payloads with fingerprint-bound migration markers; future records are preserved. Submission snapshots and close journals retain unconfirmed content. Format 1 asset records at or below the single-request limit stay `{...metadata, data: Uint8Array}`. Larger records store `{...metadata, blob: Blob}` at the same format version; older apps abort that shape and fail closed, so the format is not bumped.
 - **SQLite application database**
-  - Version constant: `src/host/db/databaseRegistry.ts` `DATABASE_REGISTRY`, `LATEST_SCHEMA_VERSION` (derived from the last migration)
-  - Mirrored copies / consumers: Desktop, headless, and SSH owners share the registry
+  - Version constant: `src/shared/host/db/databaseRegistry.ts` `DATABASE_REGISTRY`, `LATEST_SCHEMA_VERSION` (84); `native/hostdb-writer/src/migrations.rs` `LATEST_SCHEMA_VERSION` (84), `REGISTRY_MIGRATIONS`
+  - Mirrored copies / consumers: Desktop, headless and SSH owners; migration SQL and transforms in `native/hostdb-writer/src/migrations/`
   - Old artifacts: Append ordered migrations; never rewrite published ones. Forward-only migrations make older binaries refuse the DB. Migration 76–77 add Poracode memory tables and cross-environment sync tombstones; older builds refuse that schema version.
 - **Database registry digest**
-  - Version constant: `src/host/db/databaseRegistry.ts` `DATABASE_REGISTRY_DIGEST_FORMAT_VERSION` (1), `DATABASE_REGISTRY_DIGEST_MAGIC`, `BASE_SCHEMA_DDL_SHA256`; canonical text is `registry/v1` + ordered `migration<TAB>version<TAB>name<TAB>rollback` lines + one LF
-  - Mirrored copies / consumers: TypeScript digest tests; `native/hostdb-shadow` writer probe (`--print-registry`); live `native/hostdb-writer` (`PINNED_REGISTRY_DIGEST`)
-  - Old artifacts: Any registry entry, base-DDL text, or format change invalidates the digest and requires a new digest format version. The base DDL lives in `src/host/db/baseSchema.ts` and is mirrored into `native/hostdb-writer/src/base_schema.rs`; the Rust writer must reproduce the exact canonical text and digest before it may migrate or write a copy.
+  - Version constant: `src/shared/host/db/databaseRegistry.ts` `DATABASE_REGISTRY_DIGEST_FORMAT_VERSION` (1), `DATABASE_REGISTRY_DIGEST_MAGIC`, `BASE_SCHEMA_DDL_SHA256`; canonical text is `registry/v1` + ordered `migration<TAB>version<TAB>name<TAB>rollback` lines + one LF
+  - Mirrored copies / consumers: `native/hostdb-writer/src/migrations.rs` `REGISTRY_FORMAT_VERSION` (1), `PINNED_REGISTRY_DIGEST`; `src/shared/hostOwnership/nativeProfile.ts`
+  - Old artifacts: Any registry entry, base-DDL text, or format change invalidates the digest and requires a new digest format version. The base DDL lives only in `native/hostdb-writer/src/base_schema.rs`.
 - **Writer-handoff transition journal**
-  - Version constant: `src/host/db/writerHandoffJournal.ts` `WRITER_HANDOFF_JOURNAL_VERSION` (1), `writer-handoff.json`; phases `prepared`, `quiesced`, `validated`, `completed`, `aborted`
-  - Mirrored copies / consumers: TypeScript quiesce rehearsal and the Rust writer target; recovery reads the journal before any source/target open
-  - Old artifacts: Unknown/future versions and malformed records are preserved and refused. `prepared`/`quiesced`/`aborted` allow the source to reopen; `validated` refuses as ambiguous; `completed` means the target owns and the source must not open. A non-terminal transition blocks a new one; terminal records remain until rotated by a later transition.
+  - Version constant: History: `writer-handoff.json` format 1, from the Node-to-Rust writer cutover
+  - Mirrored copies / consumers: None
+  - Old artifacts: Gap: the Rust host does not read this file, so a leftover journal is ignored, including `validated` and `completed` ones.
 - **Execution custody journal**
-  - Version constant: `src/backend/executionCustody/schema.ts` `EXECUTION_CUSTODY_SCHEMA_VERSION` (6), `execution-custody.sqlite`
-  - Mirrored copies / consumers: Desktop and headless host owners (`ExecutionCustodyJournal.ts`); Windows `execd` and WSL `wslexec-v2` recovery
-  - Old artifacts: Exact-schema validation on open; unknown/future schema versions refuse before effects. V6 appends nullable WSL `wslexec-v2` identity and per-distro daemon witness columns so existing V5 Windows rows remain valid unchanged.
+  - Version constant: `native/hostdb-writer/src/writer/custody.rs` `VERSION` (7), `execution-custody.sqlite`
+  - Mirrored copies / consumers: `native/hostd/src/execd_recovery.rs`, `import_database.rs`, `upgrade_backup.rs`; Windows `execd` and WSL `wslexec-v2` records
+  - Old artifacts: Unknown/future schema versions refuse before effects. V6 appends nullable WSL `wslexec-v2` identity and per-distro daemon witness columns so existing V5 Windows rows remain valid unchanged; V7 adds the `inventory_v6_*` tables (`writer/custody/inventory_v6.rs`).
 - **Runtime durable gap evidence**
-  - Version constant: Migrations 48–49; `src/host/db/runtimeDurableGap.ts`, `src/host/db/runtimeHistoryNotice.ts`
+  - Version constant: Migrations 48-49; `native/hostd/src/db.rs`, `native/hostd/src/http_v3/threads/runtime_gap.rs`
   - Mirrored copies / consumers: Remote runtime-history notices (wire table)
   - Old artifacts: A pre-49 database fails validate mode until migrated once.
 - **Runtime history-gap ack tokens**
-  - Version constant: `src/shared/runtimeHistoryNotice.ts` (`gap2:` token prefix)
+  - Version constant: `src/shared/runtimeHistoryNotice.ts` (`gap2:` token prefix); `native/hostd/src/db.rs`
   - Mirrored copies / consumers: Remote notice routes
   - Old artifacts: Unknown prefixes are rejected; a format change mints a new prefix.
 - **Runtime payload origin format**
-  - Version constant: `src/shared/runtimePayloadOriginProtocol.ts` `RUNTIME_PAYLOAD_ORIGIN_FORMAT_VERSION`
-  - Mirrored copies / consumers: Supervisor advertisement (`src/supervisor/index.ts`); provider `persistedRuntimePayload.ts` leaves
-  - Old artifacts: Unproved legacy payloads stay unknown; origin is never inferred.
+  - Version constant: `src/shared/runtimePayloadOriginProtocol.ts` `RUNTIME_PAYLOAD_ORIGIN_FORMAT_VERSION` (1); `native/hostdb-writer/src/writer/cluster2.rs` `PAYLOAD_ORIGIN_FORMAT_VERSION` (1)
+  - Mirrored copies / consumers: `src/shared/agents/codex/persistedRuntimePayload.ts`
+  - Old artifacts: Unproved legacy payloads stay unknown; origin is never inferred. Gap: the Rust host passes no origins to the writer, so new rows carry none.
 - **Runtime inline image blobs**
-  - Version constant: Migration 72 (`forward-only`); `src/host/db/runtimeInlineImages.ts` `$poracodeInlineImageBlob: 1` stub + `runtime_inline_image_blobs` / `thread_runtime_item_image_refs`
-  - Mirrored copies / consumers: `src/host/db/runtimeItems*.ts`, `historyReads.ts`, `src/host/remote/server/imageRefProjection.ts`; wire `RemoteImageRef` unchanged
-  - Old artifacts: Canonical >= 8 KiB inline images are externalized losslessly and dual-verified against `thread_runtime_item_image_refs`; smaller or non-canonical strings remain inline, and untrusted stubs without a ref row stay inert JSON.
+  - Version constant: Migration 72 (`forward-only`); `native/hostdb-writer/src/writer/cluster2.rs` `$poracodeInlineImageBlob: 1` stub + `runtime_inline_image_blobs` / `thread_runtime_item_image_refs`
+  - Mirrored copies / consumers: `native/hostdb-writer/src/reader/inline_images.rs`, `export_session.rs`, `transfer_import.rs`, `migrations/transforms.rs`; wire `RemoteImageRef`
+  - Old artifacts: Canonical >= 8 KiB inline images are externalized losslessly and tracked in `thread_runtime_item_image_refs`; smaller or non-canonical strings remain inline, and untrusted stubs without a ref row stay inert JSON. The native remote server produces `RemoteImageRef` on bounded history pages and item reads (`native/hostdb-writer/src/reader/inline_images.rs`) and serves the bytes from `http_v3/workspace.rs`; live runtime events carry images inline.
 - **Crossagents provider marker**
   - Version constant: `src/shared/contracts/runtimeEvent.ts` `toolCallPayloadSchema.crossagentProvider` (optional `z.string().min(1)`)
-  - Mirrored copies / consumers: Supervisor `SubagentRunManager` synthetic tiles; persisted runtime items; remote runtime-event stream
-  - Old artifacts: Additive optional inside the existing payload: no remote protocol or storage bump. Older writers omit the key. A reader that re-validates the payload against a pre-upgrade schema strips or ignores the unknown key, while opaque runtime payload storage may carry it harmlessly. Rows written before the field omit it and render the legacy loader/check fallback (`runtimeEvent.test.ts` pre-upgrade case).
+  - Mirrored copies / consumers: Persisted runtime items; remote runtime-event stream; renderer sub-agent tiles
+  - Old artifacts: Additive optional inside the existing payload: no remote protocol or storage bump. Older writers omit the key. Gap: Rust subagent runs emit no synthetic parent tiles, so nothing writes it now. A reader that re-validates the payload against a pre-upgrade schema strips or ignores the unknown key, while opaque runtime payload storage may carry it harmlessly. Rows written before the field omit it and render the legacy loader/check fallback (`runtimeEvent.test.ts` pre-upgrade case).
 - **Thread crew binding**
-  - Version constant: `src/shared/crew.ts` `CREW_BINDING_VERSION` (3), `CREW_BINDING_RUNTIME_VERSION` (2), `CREW_BINDING_V2_MAX_ROLES`/`CREW_BINDING_V2_MAX_PARALLEL`
+  - Version constant: `src/shared/crew.ts` `CREW_BINDING_VERSION` (3), `CREW_BINDING_RUNTIME_VERSION` (2), `CREW_BINDING_V2_MAX_ROLES` (6) / `CREW_BINDING_V2_MAX_PARALLEL` (4); mirrored in `native/hostd/src/settings_authority.rs`
   - Mirrored copies / consumers: Thread config, project draft config, remote thread contract
   - Old artifacts: Absent means no crew or retain for an older writer; `null` means explicit none. Future versions are preserved verbatim and inert. V3 carries a crew above the V2 limits (6 roles, 4 parallel per role); `pinCrewRuntimeVersion` stamps the lowest version a binding needs (3 above those limits, else 2 when a role or fallback pins a runtime variant, else 1), so a crew that fits V1/V2 never becomes V3 and a trimmed swarm drops back. Older readers keep a V3 binding verbatim and inert.
 - **Shared settings document**
-  - Version constant: `src/backend/settings/settingsDocument.ts` `SETTINGS_DOCUMENT_VERSION`, `SETTINGS_DOCUMENT_CREWS_VERSION`, `SETTINGS_DOCUMENT_BASE_VERSION`, `settingsDocumentVersionFor`, `rawSettingsDocumentForDisk` (key `$poracodeSettingsVersion`)
-  - Mirrored copies / consumers: `src/shared/settings.ts`, `src/host/sharedSettingsFile.ts`; supervisor edits go through the authority
-  - Old artifacts: Absent marker is legacy; malformed or future markers are refused without rewrite; unknown fields are preserved. The authority stamps V5 only when `threadDocksOrder` places `crossagents` or `workflows` outside their default slots right after `agents`, V4 when saved crews exceed the pre-v16 limits (24 crews per list, 6 roles, parallel 4), and V3 otherwise; default-adjacent documents omit `crossagents` and `workflows` from `threadDocksOrder` on disk (`normalizeThreadDocksOrder` restores them on read), so V3/V4 downgrades stay working for every other document. Saved profile owner aliases normalize during read and persist on the next owner write. Profile IDs and ciphertext remain stable.
+  - Version constant: `native/hostd/src/settings_authority.rs` `SETTINGS_DOCUMENT_VERSION` (5), `SETTINGS_DOCUMENT_CREWS_VERSION` (4), `SETTINGS_DOCUMENT_BASE_VERSION` (3), `settings_document_version_for`, `raw_settings_document_for_disk` (key `$poracodeSettingsVersion`)
+  - Mirrored copies / consumers: `src/shared/settings.ts`, `src/shared/host/sharedSettingsFile.ts`, `native/poracode-cli/src/standalone.rs`
+  - Old artifacts: Absent marker is legacy; malformed or future markers are refused without rewrite; unknown fields are preserved. The authority stamps V5 only when `threadDocksOrder` places `crossagents` or `workflows` outside their default slots right after `agents`, V4 when saved crews exceed the pre-v16 limits (24 crews per list, 6 roles, parallel 4), and V3 otherwise; default-adjacent documents omit `crossagents` and `workflows` from `threadDocksOrder` on disk (`normalize_thread_docks_order` restores them on read), so V3/V4 downgrades stay working for every other document. Profiles saved under a former driver name are still accepted. Gap: the Rust authority does not rewrite old driver names on write. Profile IDs and ciphertext remain stable.
 - **TUI run-selection preference**
-  - Version constant: `src/shared/tuiBootstrap.ts` `TUI_LAST_MODEL_VERSION`
+  - Version constant: `src/shared/tuiBootstrap.ts` `TUI_LAST_MODEL_VERSION` (2)
   - Mirrored copies / consumers: `tui/src/adapter/router/catalog.ts` reads and writes V1 and V2; `src/server/cliRun.ts` reads V1 and V2
   - Old artifacts: V1 remains valid and is written for selections without a named runtime. V2 pins a runtime and requires a reader that carries it through launch. Legacy SDK preferences resolve to the original profile and SDK runtime. Unknown versions are not overwritten. Controlled CLI preserves existing local admin versions. Older strict options or prepare request shapes reject explicit runtime fields before dispatch.
 - **Crew bindings**
-  - Version constant: `src/shared/crew.ts` `CREW_BINDING_VERSION`, `MAX_CREW_ROLES`, `MAX_CREW_ROLE_PARALLEL`
+  - Version constant: `src/shared/crew.ts` `CREW_BINDING_VERSION` (3), `MAX_CREW_ROLES` (64), `MAX_CREW_ROLE_PARALLEL` (64)
   - Mirrored copies / consumers: Thread config, saved Crew settings, generated remote clients, TUI and Crossagents
   - Old artifacts: V1 remains readable. V2 carries role and fallback runtime IDs and stays inert to V1 clients. Legacy SDK selections resolve to the canonical profile with an SDK pin. V3 carries crews beyond the V2 limits (roles 6 -> 64, parallel per role 4 -> 64) and stays inert to V1/V2 readers, which enforce the old maxima; regression test `src/shared/crew.test.ts` replays the v15 reader shape. Unknown versions are preserved.
 - **Saved crews**
-  - Version constant: `src/shared/crew.ts` `savedCrewSchema`, `MAX_SAVED_CREWS`; `src/shared/settings.ts` `crews`/`wslCrews`, `normalizeSavedCrews`
+  - Version constant: `src/shared/crew.ts` `savedCrewSchema`, `MAX_SAVED_CREWS` (500); `src/shared/settings.ts` `crews`/`wslCrews`, `normalizeSavedCrews`
   - Mirrored copies / consumers: Shared settings document, Settings UI, TUI, thread pickers
   - Old artifacts: Unversioned. Limits are 500 saved crews per list, 64 roles per crew and 64 parallel per role; crews written under the old limits (24, 6, 4) stay valid. Settings holding crews over the old limits are stamped document V4, which older apps refuse without rewriting it; otherwise the document stays V3 and downgrades normally. A thread binding is stamped separately (see Crew bindings).
 - **Sentry event admission ledgers**
-  - Version constant: `src/host/diagnostics/sentryEventLedger.ts` `SENTRY_EVENT_LEDGER_VERSION`
-  - Mirrored copies / consumers: Electron main and desktop/standalone supervisor, each in its own diagnostic file
+  - Version constant: `src/shared/host/diagnostics/sentryEventLedger.ts` `SENTRY_EVENT_LEDGER_VERSION` (1)
+  - Mirrored copies / consumers: Electron main. Gap: the Rust host sends no Sentry events and keeps no ledger
   - Old artifacts: Prior releases have no ledger and start empty. Valid v1 preserves hashed signatures and rolling budgets across restarts. Unknown, malformed or unavailable storage is preserved and uses bounded process memory, weakening the restart bound. Unacquired locks, including Windows delete-pending lock EPERM, refuse without fallback. No organization-wide or wire-replay cap; atomic publication does not guarantee power-loss durability.
 - **Other unversioned JSON stores**
-  - Version constant: None: remote auth/identity stores, usage secrets
+  - Version constant: None: `native/hostd/src/managed_auth.rs` identity stores, `native_supervisor/usage/secrets.rs`
   - Mirrored copies / consumers: Each store's normalizer
   - Old artifacts: Tolerant parsing; an incompatible change needs a migration or a new version field plus legacy handling.
 - **Plugin catalogs and service accounts**
-  - Version constant: `src/supervisor/plugins/PluginCatalogService.ts` `PLUGIN_CATALOG_STORE_VERSION`; `PluginAccountService.ts` `PLUGIN_ACCOUNT_STORE_VERSION`; `src/shared/contracts/pluginCatalog.ts` receipt `formatVersion`
-  - Mirrored copies / consumers: Supervisor package swaps use a version-1 `plugin-install-transaction.json` journal
-  - Old artifacts: Artwork uses a separate read-only `pluginCatalog` action with inner version 1; older peers reject the unknown action and the UI retains its fallback. Artwork is supervisor-normalized PNG, never persisted. Catalog store v3 adds the authored `category` to catalog entries; v1 and v2 are read in memory and the next mutation persists v3 (v1 also registers missing default marketplaces). A v2 snapshot keeps entries readable without a re-fetch; they stay uncategorized until the source is refreshed. Future versions are refused without overwrite; swap recovery preserves the previous package; receipts retain source provenance.
+  - Version constant: `native/hostd/src/native_supervisor/skills_plugins.rs` `PLUGIN_CATALOG_STORE_VERSION` (3); `skills_plugins/accounts.rs` `STORE_VERSION` (1, `plugin-accounts.json`); `src/shared/contracts/pluginCatalog.ts` receipt `formatVersion` (1)
+  - Mirrored copies / consumers: Package swaps use a version-1 `plugin-install-transaction.json` journal
+  - Old artifacts: Artwork uses a separate read-only `pluginCatalog` action with inner version 1; older peers reject the unknown action and the UI retains its fallback. Artwork is a PNG of at most 24 KiB read on request, never persisted. Catalog store v3 adds the authored `category` to catalog entries; v1 and v2 are read in memory and the next mutation persists v3. Gap: v1 no longer registers missing default marketplaces. A v2 snapshot keeps entries readable without a re-fetch; they stay uncategorized until the source is refreshed. Future catalog versions are refused without overwrite. A damaged or future-version `plugin-accounts.json` fails reads and is not written over; swap recovery preserves the previous package; receipts retain source provenance.
 - **MCP OAuth credentials**
-  - Version constant: `native/hostd/src/native_supervisor/mcp/oauth_store.rs` `VERSION`
+  - Version constant: `native/hostd/src/native_supervisor/mcp/oauth_store.rs` `VERSION` (1)
   - Mirrored copies / consumers: Supervisor MCP and plugin-account authorization
   - Old artifacts: Entries are sealed `tokens` and `clientInformation` documents. Legacy unversioned URL slots remain valid; plugin account keys are isolated; future versions are preserved and refused. Early native hosts wrote plaintext entries under version 1; they are read and sealed on first use. Entries that cannot be opened are kept as stored.
 - **Custom themes**
-  - Version constant: `src/shared/customThemes.ts` `CUSTOM_THEME_VERSION`, `themeDocumentSchema`
+  - Version constant: `src/shared/customThemes.ts` `CUSTOM_THEME_VERSION` (1), `themeDocumentSchema`
   - Mirrored copies / consumers: Settings records, renderer shared-settings cache, JSON import/export
   - Old artifacts: Invalid records are discarded individually.
 - **Keybindings file (device-local)**
@@ -247,7 +260,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: —
   - Old artifacts: Malformed values start fresh. Highlight ids are version plus a text hash, so reworded notes are featured again. Promotion dismissals live in shared settings `dismissedPromotions` as plain strings, so ids from newer apps survive normalization.
 - **Remote news feed**
-  - Version constant: `src/shared/newsFeed.ts` `NEWS_FEED_VERSION`; built by `website/src/lib/news/feed.ts`
+  - Version constant: `src/shared/newsFeed.ts` `NEWS_FEED_VERSION` (1); built by `website/src/lib/news/feed.ts`
   - Mirrored copies / consumers: App cache `poracode-news-feed-cache`, `website/src/lib/news/items.json`
   - Old artifacts: Apps ignore a feed whose version differs and drop invalid items one by one; unknown fields, kinds, templates, and feature ids are ignored. Add fields compatibly; bump the version only for a breaking change and keep serving the old shape until supported apps age out.
 - **Feature discovery ids and signals**
@@ -255,11 +268,11 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: `changelog.json` `feature`, news feed `unlessUsed`/`onlyIfUsed`/`feature` actions
   - Old artifacts: Never rename or reuse an id; older apps ignore unknown ids and unknown targeting fails closed. Malformed local values start fresh.
 - **Browser credentials**
-  - Version constant: `src/main/browser/BrowserCredentialStore.ts` `CREDENTIALS_FORMAT_VERSION`
+  - Version constant: `src/main/browser/BrowserCredentialStore.ts` `CREDENTIALS_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Backend state row `browser-credentials-v1`, main projection and local IPC metadata
   - Old artifacts: Version 1 reads legacy sealed arrays; future or malformed envelopes are preserved and refused.
 - **Browser download history**
-  - Version constant: `src/main/browser/BrowserDownloadManager.ts` `DOWNLOADS_FORMAT_VERSION`
+  - Version constant: `src/main/browser/BrowserDownloadManager.ts` `DOWNLOADS_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Backend state row `browser-downloads-v1`, main session handles and renderer metadata
   - Old artifacts: Version 1 reads legacy history; restarted downloads lose resumability; future envelopes are preserved.
 - **Browser internal tab addresses**
@@ -267,43 +280,47 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Native tab snapshots, persisted tab URLs and the renderer address bar
   - Old artifacts: The tab record format remains unchanged. Legacy Chrome internal URLs migrate on read to canonical Poracode URLs; a pre-upgrade restore regression covers both pages.
 - **Experiment store**
-  - Version constant: `src/shared/contracts/experiment.ts` `EXPERIMENT_STORE_VERSION`
-  - Mirrored copies / consumers: Host writer `src/host/db/experimentStore.ts`, `experimentIntents.ts`; renderer `experimentStore.ts` is memory-only
+  - Version constant: `src/shared/contracts/experiment.ts` `EXPERIMENT_STORE_VERSION` (1)
+  - Mirrored copies / consumers: Host writer `native/hostdb-writer/src/writer/experiment.rs`; renderer `experimentStore.ts` is memory-only
   - Old artifacts: Migrate in the host authority.
+- **PR watch review scope**
+  - Version constant: `src/shared/contracts/forge.ts` `forgeReviewScopeSchema.version` (1), `review_scope` column of the PR watch rows
+  - Mirrored copies / consumers: `native/hostd/src/db/pr_watches.rs`, `durable/pr_watch.rs` and `durable/pr_watch/check.rs`
+  - Old artifacts: A scope of another version is reported as `reviewScopeUnsupported`; the watch neither saves nor runs over it.
 - **Durable package-install pins**
-  - Version constant: `src/supervisor/runtime/packageInstallPin.ts` `PACKAGE_INSTALL_PIN_FILE_VERSION`
+  - Version constant: `src/supervisor/runtime/packageInstallPin.ts` `PACKAGE_INSTALL_PIN_FILE_VERSION` (1)
   - Mirrored copies / consumers: `packageInstallPinsPath` in `src/shared/poracodePaths.ts`; provider claims such as `cursor/sdkInstallPin.ts`
   - Old artifacts: Mismatch is discarded, never migrated; one discovery pass recovers it.
 - **OpenCode credential journal**
-  - Version constant: `src/supervisor/agents/opencode/credentialJournal.ts` (`version`)
-  - Mirrored copies / consumers: Native and WSL atomic IO
-  - Old artifacts: Durable ledger: migrations preserve pending operations and tombstones.
+  - Version constant: History: the TypeScript journal (`version`) was deleted with the Node supervisor
+  - Mirrored copies / consumers: None
+  - Old artifacts: Gap: the Rust host neither reads nor writes the journal, so pending imports, revokes and tombstones in old files are not honored.
 - **Devin profile config**
-  - Version constant: `src/shared/agents/devin/profileConfig.ts` `DEVIN_PROFILE_CONFIG_FORMAT`, `DEVIN_ACCOUNT_ROOT_FORMAT`
-  - Mirrored copies / consumers: Supervisor Devin adapter
-  - Old artifacts: Older formats upgrade on save; future formats are preserved but disabled.
+  - Version constant: `src/shared/agents/devin/profileConfig.ts` `DEVIN_PROFILE_CONFIG_FORMAT` (2), `DEVIN_ACCOUNT_ROOT_FORMAT` (1)
+  - Mirrored copies / consumers: Renderer settings and the profile validator
+  - Old artifacts: Older formats upgrade on save; future formats are preserved but disabled. Gap: the Rust supervisor does not read these formats when it launches Devin.
 - **Side-chat ownership**
   - Version constant: `src/main/window/sideChatOwnershipStorage.ts` (`version` literal, `side-chat-ownership.json`)
   - Mirrored copies / consumers: Managed host root and standalone attach profile
   - Old artifacts: Missing file starts empty; unknown versions are refused without overwrite.
 - **Native push registrations**
-  - Version constant: `src/host/remote/push/PushRegistrationStore.ts` `PUSH_REGISTRATIONS_FILE_FORMAT_VERSION`
-  - Mirrored copies / consumers: Remote push schema, native clients, `website/src/lib/push/`
-  - Old artifacts: Reads legacy and older formats; never overwrites unknown future formats.
+  - Version constant: `native/hostd/src/managed_push.rs` `FORMAT_VERSION` (2), `push-registrations.json`
+  - Mirrored copies / consumers: `native/hostd/src/web_push.rs`, `http_v3/workspace.rs`; remote push schema, native clients, `website/src/lib/push/`
+  - Old artifacts: Reads unversioned, 1 and 2; refuses newer files and never overwrites them.
 - **Remote audit log**
-  - Version constant: `src/host/remote/server/auditLog.ts` `REMOTE_AUDIT_LOG_VERSION`
-  - Mirrored copies / consumers: —
+  - Version constant: line field `v: 1` in `native/hostd/src/remote_audit.rs` and `managed_audit.rs` (`remote-audit.jsonl`)
+  - Mirrored copies / consumers: `src/shared/remote/auditKinds.ts`; `native/hostd/src/remote_audit_routes.json` (checked by `src/shared/remote/auditRoutes.test.ts`)
   - Old artifacts: Readers tolerate a torn trailing line and unknown kinds or fields.
 - **Remote access port memory**
-  - Version constant: `src/host/remote/remoteAccessPortMemory.ts` `REMOTE_ACCESS_PORT_MEMORY_VERSION` (`remote-access-port.json`)
+  - Version constant: `native/hostd/src/remote_profile.rs` `remote-access-port.json` `version` (1)
   - Mirrored copies / consumers: Desktop and standalone remote-access startup
   - Old artifacts: Missing or malformed means the default port is preferred; a future version is ignored and never overwritten.
 - **Host root layout and activation**
-  - Version constant: `src/backend/ownership/hostRootPaths.ts` `HOST_ROOT_LAYOUT_VERSION` (1), `HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE` (2); `hostRootManifest.ts` `HOST_ACTIVATION_MANIFEST_VERSION`; `host-root.json` (`layoutVersion: 1 | 2`)
-  - Mirrored copies / consumers: `activationHostRoot.ts` `HOST_ACTIVATION_RECORD_VERSION`
+  - Version constant: `src/shared/hostOwnership/` `hostRootPaths.ts` `HOST_ROOT_LAYOUT_VERSION` (1), `HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE` (2); `hostRootManifest.ts` `HOST_ACTIVATION_MANIFEST_VERSION` (1); `host-root.json` (`layoutVersion: 1 | 2`)
+  - Mirrored copies / consumers: `activationHostRoot.ts` `HOST_ACTIVATION_RECORD_VERSION` (1); `native/hostd/src/ownership.rs` reads and publishes `host-root.json`
   - Old artifacts: `layoutVersion: 1 | 2`: 2 is the credential-migration old-reader fence published only by the credential-migration cutover (dropped last on rollback), so a v1-only reader rejects it before any key creation or data write. Unknown layouts and future activation versions are refused loudly, never upgraded in place.
 - **Host lease and data fence**
-  - Version constant: `src/backend/ownership/hostOwnerLease.ts`, `hostDataFence.ts` (SQLite `user_version`)
+  - Version constant: `src/shared/hostOwnership/` `hostOwnerLease.ts`, `hostDataFence.ts` (SQLite `user_version`); `native/hostd/src/ownership.rs` (`user_version` 1)
   - Mirrored copies / consumers: —
   - Old artifacts: Never replace an unknown lease; only the kernel lease grants ownership.
 - **Native hostd ownership custody**
@@ -311,93 +328,93 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: `native/hostd` owner lease/release; operator metadata
   - Old artifacts: Format 1 stays readable and `fencingEpoch` is an additive integer. `.host-fencing-epoch` survives owner release, starts at 1 when absent, and advances before serving; a present but unparsable counter refuses acquisition instead of reusing an epoch. The SQLite owner lease remains the authority, and `.host-owner.json` is removed on release.
 - **Host credentials, import, keys**
-  - Version constant: `src/backend/ownership/` `HOST_CREDENTIAL_STATE_VERSION`, `HOST_IMPORT_RECEIPT_VERSION`, `HOST_KEY_ADOPTION_OFFER_VERSION`, `HOST_KEY_ADOPTION_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `hostCredentialState.ts`, `stageHostImport.ts`, `nativeSecretKey.ts`
+  - Version constant: `src/shared/hostOwnership/` `HOST_CREDENTIAL_STATE_VERSION`, `HOST_IMPORT_RECEIPT_VERSION`, `HOST_KEY_ADOPTION_OFFER_VERSION`, `HOST_KEY_ADOPTION_PROTOCOL_VERSION` (all 1)
+  - Mirrored copies / consumers: `hostCredentialState.ts`, `stageHostImport.ts`, `nativeSecretKey.ts`; `native/hostd/src/secret_keyring.rs` reads `host-credentials.json` and creates `secret-key.headless` only for a root with neither
   - Old artifacts: Malformed, cross-mode, or foreign-version state is refused, never silently converted.
 - **Credential migration journal**
-  - Version constant: `src/backend/ownership/credentialMigrationJournal.ts` `CREDENTIAL_MIGRATION_FORMAT_VERSION` (1), `CREDENTIAL_MIGRATION_RECORD_FORMAT_VERSION` (1), `credential-migration.json` (`formatVersion: 1`)
+  - Version constant: `src/shared/hostOwnership/credentialMigrationJournal.ts` `CREDENTIAL_MIGRATION_FORMAT_VERSION` (1), `CREDENTIAL_MIGRATION_RECORD_FORMAT_VERSION` (1), `credential-migration.json` (`formatVersion: 1`)
   - Mirrored copies / consumers: `credentialMigration.ts` lifecycle; `rustCredStore.ts` / `nativeSecretKey.ts` OS-native custody
   - Old artifacts: Unknown/future versions and malformed records are preserved and refused. The journal drives the `safeStorage`-sealed key to OS-native custody migration and is paired with the `host-root.json` layout 2 credential-migration old-reader fence (dropped last on rollback); a legacy slot is deleted only after the new one is durably written.
 - **Host operation journal**
-  - Version constant: `src/backend/ownership/hostOperationJournal.ts` `HOST_OPERATION_JOURNAL_VERSION`
-  - Mirrored copies / consumers: Excluded from import inventory by `hostImportFiles.ts`
+  - Version constant: `src/shared/hostOwnership/hostOperationJournal.ts` `HOST_OPERATION_JOURNAL_VERSION` (1)
+  - Mirrored copies / consumers: Excluded from import inventory by `hostImportFiles.ts`; `native/hostd/src/upgrade_backup.rs`
   - Old artifacts: New kinds are additive only if readers treat unknown kinds as absent; semantic changes bump.
 - **Server lifecycle files**
-  - Version constant: `src/server/` `SERVER_BACKUP_RECEIPT_VERSION`, `SERVER_UPGRADE_JOURNAL_VERSION`, `SERVER_UPGRADE_LOCK_VERSION`
-  - Mirrored copies / consumers: `serverBackup.ts`, `serverUpgradeJournal.ts`, `serverUpgradeLock.ts`
+  - Version constant: `src/server/` `SERVER_BACKUP_RECEIPT_VERSION`, `SERVER_UPGRADE_JOURNAL_VERSION`, `SERVER_UPGRADE_LOCK_VERSION` (all 1)
+  - Mirrored copies / consumers: `serverBackup.ts`, `serverUpgradeJournal.ts`, `serverUpgradeLock.ts`; `native/poracode-cli/src/standalone.rs` (`upgrade-journal.json`, `upgrade.lock`)
   - Old artifacts: Unusable or future journals fail closed; adding a journal phase requires a bump.
 - **Server install layout and doctor**
-  - Version constant: `src/server/serverInstallLayout.ts` `SERVER_INSTALL_LAYOUT_VERSION`; `serverDoctorTypes.ts` `SERVER_DOCTOR_REPORT_VERSION`
+  - Version constant: `src/server/serverInstallLayout.ts` `SERVER_INSTALL_LAYOUT_VERSION` (1); `serverDoctorTypes.ts` `SERVER_DOCTOR_REPORT_VERSION` (1)
   - Mirrored copies / consumers: Not persisted
   - Old artifacts: Unsupported layouts refuse startup; report consumers refuse unknown formats.
 - **Managed standalone service**
-  - Version constant: `src/server/serverServiceRegistration.ts` `SERVER_SERVICE_REGISTRATION_VERSION`, `SERVER_SERVICE_LAUNCHER_REGISTRATION_VERSION`
-  - Mirrored copies / consumers: `serverService.ts`, `serverServiceUpgrade.ts`; normal upgrade and recovery
-  - Old artifacts: Absent retains legacy IO; closed format 1 remains unchanged; closed format 2 adds Windows launcher protocol/length/hash custody. Both bind prefix/account/profile/nonce and prepared/installed/removing state. Future bytes refuse without rewrite. Older CLIs cannot qualify registrations. The systemd definition changed (WorkingDirectory unquoted): new registrations carry the new hash, which an older CLI refuses; a prepared registration written with the quoted form stays removable via `service uninstall --recover`. Existing fenced atomic prefix lock format 1/API is reused unchanged, separate from the host kernel lease.
+  - Version constant: `src/server/serverServiceRegistration.ts` `SERVER_SERVICE_REGISTRATION_VERSION` (1), `SERVER_SERVICE_LAUNCHER_REGISTRATION_VERSION` (2); the native CLI's own `.native-service-v1.json` `version` (1) in `native/poracode-cli/src/service_native.rs`
+  - Mirrored copies / consumers: `serverService.ts`, `serverServiceUpgrade.ts`; normal upgrade and recovery; `native/poracode-cli/src/` service modules
+  - Old artifacts: Absent retains legacy IO; closed format 1 remains unchanged; closed format 2 adds Windows launcher protocol/length/hash custody. Both bind prefix/account/profile/nonce and prepared/installed/removing state. Future bytes refuse without rewrite. Older CLIs cannot qualify registrations. The systemd definition changed (WorkingDirectory unquoted): new registrations carry the new hash, which an older CLI refuses; a prepared registration written with the quoted form stays removable via `service uninstall --recover`. Existing fenced atomic prefix lock format 1/API is reused unchanged, separate from the host kernel lease. The native CLI accepts only its own version-1 registration and refuses changed definitions.
 - **CLI install migration**
-  - Version constant: `src/server/cliInstallMigrationJournal.ts` `CLI_INSTALL_MIGRATION_VERSION`
+  - Version constant: `src/server/cliInstallMigrationJournal.ts` `CLI_INSTALL_MIGRATION_VERSION` (2)
   - Mirrored copies / consumers: Legacy and current CLI installers, service registration and profile selection
   - Old artifacts: Format 2 pins source and destination profiles and builds. Completed format 1 remains readable; interrupted format 1, unknown and malformed records are preserved and refused. Service registration formats remain unchanged.
 - **Host review viewed marks**
-  - Version constant: `src/supervisor/forges/viewedFiles.ts` `documentSchema.version`
+  - Version constant: `native/hostd/src/native_supervisor/forges/review_store.rs` `DOCUMENT_VERSION` (1), `review-viewed-files.json`
   - Mirrored copies / consumers: Desktop, PWA and native clients use scoped forge procedures; GitHub owns its native marks
-  - Old artifacts: Version 1 stores path/fingerprint entry arrays. Unknown or malformed versions refuse without overwriting. Device-local ticks are not imported.
+  - Old artifacts: The `{version: 1, reviews}` document that earlier releases wrote, holding path/fingerprint pairs per review. A file without `version`, written by early native hosts, reads as empty. A damaged or other-version file is refused and not written over.
 - **Host review guides**
-  - Version constant: `src/supervisor/forges/reviewGuides.ts` `documentSchema.version`; `src/shared/contracts/forge.ts` `forgeReviewGuideSchema.version`
+  - Version constant: `native/hostd/src/native_supervisor/forges/review_store.rs` `DOCUMENT_VERSION` (1), `review-guides.json`; `src/shared/contracts/forge.ts` `forgeReviewGuideSchema.version` (1)
   - Mirrored copies / consumers: Authorized clients of the same host/repository; generated remote-v3 bindings
-  - Old artifacts: Version 1 guides retain their content across restart. A changed review fingerprint makes excerpts stale; unknown store versions refuse without overwriting.
+  - Old artifacts: The Rust host returns a stored `{version: 1, guides}` entry, always marked stale. A file without `version` reads as empty; a damaged or other-version file is refused. Gap: it never generates a guide.
 - **Offline review snapshots**
-  - Version constant: iOS/Android `ForgeReviewDiskCache` version 1; PWA `offlineReviewCache.ts` database/row version 1
+  - Version constant: iOS/Android `ForgeReviewDiskCache` version 1; PWA `src/renderer/browser/offlineReviewCache.ts` database/row version 1
   - Mirrored copies / consumers: Native disk caches and browser IndexedDB
   - Old artifacts: First release starts empty. Public owner, endpoint, project, account, repository and PR scope isolate snapshots. Canonical result codecs validate restored data. Unknown future versions are preserved and refused; cached reviews never grant writes. Restart, malformed, future-version and owner-isolation regressions cover each client.
 - **Native recent transcript tails**
   - Version constant: iOS `NativeRecentHistoryCache.formatVersion` (1), private `Caches/PoracodeRecentHistory-v1`
-  - Mirrored copies / consumers: iOS only; remote-v3 `historyCache=v1` revision proof is unchanged
+  - Mirrored copies / consumers: iOS only; remote-v3 `historyCache=v1` revision proof (`native/hostd/src/http_v3/threads/history.rs`) is unchanged
   - Old artifacts: First native format starts empty. Host identity, endpoint and live child/parent authorization digests isolate tails. Restored durable fields are schema validated; a host must validate their revision before display. Unknown future versions are preserved and refused. Restart, corruption, grant rotation, purge and older-host fallback regressions cover compatibility.
 - **Review metadata and actions**
   - Version constant: `src/shared/contracts/prMetadata.ts`, `forge.ts` (optional labels, reviewers, timeline, reactions; capabilities; nine `forge*` procedures)
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, offline review snapshots
-  - Old artifacts: Additive only: protocol 14 and generator versions stay. Fields are optional and open strings (`kind`, reaction `content`), so older readers strip them and newer readers skip unknown values. Older peers reject the new procedure names before any effect; clients gate each on its capability. Pre-upgrade snapshots still decode (`reviewMetadataCompat.test.ts`, native decode tests).
+  - Old artifacts: Additive only: protocol 14 and generator versions stay. Fields are optional and open strings (`kind`, reaction `content`), so older readers strip them and newer readers skip unknown values. Older peers reject the new procedure names before any effect; clients gate each on its capability. Pre-upgrade snapshots still decode (native decode tests).
 - **Host workspace names**
   - Version constant: `src/shared/remote/protocol/resources.ts` (optional `workspaces` on `remoteShellSnapshotSchema`)
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, bounded shell pages
-  - Old artifacts: Additive only: protocol 14 stays. Older hosts omit the field and browser clients keep their own filing; older clients and native decoders strip it. The browser's new `explicitProjectWorkspaceIds` record in the remote-server store is additive; older apps ignore it. Pre-upgrade parse and fallback covered in `hostWorkspaces.test.ts` and `hostWorkspacePlacement.test.ts`.
+  - Old artifacts: Additive only: protocol 14 stays. Older hosts omit the field and browser clients keep their own filing; older clients and native decoders strip it. The browser's new `explicitProjectWorkspaceIds` record in the remote-server store is additive; older apps ignore it. Fallback covered in `hostWorkspacePlacement.test.ts`. The Rust host sends the field from its settings (`native/hostd/src/http_v3/session.rs`).
 - **Worktree base defaults and pins**
   - Version constant: `GitBranchListResult.defaultBranch` (`git.ts`); `Project.worktreeBaseBranch`, `Project.pinnedBranches` (`project.ts`; migration 69 columns)
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, renderer git cache, project catalog and patch wire
-  - Old artifacts: Additive only: protocol 14 stays. Older hosts omit the fields and older clients strip them; branch lists without `defaultBranch` fall back to the tracking/checkout base. Pins are separate columns, so older clients editing worktree location cannot drop them; migration 69 is rollback-compatible. Pre-upgrade covered in `git.test.ts` and `projectsThreads.test.ts`.
+  - Old artifacts: Additive only: protocol 14 stays. Older hosts omit the fields and older clients strip them; branch lists without `defaultBranch` fall back to the tracking/checkout base. Pins are separate columns, so older clients editing worktree location cannot drop them; migration 69 is rollback-compatible. Pre-upgrade covered in `git.test.ts` and `native/hostd/src/project_commands/tests.rs`.
 - **Remote plugin management**
   - Version constant: `src/shared/remote/procedures.ts` (`listPlugins`, `refreshPlugins`, `pluginCatalog`, `pluginAccounts`); optional `installedPlugins` in `src/shared/remote/protocol/wire.ts` and `src/shared/remote/contract/routeSchemas.ts`; portable validators `plugin.valid-name`/`plugin.valid-url`
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, browser/PWA settings sync
-  - Old artifacts: Additive only: protocol 14 stays. Older hosts omit `installedPlugins` and reject the four new procedure names before any effect, so the page shows an update hint without calling plugin procedures and browser sync never pushes `installedPlugins` to older hosts; clients that do not know the field strip it. Local catalog sources require `projects:manage` and remote plugin artwork validates registered project paths. Agent Plugin names and MCP URLs keep their specification refines through the new native semantic validators. Pre-upgrade covered by `src/shared/remote/protocol.test.ts`, `src/renderer/browser/remoteSettingsSync.test.ts`, `src/host/remote/server/projectProcedureAuthorization.test.ts`, and `PluginsSettings.remote.test.tsx`.
+  - Old artifacts: Additive only: protocol 14 stays. Older hosts omit `installedPlugins` and reject the four new procedure names before any effect, so the page shows an update hint without calling plugin procedures and browser sync never pushes `installedPlugins` to older hosts; clients that do not know the field strip it. Local catalog sources require `projects:manage` and remote plugin artwork validates registered project paths. Agent Plugin names and MCP URLs keep their specification refines through the new native semantic validators. Pre-upgrade covered by `src/shared/remote/protocol.test.ts`, `src/renderer/browser/remoteSettingsSync.test.ts`, and `PluginsSettings.remote.test.tsx`.
 - **Project plugin overrides**
   - Version constant: `Project.pluginOverrides` (`project.ts`; migration 71 column); `projectPluginOverrides` on the start payload and launch snapshot
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, project catalog/patch wire, supervisor session
-  - Old artifacts: Additive only: protocol 14 stays. Absent means every plugin follows global `installedPlugins`; malformed JSON reads as absent. Applied per launch beneath `config.pluginOverrides`, never written into thread config. Older hosts strip the patch key, so the desktop edits it only for local or managed-root projects. Migration 71 is rollback-compatible. Pre-upgrade covered in `projectsThreads.test.ts`.
+  - Old artifacts: Additive only: protocol 14 stays. Absent means every plugin follows global `installedPlugins`; malformed JSON reads as absent. Applied per launch beneath `config.pluginOverrides`, never written into thread config. Older hosts strip the patch key, so the desktop edits it only for local or managed-root projects. Migration 71 is rollback-compatible. Pre-upgrade covered in `native/hostd/src/project_commands/tests.rs`.
 - **Remote session import**
   - Version constant: `src/shared/contracts/thread.ts` (`import-session` thread command), `src/shared/remote/procedures.ts` (`listImportableSessions`), capability `sessionImport`
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, native parity ledger, native E2E operation map
   - Old artifacts: Additive only: protocol 14 stays. Older hosts reject the procedure name (403) and the command kind (400) before any effect; clients check `capabilities.sessionImport` v1 before importing and show an update hint when the listing is refused. Native clients do not call either yet (ledger `planned`).
 - **Thread transfer**
-  - Version constant: `src/shared/threadTransfer.ts` `THREAD_TRANSFER_VERSION` (capability `threadTransfer`, the command/upload routes and package format 1 in `src/host/threads/transfer/packageFormat.ts`); optional `forkedFrom.transfer` lineage in `src/shared/contracts/thread.ts`; five supervisor-only `threadTransfer*` Git procedures
+  - Version constant: `src/shared/threadTransfer.ts` `THREAD_TRANSFER_VERSION` (1; capability `threadTransfer`); package format 1 (magic `PCTXFR01`) in `src/shared/threads/packageFormat.ts`, `native/hostd/src/thread_transfer.rs` and `native/hostdb-writer/src/transfer_import.rs`; optional `forkedFrom.transfer` lineage in `src/shared/contracts/thread.ts`; five supervisor-only `threadTransfer*` Git procedures
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, native parity ledger (`planned`), packages staged under the host cache
   - Old artifacts: Additive only: protocol 14, hop 19 and the database schema stay. Older hosts neither advertise the capability nor serve the routes, so clients never offer them as a source or target. A package reader refuses another magic, format version or layout before any effect; staged packages are cleared at first use after a restart. The lineage rides the existing `forked_from` JSON column, so older readers strip `transfer` and show the row as an ordinary fork. Payload origins are never imported. The crew binding now rides inside the existing v1 thread config (additive: an older target strips it at commit; no version bump). Pre-upgrade parsing covered in `src/shared/threadTransfer.test.ts`.
 - **Model-switch transcript divider**
   - Version constant: `src/shared/contracts/runtimeEvent.ts` (`model_switch` item, `modelSwitchItemPayloadSchema`, optional user-message `model`); optional `previousTurnModel` on `thread.ts` start payload
   - Mirrored copies / consumers: Remote protocol 15 peers, generated native bindings, persisted runtime items, TUI transcript
-  - Old artifacts: Protocol bumps 14 -> 15 (closed-enum item decoding); exact-match pairing keeps v14 clients from receiving the new rows. DB item types are open strings, so no migration: newer rows stay inert history for an older binary on the same host. The optional fields are additive; older hosts strip them and never record a divider, and pre-upgrade transcripts have no per-turn model record, so the first post-upgrade switch may start a fresh baseline. Coverage: `src/shared/remote/client.test.ts` (v14 host refused), shared rich fixtures.
+  - Old artifacts: Protocol bumps 14 -> 15 (closed-enum item decoding); exact-match pairing keeps v14 clients from receiving the new rows. DB item types are open strings, so no migration: newer rows stay inert history for an older binary on the same host. The optional fields are additive; older hosts strip them and never record a divider, and pre-upgrade transcripts have no per-turn model record, so the first post-upgrade switch may start a fresh baseline. Coverage: `src/shared/remote/client.test.ts` (v14 host refused), shared rich fixtures. The Rust supervisor reads `previousTurnModel` as the baseline for a thread it has not run and records the divider (`native/hostd/src/native_supervisor/sessions/user_message.rs`).
 - **Chunked attachment uploads**
   - Version constant: `src/shared/attachmentUpload.ts` `CHUNKED_ATTACHMENT_UPLOAD_VERSION` (1), `PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION` (2), `MAX_PARALLEL_ATTACHMENT_CHUNKS` (4), capability `chunkedAttachmentUpload` in `src/shared/remote/protocol/core.ts`, routes `attachment-upload-create`/`-chunk`/`-cancel`
-  - Mirrored copies / consumers: Generated remote-v3 artifacts, iOS and Android clients
-  - Old artifacts: Additive within remote protocol 16. The host advertises `chunkedAttachmentUpload` only when uploads are wired; clients use it only when advertised and otherwise keep the 20 MiB single-request route. Older hosts answer 404 for the new routes. Version 2 (same routes, no new wire fields besides the optional capability field `maxParallelChunks`, absent means 1) lets a client keep up to `min(maxParallelChunks, 4)` chunk requests in flight: chunk `offset` must be a multiple of `chunkBytes` and the body exactly `min(chunkBytes, size - offset)` bytes; chunks may arrive in any order, a stored chunk is acknowledged idempotently, a request beyond the host's parallel write limit gets `429 attachment_upload_busy` (clients retry briefly), `received` is the total of completed chunks, and only the response that completes the last missing chunk carries `path`. A host advertises `versions: [1, 2]` and serves sequential v1 clients unchanged; a client that does not see version 2 (older host) uploads sequentially. Staging part files are host-local and swept after the idle TTL. Pre-upgrade regressions: `src/shared/remote/clientApiHost.attachmentUpload.test.ts` (a >20 MiB blob against a host without the capability throws `RemoteAttachmentTooLargeError` with reason `host-outdated`; a version-2 client against a `versions: [1]` host stays sequential) and `src/host/attachments/attachmentUploadSessions.test.ts` (a sequential v1 client sees the same `received`/`path` results; out-of-order, duplicate, busy, cancel-in-flight and failed-write cases).
+  - Mirrored copies / consumers: `native/hostd/src/managed_upload.rs` (`MAX_PARALLEL_CHUNKS` 4), generated remote-v3 artifacts, iOS and Android clients
+  - Old artifacts: Additive within remote protocol 16. The host advertises `chunkedAttachmentUpload` only when uploads are wired; clients use it only when advertised and otherwise keep the 20 MiB single-request route. Older hosts answer 404 for the new routes. Version 2 (same routes, no new wire fields besides the optional capability field `maxParallelChunks`, absent means 1) lets a client keep up to `min(maxParallelChunks, 4)` chunk requests in flight: chunk `offset` must be a multiple of `chunkBytes` and the body exactly `min(chunkBytes, size - offset)` bytes; chunks may arrive in any order, a stored chunk is acknowledged idempotently, a request beyond the host's parallel write limit gets `429 attachment_upload_busy` (clients retry briefly), `received` is the total of completed chunks, and only the response that completes the last missing chunk carries `path`. A host advertises `versions: [1, 2]` and serves sequential v1 clients unchanged; a client that does not see version 2 (older host) uploads sequentially. Staging part files are host-local and swept after the idle TTL. Pre-upgrade regressions: `src/shared/remote/clientApiHost.attachmentUpload.test.ts` (a >20 MiB blob against a host without the capability throws `RemoteAttachmentTooLargeError` with reason `host-outdated`; a version-2 client against a `versions: [1]` host stays sequential) and the tests in `managed_upload.rs` (a sequential v1 client sees the same `received`/`path` results; out-of-order, duplicate, busy, cancel-in-flight and failed-write cases).
 - **Browser review owner preference**
-  - Version constant: `browserBridge.ts` `poracode.browser.review-owner.v1`, tuple version 1
+  - Version constant: `src/renderer/state/remoteServers/browserBridge.ts` `poracode.browser.review-owner.v1`, tuple version 1
   - Mirrored copies / consumers: Browser local storage only, no credentials
   - Old artifacts: Exact paired connection/desktop/endpoint remains selected offline. Unknown future tuple versions are preserved. Removing/replacing the pairing invalidates the match.
 - **Locked Computer Use install state**
   - Version constant: `state.json` `schemaVersion` 1 in `/Library/Application Support/Poracode/LockedComputerUse/`, written by `native/locked-computer-use/locked-computer-use-installer`
-  - Mirrored copies / consumers: Host `src/host/computer-use/lockedUse/` status reader; `backups/system.login.screensaver.<UTC>.plist` and `backups/original.plist` (verbatim `security authorizationdb read` output)
-  - Old artifacts: Root-owned and outside the app data root. A future `schemaVersion` must be treated as installed-unknown, never rewritten by an older installer. `original.plist` is replaced only while not installed, and uninstall restores it verbatim; backups survive uninstall. Changing the backup format needs a reader for existing verbatim plists.
+  - Mirrored copies / consumers: `native/hostd/src/computer_use/locked_use.rs` status reader; `backups/system.login.screensaver.<UTC>.plist` and `backups/original.plist` (verbatim `security authorizationdb read` output)
+  - Old artifacts: Root-owned and outside the app data root. The host reports any other `schemaVersion` as not installed and needing repair; an older installer must never rewrite it. `original.plist` is replaced only while not installed, and uninstall restores it verbatim; backups survive uninstall. Changing the backup format needs a reader for existing verbatim plists.
 - **Renderer Git startup cache**
   - Version constant: `src/renderer/state/gitStorePersistence.ts`, `poracode-git-cache-v3:*` records (`v: 3`)
   - Mirrored copies / consumers: Electron, desktop browser, and mobile web/PWA; native clients do not use this cache
@@ -406,51 +423,51 @@ back to local probes or deterministic tinted monograms when absent.
 ### Caches and derived indexes
 
 - **Saved conversation search**
-  - Version constant: `src/host/db/conversationSearchSchema.ts` `CONVERSATION_SEARCH_INDEX_GENERATION` (includes `INLINE_VISUAL_SEARCH_VERSION`)
-  - Mirrored copies / consumers: Host-owned FTS; renderer, app controls and optional remote capability use `src/shared/conversationSearch.ts` `CONVERSATION_SEARCH_VERSION`
+  - Version constant: `native/hostdb-writer/src/migrations/sql.rs` `CONVERSATION_SEARCH_GENERATION` and `reader.rs` `CONVERSATION_SEARCH_INDEX_GENERATION` (`4.visual2`, includes the visual search version)
+  - Mirrored copies / consumers: Host-owned FTS; renderer, app controls and optional remote capability use `src/shared/conversationSearch.ts` `CONVERSATION_SEARCH_VERSION` (1)
   - Old artifacts: Policy4 rebuilds at owning startup; readonly/validate require readiness. Preflight future generations before writes; reject old cursors.
 - **Agent-status cache**
-  - Version constant: `src/shared/agentStatusCache.ts` `STATUS_CACHE_VERSION`
-  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version`)
+  - Version constant: `src/shared/agentStatusCache.ts` `STATUS_CACHE_VERSION` (94); `native/hostd/src/native_supervisor/detection/status_cache.rs` (94, oldest compatible 67)
+  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 89); `native/hostd/src/host_admin/providers.rs` reads the same range
   - Old artifacts: Provider policies retain compatible rows; raise the minimum for shared changes. Bump both writers; test previous fixtures.
 - **Provider usage cache**
-  - Version constant: `src/supervisor/runtime/usageService.ts` `USAGE_CACHE_VERSION`
+  - Version constant: `native/hostd/src/native_supervisor/usage/mod.rs` `USAGE_CACHE_VERSION` (21)
   - Mirrored copies / consumers: Renderer usage store is memory-only
   - Old artifacts: Invalidate on shape or semantic change.
 - **Claude fast-mode cache**
-  - Version constant: `src/supervisor/agents/claude/fastModeCacheCore.ts` `CACHE_VERSION`
-  - Mirrored copies / consumers: —
-  - Old artifacts: Invalidate on keying or availability change.
+  - Version constant: History: the TypeScript cache was deleted with the Node supervisor
+  - Mirrored copies / consumers: None
+  - Old artifacts: Nothing reads or writes it. Old files are inert.
 - **ACP registry icon index**
-  - Version constant: `src/supervisor/agents/acpRegistryIcons.ts` `ICON_INDEX_VERSION`
+  - Version constant: `native/hostd/src/native_supervisor/acp_registry.rs` `ICON_INDEX_VERSION` (1)
   - Mirrored copies / consumers: —
   - Old artifacts: Invalidate.
 - **ACP registry install layout**
-  - Version constant: `src/supervisor/agents/acpRegistryInstallDir.ts` `ACP_REGISTRY_INSTALL_LAYOUT_VERSION`
-  - Mirrored copies / consumers: `repairAcpRegistryInstallLayouts` in `acpRegistry.ts`
-  - Old artifacts: Teach the repair the previous generation.
+  - Version constant: `native/hostd/src/native_supervisor/acp_registry.rs` `ACP_REGISTRY_INSTALL_LAYOUT_VERSION` (2)
+  - Mirrored copies / consumers: `layoutVersion` in installed-agent records
+  - Old artifacts: Gap: the Rust host has no repair for older layouts.
 - **Managed skill manifest**
-  - Version constant: `src/supervisor/skills/skillFiles.ts` `SkillManifest.version` (`.poracode-skill.json`)
-  - Mirrored copies / consumers: —
-  - Old artifacts: Reproject on change.
+  - Version constant: `native/hostd/src/native_supervisor/skills_plugins/manifest.rs` `VERSION` (1), `.poracode-skill.json`
+  - Mirrored copies / consumers: `skills_plugins/projection.rs` and `marketplace.rs` write it; `skills_plugins.rs` excludes it from package digests
+  - Old artifacts: The same file and version the Node host wrote, so its folders stay owned. A folder without a readable version-1 manifest is left as it is.
 - **Renderer gallery cache**
-  - Version constant: `src/renderer/state/galleryCacheAdmission.ts` `GALLERY_CACHE_FORMAT_VERSION`
+  - Version constant: `src/renderer/state/galleryCacheAdmission.ts` `GALLERY_CACHE_FORMAT_VERSION` (3)
   - Mirrored copies / consumers: Volatile
   - Old artifacts: Older formats are rejected and removed on lookup.
 - **Host image preview store**
-  - Version constant: Directory name `image-previews-v1` under `PoracodePaths.cacheDir` (`src/host/remote/server/imagePreview.ts`)
-  - Mirrored copies / consumers: Owning backend cache; read workers mirror bounded snapshots through database-read protocol v3
-  - Old artifacts: Derived and disposable: unknown/corrupt entries are skipped and regenerated; a format change renames the directory and orphans the old one.
+  - Version constant: Directory name `image-previews-v1` under the root's `cache` directory (`native/hostd/src/image_store.rs`)
+  - Mirrored copies / consumers: `image_store.rs`, legacy `host.imagePreview` operation
+  - Old artifacts: Derived and disposable: unknown/corrupt entries are skipped and regenerated; a format change renames the directory and orphans the old one. Gap: no native remote route reads or writes it.
 - **Host image card-variant store**
-  - Version constant: `IMAGE_CARD_VARIANT_STORE_VERSION` (`PCV1` binary envelope) in `image-card-variants-v1` under `PoracodePaths.cacheDir` (`src/host/remote/server/imageCardVariant.ts`)
-  - Mirrored copies / consumers: Desktop backend and standalone host HTTP image routes (`?variant=card`); startup indexes file metadata only without preloading bitmaps
-  - Old artifacts: Derived and disposable: unknown/corrupt envelopes are deleted and regenerated on demand; a format change bumps the header magic and directory name.
+  - Version constant: `PCV1` binary envelope in `image-card-variants-v1` (`native/hostd/src/image_store.rs`)
+  - Mirrored copies / consumers: `image_store.rs`, legacy `host.imageVariant` operation
+  - Old artifacts: Derived and disposable: unknown/corrupt envelopes are deleted and regenerated on demand; a format change bumps the header magic and directory name. Gap: no native `?variant=card` route serves it.
 - **TUI binary download cache**
-  - Version constant: `src/shared/tuiManifest.ts` `TUI_CACHE_MARKER_VERSION` (`.poracode-tui.json` under `<user cache>/poracode/tui/<appVersion>/<target>/`)
+  - Version constant: `src/shared/tuiManifest.ts` `TUI_CACHE_MARKER_VERSION` (1; `.poracode-tui.json` under `<user cache>/poracode/tui/<appVersion>/<target>/`)
   - Mirrored copies / consumers: `src/server/cliTuiDownload.ts` reads/writes the marker after sha256-verified install
   - Old artifacts: Unknown or mismatched markers and wrong-size binaries are ignored and reinstalled; the directory version scope is the app version.
 - **Browser IndexedDB caches**
-  - Version constant: `src/renderer/browser/offlineThreadCache.ts`, `recentHistoryCache.ts`, `src/renderer/state/browserMetadataCacheRecords.ts` (DB versions)
+  - Version constant: `src/renderer/browser/offlineThreadCache.ts` (DB version 2), `recentHistoryCache.ts` (1), `src/renderer/state/browserMetadataCacheRecords.ts` (1)
   - Mirrored copies / consumers: PWA and browser clients
   - Old artifacts: Store or envelope changes need an upgrade handler or a new DB version.
 - **PWA service-worker caches**
@@ -458,14 +475,14 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Renderer asset graph
   - Old artifacts: Build identity invalidates old graphs; no manual bump.
 - **WSL managed Node runtime**
-  - Version constant: `src/supervisor/wsl/runtime/completion.ts` `MANAGED_RUNTIME_MARKER_VERSION`, `MANAGED_RUNTIME_MARKER_FILE`
-  - Mirrored copies / consumers: Every WSL distro's `~/.poracode/runtime/`
-  - Old artifacts: Newer markers fail closed; unmarked installs are accepted only after running the exact binary.
+  - Version constant: History: the managed runtime and its marker were deleted with the Node host
+  - Mirrored copies / consumers: None
+  - Old artifacts: Gap: nothing reads `~/.poracode/runtime/` markers now. The Node sidecar uses `PORACODE_NODE_PATH` or `node` on `PATH`.
 
 ### Renderer and native client state
 
 - **Main renderer app store**
-  - Version constant: `src/renderer/state/appStore.ts` (persist `version`)
+  - Version constant: `src/renderer/state/appStore.ts` (persist `version` 5)
   - Mirrored copies / consumers: `src/renderer/state/dbStorage.ts` fallback reconstruction
   - Old artifacts: Add a `migrate` step when retaining data.
 - **Authored conversation visuals**
@@ -481,11 +498,11 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Device-local v2 slot/identity; read-only v1 slot, desktop/web/PWA
   - Old artifacts: Lossless v1 input/zoom hydration without writes; empty v2 authoritative. Both-slot future fence; max128/256KiB; confirmed deletion only.
 - **Other renderer stores**
-  - Version constant: `src/renderer/state/threadTodoDockStore.ts`, `threadHistoryNoticeDockStore.ts`, `sidebarUiStore.ts`, `workspaceStore.ts`, `projectGroups/projectGroupStore.ts` (persist `version`); `panelPersist.ts` `PANEL_PERSIST_VERSION`
+  - Version constant: `src/renderer/state/threadTodoDockStore.ts` (persist `version` 3), `threadHistoryNoticeDockStore.ts`, `sidebarUiStore.ts`, `workspaceStore.ts`, `projectGroups/projectGroupStore.ts` (1); `panelPersist.ts` `PANEL_PERSIST_VERSION` (1)
   - Mirrored copies / consumers: —
   - Old artifacts: Any `partialize` field change needs a version and `migrate`.
 - **Remote-server store**
-  - Version constant: `src/renderer/state/remoteServersStore.ts` (persist `version`, `migrateRemoteServersPersistedState`)
+  - Version constant: `src/renderer/state/remoteServersStore.ts` (persist `version` 2, `migrateRemoteServersPersistedState`)
   - Mirrored copies / consumers: Native host catalogs
   - Old artifacts: Older versions migrate; newer versions pass through so unknown fields survive.
 - **Refresh-token vault roots**
@@ -493,11 +510,11 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: IndexedDB `lightcode-mobile-vault`
   - Old artifacts: Legacy slots migrate only when unambiguous and are deleted after a strict successful write.
 - **iOS multi-host catalog**
-  - Version constant: `ios/App/App/Models/HostRecord.swift` `HostRegistryDocument.formatVersion`; `ios/App/App/Storage/` `HostRegistryStore`, `HostVault`, `HostTransactionJournal.currentVersion`, `LegacyHostImport`
+  - Version constant: `ios/App/App/Models/HostRecord.swift` `HostRegistryDocument.formatVersion` (3); `ios/App/App/Storage/` `HostRegistryStore`, `HostVault`, `HostTransactionJournal.currentVersion` (4), `LegacyHostImport`
   - Mirrored copies / consumers: Android catalog
   - Old artifacts: Review registry, vault, journal, and import as one boundary; older journal versions migrate on decode.
 - **Android multi-host catalog**
-  - Version constant: `android/app/src/main/kotlin/com/poracode/app/model/HostModels.kt` `HostRegistryDocument.FORMAT_VERSION`; `storage/` `HostRegistryStore`, `HostVault`, `HostTransactionJournal`, `LegacyHostImport`; `security/AccessTokenCipher.kt`
+  - Version constant: `android/app/src/main/kotlin/com/poracode/app/model/HostModels.kt` `HostRegistryDocument.FORMAT_VERSION` (3); `storage/` `HostRegistryStore`, `HostVault`, `HostTransactionJournal` (3), `LegacyHostImport`; `security/AccessTokenCipher.kt`
   - Mirrored copies / consumers: iOS catalog
   - Old artifacts: Same as iOS; future documents are never overwritten.
 - **Stored-pairing upgrade lists**
@@ -505,11 +522,11 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Both lists must match; review on every remote protocol bump
   - Old artifacts: Only explicitly reviewed stored protocol generations upgrade in place.
 - **Native connection documents**
-  - Version constant: Android `model/ConnectionProfile.kt` `STORE_VERSION`, `storage/SessionCredentialRepository.kt` `DOCUMENT_VERSION`; iOS `ios/App/App/Storage/ConnectionStore.swift` `documentVersion`
+  - Version constant: Android `model/ConnectionProfile.kt` `STORE_VERSION` (1), `storage/SessionCredentialRepository.kt` `DOCUMENT_VERSION` (2); iOS `ios/App/App/Storage/ConnectionStore.swift` `documentVersion` (1)
   - Mirrored copies / consumers: —
   - Old artifacts: Migrate on decode; never overwrite future documents.
 - **Push unregister outbox**
-  - Version constant: iOS `ios/App/App/Features/Notifications/PushUnregisterOutbox.swift` (`Document.version`, `legacyVersion`); Android `push/PushUnregisterOutbox.kt` `FORMAT_VERSION`
+  - Version constant: iOS `ios/App/App/Features/Notifications/PushUnregisterOutbox.swift` (`Document.version` 2, `legacyVersion` 1); Android `push/PushUnregisterOutbox.kt` `FORMAT_VERSION` (2)
   - Mirrored copies / consumers: Parent-authority custody
   - Old artifacts: Upgrade durably before use; a failed migration preserves the source; future documents preserved.
 - **iOS device-local preferences**
@@ -517,7 +534,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Notification preferences sync to hosts as optional push metadata
   - Old artifacts: Defaults preserve pre-feature behavior; changing meaning needs a new versioned key or migration.
 - **Android device-local preferences**
-  - Version constant: `storage/ProjectSyncPreferences.kt`, `storage/DeviceSettingsPreferences.kt` (`DOCUMENT_VERSION`)
+  - Version constant: `storage/ProjectSyncPreferences.kt` (`DOCUMENT_VERSION` 1), `storage/DeviceSettingsPreferences.kt` (2)
   - Mirrored copies / consumers: —
   - Old artifacts: Migrate on change; never overwrite future documents.
 - **Android push channel IDs**
@@ -549,11 +566,11 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
 ### Manifests and generated artifacts
 
 - **Remote binding format and generator**
-  - Version constant: `src/shared/remote/contract/versions.ts` `REMOTE_BINDING_FORMAT_VERSION`, `REMOTE_GENERATOR_VERSION`
+  - Version constant: `src/shared/remote/contract/versions.ts` `REMOTE_BINDING_FORMAT_VERSION` (2), `REMOTE_GENERATOR_VERSION` (9)
   - Mirrored copies / consumers: `protocol/remote/v3/generated/`; `pnpm protocol:remote:v3:generate` and `:check`
   - Old artifacts: Audit even when the wire protocol is unchanged; regenerate derived hashes.
 - **Native binding bundle**
-  - Version constant: `src/shared/remote/contract/native/generate.ts` `NATIVE_BINDINGS_MANIFEST_FORMAT_VERSION`
+  - Version constant: `src/shared/remote/contract/native/generate.ts` `NATIVE_BINDINGS_MANIFEST_FORMAT_VERSION` (5)
   - Mirrored copies / consumers: `protocol/remote/v3/generated/native/native-bindings.json` and Swift/Kotlin trees
   - Old artifacts: Regenerate; stale, missing, or extra members fail the check.
 - **Native parity ledger**
@@ -561,23 +578,23 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
   - Mirrored copies / consumers: Generated manifest inventory
   - Old artifacts: A protocol change or inventory change invalidates the ledger until reviewed.
 - **Native E2E ledger and operation map**
-  - Version constant: `tests/native-e2e/harness/versions.ts` `NATIVE_E2E_LEDGER_FORMAT_VERSION`, `NATIVE_E2E_OPERATION_MAP_VERSION`
+  - Version constant: `tests/native-e2e/harness/versions.ts` `NATIVE_E2E_LEDGER_FORMAT_VERSION` (2), `NATIVE_E2E_OPERATION_MAP_VERSION` (1)
   - Mirrored copies / consumers: `tests/native-e2e/harness/operation-map.json`
   - Old artifacts: Regenerate and review the committed map when inventory or hash derivation changes.
 - **SSH runtime build manifest**
-  - Version constant: `src/shared/sshRuntimeManifest.ts` `SSH_RUNTIME_MANIFEST_VERSION`
+  - Version constant: `src/shared/sshRuntimeManifest.ts` `SSH_RUNTIME_MANIFEST_VERSION` (6)
   - Mirrored copies / consumers: Source declaration, resource inventory, archive builders and packaging
   - Old artifacts: V4 adds a closed `pty-job-owner` resource kind. V5 retires the `supervisor` entry (`supervisor.cjs`) in favor of the Class 3 `sidecarEntry` (`sidecarEntry.cjs`). V6 retires `claudeSdkProbeWorker` (`claudeSdkProbeWorker.mjs`). Prior closed readers refuse newer versions; legacy v4/v5 manifests are refused before cache/staging effects. Native source, helper bytes and staged resource hashes must agree. Future declarations refuse before cache/staging effects.
 - **Preassembled SSH runtime archive**
-  - Version constant: `native/hostd/src/managed_ssh/bundle.rs` (`ArchiveManifest.format_version`) and `scripts/build-ssh-runtime-archive.mjs` `SSH_RUNTIME_ARCHIVE_FORMAT_VERSION`
+  - Version constant: `native/hostd/src/managed_ssh/bundle.rs` (`ArchiveManifest.format_version`) and `scripts/build-ssh-runtime-archive.mjs` `SSH_RUNTIME_ARCHIVE_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: `native/hostd/src/managed_ssh/bundle.rs`, `scripts/build-ssh-runtime-archive.mjs`
   - Old artifacts: Unknown generations fail loudly; a stale `sourceHash` falls back to staging.
 - **Server native overlay**
-  - Version constant: `scripts/prepare-server-native.mjs` `OVERLAY_FORMAT_VERSION` (`overlay.json`)
+  - Version constant: `scripts/prepare-server-native.mjs` `overlay.json` `formatVersion` (1)
   - Mirrored copies / consumers: Reader `scripts/server-native-overlay.mjs`, used by `src/server/serverNativeOverlay.ts`
-  - Old artifacts: Readers keep accepting older formats.
+  - Old artifacts: The reader accepts a `targets` list or the older single-target shape.
 - **Standalone server artifact metadata**
-  - Version constant: `scripts/server-artifact-metadata.mjs` `SERVER_ARTIFACT_METADATA_VERSION`
+  - Version constant: `scripts/server-artifact-metadata.mjs` `SERVER_ARTIFACT_METADATA_VERSION` (1)
   - Mirrored copies / consumers: `scripts/generate-runtime-manifest.mjs`, `scripts/server-install-qualification.mjs`, release workflows
   - Old artifacts: Unknown formats are refused; a bump needs a migration for published assets.
 - **Launcher runtime manifest**
@@ -585,35 +602,35 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
   - Mirrored copies / consumers: `scripts/generate-runtime-manifest.mjs` (same constants), `packages/poracode-cli/runtime-manifest.json`, release asset `poracode-runtime-manifest.json`
   - Old artifacts: Format 2 pins one self-contained archive per target (`kind: standalone`); releases emit it from the standalone sidecars. The launcher still reads format 1 (host-Node tarball). Each launcher embeds only its own version's manifest. Future formats refuse.
 - **TUI binary distribution manifest**
-  - Version constant: `src/shared/tuiManifest.ts` `TUI_MANIFEST_FORMAT_VERSION` (`resources/tui/manifest.json`, `dist/tui/manifest.json`)
+  - Version constant: `src/shared/tuiManifest.ts` `TUI_MANIFEST_FORMAT_VERSION` (1; `resources/tui/manifest.json`, `dist/tui/manifest.json`)
   - Mirrored copies / consumers: `scripts/build-tui.mjs` generates; `assemble-server-tarball.mjs`/`prepare-desktop-cli.mjs` stage it; `src/server/cliTuiDownload.ts` reads it
   - Old artifacts: The staged manifest is the download trust root; unknown formats are refused as "TUI not available" before any download. A bump needs every stager and the reader updated together.
 - **TUI launch bootstrap**
-  - Version constant: `src/shared/tuiBootstrap.ts` `TUI_BOOTSTRAP_VERSION` (v2 adds the `auth` discriminator: `pairing` vs `session`; v3 adds optional `server` for a paired remote host)
+  - Version constant: `src/shared/tuiBootstrap.ts` `TUI_BOOTSTRAP_VERSION` (3; v2 adds the `auth` discriminator: `pairing` vs `session`; v3 adds optional `server` for a paired remote host)
   - Mirrored copies / consumers: Writer `src/server/cliTui.ts` `createTuiBootstrap`; reader `tui/src/bootstrap.ts` `readTuiBootstrap`
   - Old artifacts: CLI and TUI ship together; either side parsing the wrong version refuses (`UnsupportedTuiBootstrapVersionError`), never degrades — an unknown or future bootstrap exits code 2 before the TUI starts. Pre-upgrade refusal covered in `cliTui.test.ts`/`bootstrap.test.ts`.
 - **TUI persisted owner session**
-  - Version constant: `src/shared/tuiSession.ts` `TUI_SESSION_VERSION` (`<profile>/tui/session.json` for the local host, `<profile>/tui/servers/<id>/session.json` per paired host; 0600; `session.lock` mutex beside each)
+  - Version constant: `src/shared/tuiSession.ts` `TUI_SESSION_VERSION` (1; `<profile>/tui/session.json` for the local host, `<profile>/tui/servers/<id>/session.json` per paired host; 0600; `session.lock` mutex beside each)
   - Mirrored copies / consumers: Writer/reader `tui/src/adapter/connection.ts`; freshness reader `src/server/cliTui.ts`
   - Old artifacts: Unknown or expired payloads are ignored → CLI falls back to a fresh pairing; never silently rewritten. Exit 77 (`TUI_REPAIR_EXIT_CODE`) triggers one re-pair + relaunch. `sessionId` mirrors the additive optional `remoteAccessTokenResultSchema.sessionId` (remote-v3 exchange response): old clients ignore it, old hosts omit it → the CLI skips the exact-id `clients-revoke`; pre-upgrade covered in `cliTui.test.ts`.
 - **TUI saved servers / server switch**
-  - Version constant: `src/shared/tuiServers.ts` `TUI_SERVERS_VERSION` (`<profile>/tui/servers.json`, 0600) and `TUI_SERVER_SWITCH_VERSION` (`<profile>/tui/server-switch.json`, 0600)
+  - Version constant: `src/shared/tuiServers.ts` `TUI_SERVERS_VERSION` (1; `<profile>/tui/servers.json`, 0600) and `TUI_SERVER_SWITCH_VERSION` (1; `<profile>/tui/server-switch.json`, 0600)
   - Mirrored copies / consumers: Writers: `src/server/cliTui.ts` (`--pair` saves a server) and the TUI plugin (`tui/src/plugin/servers.ts` writes a switch, exit 78 `TUI_SWITCH_SERVER_EXIT_CODE`); readers: `src/server/cliTui.ts`, `tui/src/adapter/index.ts`
   - Old artifacts: An unknown servers version reads as empty and is never overwritten (`saveTuiServer` refuses); the switch file is consumed and deleted on read, and an invalid one ends the relaunch loop. Server ids derive from the normalized endpoint, so re-pairing replaces a slot. Covered in `tuiServers.test.ts`/`cliTui.test.ts`.
 - **Launcher cache marker and lock**
-  - Version constant: `packages/poracode-cli/lib/cache.mjs` (`.poracode-runtime.json` and lock `formatVersion`)
+  - Version constant: `packages/poracode-cli/lib/cache.mjs` (`.poracode-runtime.json` and lock `formatVersion` 1)
   - Mirrored copies / consumers: —
   - Old artifacts: Unknown or mismatched entries are never replaced; foreign locks are never reclaimed.
 - **Standalone runtime archive**
   - Version constant: `scripts/server-release-install.mjs` `STANDALONE_RUNTIME_FORMAT_VERSION` (2; `STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION` = 1, in-archive `standalone.json`); `scripts/standalone-runtime.mjs` `STANDALONE_ARCHIVE_METADATA_VERSION` (`standalone-<target>.json` sidecar, format 1)
-  - Mirrored copies / consumers: Shipped installer, launcher `packages/poracode-cli/lib/standalone.mjs`, `src/server/serverStandaloneRuntime.ts`, `website/public/install.sh`/`install.ps1`, release workflows
+  - Mirrored copies / consumers: Shipped installer, launcher `packages/poracode-cli/lib/standalone.mjs`, `src/server/serverStandaloneRuntime.ts`, `scripts/build-standalone-archive.mjs`, `scripts/verify-server-tarball-contents.mjs`, `native/poracode-cli/src/standalone.rs`, `website/public/install.sh`/`install.ps1`, release workflows
   - Old artifacts: Additive to the prefix layout: no marker means an npm-installed release. Format 2 carries the native `poracode-cli` binary (`bin/poracode` / `bin/poracode.exe` + `bin/poracode.cmd`) with `runtime: { kind: "native", executable, sha256 }` and zero bundled Node or `node_modules/`. Format-2 readers (`server-release-install.mjs`, `packages/poracode-cli/lib/standalone.mjs`) retain pre-upgrade compatibility for valid legacy format-1 markers (`node: { version, executable: "runtime/..." }`), while unknown/future markers (`>= 3`), escaping paths, missing executables, or mismatched targets fail closed before effects. Sidecar metadata stays format 1 and accepts both format-2 `runtime.runtime.kind === "native"` and legacy format-1 `runtime.node.version`. Launcher cache markers stay format 1.
 - **Frozen stage install closure**
   - Version constant: `scripts/runtime-closure.mjs` (`pinInstalledVersions`, `generateNpmShrinkwrap`)
   - Mirrored copies / consumers: Server tarball and SSH runtime archive
   - Old artifacts: Regenerate both together.
 - **Supervisor code capture**
-  - Version constant: `src/shared/runtimeCodeManifest.ts` `RUNTIME_CAPTURE_PROTOCOL_VERSION`
+  - Version constant: `src/shared/runtimeCodeManifest.ts` `RUNTIME_CAPTURE_PROTOCOL_VERSION` (1)
   - Mirrored copies / consumers: `native/hostd/src/managed_ssh/environment.rs`, `src/build/runtimeDeclarationPlugin.ts`, `scripts/runtime-closure.mjs`
   - Old artifacts: Bump with any declaration or session change.
 
@@ -629,6 +646,8 @@ forward-only to preserve that write boundary after restart.
 
 App Controls thread transfer uses the version-1 `appThreadTransferRequestSchema`
 and `appThreadTransferReplySchema` over a desktop window's private message port.
+Gap (this and the next two paragraphs): the schemas and desktop side exist, but
+the Rust app-controls catalog has no tool that sends these requests.
 The distinct backend-native operation is additive. Older clients time out
 before admitting the request, and the remote transfer contract stays v1.
 
@@ -654,7 +673,7 @@ App Controls live request replies use the additive supervisor-only
 session handle in memory. Older supervisors reject the new name before
 handling any reply. Native and paired request protocols keep their payloads.
 
-Workspace terminal control uses `WORKSPACE_TERMINAL_CONTROL_VERSION` in
+Workspace terminal control uses `WORKSPACE_TERMINAL_CONTROL_VERSION` (1) in
 `src/shared/contracts/workspaceTerminal.ts`. The scoped request is
 supervisor-only. Older supervisors reject its procedure name before accessing
 the PTY. The remote allowlist and existing terminal payloads stay compatible.
@@ -666,248 +685,248 @@ Selected native provider reads use supervisor-only probeSelectedAgent with close
 Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSION in src/shared/hostAdminProtocol.ts), with closed CUSTOM_ACP_AGENTS_VERSION1 commands and JSON metadata (src/shared/contracts/customAcpAgents.ts). Earlier admin1–15 schemas and echoes remain unchanged; old/future envelopes refuse before effects. Every write is computed from the settings authority’s fresh CAS snapshot; same-target revision changes refuse. Existing generic instances, native command scoping and sealed provider environment storage are reused without a settings/DB/cache migration. No supervisor RPC, procedure-map pin, public remote route, outer capability or credential domain changes.
 
 - **Client/host hop**
-  - Version constant: `src/shared/clientHostHop.ts` `CLIENT_HOST_HOP_VERSION`, `PREVIOUS_CLIENT_HOST_HOP_VERSION`
-  - Mirrored copies / consumers: Aliases `PORACODE_CLIENT_RUNTIME_VERSION` (preload), `IPC_PROCEDURE_MAP_VERSION`, `BACKEND_HOST_PROTOCOL_VERSION`
+  - Version constant: `src/shared/clientHostHop.ts` `CLIENT_HOST_HOP_VERSION` (19), `PREVIOUS_CLIENT_HOST_HOP_VERSION` (18)
+  - Mirrored copies / consumers: Aliases `PORACODE_CLIENT_RUNTIME_VERSION` (preload), `IPC_PROCEDURE_MAP_VERSION`, `BACKEND_HOST_PROTOCOL_VERSION`; `native/hostd/src/desktop_ipc/protocol.rs` (19)
   - Old artifacts: Mismatched peers are rejected typed. Additive procedure names only refresh the fingerprint pin in `src/shared/ipc/procedureMapVersion.test.ts`.
 - **Host transport interface**
-  - Version constant: `src/renderer/hostTransport/types.ts` `HOST_TRANSPORT_VERSION`, `PREVIOUS_HOST_TRANSPORT_VERSION`
+  - Version constant: `src/renderer/hostTransport/types.ts` `HOST_TRANSPORT_VERSION` (2), `PREVIOUS_HOST_TRANSPORT_VERSION` (1)
   - Mirrored copies / consumers: In-process `HostTransport` implementations
   - Old artifacts: Bump when the request or subscribe contract changes.
-- **Database read parity fixtures**
-  - Version constant: `src/host/db/databaseReadVersion.testFixtures.ts` `DATABASE_READ_WORKER_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: Test-only SQLite parity and timeout workers
-  - Old artifacts: Fixtures reject stale initialization and response versions. Managed hosts use the native reader.
 - **Native hostd ready line and framed IPC**
   - Version constant: `native/hostd/src/framed_ipc.rs` `FRAMED_IPC_PROTOCOL_VERSION` (1) mirrors `src/shared/ipc/transport/framedIpcTransport.ts`; ready stdout JSON adds `custody` (`hostRootId`, `fencingEpoch`) and optional `framedIpc` (`transport: tcp`, host, port)
   - Mirrored copies / consumers: `native/hostd` stdout consumer; framed IPC peers
   - Old artifacts: Ready JSON keys are additive and older readers ignore them; `framedIpc` is absent unless framed IPC is enabled. The hello handshake rejects a mismatched `protocolVersion` before any request reaches the handler.
 - **Client engine worker**
-  - Version constant: `src/renderer/state/remote/engine/protocol.ts` `CLIENT_ENGINE_PROTOCOL_VERSION`
+  - Version constant: `src/renderer/state/remote/engine/protocol.ts` `CLIENT_ENGINE_PROTOCOL_VERSION` (3)
   - Mirrored copies / consumers: `clientEngineWorker.ts`, `clientEngineHost.ts`
   - Old artifacts: A stale chunk pair answers `protocol-mismatch` and the host falls back.
 - **Supervisor flow control**
-  - Version constant: `src/shared/ipc/events.ts` `SUPERVISOR_EVENT_BACKPRESSURE_VERSION`
-  - Mirrored copies / consumers: `src/host/supervisor/SupervisorClient.ts`
-  - Old artifacts: Controls are sent only to peers that advertised support.
+  - Version constant: `src/shared/ipc/events.ts` `SUPERVISOR_EVENT_BACKPRESSURE_VERSION` (1)
+  - Mirrored copies / consumers: None
+  - Old artifacts: Controls are sent only to peers that advertised support. Gap: the Rust host neither advertises nor handles them.
 - **Canonical admission**
-  - Version constant: `src/shared/canonicalAdmissionProtocol.ts` `CANONICAL_ADMISSION_VERSION`
+  - Version constant: `src/shared/canonicalAdmissionProtocol.ts` `CANONICAL_ADMISSION_VERSION` (2)
   - Mirrored copies / consumers: `canonicalAdmissionVersions` capability in `src/shared/ipc/events.ts`
-  - Old artifacts: Capability-gated; older peers keep earlier semantics.
+  - Old artifacts: Capability-gated; older peers keep earlier semantics. Gap: the Rust host does not advertise the capability.
 - **Workspace runtime launch**
-  - Version constant: `src/shared/threadWorkspaceRuntimeProtocol.ts` `THREAD_WORKSPACE_RUNTIME_VERSION`, `CONTROLLED_WORKSPACE_RUNTIME_VERSION`
-  - Mirrored copies / consumers: Host and supervisor
-  - Old artifacts: Separate closed private v1 legacy and v2 controlled launch requests. Support is bound to the current supervisor incarnation; v2 preserves the reserved operation ID and carries host-authorized workspace scope. Unsupported or future peers refuse before launch; public thread/admin schemas and procedure-map versions are unchanged.
+  - Version constant: `src/shared/threadWorkspaceRuntimeProtocol.ts` `THREAD_WORKSPACE_RUNTIME_VERSION` (1), `CONTROLLED_WORKSPACE_RUNTIME_VERSION` (3)
+  - Mirrored copies / consumers: None
+  - Old artifacts: Closed private requests; unsupported or future peers refuse before launch. Gap: nothing in the Rust host or TypeScript sends or handles them.
 - **Settings transactions**
-  - Version constant: `src/shared/settingsTransactions.ts` `SETTINGS_TRANSACTION_VERSION`
-  - Mirrored copies / consumers: `src/shared/ipc/procedures/settings.ts`
+  - Version constant: `src/shared/settingsTransactions.ts` `SETTINGS_TRANSACTION_VERSION` (1)
+  - Mirrored copies / consumers: `src/shared/ipc/procedures/settings.ts`, `native/hostd/src/settings_authority.rs`, `desktop_ipc/service_rpc.rs`
   - Old artifacts: Revisions are not persisted and are invalid across authority lifetimes.
 - **Remote HTTP bridge**
-  - Version constant: `src/shared/remote/httpBridgeProtocol.ts` `REMOTE_HTTP_BRIDGE_VERSION`
+  - Version constant: `src/shared/remote/httpBridgeProtocol.ts` `REMOTE_HTTP_BRIDGE_VERSION` (3); `native/hostd/src/remote_http_bridge.rs` `PROTOCOL_VERSION` (3)
   - Mirrored copies / consumers: `src/shared/remote/httpBridgeValidation.ts`, `src/main/preload.ts`
   - Old artifacts: Exact handshake; mismatch fails closed.
 - **SSH environment runtime**
-  - Version constant: `BackendHostProtocol` v5 (`DesktopInitConfig.environmentAssets`) and `native/hostd/src/managed_ssh/environment.rs` `SSH_ENVIRONMENT_PROTOCOL_VERSION` (standalone `--ssh-environment-v1` mode)
+  - Version constant: `src/shared/backendHostProtocol.ts` `DesktopInitConfig.environmentAssets` (carried by the hop version) and `native/hostd/src/managed_ssh/environment.rs` `SSH_ENVIRONMENT_PROTOCOL_VERSION` (1; standalone `--ssh-environment-v1` mode)
   - Mirrored copies / consumers: `src/shared/backendHostProtocol.ts`, `native/hostd/src/desktop_ipc/`, `native/hostd/src/managed_ssh/environment.rs`
   - Old artifacts: Desktop SSH runs natively inside `poracode-hostd` (`ManagedSshService`) over `BackendHostProtocol`; additive optional fields in `environmentAssets` keep older desktop callers working without a protocol bump.
 - **Local host control**
-  - Version constant: `src/shared/hostControlProtocol.ts` `HOST_CONTROL_PROTOCOL_VERSION`, `HOST_CONTROL_DISCOVERY_VERSION`, `hostServiceCapabilitiesSchema`
-  - Mirrored copies / consumers: Desktop and headless describe builders; native describe decoders
+  - Version constant: `src/shared/hostControlProtocol.ts` `HOST_CONTROL_PROTOCOL_VERSION` (2), `HOST_CONTROL_DISCOVERY_VERSION` (1), `hostServiceCapabilitiesSchema`
+  - Mirrored copies / consumers: Desktop and headless describe builders; `native/poracode-cli/src/status.rs`
   - Old artifacts: Literal version check; capability flags default to false when omitted.
 - **Remote protocol**
-  - Version constant: `src/shared/remote/protocol/core.ts` `PORACODE_REMOTE_PROTOCOL_VERSION`
+  - Version constant: `src/shared/remote/protocol/core.ts` `PORACODE_REMOTE_PROTOCOL_VERSION` (17); `native/hostd/src/lib.rs`, `native/poracode-cli/src/doctor.rs` `REMOTE_PROTOCOL_VERSION` (17)
   - Mirrored copies / consumers: Desktop and headless servers, renderer, PWA, iOS, Android, SSH helper, generated contract, stored-pairing lists
   - Old artifacts: Additive optional fields and negotiated capabilities stay within a version; regenerate contract artifacts together. Protocol 16 raises crew limits (roles 6 -> 64, role parallel 4 -> 32, saved crews 24 -> 500) and protocol 17 raises role parallel 32 -> 64, moving `sourceHash` and Kotlin shards 152 -> 154 while `manifestHash` and Swift 182 stay unchanged; generated native validators compile those maxima in, so exact-match pairing keeps a v15 client from receiving larger crews. Terminal-watch ready results and v2 baseline chunks may carry additive optional `repliesFromCursor`; older clients strip it and keep suppressing replies for the whole baseline; older hosts omit it; no protocol or cursor-sync version bump.
 - **Thread runtime selection**
-  - Version constant: `src/shared/remote/protocol/threadRuntimeSelection.ts` v1
+  - Version constant: `src/shared/remote/protocol/threadRuntimeSelection.ts` `REMOTE_THREAD_RUNTIME_SELECTION_VERSION` (1)
   - Mirrored copies / consumers: Live descriptor, remote HTTP clients, browser/managed loopback, TUI, native launch transports, generated mirrors
   - Old artifacts: Introduced within remote protocol 15; protocol 16 leaves it unchanged, and crew bindings v2 and v3 both count as explicit selections. Explicit runtime starts require a live v1 advertisement and use dedicated versioned paths that previous hosts cannot dispatch. Ordinary starts, SSH launcher discovery, pairing, and saved native imports stay on the base routes. SQLite migration 81 keeps old SDK references byte-for-byte, marks retired Cursor references and Cursor history without a reference as unavailable, and migrates unsent drafts.
 - **Remote capability versions**
   - Version constant: `src/shared/remote/protocol/core.ts` capability constants (`TERMINAL_CURSOR_SYNC_*`, `REMOTE_*_VERSION`)
-  - Mirrored copies / consumers: Server support lists such as `src/host/remote/server/terminalCursorSync.ts`
+  - Mirrored copies / consumers: Server support lists such as `native/hostd/src/ws_scoping.rs` (`TERMINAL_CURSOR_SYNC_VERSION` 1, `_V2_VERSION` 2) and `http_v3/session.rs`; `src/shared/remote/terminalCursorSync.ts`
   - Old artifacts: Absent capability means legacy behavior; a changed meaning needs a new version.
 - **Device workspace sessions**
-  - Version constant: `src/shared/deviceWorkspace.ts` `DEVICE_WORKSPACE_VERSION`
+  - Version constant: `src/shared/deviceWorkspace.ts` `DEVICE_WORKSPACE_VERSION` (1); `native/hostd/src/device_workspace.rs`
   - Mirrored copies / consumers: Optional descriptor capability, thread-scoped HTTP routes, renderer, generated remote/native contracts
   - Old artifacts: Negotiated versions and host generations fail closed. Leases and captures are ephemeral.
 - **Device agent authorization**
   - Version constant: `src/shared/deviceWorkspaceAgentProof.ts` `device-v1` proof prefix
-  - Mirrored copies / consumers: Host-held signing key, supervisor app-controls launch URLs, device MCP tools, bundled Devices plugin
-  - Old artifacts: Unsigned clients retain existing tools. Device proofs bind one thread to the current host generation. The enabled Devices plugin and the attached session's access mode authorize tools without a separate agent prompt; explicit legacy refusals remain valid.
+  - Mirrored copies / consumers: Bundled Devices plugin
+  - Old artifacts: Gap: nothing in the Rust host mints or checks `device-v1` proofs.
 - **Detached device preview window**
   - Version constant: `src/shared/devicePreviewWindow.ts` `DEVICE_PREVIEW_WINDOW_NAME`, `DEVICE_PREVIEW_WINDOW_URL`
   - Mirrored copies / consumers: Main-window admission, renderer-owned same-origin portal
   - Old artifacts: Exact versioned blank URL and frame name only; secondary windows, navigation and nested popups are denied. No device lease or persisted state is transferred.
 - **Device live preview**
-  - Version constant: `src/shared/devicePreview.ts` `DEVICE_PREVIEW_VERSION` (1), `dwp1_` one-use tickets
+  - Version constant: `src/shared/devicePreview.ts` `DEVICE_PREVIEW_VERSION` (1), `dwp1_` one-use tickets; `native/hostd/src/device_workspace.rs`, `device_preview.rs`
   - Mirrored copies / consumers: Optional lenient `deviceWorkspace.livePreview`, enumerated `/preview/v1` HTTP routes (including POST `close`), feature-only input/credit WS channels, shared client and generated/native contracts
   - Old artifacts: Snapshot-v1 readers strip the optional field. Each open/reconnect binds host generation, thread, principal, lease, preview ID and channel; a stale close cannot retire a replacement. Remote14/strict host-control2 and global media framing stay unchanged.
 - **Device Hub deployed artifact**
-  - Version constant: `src/shared/deviceHubArtifact.ts` `DEVICE_HUB_ARTIFACT_VERSION` (3), `DEVICE_HUB_CLIENT_ADAPTER_VERSION` (3)
+  - Version constant: `src/shared/deviceHubArtifact.ts` `DEVICE_HUB_ARTIFACT_VERSION` (3), `DEVICE_HUB_CLIENT_ADAPTER_VERSION` (3); `native/hostd/src/device_workspace/artifact.rs` (checks both)
   - Mirrored copies / consumers: `scripts/prepare-device-hub.mjs`, isolated Hub0.23.2 frozen package lock, public client1.12.2 maintained package patch, native-patch1 module/receipt, bootstrap, package/source/patch/scrcpy hashes and platform/runtime-ABI qualification
   - Old artifacts: Missing, pre-adapter, future, modified or unqualified artifacts cannot advertise live preview. Runtime never installs, downloads or compiles helpers. Native qualification is platform/ABI-specific.
 - **Remote bounded reads and notices**
-  - Version constant: `src/shared/remote/catalogReadContract.ts` `CATALOG_READS_CAPABILITY`; `src/shared/remote/protocol/runtimeHistoryNotice.ts`
+  - Version constant: `src/shared/remote/catalogReadContract.ts` `CATALOG_READS_CAPABILITY` (`bounded-v1`), also in `native/hostdb-writer/src/reader.rs`; `src/shared/remote/protocol/runtimeHistoryNotice.ts`
   - Mirrored copies / consumers: Opaque cursor prefixes in `historyReadContract.ts`
   - Old artifacts: A changed cursor or token meaning needs a new prefix or token, never a silent downgrade.
 - **Remote thread command variants**
   - Version constant: `src/shared/contracts/thread.ts` `remoteThreadCommandSchema`
-  - Mirrored copies / consumers: `src/host/remote/server/threadCommands.ts`, generated bindings, native encoders
+  - Mirrored copies / consumers: `native/hostd/src/http_v3/threads/commands.rs`, generated bindings, native encoders
   - Old artifacts: Older hosts must reject unknown variants before any mutation.
 - **Environment auth-authority marker**
   - Version constant: `src/shared/environments.ts` `ENVIRONMENT_AUTH_AUTHORITY_HEADER`
   - Mirrored copies / consumers: Parent environment proxy
   - Old artifacts: A parent without the marker is a supported degraded mode; clients fail closed.
 - **Relay framing**
-  - Version constant: `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `native/hostd/src/relay_host.rs` and `native/relay-server/`
+  - Version constant: `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION` (3)
+  - Mirrored copies / consumers: `native/hostd/src/relay_client.rs` and `native/relay-server/src/protocol.rs` (both 3)
   - Old artifacts: Update both sides together.
 - **Browser-forward origins and cookies**
-  - Version constant: `native/relay-server/src/forward.rs` / `native/hostd/src/relay_host.rs`, `FORWARD_ORIGIN_SESSION_COOKIE_NAME`, and relay cookie names in `relayProtocol.ts`
+  - Version constant: `native/hostd/src/forward_auth.rs` `COOKIE_NAME` (`__Host-poracode-forward`); `relayProtocol.ts` `RELAY_FORWARD_SESSION_COOKIE_NAME` (`lc_forward`), `RELAY_ROUTING_COOKIE_NAME` (`lc_relay`, also in `native/relay-server/src/server.rs`)
   - Mirrored copies / consumers: Browser cookie jars and origin storage outlive deploys
   - Old artifacts: Never rename or reuse; previously served origins stay reserved.
 - **CLI hook event protocol**
-  - Version constant: `src/shared/contracts/agentEvent.ts` `PROTOCOL_VERSION`, `MIN_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `native/poracode-hook/src/lib.rs`, OpenCode forwarder, `src/supervisor/runtime/hookIngress.ts`, WSL bridge
+  - Version constant: `src/shared/contracts/agentEvent.ts` `PROTOCOL_VERSION` (1), `MIN_PROTOCOL_VERSION` (1); same pair in `native/crates/poracode-hook-contract/src/lib.rs`
+  - Mirrored copies / consumers: `native/poracode-hook/src/lib.rs` `HOOK_PROTOCOL_VERSION` (1), OpenCode forwarder, `native/hostd/src/lib.rs` `AGENT_EVENT_PROTOCOL_VERSION` (1), `native/hostd/src/managed_supervisor/hook.rs`, WSL bridge
   - Old artifacts: Raise the minimum only when deliberately dropping compatibility.
 - **Chrome sidebar bootstrap**
-  - Version constant: `src/shared/chromeSidebarProtocol.ts` `CHROME_SIDEBAR_PROTOCOL_VERSION`; `chrome-extension/manifest.json` `version`
-  - Mirrored copies / consumers: `chrome-extension/background.js`, `src/host/browser/external/ChromeBridgeServer.ts`
+  - Version constant: `src/shared/chromeSidebarProtocol.ts` `CHROME_SIDEBAR_PROTOCOL_VERSION` (2); `chrome-extension/manifest.json` `version`
+  - Mirrored copies / consumers: `chrome-extension/background.js`, `src/main/browser-host/external/ChromeBridgeServer.ts`
   - Old artifacts: Old hosts get a localized upgrade hint; unknown sidebar versions receive no credentials. The replaced-connection close code (`CHROME_BRIDGE_REPLACED_CLOSE_CODE`) is additive: an older extension treats it as an ordinary close, and an older host never sends it, so 0.2.3 then reconnects as before. `CHROME_SIDEBAR_EXTENSION_IDS` lists the Chrome Web Store ID first (the manifest `key`) and keeps the development key's ID for unpacked 0.2.x installs; store installs get chat credentials only from apps that list the store ID.
 - **Scoped ACP authentication**
-  - Version constant: `src/shared/contracts/agent.ts` `ACP_AUTHENTICATION_CONTROL_VERSION`
+  - Version constant: `src/shared/contracts/agent.ts` `ACP_AUTHENTICATION_CONTROL_VERSION` (1); `native/hostd/src/native_supervisor/detection_usage.rs`
   - Mirrored copies / consumers: Host and supervisor use distinct local `controlAcpAuthentication`; signals stay in-process
   - Old artifacts: Closed version-1 start/cancel envelope. Old peers reject the new name before auth; future versions refuse. Legacy auth, remote allowlist and hop stay valid.
 - **Controlled integration OAuth**
-  - Version constant: `src/shared/contracts/mcpAuthentication.ts` `MCP_AUTHENTICATION_CONTROL_VERSION`
+  - Version constant: `src/shared/contracts/mcpAuthentication.ts` `MCP_AUTHENTICATION_CONTROL_VERSION` (1); `native/hostd/src/native_supervisor/mcp.rs`
   - Mirrored copies / consumers: Supervisor-only `controlMcpAuthentication`; local admin v11 and CLI login JSON
   - Old artifacts: Closed format 1 start/wait/cancel with UUID and exact target echoes. Wait binds account identity; cancel joins actual requests/listeners. Signals and credential keys stay supervisor-owned. Old peers reject the new name before effects; future versions/fields refuse. Legacy MCP/plugin RPCs, remote allowlist, hop18 and credential stores stay unchanged.
 - **Controlled thread execution**
-  - Version constant: `src/shared/contracts/threadExecution.ts` `THREAD_EXECUTION_CONTROL_VERSION`
+  - Version constant: `src/shared/contracts/threadExecution.ts` `THREAD_EXECUTION_CONTROL_VERSION` (2), `THREAD_EXECUTION_RESERVATION_VERSION` (1); same values in `native/hostd/src/native_supervisor/sessions.rs`
   - Mirrored copies / consumers: Supervisor-local `controlThreadExecution`, outside the remote allowlist
-  - Old artifacts: Closed version 1 prepare/start/cancel with supervisor-minted operation IDs. Reservations exclude conflicting input/replacement until confirmed startup and runtime retirement are joined. Old supervisors reject the distinct name before effects; legacy thread schemas, hop 18, local admin v1–v13 and public routes remain unchanged. Distinct supervisor-local reserveThreadExecution uses closed THREAD_EXECUTION_RESERVATION_VERSION1 with a caller UUID and exact thread ID. Prepare/cancel reuse the execution registry and bounded completed receipts; cancel-before-prepare blocks a late duplicate within retained custody. Legacy control1 requests/results remain unchanged. Old peers reject the new name before effects; it stays outside the remote allowlist and hop18 remains compatible.
+  - Old artifacts: Closed prepare/start/cancel with supervisor-minted operation IDs. Reservations exclude conflicting input/replacement until confirmed startup and runtime retirement are joined. Old supervisors reject the distinct name before effects; legacy thread schemas, hop 18, local admin v1–v13 and public routes remain unchanged. Distinct supervisor-local reserveThreadExecution uses closed THREAD_EXECUTION_RESERVATION_VERSION1 with a caller UUID and exact thread ID. Prepare/cancel reuse the execution registry and bounded completed receipts; cancel-before-prepare blocks a late duplicate within retained custody. Legacy control1 requests/results remain unchanged. Old peers reject the new name before effects; it stays outside the remote allowlist and hop18 remains compatible.
 - **Local host administration**
-  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_VERSION`, `HOST_ADMIN_V2_VERSION`, `HOST_ADMIN_V3_VERSION`, `HOST_ADMIN_V4_VERSION`, `HOST_ADMIN_V5_VERSION`, `HOST_ADMIN_V6_VERSION`, `HOST_ADMIN_V7_VERSION`, `HOST_ADMIN_V8_VERSION`, `HOST_ADMIN_V9_VERSION`, `HOST_ADMIN_V10_VERSION`, `HOST_ADMIN_V11_VERSION`, `HOST_ADMIN_V12_VERSION`, `HOST_ADMIN_V13_VERSION`, `HOST_ADMIN_V14_VERSION`, `HOST_ADMIN_V15_VERSION`, `HOST_ADMIN_V16_VERSION`, `HOST_ADMIN_V17_VERSION`, `HOST_ADMIN_V18_VERSION`, `HOST_ADMIN_V19_VERSION`, `HOST_ADMIN_V20_VERSION`, `HOST_ADMIN_V21_VERSION`
+  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_VERSION` (1) and `HOST_ADMIN_V2_VERSION` to `HOST_ADMIN_V24_VERSION`; `native/hostd/src/host_admin.rs` accepts 1-24
   - Mirrored copies / consumers: Local authenticated owner control, CLI and headless administration
   - Old artifacts: Closed v1–v8 schemas remain accepted unchanged. V3 guards interactive profile edits; v4 provides public inventories; v5 checks profile creation before hidden input; v6 changes saved MCP enabled state/removal; v7 adds full saved-user MCP definitions and host-revision-checked replacement; v8 adds persisted-thread metadata and confirmed runtime closure. Separate closed v9 checks MCP creation metadata/storage before hidden input; final definition writes remain v7 and recheck current state. Closed v10 adds plugin account metadata/selection/logout and saved-user MCP OAuth status/revision-checked logout; prior versions remain unchanged. Closed v11 adds controlled integration start/wait/cancel. Closed v12 adds catalog/package operations and plugin enable policy, with reviewed digest checks and public metadata format 1; earlier command schemas stay closed. Closed v13 adds bounded persisted-session snapshot start/read/cancel; v1–v12 stay closed unchanged. Replies echo the requested inner version; old/future versions refuse before effects. Outer operations/capabilities remain unchanged. Closed v14 registers/inspects local projects; v15 owns held CLI runs; v16 manages custom native ACP registration; v17 reads passive provider observations or explicitly refreshes the selected environment; v18 changes saved session metadata using confirmed closure and a fresh owner-guarded narrow write. Closed v19 prepares exact saved-session continuation; earlier v1-v18 schemas/results remain accepted unchanged and echoed by requested version. Closed v20 registers an explicit native directory and prepares run options or a task through the same owner; v1-v19 stay unchanged. Its format-1 directory selection wraps the existing project metadata and options/run result. Closed v21 opts into native run file custody with distinct project/directory/resume preparation actions; older schemas stay closed and reject before effects. Metadata-only preparation and bounded descriptor reads/copies use the existing attachment storage and prompt/history segments; output/directory formats remain 1. No public route, outer capability, settings/DB or credential-store change.
 - **Controlled CLI run output**
-  - Version constant: `src/shared/contracts/hostRun.ts` `HOST_RUN_FORMAT_VERSION`
+  - Version constant: `src/shared/contracts/hostRun.ts` `HOST_RUN_FORMAT_VERSION` (1), `HOST_RUN_TOOL_EVENT_FORMAT_VERSION` (2)
   - Mirrored copies / consumers: Local owner, CLI stdout/automation
   - Old artifacts: Closed local-admin v15 prepare/start/read/cancel; a held start request owns cancellation and joined retirement. Printed format 1 uses bounded cursor chunks and explicit replacement/completion records. Earlier admin versions, outer capabilities, public routes and credential domains remain unchanged. Exact saved-session preparation uses distinct closed admin19; start/read/cancel and printed output format1 remain admin15-compatible. It preserves the stored provider-owned session reference, configuration and metadata; unknown/future data, busy or changed selections refuse without fallback.
 - **CLI session export**
-  - Version constant: `src/shared/contracts/sessionExport.ts` `SESSION_EXPORT_FORMAT_VERSION`; `src/server/sessionExportProtocol.ts` `SESSION_EXPORT_WORKER_VERSION`
-  - Mirrored copies / consumers: Local admin v13, read-only snapshot child and exported JSON
-  - Old artifacts: Closed worker protocol 1 admits only exact export identity/version; exported JSON format 1 contains one committed persisted-thread snapshot. CLI verifies bounded chunk identities, offsets and SHA256 before exclusive file publication. No import, DB/settings or public remote change.
+  - Version constant: `src/shared/contracts/sessionExport.ts` `SESSION_EXPORT_FORMAT_VERSION` (1)
+  - Mirrored copies / consumers: `native/hostdb-writer/src/export_session.rs` (`--export-session`), `src/server/sessionExportProtocol.ts`, local admin v13 and exported JSON
+  - Old artifacts: Exported JSON format 1 contains one committed persisted-thread snapshot. The export child reports progress as unversioned JSON lines. CLI verifies bounded chunk identities, offsets and SHA256 before exclusive file publication. No import, DB/settings or public remote change.
 - **CLI guided MCP creation preflight**
-  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INVENTORY_FORMAT_VERSION`, `hostAdminMcpCreationCheckSchema`
+  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INVENTORY_FORMAT_VERSION` (1), `hostAdminMcpCreationCheckSchema`
   - Mirrored copies / consumers: Local admin v9 and guided `mcp add`
   - Old artifacts: Closed format1/saved-user acknowledgement checks only the selected ID/name and storage capability. It carries no transport/secret values and is not a reservation. Mismatched/private/future replies refuse before hidden input. V7 explicit file/stdin writes and format2 commit acknowledgements remain unchanged.
 - **CLI persisted session administration**
-  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_SESSION_FORMAT_VERSION`
+  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_SESSION_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Local admin v8, `sessions list/inspect/stop --json`
   - Old artifacts: Format 1 bodies use persisted-profile scope, curated metadata, opaque existing database cursors and explicit confirmed retirement. Private configuration/provider session identities, future bodies and mismatched selected IDs refuse rather than being printed. History and database schemas remain unchanged.
 - **CLI resolved launch configuration**
-  - Version constant: `src/server/cliConfigure.ts` `CLI_EFFECTIVE_CONFIG_VERSION`
+  - Version constant: `src/server/cliConfigure.ts` `CLI_EFFECTIVE_CONFIG_VERSION` (1)
   - Mirrored copies / consumers: `configure --effective --json`, operator scripts
   - Old artifacts: New format 1 view; scripts check its formatVersion. Saved configuration, existing --show and local-admin request versions remain unchanged.
 - **CLI detailed running-owner status**
-  - Version constant: `src/server/cliStatus.ts` `CLI_STATUS_DETAILS_FORMAT_VERSION`
+  - Version constant: `src/server/cliStatus.ts` `CLI_STATUS_DETAILS_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: `status --details --json`, operator scripts
   - Old artifacts: New format 1 / running-owner view uses existing authenticated describe/status with captured expectedGeneration. Basic status JSON stays unchanged; unsupported owners refuse the detailed operation. No host-control operation, capability or wire version changes.
 - **CLI shell completion**
-  - Version constant: `packages/poracode-cli/lib/completion.mjs` `CLI_COMPLETION_VERSION`
+  - Version constant: `packages/poracode-cli/lib/completion.mjs` `CLI_COMPLETION_VERSION` (1)
   - Mirrored copies / consumers: Launcher and bundled server, generated Bash/Zsh/Fish/PowerShell scripts, `completion --json`
   - Old artifacts: Closed query/catalog version 1 is independent of host administration. Scripts validate the response header; unknown query versions refuse before runtime/profile/owner effects. Query words are data, not CLI operations. Both entrypoints use the same source; script versions derive from the constant.
 - **Desktop CLI bootstrap**
-  - Version constant: `packages/poracode-cli/lib/desktopBundle.mjs` `DESKTOP_CLI_BOOTSTRAP_VERSION`, mirrored by `src/server/cli.ts` `DESKTOP_CLI_INTEGRATION_VERSION` and `desktopBundle.d.mts`
+  - Version constant: `packages/poracode-cli/lib/desktopBundle.mjs` `DESKTOP_CLI_BOOTSTRAP_VERSION` (1), mirrored by `src/server/cli.ts` `DESKTOP_CLI_INTEGRATION_VERSION` (1) and `desktopBundle.d.mts`
   - Mirrored copies / consumers: `scripts/prepare-desktop-cli.mjs`, packaged `desktop-cli/manifest.json`, generated command and bootstrap, private in-process `runDesktopCli` entry
   - Old artifacts: New closed format 1 binds channel, command, app/Electron versions, selected executable and hashed first-party files. Its prospective command policy is poracode for Stable and poracode-next for Nightly; mismatched names refuse without rewriting old metadata. Profile namespaces stay unchanged. Unsupported/mixed/future metadata or entry versions refuse before delegation; no runtime download fallback. Verified code is retained through an in-process Node loader for lazy imports; the entry retains the verified build identity without serializing it into env or IPC. Existing prefix layout 1, host-control/admin protocols and native-service registration remain unchanged. PATH registration is separate.
 - **Desktop CLI command registration**
-  - Version constant: `src/main/desktopCliRegistration.ts` `DESKTOP_CLI_REGISTRATION_VERSION`, `build/desktop-cli.nsh` `PORACODE_CLI_REGISTRATION_VERSION`
+  - Version constant: `src/main/desktopCliRegistration.ts` `DESKTOP_CLI_REGISTRATION_VERSION` (1), `build/desktop-cli.nsh` `PORACODE_CLI_REGISTRATION_VERSION` (1)
   - Mirrored copies / consumers: macOS OS-local JSON under appData; Windows registry32 `HKCU\Software\Poracode\DesktopCli\<channel>\Registration`; staged NSIS channel/command/hash constants
   - Old artifacts: Separate closed OS format 1 readers record binding custody, installation UUID and native account. macOS records uid, selected executable, launcher path/hash and symlink. Windows records SID, prepared/installed/removing state, selected prefix/command/hash, whether the PATH entry was added and the original value kind/presence. Future/foreign/partial layouts refuse; removals preserve unrelated bytes. No host-profile/service/credential format changes.
 - **CLI public inventories**
-  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INVENTORY_FORMAT_VERSION`
+  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INVENTORY_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Local admin projections, `plugins list/refresh --json`, `mcp list/inspect --json`, `providers drivers --json`
   - Old artifacts: Format 1 bodies carry formatVersion independently of inner admin v4/v5. Existing v4 body schemas stay unchanged. Earlier/future formats and unknown private fields refuse instead of printing raw configuration.
 - **CLI integration accounts**
-  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INTEGRATION_ACCOUNT_FORMAT_VERSION`
+  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_INTEGRATION_ACCOUNT_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Local admin v10; `plugins accounts` and `mcp auth` metadata/acknowledgements
   - Old artifacts: Closed format 1 separates plugin-service-accounts from saved-user-oauth. Private/future/mismatched replies refuse without retry; no credential-store or outer-protocol change.
 - **CLI catalog administration**
-  - Version constant: `src/shared/contracts/hostPluginCatalog.ts` `HOST_ADMIN_CATALOG_FORMAT_VERSION`
+  - Version constant: `src/shared/contracts/hostPluginCatalog.ts` `HOST_ADMIN_CATALOG_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Local admin v12, CLI catalog/package/enable commands
   - Old artifacts: Closed format 1 echoes the exact command and global scope. Public package reviews omit executable arguments and MCP transport values. Install/update requires a reviewed digest; receipt/account custody remains in the existing supervisor service, and enable preferences use existing settings CAS. No public remote, outer host-control or persisted-store change.
 - **CLI saved MCP changes**
-  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_MCP_CHANGE_FORMAT_VERSION`
+  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_MCP_CHANGE_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: Local admin v6, `mcp enable/disable/remove --json`
   - Old artifacts: Format 1 confirms only the saved-user change/ID/enabled flag. Future/private/mismatched result bodies refuse output without retry. Existing settings and inventory formats stay unchanged.
 - **CLI saved MCP definitions**
-  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_MCP_DEFINITION_FORMAT_VERSION`
+  - Version constant: `src/shared/hostAdminProtocol.ts` `HOST_ADMIN_MCP_DEFINITION_FORMAT_VERSION` (2)
   - Mirrored copies / consumers: Local admin v7, `mcp add/configure --json`
   - Old artifacts: Format 2 confirms only the saved-user add/configure change and ID. Old v6 format 1 remains unchanged. Private/future/mismatched bodies refuse output without retry; MCP configuration/OAuth and settings formats remain unchanged.
 - **Locked Computer Use socket**
-  - Version constant: `native/locked-computer-use/src/lcu_logic.h` `LCU_PROTOCOL_VERSION` (v1: `CONSUME 1`, `ALLOW 1 …`, `DENY 1 …`)
+  - Version constant: `native/locked-computer-use/src/lcu_logic.h` `LCU_PROTOCOL_VERSION` (1: `CONSUME 1`, `ALLOW 1 …`, `DENY 1 …`)
   - Mirrored copies / consumers: Helper `native/computer-use-helper/src/backend/macos/locked_use/socket.rs`; installed plug-in bundles
   - Old artifacts: Closed v1. The plug-in denies any other version, malformed or oversized line; the helper answers unknown requests with a `DENY`. A new version needs a new request verb version and must keep denying on mismatch, because an installed plug-in outlives app updates.
 - **WSL bridge**
-  - Version constant: `native/wslexec/src/bridge.rs` `BRIDGE_VERSION` and `src/supervisor/wsl/bridge/nativeLaunch.ts` `NATIVE_BRIDGE_VERSION`
+  - Version constant: `native/wslexec/src/bridge.rs` `BRIDGE_VERSION` (`3.0.0`), `--bridge-v1`
   - Mirrored copies / consumers: Hook `PROTOCOL_VERSION` inside the bridge
-  - Old artifacts: Bump on every behavior, endpoint, auth, or wire change so deployed copies are replaced.
+  - Old artifacts: Bump on every behavior, endpoint, auth, or wire change so deployed copies are replaced. Gap: the Rust host does not start the bridge.
 - **WSL staging worker**
-  - Version constant: `src/supervisor/wsl/staging/protocol.ts` `WSL_STAGING_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `src/supervisor/wsl/staging/worker.ts`
-  - Old artifacts: Exact-match handshake; a stale worker fails closed.
+  - Version constant: `native/hostd/src/native_supervisor/wsl.rs` `--wsl-staging-v1` mode (also a `--hello` capability)
+  - Mirrored copies / consumers: Content-keyed helper generations
+  - Old artifacts: A changed request shape needs a new mode name. Gap: no TypeScript caller uses the mode.
 - **Cursor SDK worker**
-  - Version constant: `src/supervisor/agents/cursor/sdkWorkerProtocol.ts` `CURSOR_SDK_WORKER_PROTOCOL_VERSION`
+  - Version constant: `src/supervisor/agents/cursor/sdkWorkerProtocol.ts` `CURSOR_SDK_WORKER_PROTOCOL_VERSION` (9)
   - Mirrored copies / consumers: Staged WSL helper copy
   - Old artifacts: A stale staged copy must fail the handshake.
+- **Node sidecar**
+  - Version constant: `src/supervisor/sidecar/sidecarEntry.ts` and `native/crates/poracode-supervisor/src/sidecar.rs` `SIDECAR_PROTOCOL_VERSION` (5)
+  - Mirrored copies / consumers: `native/hostd/src/native_supervisor/sidecar_host.rs`, `sidecarEntry.cjs`
+  - Old artifacts: Exact-match handshake; the host and the bundled sidecar ship together.
 - **MCP launch helpers**
-  - Version constant: `src/supervisor/mcp/mcpToolFilterConfig.ts` envelope keys (`MCP_FILTER_CONFIG_*_ENV`, `MCP_STDIO_CONFIG_ENV`, `MCP_HTTP_RELAY_CONFIG_VERSION`)
+  - Version constant: `src/supervisor/mcp/mcpToolFilterConfig.ts` envelope keys (`MCP_FILTER_CONFIG_*_ENV`, `MCP_STDIO_CONFIG_ENV`, `MCP_HTTP_RELAY_CONFIG_VERSION` 1); `native/mcp-relay/src/config.rs`; produced by `native/hostd/src/native_supervisor/user_mcp.rs`
   - Mirrored copies / consumers: the native `poracode-mcp-relay` binary, staged per supervisor into WSL
   - Old artifacts: Envelopes are per launch and ship with their helper. A new shape takes a new key or version; helpers refuse unknown versions before connecting.
 - **Native MCP relay**
-  - Version constant: `native/mcp-relay` `--hello` `helperVersion` (`0.4.0`), `relayConfigVersion` (1), `probe` (`true`), and `scopedLaunch` (`true`) capabilities; shares `MCP_HTTP_RELAY_CONFIG_VERSION` (1), `MCP_STDIO_CONFIG_VERSION` (1), and `MCP_FILTER_CONFIG*` (v1/v2/v3) envelopes
-  - Mirrored copies / consumers: `scripts/prepare-mcp-relay.mjs`, `resources/wsl-helpers/mcp-relay/<target>/poracode-mcp-relay` + `manifest.json`, `McpToolFilterService.ts` native & per-arch WSL selection
-  - Old artifacts: Staging runs `--hello` and refuses a binary whose `relayConfigVersion` differs from the client constant or whose `probe` or `scopedLaunch` capability is not `true`; the binary fails closed on unknown config versions before connecting, and `McpProbeService` requires `probe: true` in the staged manifest before invoking `--probe`. `McpToolFilterService` requires `manifest.json` `helperVersion >= 0.3.0` for every mode — the native binary handles `stdio`, `http`, `https:`, and legacy `sse` (plus filtering, schema proxying, and `isolateConnectionFailures`) natively and the JS fallback (`mcp-{relay,stdio,filter}.mjs`) is deleted, so a missing or `< 0.3.0` binary fails closed; a WSL distro selects `linux-{x64,arm64}` from its probed `uname -m` and fails closed when that arch was not staged or the arch probe fails. Scoped terminal launches require `scopedLaunch: true` in the staged manifest. The runtime trusts only `helperVersion` for selection, but every envelope version is revalidated by the binary before connecting, so a mismatched manifest/binary pair fails closed instead of running an unknown protocol.
+  - Version constant: `native/mcp-relay` crate (`0.4.0`), `--hello` `relayConfigVersion` (1), `probe`, `scopedLaunch`; shares `MCP_HTTP_RELAY_CONFIG_VERSION` (1), `MCP_STDIO_CONFIG_VERSION` (1), and `MCP_FILTER_CONFIG*` (v1/v2/v3) envelopes
+  - Mirrored copies / consumers: `scripts/prepare-mcp-relay.mjs`, `resources/wsl-helpers/mcp-relay/<target>/poracode-mcp-relay` + `manifest.json`, `native/hostd/src/native_supervisor/wsl_mcp.rs`
+  - Old artifacts: Staging runs `--hello` and refuses a binary whose `relayConfigVersion` differs from the client constant or whose `probe` or `scopedLaunch` capability is not `true`. Before a WSL launch the host checks `--hello` again (`relayConfigVersion` 1, `scopedLaunch`, `httpRelay`, arch). The binary handles `stdio`, `http`, `https:` and legacy `sse` and fails closed on unknown config versions before connecting.
 - **Native Git helper**
-  - Version constant: `src/supervisor/git/gitNativeHelperProtocol.ts` `GIT_HELPER_PROTOCOL_VERSION` (6), `GIT_HELPER_MINIMUM_HELPER_VERSION` (`0.8.0`), and `native/git-helper/src/protocol.rs` `GIT_HELPER_PROTOCOL_VERSION` (6); crate version `0.8.1`
-  - Mirrored copies / consumers: `scripts/prepare-git-helper.mjs`, `resources/wsl-helpers/git-helper/<target>/poracode-git-helper`, `gitNativeHelperClient.ts`, `gitExecWorkerClient.ts`, `projectWatcherClient.ts`
-  - Old artifacts: v5 added the `checkpoint` request (one in-process libgit2 snapshot replacing the temporary-index subprocess chain); v6 bumps `GIT_HELPER_PROTOCOL_VERSION` to `6` and `GIT_HELPER_MINIMUM_HELPER_VERSION` to `0.8.0`; `0.8.1` keeps wire protocol 6 and minimum version `0.8.0` while switching `poracode-git-helper` and its `libgit2` allocator/limits to `mimalloc`, capping global `statusBatch` concurrency, proactively sweeping expired search caches, and adding configurable idle daemon exit (`PORACODE_GIT_HELPER_IDLE_EXIT_MS`). Staging runs `--hello` and refuses a binary whose `protocolVersion` differs from the client constant; `--serve-v3`, `--watch-v3`, and `--exec-v1` fail closed on unknown flags or mismatched envelopes; `--exec-v1` retires `gitExecWorker.ts` and `--watch-v3` retires `projectWatcherWorker.ts`. Status/listing/search/checkpoint callers fall back to TypeScript; watcher failures resubscribe active scopes on a replacement native helper, with no supervisor filesystem callbacks.
+  - Version constant: `native/git-helper/src/protocol.rs` `GIT_HELPER_PROTOCOL_VERSION` (6); crate version `0.8.5`
+  - Mirrored copies / consumers: `scripts/prepare-git-helper.mjs`, `resources/wsl-helpers/git-helper/<target>/poracode-git-helper`, `native/hostd/src/native_supervisor/git_workspace.rs`, `git_workspace/exec.rs`
+  - Old artifacts: v5 added the `checkpoint` request; v6 is the current wire protocol. Staging runs `--hello` and refuses a binary whose `protocolVersion` differs; `--serve-v3`, `--watch-v3` and `--exec-v1` fail closed on unknown flags or mismatched envelopes.
 - **Native WSL filesystem service**
-  - Version constant: `src/supervisor/wsl/wslfs/protocol.ts` `WSLFS_PROTOCOL_VERSION` (2) and `native/wslfs/src/protocol.rs` `WSLFS_PROTOCOL_VERSION` (2)
-  - Mirrored copies / consumers: `scripts/prepare-wslfs.mjs`, `resources/wsl-helpers/wslfs/<target>/poracode-wslfs` + `manifest.json`, `src/supervisor/wsl/wslfs/client.ts`
-  - Old artifacts: The binary fails closed with `EPROTOCOL` on a mismatched envelope `protocolVersion`; the client pins the distro unsupported and every filesystem verb falls back to the `poracode-wslexec` bridge. Verbs absent from a protocol revision return `EUNIMPLEMENTED` and likewise fall back per request.
+  - Version constant: `native/wslfs/src/protocol.rs` `WSLFS_PROTOCOL_VERSION` (2)
+  - Mirrored copies / consumers: `scripts/prepare-wslfs.mjs`, `resources/wsl-helpers/wslfs/<target>/poracode-wslfs` + `manifest.json`
+  - Old artifacts: The binary fails closed with `EPROTOCOL` on a mismatched envelope `protocolVersion`; verbs absent from a revision return `EUNIMPLEMENTED`. Gap: the Rust host has no client for this protocol.
 - **Native WSL execution custody service**
-  - Version constant: `src/supervisor/wsl/wslexec/protocol.ts` `WSLEXEC_PROTOCOL_VERSION`/`WSLEXEC_PROTOCOL_VERSION_V2` (v1 frozen, v2 continuity) and `native/wslexec/src/protocol.rs` `WSLEXEC_PROTOCOL_VERSION`; `src/supervisor/wsl/wslexec/recovery.ts` `WSL_EXECUTION_AUTHORITY_REQUEST` (`wsl-execution-authority-v1`, `WSL_RECOVERY_PROTOCOL_VERSION` 1)
-  - Mirrored copies / consumers: `scripts/prepare-wslexec.mjs`, `resources/wsl-helpers/wslexec/<target>/poracode-wslexec` + `manifest.json`, `src/supervisor/wsl/wslexec/client.ts`, `clientV2.ts`, `supervisorRuntime.ts`
-  - Old artifacts: The binary fails closed on a mismatched envelope `protocolVersion`; the client pins the distro unsupported and controlled WSL terminal execution keeps its honest refusal. Re-adoption and output durability do not exist in v1: a daemon death retires every execution it owned, and the host surfaces the loss rather than reconnecting. `wsl-execution-authority-v1` is a closed internal supervisor IPC request; older supervisors reject it before effects.
+  - Version constant: `native/wslexec/src/protocol.rs` `WSLEXEC_PROTOCOL_VERSION` (1, frozen), `WSLEXEC_PROTOCOL_VERSION_V2` (2, continuity)
+  - Mirrored copies / consumers: `scripts/prepare-wslexec.mjs`, `resources/wsl-helpers/wslexec/<target>/poracode-wslexec` + `manifest.json`; `native/hostd` uses only the watch mode (`git_workspace/watcher.rs`)
+  - Old artifacts: The binary fails closed on a mismatched envelope `protocolVersion`. Re-adoption and output durability do not exist in v1. Gap: the Rust host has no client for the execution envelopes.
 - **Native executor (`execd`)**
-  - Version constant: `src/shared/contracts/execd.ts` `EXECD_PROTOCOL_VERSION` (1), `EXECD_SERVICE_PROTOCOL_VERSION` (5), `EXECD_SERVICE_HELPER_VERSION` (`0.5.0`); `src/shared/contracts/execdArtifact.ts` `EXECD_MANIFEST_VERSION` (1); `native/execd/src/protocol.rs`
-  - Mirrored copies / consumers: `scripts/prepare-execd.mjs`, staged `execd-v1.exe` + `manifest.json`, `src/supervisor/pty/execdExecutorService.ts`, `execdWindowsPty.ts`, `src/shared/execdControl.ts`
-  - Old artifacts: Independently staged executor (Windows service plus POSIX PTY custody on macOS/Linux). `execd` v5 (service protocol 5, helper `0.5.0`) requires a fresh authenticated named-pipe service with stream write-back continuity (acknowledgements, high-water re-adoption, final records); older protocol/helper versions or mismatched manifests are refused before launch rather than migrated or re-adopted. `ExecdExecutorService` enables binary PTY framing via `PORACODE_EXECD_BINARY_FRAMING=1` (NDJSON remains fallback for older peers). The independent stdio PTY bridge treats a signal-free kill frame as retirement. Stage the matching helper with the launcher. Explicit signals and service protocol 5 are unchanged.
+  - Version constant: `native/execd/src/protocol.rs` `PROTOCOL_VERSION` (5), `INVENTORY_PROTOCOL_VERSION` (6); `store.rs` `SCHEMA_VERSION` (4), readoption (5), recovery (6); `native/hostd/src/native_supervisor/execd_client.rs` `EXECD_PROTOCOL_VERSION` (5); `src/shared/contracts/execdArtifact.ts` `EXECD_MANIFEST_VERSION` (1)
+  - Mirrored copies / consumers: `scripts/prepare-execd.mjs`, staged `execd-v1.exe` + `manifest.json`, `native/hostd/src/native_supervisor/execd_client.rs`, `execd_recovery.rs`
+  - Old artifacts: Independently staged executor (Windows service plus POSIX PTY custody on macOS/Linux). Service protocol 5 requires a fresh authenticated service with stream write-back continuity; older protocol versions are refused, not migrated. Gap: the host does not verify `manifest.json` hashes before launch.
 - **Native host DB writer (`poracode-hostdb-writer`)**
   - Version constant: `native/hostdb-writer` crate version/`--hello` `helperVersion` (`0.2.0`) & `PROTOCOL_VERSION` (1); `--hello` reports `latestSchemaVersion` (`84`) and `registryDigest` · narrow catalog edits use `catalog_intent_v2`, `catalog_thread_edit`, `catalog_thread_patch`, `catalog_archive_threads`, `register_project`, `patch_project`, `catalog_save_thread` (including atomic import staging with an incarnation receipt), `reconcile_worktree_links`, `session_import_pending`, `settle_session_import`, `cross_host_grants`, `experiment_snapshot`, `experiment_intent` and `profile_snapshot` (older helpers refuse before mutation, unchanged schema); `PROJECT_ICON_CACHE_KEY` (`project-icon-cache:v1`)
-  - Mirrored copies / consumers: `native/hostdb-writer/src/main.rs` (`--hello`, `--migrate`, `--batch`, `--serve`, `--export-session`, `--import-transfer`, `--chromium-import-stdio`), Slice 5c migration engine + all 6 write clusters + 31 read routes (`src/host/db/asyncReads.ts`) + `app_state` RPCs (`read_state_keys` / `set_state`) and native icon hydration (`reader.rs`); `scripts/prepare-hostdb-writer.mjs`, `ChromiumImportService.ts`, `projectIconCache.ts`
-  - Old artifacts: The additive `read_terminal_recovery` operation returns one snapshot with UTF-16LE history and its optional raw-byte ledger. The additive `read_terminal_baseline` operation returns an exited terminal’s retained UTF-16LE window, widths and generation boundaries. Unknown operations refuse recovery or return an unavailable watch. The `clear_thread_terminal_scrollback_v2` operation confirms the atomic deletion of the history and all offsets for that thread before accepting replacement output. The terminal append operation `append_thread_terminal_output_v2` returns a committed boolean. A missing thread has no receipt for releasing executor bytes. Older operations and null responses fail closed. Protocol 1 (`0.2.0`) handles all 6 write clusters, all 31 read routes, `--chromium-import-stdio` (`ChromiumImportService.ts`), and `project-icon-cache:v1` hydration, retiring `databaseWriteWorker.ts`, `databaseReadWorker.cjs`/`databaseReadWorkerPath`, and dead DB shims (`completedTurnPages.ts`, `historyReads.ts`, `legacyReadCharge.ts`, `runtimeInlineImageReads.ts`). Unknown/future `protocolVersion` or a mismatched registry digest refuses before effects.
+  - Mirrored copies / consumers: `native/hostdb-writer/src/main.rs` (`--hello`, `--migrate`, `--batch`, `--serve`, `--export-session`, `--import-transfer`, `--chromium-import-stdio`), `writer/`, `reader/` and `migrations/`; `scripts/prepare-hostdb-writer.mjs`, `src/shared/host/db/rustWriter.ts`, `src/main/browser/ChromiumImportService.ts`
+  - Old artifacts: The additive `read_terminal_recovery` operation returns one snapshot with UTF-16LE history and its optional raw-byte ledger. The additive `read_terminal_baseline` operation returns an exited terminal’s retained UTF-16LE window, widths and generation boundaries. Unknown operations refuse recovery or return an unavailable watch. The `clear_thread_terminal_scrollback_v2` operation confirms the atomic deletion of the history and all offsets for that thread before accepting replacement output. The terminal append operation `append_thread_terminal_output_v2` returns a committed boolean. A missing thread has no receipt for releasing executor bytes. Older operations and null responses fail closed. Protocol 1 (`0.2.0`) handles all 6 write clusters, all 31 read routes, `--chromium-import-stdio` and `project-icon-cache:v1` hydration. Unknown/future `protocolVersion` or a mismatched registry digest refuses before effects.
 - **Native credential store (`poracode-credstore`)**
-  - Version constant: `native/credstore` `HELPER_NAME`/`HELPER_VERSION` (`0.1.0`) & `PROTOCOL_VERSION` (1); `src/backend/ownership/rustCredStore.ts` `CREDSTORE_HELPER_NAME`/`CREDSTORE_HELPER_VERSION` (`0.1.0`), `CREDSTORE_PROTOCOL_VERSION` (1); `--hello` reports `backend` (`macos-keychain` / `windows-dpapi` / `linux-secret-service`)
+  - Version constant: `native/credstore` `HELPER_NAME`/`HELPER_VERSION` (`0.1.0`) & `PROTOCOL_VERSION` (1); `src/shared/hostOwnership/rustCredStore.ts` `CREDSTORE_HELPER_NAME`/`CREDSTORE_HELPER_VERSION` (`0.1.0`), `CREDSTORE_PROTOCOL_VERSION` (1); `--hello` reports `backend` (`macos-keychain` / `windows-dpapi` / `linux-secret-service`)
   - Mirrored copies / consumers: `scripts/prepare-credstore.mjs`, staged `resources/credstore/<target>/poracode-credstore` + `manifest.json`, `credentialMigration.ts` / `nativeSecretKey.ts` OS-native custody
   - Old artifacts: Protocol 1 is the first credstore protocol (`0.1.0`, protocol `1`). Staging and the TypeScript client refuse a mismatched helper, protocol version or backend before any custody effect; a missing required helper fails closed rather than falling back silently. Unknown/future `protocolVersion` values refuse.
 - **Native host daemon (`poracode-hostd`)**
   - Version constant: `native/hostd` `HELPER_VERSION` (`0.2.0`), `PROTOCOL_VERSION` (`1`), `FRAMED_IPC_PROTOCOL_VERSION` (`1`), `RELAY_PROTOCOL_VERSION` (`3`), `OWNER_JSON_FORMAT_VERSION` (`1`), `REMOTE_PROTOCOL_VERSION` (`17`), `managed_push` `FORMAT_VERSION` (`2`), `managed_upload` `MAX_PARALLEL_CHUNKS` (`4`), additive `--managed-stdio-v2` capability
-  - Mirrored copies / consumers: Desktop (`--own-desktop-v2`, `--managed-stdio-v2`, `--shell-listeners-v1`, `--tls-probe-stdio`) and standalone (`--own-headless-v1`, `--serve`) startup require the staged daemon. The namespace owner record remains v1 with an additive `managedHostProtocol` field set to 1. `managed_upload.rs` handles parallel chunked upload v2 (`Arc<File>`, positional I/O, idempotent duplicates, `429 attachment_upload_busy`); `managed_routes.rs` & `wsConnections.ts` enforce Origin/Host policies before consuming one-use `/ws` tickets.
+  - Mirrored copies / consumers: Desktop (`--own-desktop-v2`, `--managed-stdio-v2`, `--shell-listeners-v1`, `--tls-probe-stdio`) and standalone (`--own-headless-v1`, `--serve`) startup require the staged daemon. The namespace owner record remains v1 with an additive `managedHostProtocol` field set to 1. `managed_upload.rs` handles parallel chunked upload v2 (`Arc<File>`, positional I/O, idempotent duplicates, `429 attachment_upload_busy`); `managed_routes.rs` enforces Origin/Host policies before consuming one-use `/ws` tickets.
   - Old artifacts: Older binaries lack the new commands and cannot start. The daemon requires a held namespace lease, matching generation and schema registry, and exclusive inner locks before migration. The database stays at schema 84. Existing roots upgrade in place. The standalone `--serve` HTTP command still refuses a held namespace lease.
 - **Computer-use helper**
-  - Version constant: `src/shared/contracts/computerUse.ts` `COMPUTER_USE_HELPER_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `native/computer-use-helper/src/protocol/version.rs` `PROTOCOL_VERSION`; `resources/plugins/computer-use/plugin.json`
-  - Old artifacts: Keep both constants equal; bump the plugin semver when helper behavior changes.
+  - Version constant: `src/shared/contracts/computerUse.ts` `COMPUTER_USE_HELPER_PROTOCOL_VERSION` (4)
+  - Mirrored copies / consumers: `native/computer-use-helper/src/protocol/version.rs` `PROTOCOL_VERSION` (4); `native/hostd/src/computer_use/types.rs` (4); `resources/plugins/computer-use/plugin.json`
+  - Old artifacts: Keep all constants equal; bump the plugin semver when helper behavior changes.
 - **Chrome native host**
-  - Version constant: `src/host/browser/external/chromeNativeHost.ts` `CHROME_NATIVE_HOST_ARTIFACT_VERSION`
+  - Version constant: `src/shared/host/browser/external/chromeNativeHost.ts` `CHROME_NATIVE_HOST_ARTIFACT_VERSION` (1); `native/chrome-native-host` `ARTIFACT_VERSION` (1), `PROTOCOL_VERSION` (1)
   - Mirrored copies / consumers: Installed native-host manifest
   - Old artifacts: Bump when the installed artifact changes.
 - **Provider hook plugins**
   - Version constant: `src/supervisor/agents/*/plugin/plugin.json` `version`
-  - Mirrored copies / consumers: Rust hook and staged `hook-spec.json`
+  - Mirrored copies / consumers: `native/poracode-hook` and the packaged `hook-spec.json`, attached per terminal launch (`native/hostd/src/native_supervisor/sessions/hook_launch.rs`); the host installs no plugins
   - Old artifacts: Bump the semver whenever installed files or behavior change.
 - **Bundled app plugins**
   - Version constant: `resources/plugins/*/plugin.json` `version`
@@ -918,43 +937,39 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: Every bundle that inlines the dependency
   - Old artifacts: Requalify patches on upgrade; check capability markers before relying on patched behavior.
 - **macOS service query**
-  - Version constant: `src/server/macosServiceManager.ts` `MACOS_SERVICE_QUERY_VERSION`
+  - Version constant: `src/server/macosServiceManager.ts` `MACOS_SERVICE_QUERY_VERSION` (1)
   - Mirrored copies / consumers: Bundled scripting-bridge query and strict local reader
   - Old artifacts: Closed reply version 1; unsupported API responses refuse before effects. No independent helper is deployed. Existing registration-v1 launchd fields remain unchanged; older CLIs refuse darwin before effects.
 - **Windows server launcher**
-  - Version constant: `src/shared/contracts/serverServiceLauncher.ts` `SERVICE_LAUNCHER_VERSION`, `SERVICE_LAUNCHER_PROTOCOL_VERSION`, `SERVICE_LAUNCHER_MANIFEST_VERSION`
-  - Mirrored copies / consumers: `native/server-service-launcher/main.rs` `HELPER_VERSION` and `--run-v1`; builder, tarball staging and local service artifact reader
+  - Version constant: `src/shared/contracts/serverServiceLauncher.ts` `SERVICE_LAUNCHER_VERSION`, `SERVICE_LAUNCHER_PROTOCOL_VERSION` (1), `SERVICE_LAUNCHER_MANIFEST_VERSION` (1)
+  - Mirrored copies / consumers: `native/server-service-launcher/main.rs` `HELPER_VERSION` (`1.0.0`) and `--run-v1`; builder, tarball staging and local service artifact reader
   - Old artifacts: Future versions, changed hashes and native-target substitutions refuse without repair. Service registration-v1 remains unchanged; registration-v2 pins the Windows launcher at a stable prefix-relative path.
 - **Windows PTY job owner**
-  - Version constant: `src/shared/contracts/ptyJobOwner.ts` `PTY_JOB_OWNER_VERSION`, `PTY_JOB_OWNER_PROTOCOL_VERSION`, `PTY_JOB_OWNER_MANIFEST_VERSION`
-  - Mirrored copies / consumers: `native/pty-job-owner/main.rs` `--pty-job-v1`; builder, artifact reader, supervisor job owner and desktop backend-host job owner
+  - Version constant: `src/shared/contracts/ptyJobOwner.ts` `PTY_JOB_OWNER_VERSION`, `PTY_JOB_OWNER_PROTOCOL_VERSION` (1), `PTY_JOB_OWNER_MANIFEST_VERSION` (1)
+  - Mirrored copies / consumers: `native/pty-job-owner/main.rs` `--pty-job-v1`; builder, artifact reader, `src/main/windowsNativeJobObject.ts`
   - Old artifacts: Closed v1; future, changed or foreign artifacts refuse. Cancellation requires kernel retirement and process/pipe joins.
 - **Windows PTY broker**
-  - Version constant: `src/shared/contracts/ptyBroker.ts` `PTY_BROKER_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: Supervisor facade and private broker worker
-  - Old artifacts: Closed v1 IPC; future, foreign or malformed frames refuse. Terminal bytes use separate raw pipes. Native loading requires captured-process proof and owner admission; exit requires the job's retirement ACK plus process/pipe joins. No public or remote operation is added.
+  - Version constant: `src/shared/contracts/ptyBroker.ts` `PTY_BROKER_PROTOCOL_VERSION` (1)
+  - Mirrored copies / consumers: None
+  - Old artifacts: History: the broker went with the Node supervisor; Windows terminals now run through `execd`.
 - **Locked Computer Use plug-in**
   - Version constant: `native/locked-computer-use/Info.plist` `CFBundleShortVersionString` (1.0.0)
   - Mirrored copies / consumers: Installed `/Library/Security/SecurityAgentPlugins/PoracodeLockedUse.bundle`; `state.json` `pluginVersion`; installer `status` JSON
   - Old artifacts: Installed by the root installer and not replaced by app updates. Bump on any plug-in change so the host can offer a reinstall; reinstall over the installed rule keeps `original.plist`. The compiled-in helper team ID and identifier pin must match the shipped helper signature.
 - **Native WSL forge HTTP helper (`poracode-forge-http`)**
   - Version constant: `native/crates/poracode-forge-http` (workspace `helperVersion` `0.1.0`, `--forge-http-stdio` on Linux WSL, `MAX_REQUEST_BYTES` 8 MiB, `MAX_RESPONSE_BYTES` 50 MiB, `MAX_HEADER_BYTES` 64 KiB, `MAX_REPLY_BYTES` 68 MiB)
-  - Mirrored copies / consumers: `scripts/prepare-forge-http.mjs`, `resources/wsl-helpers/forge-http/linux-{x64,arm64}/poracode-forge-http` + `manifest.json`, `src/supervisor/forges/runtime.ts`, and `native/hostd` (shared TLS/HTTP crate)
+  - Mirrored copies / consumers: `scripts/prepare-forge-http.mjs`, `resources/wsl-helpers/forge-http/linux-{x64,arm64}/poracode-forge-http` + `manifest.json`, and `native/hostd` (shared TLS/HTTP crate)
   - Old artifacts: Bounded no-redirect HTTPS transport: never follows redirects so credentials cannot leak to another host. Staging validates ELF target architectures (`linux-x64`, `linux-arm64`) and embeds the workspace version; Windows desktop builds stage both arches and missing/invalid Linux binaries fail WSL forge HTTP requests closed.
 - **Native usage scanner (`poracode-usage-scanner`)**
-  - Version constant: `src/supervisor/runtime/usageCostScanner.ts` `USAGE_SCANNER_PROTOCOL_VERSION` (2), `native/usage-scanner/src/lib.rs` `SCANNER_PROTOCOL_VERSION` (2), `native/usage-scanner/src/cache.rs` `CACHE_VERSION` (1), crate `0.1.0`
-  - Mirrored copies / consumers: `scripts/prepare-usage-scanner.mjs`, `resources/wsl-helpers/usage-scanner/<target>/poracode-usage-scanner` + `manifest.json`, `src/supervisor/runtime/usageCostScanner.ts`
-  - Old artifacts: Staging checks `--hello` (`protocolVersion` 2, matching crate `helperVersion`); runtime spawns `--scan` with no JS fallback (missing or incompatible binary throws, while provider API usage remains available).
-- **Standalone runtime archive**
-  - Version constant: `scripts/server-release-install.mjs` `STANDALONE_RUNTIME_FORMAT_VERSION` (`2`), `STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION` (`1`)
-  - Mirrored copies / consumers: `scripts/standalone-runtime.mjs`, `scripts/build-standalone-archive.mjs`, `scripts/verify-server-tarball-contents.mjs`
-  - Old artifacts: Format 2 ships native `poracode-cli`, `poracode-hostd`, and Rust helpers with zero bundled Node runtime (`node/` is absent). Format 1 markers remain readable during upgrade detection and fail cleanly rather than mixing runtime layouts.
+  - Version constant: `native/usage-scanner/src/lib.rs` `SCANNER_PROTOCOL_VERSION` (2), `native/usage-scanner/src/cache.rs` `CACHE_VERSION` (3), crate `0.1.0`
+  - Mirrored copies / consumers: `scripts/prepare-usage-scanner.mjs`, `resources/wsl-helpers/usage-scanner/<target>/poracode-usage-scanner` + `manifest.json`, `native/hostd/src/native_supervisor/usage/claude_cost.rs`
+  - Old artifacts: Staging checks `--hello` (`protocolVersion` 2, matching crate `helperVersion`); the host runs `--scan` with no JS fallback.
 - **Native relay (`poracode-relay`)**
   - Version constant: `native/relay-server/src/protocol.rs` `PROTOCOL_VERSION` (`3`), `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION` (`3`), crate `0.1.0`
   - Mirrored copies / consumers: `scripts/prepare-relay.mjs`, `resources/relay/<target>/poracode-relay`
   - Old artifacts: `PORACODE_RELAY_USE_NODE` and `relay.cjs` are deleted; relay startup requires `poracode-relay --serve` and refuses mismatched versions.
 - **Native CLI (`poracode-cli`)**
-  - Version constant: `native/poracode-cli/src/hello.rs` `PROTOCOL_VERSION` (`1`), `BACKUP_MANIFEST_VERSION` (`1`), `OWNER_JSON_FORMAT_VERSION` (`1`), workspace `0.1.0`
+  - Version constant: `native/poracode-cli/src/hello.rs` `PROTOCOL_VERSION` (1), `backup.rs` `BACKUP_MANIFEST_VERSION` (1), `status.rs` `OWNER_JSON_FORMAT_VERSION` (1), workspace `0.1.0`
   - Mirrored copies / consumers: `scripts/prepare-cli.mjs`, `resources/cli/<target>/poracode-cli`, `packages/poracode-cli`
   - Old artifacts: Staging checks `--hello` (`protocolVersion` 1, workspace version). Unknown backup/owner manifest versions refuse before effects.
 
@@ -976,11 +991,11 @@ public transport. Completion query v1 retains its existing shape; the new
 static command/flag candidates are valid for existing consumers.
 
 - **Interactive debug session**
-  - Version constant: `.agents/skills/interactive-testing/scripts/poracode-debug-session.mjs` `DEBUG_SESSION_SCHEMA_VERSION`
+  - Version constant: `.agents/skills/interactive-testing/scripts/poracode-debug-session.mjs` `DEBUG_SESSION_SCHEMA_VERSION` (2)
   - Mirrored copies / consumers: —
   - Old artifacts: Bump on field or lifecycle changes.
 - **Native smoke controls**
-  - Version constant: `src/main/testing/smokeNativeControls.ts` `SMOKE_NATIVE_VERSION`
+  - Version constant: `src/main/testing/smokeNativeControls.ts` `SMOKE_NATIVE_VERSION` (2)
   - Mirrored copies / consumers: Preload and Quick Composer smoke driver
   - Old artifacts: Older drivers are rejected.
 - **Measurement samplers**
@@ -988,8 +1003,10 @@ static command/flag candidates are valid for existing consumers.
   - Mirrored copies / consumers: Evidence comparisons
   - Old artifacts: Compare evidence only within the same version.
 
-Passive provider inventory uses closed local admin v17 (HOST_ADMIN_V17_VERSION in src/shared/hostAdminProtocol.ts), with JSON formatVersion1 in src/shared/contracts/hostProviderInventory.ts. Prior admin1–16 requests/results remain unchanged, including v1 discovery; old/future versions refuse without fallback. The owner and supervisor reuse the shared v67 saved-status codec; the cache shape/derivation is unchanged and renderer persistence remains independently v63. Cached observations never authorize account operations; explicit refresh retains the existing supervisor path and refuses a known future cache before discovery. No outer operation/capability, public remote, supervisor IPC, DB/settings or credential-store change.
+Passive provider inventory uses closed local admin v17 (HOST_ADMIN_V17_VERSION in src/shared/hostAdminProtocol.ts), with JSON formatVersion1 in src/shared/contracts/hostProviderInventory.ts. Prior admin1–16 requests/results remain unchanged, including v1 discovery; old/future versions refuse without fallback. The owner reads the saved-status cache (see Agent-status cache). Cached observations never authorize account operations; explicit refresh retains the existing supervisor path and refuses a known future cache before discovery. No outer operation/capability, public remote, supervisor IPC, DB/settings or credential-store change.
 
-### Retired Phase 5 storage shadow & writer probe contracts (deleted)
+### Retired Phase 5 storage shadow and writer probe (history)
 
-`native/hostdb-shadow/` (`SHADOW_PROJECTION_VERSION = 1`, `poracode-hostdb-writer-probe`) was retired alongside `src/host/`, `src/backend/`, `backendHost.cjs`, `better-sqlite3`, and `proper-lockfile` in Phase 5 (`#1687`, `#1689`). No production binary or bundle references it; schema 84 compatibility and `PINNED_REGISTRY_DIGEST` enforcement now live directly in `native/hostdb-writer` + `native/hostd`.
+The shadow projection and writer probe were deleted in Phase 5 (`#1687`,
+`#1689`). Schema 84 and the registry digest are now enforced by the Rust writer
+and host.

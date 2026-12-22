@@ -139,7 +139,7 @@ Download the latest release for your platform from the [releases page](https://g
 
 ### Command line
 
-The `poracode` CLI (terminal UI, server, web app, and one-shot prompts) installs from a self-contained release archive that carries its own Node.js, so no Node, npm, or compiler is needed:
+The `poracode` CLI (terminal UI, server, web app, and one-shot prompts) installs from a self-contained release archive with a native CLI, so no npm or compiler is needed. The server runs without Node.js; other commands, such as the terminal UI and one-shot prompts, need it:
 
 ```sh
 curl -fsSL https://poracode.com/install.sh | sh      # macOS and Linux

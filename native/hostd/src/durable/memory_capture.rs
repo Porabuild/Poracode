@@ -51,10 +51,8 @@ impl DurableServices {
         }
 
         let mut stats = MemoryCaptureStats::default();
-        let delete_policy = memory_cfg
-            .get("deletePolicy")
-            .and_then(Value::as_str)
-            .unwrap_or("forget");
+        let spool_on_delete =
+            crate::host_memory::MemorySettings::from_shared(&shared_settings).spool_on_delete;
 
         // Drain bounded spool rows first (at most 25 rows returned by writer).
         let spool = self
@@ -66,7 +64,7 @@ impl DurableServices {
                 let Some(spool_id) = item.get("id").and_then(Value::as_str) else {
                     continue;
                 };
-                if delete_policy == "spool" {
+                if spool_on_delete {
                     let text = item.get("text").and_then(Value::as_str).unwrap_or("");
                     let analyzed = self
                         .db
@@ -222,11 +220,8 @@ impl DurableServices {
 }
 
 pub(super) fn memory_capture_enabled(settings: &Value) -> bool {
-    settings.pointer("/memory/enabled").and_then(Value::as_bool) == Some(true)
-        && settings
-            .pointer("/memory/learning")
-            .and_then(Value::as_bool)
-            == Some(true)
+    let memory = crate::host_memory::MemorySettings::from_shared(settings);
+    memory.enabled && memory.learning
 }
 
 pub(super) fn spawn_memory_capture_loop(

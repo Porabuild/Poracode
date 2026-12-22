@@ -17,6 +17,7 @@
 //! already used by `hostd`; the small base64/SHA-1 helpers are local because
 //! `ws.rs` keeps its copies private.
 
+use crate::socket::PrivateClone as _;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -49,7 +50,7 @@ enum RelayTransport {
 
 impl RelayTransport {
     fn tls(session: rustls::ClientConnection, socket: TcpStream) -> io::Result<Self> {
-        let readiness = socket.try_clone()?;
+        let readiness = socket.try_clone_private()?;
         Ok(Self::Tls(
             Arc::new(Mutex::new(rustls::StreamOwned::new(session, socket))),
             readiness,
@@ -77,8 +78,10 @@ impl RelayTransport {
             Self::Woken(inner, wake) => {
                 Ok(Self::Woken(Box::new(inner.duplicate()?), Arc::clone(wake)))
             }
-            Self::Plain(socket) => Ok(Self::Plain(socket.try_clone()?)),
-            Self::Tls(session, socket) => Ok(Self::Tls(Arc::clone(session), socket.try_clone()?)),
+            Self::Plain(socket) => Ok(Self::Plain(socket.try_clone_private()?)),
+            Self::Tls(session, socket) => {
+                Ok(Self::Tls(Arc::clone(session), socket.try_clone_private()?))
+            }
         }
     }
 
@@ -441,7 +444,7 @@ impl RelayLinkSignal {
         if state.stopped {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        state.socket = Some(socket.try_clone()?);
+        state.socket = Some(socket.try_clone_private()?);
         Ok(())
     }
 
@@ -707,7 +710,7 @@ impl RelayHostClient {
             let transport = stream.duplicate()?;
             *stream = RelayTransport::Woken(Box::new(transport), Arc::clone(&wake));
         }
-        let reader_socket = reader.stream.socket().try_clone()?;
+        let reader_socket = reader.stream.socket().try_clone_private()?;
         let wake_sender = wake.sender();
         if let Some((signal, _)) = &signal {
             signal.track_wake(wake_sender.clone())?;

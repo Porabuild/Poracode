@@ -195,22 +195,38 @@ pub(super) fn apply(project: &Value, patch: &Value) -> Outcome<Value> {
     Ok(next)
 }
 
+/// A server as `mcpServerSchema` stores it, with its defaults applied.
+pub(crate) fn parse_mcp_server(value: &Value) -> Option<Value> {
+    let server = typed::<McpServer>("mcpServers", value).ok()?;
+    let valid = server["name"].as_str().is_some_and(valid_mcp_name)
+        && server["timeoutMs"] != 0
+        && server["transport"]["url"]
+            .as_str()
+            .is_none_or(crate::native_supervisor::user_mcp::valid_url);
+    valid.then_some(server)
+}
+
 /// Mirrors `isValidMcpServerName`. A client cannot read a project's settings
 /// back when a stored name breaks this rule.
-fn valid_mcp_name(name: &str) -> bool {
+pub(crate) fn valid_mcp_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-        && ![
-            "browser",
-            "crossagents",
-            "chrome",
-            "computer_use",
-            "poracode",
-        ]
-        .iter()
-        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        && !reserved_mcp_name(name)
+}
+
+/// Names of the built-in servers.
+pub(crate) fn reserved_mcp_name(name: &str) -> bool {
+    [
+        "browser",
+        "crossagents",
+        "chrome",
+        "computer_use",
+        "poracode",
+    ]
+    .iter()
+    .any(|reserved| name.trim().eq_ignore_ascii_case(reserved))
 }
 
 /// Mirrors `parseProjectIcon` in `src/shared/projectIcon.ts`. A `file:` icon

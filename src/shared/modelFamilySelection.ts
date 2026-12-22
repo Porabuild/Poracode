@@ -486,7 +486,8 @@ export function resolveFamilyPresentationTransition(
   target: AgentCapability,
   config: ModelFamilyConfig | undefined,
 ): Partial<ThreadConfig> | null | undefined {
-  const current = familyForMember(projectModelFamilies(source), config?.model);
+  const sourceFamilies = projectModelFamilies(source);
+  const current = familyForMember(sourceFamilies, config?.model);
   if (!current) {
     // Not a source relation member. If the target relation nonetheless claims
     // this UID, the stored carriers carry the other surface's meaning and the
@@ -502,12 +503,22 @@ export function resolveFamilyPresentationTransition(
   // mapping to exist; selector ids are descriptor-local, so a target family
   // with a different id set is a different relation, not a rename.
   const sourceSelectorIds = sourceFamily.selectors.map((selector) => selector.id);
-  const targetFamily = projectModelFamilies(target).find(
-    (candidate) =>
-      candidate.selectors.length === sourceFamily.selectors.length &&
-      candidate.selectors.every((selector) => sourceSelectorIds.includes(selector.id)),
+  if (
+    sourceSelectorIds.length === 0 &&
+    sourceFamilies.filter(
+      (candidate) => candidate.selectors.length === 0 && candidate.label === sourceFamily.label,
+    ).length !== 1
+  ) {
+    return null;
+  }
+  const targetMatches = projectModelFamilies(target).filter((candidate) =>
+    sourceSelectorIds.length === 0
+      ? candidate.selectors.length === 0 && candidate.label === sourceFamily.label
+      : candidate.selectors.length === sourceFamily.selectors.length &&
+        candidate.selectors.every((selector) => sourceSelectorIds.includes(selector.id)),
   );
-  if (!targetFamily) return null;
+  if (targetMatches.length !== 1) return null;
+  const targetFamily = targetMatches[0]!;
 
   // Source semantics per axis: encoded coordinates read the member; independent
   // controls read the canonical user state, with the source's declared default

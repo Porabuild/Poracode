@@ -71,6 +71,33 @@ impl ThreadSessionService {
         Ok(json!({ "confirmed": confirmed }))
     }
 
+    /// Retires the runtime ahead of a new one for the same thread. Messages
+    /// waiting in its queue stay, paused when they were meant for another
+    /// provider.
+    pub(super) fn retire_for_replacement(
+        &self,
+        thread_id: &str,
+        provider_switch: bool,
+    ) -> Result<bool, String> {
+        let waiting = lock_unpoisoned(&self.inner.state)
+            .follow_up_queues
+            .remove(thread_id);
+        let retired = self.retire_thread_runtime(thread_id);
+        if let Some(queue) = waiting {
+            let paused = {
+                let mut state = lock_unpoisoned(&self.inner.state);
+                state.follow_up_queues.insert(thread_id.to_owned(), queue);
+                provider_switch
+                    .then(|| state.pause_follow_ups(thread_id))
+                    .flatten()
+            };
+            if let Some(event) = paused {
+                self.inner.events.publish(event);
+            }
+        }
+        retired
+    }
+
     pub(super) fn retire_thread_runtime(&self, thread_id: &str) -> Result<bool, String> {
         self.inner.events.publish(json!({
             "type": "cross-host-thread-grants-retired",

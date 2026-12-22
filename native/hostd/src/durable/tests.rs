@@ -3,8 +3,17 @@
 use super::*;
 use crate::ownership::OwnerLease;
 
-fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
+pub(crate) fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
     test_services_with_options(dir, false)
+}
+
+/// The services' database and bus, for tests of the surfaces that command them.
+pub(crate) fn shared_state(svc: &DurableServices) -> (Arc<EmbeddedDb>, Arc<EventBus>) {
+    (Arc::clone(&svc.db), Arc::clone(&svc.events))
+}
+
+pub(crate) fn bridge_of(svc: &DurableServices) -> Option<Arc<SupervisorBridgeClient>> {
+    svc.supervisor_bridge.clone()
 }
 
 #[test]
@@ -49,7 +58,7 @@ fn schedule_timer_wakes_for_committed_due_task_and_shutdown() {
             &json!({
                 "id": "wake-test", "name": "Wake test", "enabled": true,
                 "prompt": "Check status", "agentKind": "codex", "config": {},
-                "recurrence": { "kind": "interval", "everyMinutes": 60 },
+                "recurrence": { "kind": "interval", "every": 60, "unit": "minutes" },
                 "nextRunAt": "2020-01-01T00:00:00.000Z",
                 "createdAt": "2020-01-01T00:00:00.000Z", "updatedAt": "2020-01-01T00:00:00.000Z"
             }),
@@ -89,7 +98,7 @@ fn schedule_deadline_projection_omits_disabled_tasks_and_payloads() {
                 &json!({
                     "id": id, "name": id, "enabled": enabled, "prompt": "large prompt",
                     "agentKind": "codex", "config": {"model": "test"},
-                    "recurrence": {"kind": "interval", "everyMinutes": 60},
+                    "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
                     "nextRunAt": due, "createdAt": due, "updatedAt": due
                 }),
                 &svc.events,
@@ -148,9 +157,14 @@ fn stale_schedule_completion_does_not_finish_reused_thread() {
         ActiveScheduleRun {
             run_id: "new-run".to_owned(),
             thread_id: "reused-thread".to_owned(),
+            ..ActiveScheduleRun::default()
         },
     );
-    svc.finish_scheduled_run("old-run".to_owned(), true, None);
+    // The completion of a turn this run never saw start.
+    svc.handle_schedule_bus_event(&json!({
+        "type": "thread-runtime-events", "threadId": "reused-thread",
+        "events": [{"type": "turn.completed", "turnId": "older", "state": "completed"}]
+    }));
     assert_eq!(
         lock_unpoisoned(&svc.schedule_state).in_flight["schedule"].run_id,
         "new-run"
@@ -171,8 +185,11 @@ fn schedule_observer_survives_unrelated_bus_overflow() {
         ActiveScheduleRun {
             run_id: "run".to_owned(),
             thread_id: "thread".to_owned(),
+            ..ActiveScheduleRun::default()
         },
     );
+    svc.events
+        .publish(json!({"type":"thread-state", "threadId":"thread", "status":"working"}));
     svc.events
         .publish(json!({"type":"thread-state", "threadId":"thread", "status":"idle"}));
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -475,13 +492,23 @@ fn schedule_advances_before_fast_completion() {
                 "kind": "hello", "protocolVersion": 1, "role": "supervisor"
             }),
         );
-        let request = read_frame(&mut stream);
+        let mut request = read_frame(&mut stream);
+        if request["type"] == "getAgentStatuses" {
+            write_frame(
+                &mut stream,
+                &json!({"replyTo": request["id"], "ok": true, "data": {}}),
+            );
+            request = read_frame(&mut stream);
+        }
         assert_eq!(request["type"], "startThread");
         let thread_id = request["payload"]["threadId"].as_str().expect("thread id");
         let service = receive_service.recv().expect("service");
         service.handle_schedule_bus_event(&json!({
             "type": "thread-runtime-events", "threadId": thread_id,
-            "events": [{"type": "turn.completed"}]
+            "events": [
+                {"type": "turn.started", "turnId": "a"},
+                {"type": "turn.completed", "turnId": "a", "state": "completed"}
+            ]
         }));
         write_frame(
             &mut stream,
@@ -499,7 +526,7 @@ fn schedule_advances_before_fast_completion() {
         .upsert_schedule(
             &json!({
                 "id": "fast", "name": "Fast", "prompt": "Run", "agentKind": "codex",
-                "config": {}, "recurrence": {"kind": "interval", "everyMinutes": 60},
+                "config": {}, "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
                 "enabled": true, "nextRunAt": due, "createdAt": due, "updatedAt": due
             }),
             &svc.events,
@@ -535,7 +562,7 @@ fn a_refused_schedule_outcome_is_retried_before_it_is_announced() {
         .upsert_schedule(
             &json!({
                 "id": "s", "name": "S", "prompt": "Run", "agentKind": "codex",
-                "config": {}, "recurrence": {"kind": "interval", "everyMinutes": 60},
+                "config": {}, "recurrence": {"kind": "interval", "every": 60, "unit": "minutes"},
                 "enabled": true, "nextRunAt": due, "createdAt": due, "updatedAt": due
             }),
             &svc.events,
@@ -607,7 +634,7 @@ fn schedule_tick_creates_durable_run_before_supervisor_failure() {
                 "prompt": "Check status",
                 "agentKind": "codex",
                 "config": {},
-                "recurrence": { "kind": "interval", "everyMinutes": 60 },
+                "recurrence": { "kind": "interval", "every": 60, "unit": "minutes" },
                 "enabled": true,
                 "nextRunAt": "2020-01-01T00:00:00.000Z",
                 "createdAt": "2020-01-01T00:00:00.000Z",
@@ -1040,61 +1067,6 @@ fn host_control_server_staging_admit_lifecycle() {
 }
 
 #[test]
-fn compute_next_run_iso_handles_hourly_daily_weekly_interval_once_and_disabled() {
-    let disabled =
-        json!({ "enabled": false, "recurrence": { "kind": "interval", "everyMinutes": 5 } });
-    assert_eq!(compute_next_run_iso(&disabled, 1_000_000), Value::Null);
-
-    let once = json!({ "enabled": true, "recurrence": { "kind": "once", "runAt": "2026-12-20T10:00:00.000Z" } });
-    assert_eq!(
-        compute_next_run_iso(&once, 1_000_000),
-        json!("2026-12-20T10:00:00.000Z")
-    );
-
-    // 2026-01-01T10:15:00.000Z -> hourly minute 45 stays in hour 10; hourly minute 10 advances to hour 11.
-    let base_ms = parse_iso_ms("2026-01-01T10:15:00.000Z").expect("parse base");
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "hourly", "minute": 45 } }),
-            base_ms
-        ),
-        json!("2026-01-01T10:45:00.000Z")
-    );
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "hourly", "minute": 10 } }),
-            base_ms
-        ),
-        json!("2026-01-01T11:10:00.000Z")
-    );
-
-    // Daily at 14:30 -> same day; Daily at 08:00 -> next day.
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "daily", "hour": 14, "minute": 30 } }),
-            base_ms
-        ),
-        json!("2026-01-01T14:30:00.000Z")
-    );
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "daily", "hour": 8, "minute": 0 } }),
-            base_ms
-        ),
-        json!("2026-01-02T08:00:00.000Z")
-    );
-
-    // 2026-01-01 is Thursday (weekday 4). Asking for Friday (5) picks 2026-01-02.
-    assert_eq!(
-        compute_next_run_iso(
-            &json!({ "enabled": true, "recurrence": { "kind": "weekly", "daysOfWeek": [5], "hour": 9, "minute": 0 } }),
-            base_ms
-        ),
-        json!("2026-01-02T09:00:00.000Z")
-    );
-}
-
-#[test]
 fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (svc, mut lease) = test_services(tmp.path());
@@ -1106,7 +1078,7 @@ fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
                 "prompt": "Run task",
                 "agentKind": "codex",
                 "config": {},
-                "recurrence": { "kind": "interval", "everyMinutes": 60 },
+                "recurrence": { "kind": "interval", "every": 60, "unit": "minutes" },
                 "enabled": true,
                 "createdAt": "2026-01-01T00:00:00.000Z",
                 "updatedAt": "2026-01-01T00:00:00.000Z"
@@ -1154,12 +1126,16 @@ fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
         ActiveScheduleRun {
             run_id: "run-1".to_owned(),
             thread_id: "thread-obs-1".to_owned(),
+            ..ActiveScheduleRun::default()
         },
     );
     svc.handle_schedule_bus_event(&json!({
         "type": "thread-runtime-events",
         "threadId": "thread-obs-1",
-        "events": [{ "type": "turn.completed" }]
+        "events": [
+            { "type": "turn.started", "turnId": "a" },
+            { "type": "turn.completed", "turnId": "a", "state": "completed" }
+        ]
     }));
     let run1 = svc
         .db
@@ -1206,4 +1182,188 @@ fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
         .expect_err("missing PR watch errors");
     assert!(missing_err.contains("missing-proj#99"));
     lease.release();
+}
+
+#[test]
+fn notes_spooled_from_deleted_chats_are_captured_by_default() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease) = test_services(tmp.path());
+    svc.db
+        .update_shared_settings(&json!({"memory": {"enabled": true}}), None, &svc.events)
+        .expect("enable memory");
+    svc.db
+        .execute_op(
+            "spool_memory_capture",
+            &json!({"threadId": "gone", "projectId": "p", "text": "Always use bun here",
+                "createdAt": "2026-01-01T00:00:00.000Z"}),
+        )
+        .expect("spool");
+    let stats = svc
+        .run_memory_capture_pass(2_000_000_000_000)
+        .expect("pass");
+    assert_eq!(stats.spooled, 1);
+}
+
+mod housekeeping_tests {
+    use super::super::housekeeping::HousekeepingReport;
+    use super::*;
+
+    const DAY: u64 = 86_400_000;
+    const NOW: u64 = 2_000_000_000_000;
+
+    fn host(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
+        let (svc, lease) = test_services(dir);
+        svc.db.arm_runtime_persistence_epoch().expect("arm");
+        svc.db
+            .upsert_project(
+                &json!({"id":"p","name":"P","location":{"kind":"posix","path":"/tmp/p"}}),
+                0,
+                &svc.events,
+            )
+            .expect("project");
+        (svc, lease)
+    }
+
+    fn thread(svc: &DurableServices, id: &str, extra: Value) {
+        let mut row = json!({
+            "id": id, "projectId": "p", "title": "T", "agentKind": "codex", "config": {},
+            "status": "idle", "attention": "none",
+            "createdAt": format_iso_ms(NOW - 90 * DAY), "updatedAt": format_iso_ms(NOW - 90 * DAY),
+        });
+        for (key, value) in extra.as_object().expect("fields") {
+            row[key] = value.clone();
+        }
+        svc.db.upsert_thread(&row, 0, &svc.events).expect("thread");
+    }
+
+    fn done(at: u64) -> Value {
+        json!({"done": true, "doneAt": format_iso_ms(at)})
+    }
+
+    fn archived(at: u64) -> Value {
+        json!({"archived": true, "archivedAt": format_iso_ms(at)})
+    }
+
+    fn sweep(svc: &DurableServices, confirmed: bool) -> Result<HousekeepingReport, String> {
+        svc.run_thread_housekeeping(NOW, &|_| Ok(confirmed))
+    }
+
+    fn remaining(svc: &DurableServices) -> Vec<String> {
+        let rows = svc
+            .db
+            .execute_op("read_threads", &json!({}))
+            .expect("threads");
+        let mut ids: Vec<String> = rows
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["id"].as_str().expect("id").to_owned())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn archives_and_purges_exactly_at_the_retention_boundaries() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        thread(&svc, "done-due", done(NOW - 3 * DAY));
+        thread(&svc, "done-early", done(NOW - 3 * DAY + 1));
+        let mut starred = done(NOW - 30 * DAY);
+        starred["starred"] = json!(true);
+        thread(&svc, "done-starred", starred);
+        thread(&svc, "open", json!({}));
+        thread(&svc, "purge-due", archived(NOW - 30 * DAY));
+        thread(&svc, "purge-early", archived(NOW - 30 * DAY + 1));
+        let (_, rx) = svc.events.subscribe_v3(true);
+
+        let report = sweep(&svc, true).expect("sweep");
+        assert_eq!(report.archived, ["done-due"]);
+        assert_eq!(report.purged, ["purge-due"]);
+        assert_eq!(
+            remaining(&svc),
+            [
+                "done-due",
+                "done-early",
+                "done-starred",
+                "open",
+                "purge-early"
+            ]
+        );
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn keeps_rows_it_cannot_prove_safe_to_delete() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        thread(&svc, "old", archived(NOW - 60 * DAY));
+        thread(&svc, "done", done(NOW - 60 * DAY));
+
+        // A runtime that may still act.
+        assert!(sweep(&svc, false).expect("sweep").purged.is_empty());
+        let failed = svc.run_thread_housekeeping(NOW, &|_| Err("no supervisor".to_owned()));
+        assert!(failed.expect("sweep").purged.is_empty());
+        assert_eq!(remaining(&svc), ["done", "old"]);
+
+        // Unreadable experiment ownership stops the whole sweep.
+        let raw = rusqlite::Connection::open(tmp.path().join("state.sqlite")).expect("raw");
+        raw.execute(
+            "INSERT INTO app_state(key,value) VALUES('poracode-experiments-v1','{')",
+            [],
+        )
+        .expect("corrupt");
+        thread(&svc, "done-later", done(NOW - 60 * DAY));
+        assert!(sweep(&svc, true).is_err());
+        assert_eq!(remaining(&svc), ["done", "done-later", "old"]);
+        let row = svc
+            .db
+            .execute_op("read_thread", &json!({"id": "done-later"}))
+            .expect("row");
+        assert_ne!(row["archived"], json!(true));
+
+        // Experiment candidates are never touched by policy.
+        raw.execute(
+            "UPDATE app_state SET value=? WHERE key='poracode-experiments-v1'",
+            [json!({"version":1,"state":{"experiments":{"e":{"id":"e","projectId":"p","candidates":[
+                {"threadId":"old","agentKind":"codex","worktreeBranch":"a","worktreeOwnerToken":"a"},
+                {"threadId":"done-later","agentKind":"codex","worktreeBranch":"b","worktreeOwnerToken":"b"}
+            ]}}}})
+            .to_string()],
+        )
+        .expect("experiment");
+        let report = sweep(&svc, true).expect("sweep");
+        assert!(report.purged.is_empty());
+        assert!(!report.archived.contains(&"done-later".to_owned()));
+        assert!(remaining(&svc).contains(&"old".to_owned()));
+    }
+
+    #[test]
+    fn a_thread_unarchived_during_the_close_survives() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        thread(&svc, "old", archived(NOW - 60 * DAY));
+        let report = svc
+            .run_thread_housekeeping(NOW, &|id| {
+                thread(&svc, id, json!({"archived": false}));
+                Ok(true)
+            })
+            .expect("sweep");
+        assert!(report.purged.is_empty());
+        assert_eq!(remaining(&svc), ["old"]);
+    }
+
+    #[test]
+    fn zero_days_turns_off_automatic_archiving() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        svc.db
+            .update_shared_settings(&json!({"autoArchiveDoneAfterDays": 0}), None, &svc.events)
+            .expect("settings");
+        thread(&svc, "done", done(NOW - 60 * DAY));
+        assert_eq!(
+            sweep(&svc, true).expect("sweep"),
+            HousekeepingReport::default()
+        );
+    }
 }

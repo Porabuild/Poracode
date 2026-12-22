@@ -1,5 +1,8 @@
 //! Starting and restoring thread sessions.
 
+use super::super::providers::{
+    Composer, SessionIds, SessionScope, TerminalLaunchRequest, TerminalSession,
+};
 use super::*;
 
 impl ThreadSessionService {
@@ -107,6 +110,26 @@ impl ThreadSessionService {
             .map_err(ThreadCommandError::into_message)
     }
 
+    /// Refuses a start in a thread or project that is being removed.
+    fn refuse_removed(&self, thread_id: &str, payload: &Value) -> Result<(), String> {
+        let stored;
+        let project = match payload["projectId"].as_str() {
+            Some(id) => Some(id),
+            None => {
+                stored = self
+                    .inner
+                    .db
+                    .execute_op("read_thread", &json!({ "id": thread_id }))
+                    .map_err(|error| error.message)?;
+                stored["projectId"].as_str()
+            }
+        };
+        match self.inner.db.removals().refused_start(thread_id, project) {
+            Some((_, message)) => Err(message.to_owned()),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn admit_agent_start(
         &self,
         thread_id: &str,
@@ -154,7 +177,9 @@ impl ThreadSessionService {
         let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
         let result = match method {
             "startThread" => self.start_thread(payload, false),
-            "sendThreadInput" => self.send_thread_input(payload).map(|()| Value::Null),
+            "sendThreadInput" => self
+                .with_activity(payload, || self.send_thread_input(payload))
+                .map(|()| Value::Null),
             _ => Err(format!("Unknown thread command: {method}").into()),
         };
         if let Some(grant_id) = grant {
@@ -264,6 +289,9 @@ impl ThreadSessionService {
 
         // Validate the launch before retiring the incumbent session.
         let (_admission, settings) = self.admit_agent_start(&thread_id, &cwd)?;
+        // Checked once admitted: a removal registers first, then waits for
+        // admitted starts before it closes the thread.
+        self.refuse_removed(&thread_id, payload)?;
         let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
         let instance = if let Some(id) = instance_id
             && (presentation_mode == PresentationMode::Gui || matches!(driver, "codex" | "claude"))
@@ -278,7 +306,10 @@ impl ThreadSessionService {
                     "The selected provider profile could not be resolved.".into(),
                 ));
             }
-            let mut selected = self.resolve_agent_instance_launch(driver, id, &settings)?;
+            let distro =
+                super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config);
+            let mut selected =
+                self.resolve_agent_instance_launch(driver, id, &settings, distro.as_deref())?;
             if let Some(instance) = &mut selected
                 && matches!(driver, "codex" | "claude")
                 && instance.codex_local.is_some()
@@ -324,7 +355,8 @@ impl ThreadSessionService {
         let mut mcp = LaunchMcp::default();
         if let Ok(plan) = &launch_plan
             && (presentation_mode == PresentationMode::Gui
-                || matches!(plan.provider_id.as_str(), "codex" | "claude" | "pi"))
+                || super::super::providers::terminal_provider(&plan.provider_id)
+                    .is_some_and(|terminal| terminal.attach.is_some()))
         {
             let wsl = payload["projectLocation"]["kind"] == "wsl"
                 || config["executionEnvironment"]["kind"] == "wsl";
@@ -340,9 +372,29 @@ impl ThreadSessionService {
             } else {
                 McpScope::WslUnsupported
             };
-            mcp.users = self
-                .inner
-                .resolve_mcp_servers(&settings, &thread_id, &config, scope)?;
+            // A chat starts without the servers it cannot be given; a terminal
+            // has nowhere to say so and refuses to start.
+            if scope == McpScope::WslUnsupported && presentation_mode.is_gui() {
+                mcp.omitted = self.inner.saved_mcp_names(&settings, &thread_id, &config)?;
+                if !mcp.omitted.is_empty() {
+                    mcp.warning = Some(super::super::providers::unreachable_in_wsl(
+                        &agent_kind,
+                        &mcp.omitted,
+                        "",
+                    ));
+                }
+            } else {
+                mcp.users = self.inner.resolve_mcp_servers(
+                    &settings,
+                    &thread_id,
+                    &config,
+                    scope,
+                    &mut mcp.omitted,
+                )?;
+                if presentation_mode.is_gui() && !mcp.omitted.is_empty() {
+                    mcp.warning = Some(locked_secret_warning(&mcp.omitted));
+                }
+            }
             if !wsl && (presentation_mode.is_gui() || plan.provider_id != "codex") {
                 super::super::user_mcp::prepare_relays(&mut mcp.users, plan.lane)?;
             }
@@ -356,7 +408,22 @@ impl ThreadSessionService {
                     wsl,
                 )?;
             }
+            if scope == McpScope::WslRelay
+                && takes_stdio_at_open(plan.lane)
+                && let Some(target) = super::super::wsl_launch::WslTarget::select(
+                    &payload["projectLocation"],
+                    &config,
+                    &cwd,
+                )?
+            {
+                mcp.relay_into_wsl(&target.distro, &target.cwd, &agent_kind);
+            }
         }
+        let terminal_settings = launch_plan
+            .as_ref()
+            .ok()
+            .and_then(|plan| settings["agentSettings"].get(&plan.provider_id).cloned())
+            .unwrap_or(Value::Null);
         let deepseek_settings = if launch_plan
             .as_ref()
             .is_ok_and(|plan| plan.provider_id == "deepseek")
@@ -368,24 +435,45 @@ impl ThreadSessionService {
         } else {
             Value::Null
         };
-        let saved_sdk_key = if launch_plan
+        let sdk_account = launch_plan
             .as_ref()
-            .is_ok_and(|plan| plan.provider_id == "cursor")
-        {
-            self.saved_sdk_key(&settings, payload, &config, &cwd)?
-        } else {
-            None
+            .ok()
+            .and_then(|plan| super::super::providers::sidecar_account(&plan.provider_id));
+        let saved_sdk_key = match sdk_account {
+            Some(account) => self.saved_sdk_key(account, &settings, payload, &config, &cwd)?,
+            None => None,
         };
+        let launch_instructions = (presentation_mode == PresentationMode::Gui)
+            .then(|| {
+                super::launch_instructions::LaunchInstructions::prepare(
+                    &self.inner.db,
+                    &settings,
+                    &thread_id,
+                    payload,
+                )
+            })
+            .flatten();
         drop(settings);
 
         let generation = new_generation();
         let session_id = Uuid::new_v4().to_string();
         let started_at_ms = now_ms();
 
+        let skill_location = super::skill_prompts::skill_location(payload, &cwd);
+        self.prepare_skills(&agent_kind, &skill_location, payload, instance.as_ref());
+        let segments = self.launch_skill_segments(
+            &thread_id,
+            &agent_kind,
+            &skill_location,
+            &config,
+            presentation_mode == PresentationMode::Terminal,
+            segments,
+        );
+
         match presentation_mode {
             PresentationMode::Gui => {
                 let replacing = self.has_session(&thread_id) || has_provider_switch;
-                if !self.retire_thread_runtime(&thread_id)? {
+                if !self.retire_for_replacement(&thread_id, has_provider_switch)? {
                     return Err("Previous thread execution retirement was not confirmed."
                         .to_owned()
                         .into());
@@ -410,6 +498,7 @@ impl ThreadSessionService {
                     saved_sdk_key,
                     policies,
                     mcp,
+                    launch_instructions,
                 )
             }
             PresentationMode::Terminal => {
@@ -417,7 +506,15 @@ impl ThreadSessionService {
                 let provider = resolved_plan
                     .as_ref()
                     .map_or("", |plan| plan.provider_id.as_str());
-                let terminal_mcp = TerminalMcpLaunch::prepare(provider, mcp)?;
+                let command = terminal_command(resolved_plan.as_ref(), provider, payload);
+                let wsl = payload["projectLocation"]["kind"] == "wsl"
+                    || config["executionEnvironment"]["kind"] == "wsl";
+                let hooks = super::super::providers::terminal_provider(provider)
+                    .filter(|terminal| terminal.takes_hooks && !wsl)
+                    .filter(|_| payload["commandOverride"].as_str().is_none())
+                    .and_then(|_| self.inner.hook_launch(provider, &thread_id));
+                let terminal_mcp =
+                    TerminalMcpLaunch::prepare(provider, &command, &config, hooks, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
                     return Err("Previous thread execution retirement was not confirmed."
                         .to_owned()
@@ -441,6 +538,7 @@ impl ThreadSessionService {
                     payload,
                     policies,
                     terminal_mcp,
+                    &terminal_settings,
                 )
                 .map_err(Into::into)
             }
@@ -469,6 +567,7 @@ impl ThreadSessionService {
         saved_sdk_key: Option<BTreeMap<String, String>>,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
+        launch_instructions: Option<super::launch_instructions::LaunchInstructions>,
     ) -> Result<Value, ThreadCommandError> {
         let mut model = config
             .get("model")
@@ -502,6 +601,9 @@ impl ThreadSessionService {
             browser_access,
             builtins: mcp_servers,
             users: user_mcp_servers,
+            files: relay_files,
+            warning: mcp_warning,
+            omitted: omitted_mcp,
         } = mcp;
         if let Some(inst) = instance {
             if let Some(CodexProfileLaunch {
@@ -544,7 +646,9 @@ impl ThreadSessionService {
                     local_profile = inst.codex_local.clone();
                 }
             }
-            if launch_plan.provider_id == "cursor" && !inst.env.is_empty() {
+            if super::super::providers::sidecar_account(&launch_plan.provider_id).is_some()
+                && !inst.env.is_empty()
+            {
                 sidecar_profile_env = Some(inst.env.clone());
             }
             if let Some(profile) = inst.claude {
@@ -574,9 +678,7 @@ impl ThreadSessionService {
             }
             env.extend(inst.env);
         }
-        if launch_plan.provider_id == "cursor" && sidecar_profile_env.is_none() {
-            sidecar_profile_env = saved_sdk_key;
-        }
+        sidecar_profile_env = sidecar_profile_env.or(saved_sdk_key);
         env.extend(parse_env_map(payload.get("env")));
         for (key, value) in profile_env {
             env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
@@ -612,8 +714,9 @@ impl ThreadSessionService {
             .and_then(Value::as_str)
             .map(str::to_owned);
 
-        let record = LiveThreadSession {
+        let mut record = LiveThreadSession {
             cwd: cwd.clone(),
+            skill_location: super::skill_prompts::skill_location(payload, &cwd),
             wsl_distro: (cfg!(windows) && supports_wsl_relay(launch_plan.lane, &provider_id))
                 .then(|| {
                     super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
@@ -621,6 +724,17 @@ impl ThreadSessionService {
                 .flatten(),
             wsl_launch: payload["projectLocation"]["kind"] == "wsl"
                 || config["executionEnvironment"]["kind"] == "wsl",
+            // The sidecar reads turn files on the host.
+            agent_wsl: (launch_plan.lane != RuntimeLane::NodeSidecar)
+                .then(|| {
+                    super::super::wsl_launch::WslTarget::select(
+                        &payload["projectLocation"],
+                        &config,
+                        &cwd,
+                    )
+                })
+                .transpose()?
+                .flatten(),
             thread_id: thread_id.clone(),
             session_id: session_id.clone(),
             agent_kind: agent_kind.clone(),
@@ -637,10 +751,13 @@ impl ThreadSessionService {
             persistence_failed: false,
             thread_status_source: "server",
             has_cli_hook_plugin_activity: false,
+            terminal_interrupt: Default::default(),
             slash_commands: None,
             session_config_options: None,
             thread_mention_tools_available: false,
+            handoff_note: None,
             mcp_title,
+            launch_instructions,
             computer_use_access,
             app_controls_access,
             crossagent_access,
@@ -650,12 +767,29 @@ impl ThreadSessionService {
             active_turn_id: None,
             last_completed_event_turn_id: None,
             pending_steer: None,
+            interrupting: None,
             structured_handle: None,
             terminal: None,
             pending_requests: BTreeMap::new(),
             voice_connection: None,
             background_tasks: Vec::new(),
+            _relay_files: relay_files,
+            omitted_mcp,
         };
+
+        record.thread_mention_tools_available = record.cross_host_thread_reads_available();
+        // A switch within a chat keeps the transcript; the new provider reads it.
+        let handoff_from = payload["providerSwitch"]
+            .as_object()
+            .filter(|switch| switch.get("contextStrategy") == Some(&json!("thread-transcript")))
+            .and_then(|switch| switch.get("fromAgentKind"))
+            .and_then(Value::as_str);
+        let transcript_unreadable =
+            handoff_from.is_some() && !record.thread_mention_tools_available;
+        record.handoff_note = handoff_from
+            .filter(|_| record.thread_mention_tools_available)
+            .map(|from| turn_prep::provider_handoff_note(&thread_id, from));
+        let agent_label = record.agent_kind.clone();
 
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
@@ -680,6 +814,7 @@ impl ThreadSessionService {
             session_id,
             launch_plan: Some(launch_plan),
             cwd,
+            wsl: None,
             model,
             resume_session_id,
             command_override,
@@ -755,9 +890,26 @@ impl ThreadSessionService {
             self.inner.publish_thread_state(&ev);
         }
 
+        // The divider goes above the prompt that the new provider or model answers.
+        let switch = &payload["providerSwitch"];
+        if switch.is_object() {
+            self.inner
+                .emit_provider_handoff(&thread_id, switch, &agent_label);
+        } else {
+            self.inner.expect_model_switch(&thread_id, payload);
+        }
+
         let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
         let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
         if has_sendable {
+            if lock_unpoisoned(&self.inner.state)
+                .stopped_starts
+                .remove(&thread_id)
+            {
+                return Err("Thread was stopped before the prompt was delivered."
+                    .to_owned()
+                    .into());
+            }
             let user_item_id = payload
                 .get("userMessageItemId")
                 .and_then(Value::as_str)
@@ -774,10 +926,29 @@ impl ThreadSessionService {
                 &formatted,
                 segments.as_ref(),
                 &config,
+                payload.get("clientContext").filter(|v| v.is_object()),
                 user_item_id.as_deref(),
                 automatic,
                 false,
             )?;
+        }
+
+        if let Some(message) = mcp_warning {
+            self.inner.emit_runtime_event(
+                &thread_id,
+                json!({"type":"warning", "threadId":thread_id, "message":message}),
+            );
+        }
+
+        if transcript_unreadable {
+            self.inner.emit_runtime_event(
+                &thread_id,
+                json!({
+                    "type": "warning",
+                    "threadId": thread_id,
+                    "message": format!("This thread switched provider without transferring context: {agent_label} started without Poracode's read_thread tool, so it cannot read the earlier conversation. Re-enable the app-controls MCP tool, or summarize what it needs."),
+                }),
+            );
         }
 
         Ok(json!({ "threadId": thread_id }))
@@ -803,6 +974,7 @@ impl ThreadSessionService {
         payload: &Value,
         policies: ExtractedMcpPolicies,
         terminal_mcp: TerminalMcpLaunch,
+        agent_settings: &Value,
     ) -> Result<Value, String> {
         let (base_provider, instance_id) = split_provider_instance_parts(&agent_kind);
         let provider_id = resolved_plan
@@ -818,24 +990,7 @@ impl ThreadSessionService {
             .map(|p| p.lane)
             .unwrap_or(RuntimeLane::Acp);
 
-        let mut command = payload
-            .get("commandOverride")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                resolved_plan
-                    .as_ref()
-                    .and_then(|p| p.manifest.as_ref())
-                    .map(|m| m.binary.clone())
-                    .filter(|b| !b.is_empty())
-            })
-            .or_else(|| {
-                super::super::detection_usage::find_detection_spec(&provider_id)
-                    .and_then(|spec| spec.binaries.first().copied())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| provider_id.clone());
+        let mut command = terminal_command(resolved_plan.as_ref(), &provider_id, payload);
         let mut profile_env = BTreeMap::new();
         let mut profile_args = Vec::new();
         let mut instance_args = Vec::new();
@@ -886,72 +1041,143 @@ impl ThreadSessionService {
             mut args,
             env: mcp_env,
             files,
+            hooked,
         } = terminal_mcp;
-        if provider_id == "codex"
-            && (payload["projectLocation"]["kind"] == "wsl"
-                || config["executionEnvironment"]["kind"] == "wsl")
-            && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty())
-        {
+        let wsl = super::super::wsl_launch::WslTarget::select(
+            &payload["projectLocation"],
+            &config,
+            &cwd,
+        )?;
+        let wsl_env = wsl.as_ref().and_then(|_| {
+            super::super::providers::terminal_provider(&provider_id)
+                .and_then(|terminal| terminal.wsl_env)
+        });
+        if wsl_env.is_some() && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty()) {
             return Err("MCP descriptors are not supported in WSL".into());
         }
-        if payload
+        let (disabled_servers, disabled_tools) = policies;
+        // A distribution gets only what the launch adds, not the host environment.
+        let mut env = if wsl.is_some() {
+            BTreeMap::new()
+        } else {
+            super::super::binary_exec::collect_sanitized_env_with_merged_path()
+        };
+        env.extend(self.inner.collect_mcp_env());
+        env.extend(instance_env);
+        env.extend(parse_env_map(payload.get("env")));
+        env.extend(mcp_env);
+
+        let wsl_launch = wsl.is_some();
+        let terminal = if payload
             .get("commandOverride")
             .and_then(Value::as_str)
             .is_none()
         {
-            super::super::providers::append_terminal_config(
-                &provider_id,
-                &mut profile_args,
-                &config,
-            );
+            super::super::providers::terminal_provider(&provider_id)
+        } else {
+            None
+        };
+        let saved_session_id = initial_session_ref
+            .as_ref()
+            .and_then(|sr| sr.get("providerSessionId"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        if terminal.is_some()
+            && saved_session_id
+                .as_deref()
+                .is_some_and(|id| !super::super::providers::is_session_id(id))
+        {
+            return Err("The saved session id is not valid.".into());
         }
+        let assigned_session_id = terminal
+            .filter(|terminal| {
+                saved_session_id.is_none() && matches!(terminal.session_ids, SessionIds::Assigned)
+            })
+            .map(|_| Uuid::new_v4().to_string());
+        let mut scope = SessionScope {
+            cwd: cwd.clone(),
+            env: env.clone(),
+            wsl: wsl_launch,
+        };
+        scope.env.extend(profile_env.clone());
+        let provider_launch = terminal
+            .map(|terminal| {
+                (terminal.argv)(&TerminalLaunchRequest {
+                    config: &config,
+                    agent_settings,
+                    model_pinned: profile_args.iter().any(|arg| arg == "--model"),
+                    home_scope: super::super::providers::is_home_location(
+                        &payload["projectLocation"],
+                    ),
+                    session: match (&saved_session_id, &assigned_session_id) {
+                        (Some(id), _) => TerminalSession::Resume(id),
+                        (None, Some(id)) => TerminalSession::Assigned(id),
+                        (None, None) => TerminalSession::Fresh,
+                    },
+                    scope: &scope,
+                    hooked,
+                })
+            })
+            .unwrap_or_default();
         let override_args = parse_string_array(payload.get("argsOverride"));
+        let mut profile_args = [provider_launch.options, profile_args].concat();
         profile_args.append(&mut args);
         profile_args.extend(if override_args.is_empty() {
             instance_args
         } else {
             override_args
         });
-
-        let (disabled_servers, disabled_tools) = policies;
-        let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
-        if provider_id == "codex"
-            && (payload["projectLocation"]["kind"] == "wsl"
-                || config["executionEnvironment"]["kind"] == "wsl")
+        profile_args.extend(provider_launch.trailing);
+        // Substitutes and shell shims are host executables.
+        if let Some(substitute) = terminal
+            .filter(|_| !wsl_launch)
+            .and_then(|terminal| terminal.executable)
         {
-            env.retain(|key, _| !key.eq_ignore_ascii_case("CODEX_HOME"));
+            let resolved = super::super::binary_exec::resolve_binary(&command)
+                .unwrap_or_else(|| command.clone().into());
+            command = substitute(resolved).to_string_lossy().into_owned();
         }
-        env.extend(self.inner.collect_mcp_env());
-        env.extend(instance_env);
-        env.extend(parse_env_map(payload.get("env")));
-        env.extend(mcp_env);
+        let mut formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        if let Some(target) = &wsl {
+            formatted = super::wsl_input::localize(target, &formatted, segments.as_ref())?.0;
+        }
+        // A setup command has to run first, and a shell shim would re-parse
+        // the text.
+        let prompt_args = terminal
+            .filter(|_| !formatted.is_empty())
+            .filter(|terminal| terminal.composer.setup.and_then(|f| f(&config)).is_none())
+            .filter(|_| wsl_launch || !super::super::binary_exec::launches_through_shell(&command))
+            .and_then(|terminal| terminal.launch_prompt.arguments(&formatted));
+        let prompt_on_command_line = prompt_args.is_some();
+        profile_args.extend(prompt_args.into_iter().flatten());
+        env.extend(provider_launch.env);
         for (key, value) in profile_env {
             env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
             env.insert(key, value);
         }
         env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
+        if terminal.is_some_and(|terminal| terminal.status.announce_iterm2) {
+            env.insert("TERM_PROGRAM".to_owned(), "iTerm.app".to_owned());
+            env.insert("TERM_PROGRAM_VERSION".to_owned(), "3.6.6".to_owned());
+        }
         env.entry("TERM".to_owned())
             .or_insert_with(|| "xterm-256color".to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
-        let wsl_command = if provider_id == "codex" {
-            super::super::providers::codex_wsl_command(
-                &payload["projectLocation"],
-                &config,
-                &cwd,
-                &command,
-                &profile_args,
-                &env,
-            )?
-        } else {
-            None
-        };
-        let (resolved_cmd, resolved_args, cwd, env) = if let Some(wsl) = wsl_command {
-            (wsl.program, wsl.args, wsl.host_cwd, wsl.host_env)
-        } else {
-            let (program, args) =
-                super::super::binary_exec::resolve_launch_command(&command, &profile_args);
-            (program, args, cwd, env)
+        let (resolved_cmd, resolved_args, launch_cwd, env) = match &wsl {
+            Some(target) => {
+                if let Some(restrict) = wsl_env {
+                    env = restrict(&env)?;
+                }
+                let launch = target.process(&command, &profile_args, &env)?;
+                (launch.program, launch.args, launch.cwd, launch.env)
+            }
+            None => {
+                let (program, args) =
+                    super::super::binary_exec::resolve_launch_command(&command, &profile_args);
+                (program, args, cwd.clone(), env)
+            }
         };
 
         let registration = SupervisorSessionRegistration {
@@ -975,37 +1201,60 @@ impl ThreadSessionService {
         let term_instance_id = Uuid::new_v4().to_string();
         let input_serial = Arc::new(Mutex::new(0));
         let goal_pending = Arc::new(AtomicBool::new(false));
-        let initial_provider_sid = initial_session_ref
+        let resume = terminal
+            .filter(|_| saved_session_id.is_some())
+            .map(|provider| ResumeAttempt {
+                provider,
+                payload: payload.clone(),
+            });
+        let session_watch = match terminal.map(|terminal| &terminal.session_ids) {
+            Some(SessionIds::Stored(store)) if saved_session_id.is_none() => watch_for_session_id(
+                &self.inner,
+                thread_id.clone(),
+                agent_kind.clone(),
+                generation,
+                store,
+                scope,
+            ),
+            _ => None,
+        };
+        let session_ref = assigned_session_id
             .as_ref()
-            .and_then(|sr| sr.get("providerSessionId"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(|id| json!({ "providerSessionId": id, "discoveredAt": now_iso() }))
+            .or(initial_session_ref);
+        let provider_sid = assigned_session_id.clone().or(saved_session_id);
 
-        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
-        let wait_for_composer = payload
-            .get("commandOverride")
-            .and_then(Value::as_str)
-            .is_none()
-            && super::super::providers::terminal_waits_for_composer(&provider_id);
-        let initial_submission = if wait_for_composer && !formatted.is_empty() {
-            let mut input = formatted.clone();
-            if !input.ends_with(['\r', '\n']) {
-                input.push('\r');
-            }
-            Some(PendingTerminalSubmission {
-                provider: provider_id.clone(),
-                output: String::new(),
-                input,
-                ready: false,
-            })
+        let composer = terminal.map_or(&Composer::DEFAULT, |terminal| &terminal.composer);
+        let typed = if prompt_on_command_line {
+            String::new()
         } else {
-            None
+            formatted
+        };
+        let setup = composer.setup.and_then(|setup| setup(&config));
+        let initial_prompt = (!typed.is_empty() || setup.is_some()).then(|| TerminalPrompt {
+            composer,
+            setup,
+            text: typed,
+            attachments: attachment_count(segments.as_ref()),
+        });
+        let (initial_submission, immediate_prompt) = match initial_prompt {
+            Some(prompt) if composer.ready.is_some() => (
+                Some(PendingTerminalSubmission {
+                    composer,
+                    output: String::new(),
+                    prompt,
+                    ready: false,
+                }),
+                None,
+            ),
+            prompt => (None, prompt),
         };
         let record = LiveThreadSession {
             cwd: cwd.clone(),
+            skill_location: super::skill_prompts::skill_location(payload, &cwd),
             wsl_distro: None,
-            wsl_launch: payload["projectLocation"]["kind"] == "wsl"
-                || config["executionEnvironment"]["kind"] == "wsl",
+            wsl_launch,
+            agent_wsl: wsl.clone(),
             thread_id: thread_id.clone(),
             session_id,
             agent_kind,
@@ -1016,16 +1265,19 @@ impl ThreadSessionService {
             attention: ThreadAttention::None,
             config,
             launch_config: None,
-            session_ref: initial_session_ref,
-            can_resume_with_config: initial_provider_sid.is_some(),
+            session_ref,
+            can_resume_with_config: provider_sid.is_some(),
             error_message: None,
             persistence_failed: false,
             thread_status_source: "terminal_parse",
             has_cli_hook_plugin_activity: false,
+            terminal_interrupt: Default::default(),
             slash_commands: None,
             session_config_options: None,
             thread_mention_tools_available: false,
+            handoff_note: None,
             mcp_title: first_line_trimmed(&prompt),
+            launch_instructions: None,
             computer_use_access,
             app_controls_access,
             crossagent_access,
@@ -1035,9 +1287,13 @@ impl ThreadSessionService {
             active_turn_id: None,
             last_completed_event_turn_id: None,
             pending_steer: None,
+            interrupting: None,
             structured_handle: None,
             terminal: Some(TerminalRuntimeState {
                 initial_submission,
+                auto_answered: false,
+                session_watch,
+                resume,
                 instance_id: term_instance_id.clone(),
                 cols,
                 rows,
@@ -1051,33 +1307,49 @@ impl ThreadSessionService {
             pending_requests: BTreeMap::new(),
             voice_connection: None,
             background_tasks: Vec::new(),
+            _relay_files: Vec::new(),
+            omitted_mcp: Vec::new(),
         };
 
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
             guard.retained_terminals.remove(&thread_id);
             guard.sessions.insert(thread_id.clone(), record);
-            if let Some(sid) = initial_provider_sid.as_deref() {
+            if let Some(sid) = provider_sid.as_deref() {
                 guard.index_session_ref(&thread_id, None, Some(sid));
             }
         }
 
-        let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, cwd);
+        let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, launch_cwd);
         params.args = resolved_args;
         params.env = env;
         params.cols = cols;
         params.rows = rows;
         params.mode = StartMode::Pty;
+        params.status_rules = terminal.and_then(|terminal| terminal.status.rule_specs());
+        params.auto_response_rules =
+            terminal.and_then(|terminal| terminal.status.auto_response_specs());
 
         let callbacks = self.build_terminal_callbacks(
             thread_id.clone(),
             generation,
             term_instance_id.clone(),
             files,
+            terminal.and_then(|terminal| terminal.status.osc),
         );
         let handle = match self.inner.backend.execd().open_execution(params, callbacks) {
             Ok(h) => h,
             Err(err) => {
+                // No CLI ran, so an id chosen for it names nothing.
+                if assigned_session_id.is_some()
+                    && let Some(session) = lock_unpoisoned(&self.inner.state)
+                        .sessions
+                        .get_mut(&thread_id)
+                        .filter(|session| session.generation == generation)
+                {
+                    session.session_ref = None;
+                    session.can_resume_with_config = false;
+                }
                 self.cleanup_failed_start(&thread_id, generation, &err);
                 return Err(err);
             }
@@ -1114,28 +1386,26 @@ impl ThreadSessionService {
             let _ = stale.close();
             return Err("Terminal session was replaced before startup completed.".to_owned());
         }
-        dispatch_initial_terminal_input(
+        dispatch_terminal_input(
             &self.inner,
             &thread_id,
             generation,
             &term_instance_id,
             submission,
+            TerminalInput::type_prompt,
         );
         if let Some(ev) = state_event {
             self.inner.publish_thread_state(&ev);
         }
 
-        if !formatted.is_empty() && !wait_for_composer {
-            let mut to_send = formatted;
-            if !to_send.ends_with('\r') && !to_send.ends_with('\n') {
-                to_send.push('\r');
-            }
+        // Typed here so a failed write fails the start.
+        if let Some(prompt) = immediate_prompt {
             TerminalInput {
                 handle,
                 serial: input_serial,
                 goal_pending,
             }
-            .write_input(to_send.as_bytes())?;
+            .type_prompt(&prompt)?;
         }
 
         Ok(json!({ "threadId": thread_id }))
@@ -1177,6 +1447,7 @@ impl ThreadSessionService {
         generation: ExecutionGeneration,
         term_instance_id: String,
         files: Vec<super::super::private_mcp::PrivateMcpFile>,
+        read_osc: Option<super::super::providers::OscStatusFn>,
     ) -> ExecutionCallbacks {
         let inner_out = Arc::downgrade(&self.inner);
         let tid_out = thread_id.clone();
@@ -1204,19 +1475,11 @@ impl ThreadSessionService {
                     return;
                 }
                 if let Some(pending) = term.initial_submission.as_mut() {
-                    pending.output.push_str(&text);
-                    if pending.output.len() > 32768 {
-                        let start = pending
-                            .output
-                            .char_indices()
-                            .find(|(i, _)| *i >= pending.output.len() - 16384)
-                            .map_or(0, |(i, _)| i);
-                        pending.output.drain(..start);
-                    }
-                    pending.ready |= super::super::providers::terminal_composer_ready(
-                        &pending.provider,
-                        &pending.output,
-                    );
+                    pending.observe(&text);
+                }
+                if let Some(watch) = &term.session_watch {
+                    // A full channel already holds the signal.
+                    let _ = watch.try_send(());
                 }
                 let submission = take_ready_terminal_input(term);
                 let cols_val = u32::from(term.cols);
@@ -1239,7 +1502,14 @@ impl ThreadSessionService {
                 }
                 (text, to, from, col_opt, state_ev, submission)
             };
-            dispatch_initial_terminal_input(&inner, &tid_out, generation, &inst_out, submission);
+            dispatch_terminal_input(
+                &inner,
+                &tid_out,
+                generation,
+                &inst_out,
+                submission,
+                TerminalInput::type_prompt,
+            );
             if let Some(ev) = state_event {
                 inner.publish_thread_state(&ev);
             }
@@ -1303,6 +1573,9 @@ impl ThreadSessionService {
                 }
             }
             inner.events.publish(Value::Object(event));
+            if let Some(read) = read_osc {
+                apply_terminal_osc(&inner, &tid_osc, generation, read, frame);
+            }
         });
 
         let inner_status = Arc::downgrade(&self.inner);
@@ -1320,31 +1593,15 @@ impl ThreadSessionService {
                 .and_then(Value::as_str)
                 .and_then(parse_thread_attention);
 
-            let state_event = {
-                let mut guard = lock_unpoisoned(&inner.state);
-                let Some(session) = guard.sessions.get_mut(&tid_status) else {
-                    return;
-                };
-                if session.generation != generation {
-                    return;
-                }
-                if let (Some(st), Some(att)) = (parsed_status, parsed_attention) {
-                    session.status = st;
-                    session.attention = att;
-                    let _ = inner.sessions_registry.update_state(
-                        &tid_status,
-                        generation,
-                        st,
-                        att,
-                        now_ms(),
-                    );
-                    Some(session.thread_state_event(false))
-                } else {
-                    None
-                }
-            };
-            if let Some(ev) = state_event {
-                inner.publish_thread_state(&ev);
+            let current = lock_unpoisoned(&inner.state)
+                .sessions
+                .get(&tid_status)
+                .is_some_and(|session| session.generation == generation);
+            if !current {
+                return;
+            }
+            if let (Some(status), Some(attention)) = (parsed_status, parsed_attention) {
+                apply_terminal_state(&inner, &tid_status, generation, (status, attention));
             }
             let mut event = Map::new();
             event.insert("type".to_owned(), json!("terminal-status"));
@@ -1367,6 +1624,14 @@ impl ThreadSessionService {
             inner.events.publish(Value::Object(event));
         });
 
+        let inner_answer = Arc::downgrade(&self.inner);
+        let tid_answer = thread_id.clone();
+        let on_auto_response = Arc::new(move |frame: &Value| {
+            if let Some(inner) = inner_answer.upgrade() {
+                answer_terminal_prompt(&inner, &tid_answer, generation, frame);
+            }
+        });
+
         let inner_exit = Arc::downgrade(&self.inner);
         let tid_exit = thread_id;
         let inst_exit = term_instance_id;
@@ -1376,7 +1641,7 @@ impl ThreadSessionService {
             let Some(inner) = inner_exit.upgrade() else {
                 return;
             };
-            let (tail, tail_from, tail_to, tail_cols, state_event) = {
+            let (tail, tail_from, tail_to, tail_cols, state_event, session_watch, replacement) = {
                 let mut guard = lock_unpoisoned(&inner.state);
                 let Some(mut session) = guard.sessions.remove(&tid_exit) else {
                     return;
@@ -1389,6 +1654,8 @@ impl ThreadSessionService {
                     guard.index_session_ref(&tid_exit, Some(&sid), None);
                 }
                 let mut tail_out = (String::new(), 0usize, 0usize, None);
+                let mut session_watch = None;
+                let mut replacement = None;
                 if let Some(term) = session.terminal.as_mut() {
                     let tail = term.utf8.finish();
                     let col_opt = (MIN_TERMINAL_COLS..=MAX_TERMINAL_COLS)
@@ -1401,6 +1668,11 @@ impl ThreadSessionService {
                     };
                     term.exited = true;
                     term.handle = None;
+                    session_watch = term.session_watch.take();
+                    replacement = term
+                        .resume
+                        .take()
+                        .and_then(|resume| resume.replacement(term));
                     let (r_from, r_to, r_data, r_changes) = term
                         .scrollback
                         .read_tail(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS);
@@ -1421,7 +1693,15 @@ impl ThreadSessionService {
                 session.status = ThreadStatus::Inactive;
                 session.attention = ThreadAttention::None;
                 let state_ev = session.thread_state_event(true);
-                (tail_out.0, tail_out.1, tail_out.2, tail_out.3, state_ev)
+                (
+                    tail_out.0,
+                    tail_out.1,
+                    tail_out.2,
+                    tail_out.3,
+                    state_ev,
+                    session_watch,
+                    replacement,
+                )
             };
 
             let _ = inner.sessions_registry.remove(&tid_exit, generation);
@@ -1444,28 +1724,63 @@ impl ThreadSessionService {
                     .handle_event(crate::scrollback::ScrollbackEvent::ThreadExited {
                         thread_id: tid_exit.clone(),
                     });
-            inner.publish_thread_state(&state_event);
-            inner.events.publish(json!({
-                "type": "terminal-exited",
-                "threadId": tid_exit,
-                "exitCode": exit_code,
-            }));
-            inner.events.publish(json!({
-                "type": "thread-exited",
-                "threadId": tid_exit,
-                "exitCode": exit_code,
-            }));
+            let exited = tid_exit.clone();
+            let report_exit = move |inner: &ThreadSessionInner| {
+                inner.publish_thread_state(&state_event);
+                for kind in ["terminal-exited", "thread-exited"] {
+                    inner.events.publish(json!({
+                        "type": kind,
+                        "threadId": exited,
+                        "exitCode": exit_code,
+                    }));
+                }
+            };
+            match replacement {
+                Some(launch) => ThreadSessionService::relaunch_terminal(
+                    inner,
+                    tid_exit.clone(),
+                    launch,
+                    report_exit,
+                ),
+                None => report_exit(&inner),
+            }
+            // Closed after the exit is reported, so a last-moment id follows it.
+            drop(session_watch);
         });
 
         ExecutionCallbacks {
             on_output,
             on_osc: Some(on_osc),
             on_status: Some(on_status),
-            on_auto_response: None,
+            on_auto_response: Some(on_auto_response),
             on_exit,
             on_start_unconfirmed: None,
             on_retired: None,
             on_error: None,
         }
     }
+}
+
+/// The CLI a terminal runs, unless a provider profile names another.
+fn terminal_command(
+    plan: Option<&RuntimeLaunchPlan>,
+    provider_id: &str,
+    payload: &Value,
+) -> String {
+    payload
+        .get("commandOverride")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            plan.and_then(|p| p.manifest.as_ref())
+                .map(|m| m.binary.clone())
+                .filter(|b| !b.is_empty())
+        })
+        .or_else(|| {
+            super::super::detection_usage::find_detection_spec(provider_id)
+                .and_then(|spec| spec.binaries.first().copied())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| provider_id.to_owned())
 }

@@ -1,8 +1,8 @@
 # Terminal cursor encoding: phase 0 compatibility contract
 
-This document records the behavior a future producer must match before it can
-replace the current JavaScript terminal-output path. It does not change a wire
-version or storage schema. The executable examples are in
+This document records the terminal cursor behavior of the former JavaScript
+output path, which the Rust host must keep. It does not change a wire version or
+storage schema. The executable examples are in
 [`tests/fixtures/terminal-cursor/conformance.json`](../../tests/fixtures/terminal-cursor/conformance.json).
 The contract concerns terminal transcript cursors; the opaque, base64url catalog
 pagination cursors in [`catalogReadContract.ts`](../../src/shared/remote/catalogReadContract.ts)
@@ -38,24 +38,18 @@ are a different protocol.
   The fixture records both behaviors; it does not prescribe a new empty-frame
   policy. A v2 empty baseline completion is a separate message.
 
-The supervisor counts its raw `onData` strings before OSC/title/status parsing
-(historically `src/supervisor/runtime/threadOutputPipeline.ts`, now in `native/hostd`);
-shell output follows the same rule. Snapshots and wire validators use that
+The Rust host counts decoded output before OSC/title/status parsing
+(`native/crates/poracode-terminal`); shell output follows the same rule. Snapshots and wire validators use that
 same coordinate system. The counter is a JS number, not a byte offset.
 
 ## UTF-8 stream boundary
 
-The supervisor's terminal API receives **strings**, not raw PTY bytes. On the
-inspected Node PTY paths, socket/pipe `setEncoding("utf8")` performs streaming
-decoding upstream of that API. The Windows managed PTY also passes through a
-broker that writes strings to stdout and a pipe decoded by the supervisor.
-There is no single repository-owned byte decoder to call at the supervisor
-boundary, and native PTY/platform processing can occur before it. The fixture
-harness uses Node `StringDecoder("utf8")` as the compatibility reference for
-the inspected Node stream-decoding boundary; it is not proof that every native
-PTY supplies identical raw bytes or teardown behavior.
+The decoder in `native/crates/poracode-terminal` turns PTY bytes into text.
+Native PTY/platform processing can occur before it. The fixture harness uses
+Node `StringDecoder("utf8")` as the compatibility reference; it is not proof
+that every native PTY supplies identical raw bytes or teardown behavior.
 
-The following are compatibility requirements **derived from current Node/JS
+The following are compatibility requirements **derived from the former Node/JS
 behavior**, including edges not otherwise specified as a product policy:
 
 - Keep one decoder state per byte stream. An incomplete multibyte sequence is
@@ -101,7 +95,7 @@ cursor continuity. Therefore matching range arithmetic depends on the producer
 supplying contiguous events, not on batching repairing a gap. Batch boundaries
 and timing are not part of the cursor.
 
-The host persistence coalescer also separates generations. Within a generation
+The host persistence path also separates generations. Within a generation
 it can combine different widths, retaining absolute column spans when their
 ranges are contiguous. If ranges are discontinuous it still joins the raw
 strings but discards the batch geometry; a future producer must not use that as
@@ -175,8 +169,7 @@ empty chunk. Integers and cursors are JSON numbers within the safe range.
   show how two coalescers can have different boundaries without changing text
   or cursors. The test additionally checks joined-string byte accounting.
 
-The test uses the real buffer, IPC sender, persistence coalescer, SQLite
-scrollback store, remote range builder, wire schema and baseline slicer. Its
-test-only `StringDecoder` represents the upstream Node stream boundary; it does
-not replace or modify production APIs. Existing host tests remain responsible
-for lifecycle, retention limits, database migration and failure recovery.
+`src/shared/terminalCursorEncoding.test.ts` uses the shared transcript buffer,
+IPC sender, wire schema and cursor-machine decoder. Gap: it no longer runs
+`baselineCases`, `storageRows` or the durable batches, and no Rust test reads
+this fixture.

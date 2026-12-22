@@ -1,0 +1,171 @@
+//! Turning what the PTY owner reports about a running CLI into thread status.
+
+use super::super::providers::{OscStatusFn, TerminalState};
+use super::*;
+use std::time::Instant;
+
+/// How long a CLI has to report that Esc or Ctrl+C ended its turn. Several
+/// never do: Claude runs no hook for it, and Codex only stops its spinner.
+const INTERRUPT_GRACE: Duration = Duration::from_millis(1_200);
+
+/// An interrupt typed into a terminal, until the CLI's state is known again.
+#[derive(Default)]
+pub(super) struct TerminalInterrupt {
+    pending: Option<Uuid>,
+    /// When the screen last told the CLI's state.
+    screen_read_at: Option<Instant>,
+}
+
+impl TerminalInterrupt {
+    pub(super) fn settled_by_hook(&mut self) {
+        self.pending = None;
+    }
+}
+
+impl ThreadSessionInner {
+    /// Show the thread as idle if an interrupt typed just now stops the CLI
+    /// without a report.
+    pub(super) fn watch_terminal_interrupt(self: &Arc<Self>, thread_id: &str) {
+        let id = Uuid::new_v4();
+        let generation = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let Some(session) = guard.sessions.get_mut(thread_id) else {
+                return;
+            };
+            session.terminal_interrupt.pending = Some(id);
+            session.generation
+        };
+        let inner = Arc::downgrade(self);
+        let thread_id = thread_id.to_owned();
+        std::thread::spawn(move || {
+            std::thread::sleep(INTERRUPT_GRACE);
+            if let Some(inner) = inner.upgrade() {
+                inner.settle_terminal_interrupt(&thread_id, generation, id);
+            }
+        });
+    }
+
+    fn settle_terminal_interrupt(
+        &self,
+        thread_id: &str,
+        generation: ExecutionGeneration,
+        id: Uuid,
+    ) {
+        let event = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let Some(session) = guard.sessions.get_mut(thread_id) else {
+                return;
+            };
+            let interrupt = &mut session.terminal_interrupt;
+            if session.generation != generation || interrupt.pending != Some(id) {
+                return;
+            }
+            interrupt.pending = None;
+            // A CLI that ignored the key keeps its spinner turning.
+            let still_reports = !session.has_cli_hook_plugin_activity
+                && interrupt
+                    .screen_read_at
+                    .is_some_and(|at| at.elapsed() < INTERRUPT_GRACE / 2);
+            let busy = matches!(
+                session.status,
+                ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
+            );
+            if still_reports || !busy {
+                return;
+            }
+            self.set_terminal_state(session, (ThreadStatus::Idle, ThreadAttention::None))
+        };
+        self.publish_thread_state(&event);
+    }
+
+    fn set_terminal_state(
+        &self,
+        session: &mut LiveThreadSession,
+        (status, attention): TerminalState,
+    ) -> Value {
+        session.status = status;
+        session.attention = attention;
+        let _ = self.sessions_registry.update_state(
+            &session.thread_id,
+            session.generation,
+            status,
+            attention,
+            now_ms(),
+        );
+        session.thread_state_event(false)
+    }
+}
+
+/// Show `state` for the thread. A CLI that reports through hooks is believed
+/// over anything read from its screen.
+pub(super) fn apply_terminal_state(
+    inner: &Arc<ThreadSessionInner>,
+    thread_id: &str,
+    generation: ExecutionGeneration,
+    state: TerminalState,
+) {
+    let event = {
+        let mut guard = lock_unpoisoned(&inner.state);
+        let Some(session) = guard.sessions.get_mut(thread_id) else {
+            return;
+        };
+        if session.generation != generation || session.has_cli_hook_plugin_activity {
+            return;
+        }
+        session.terminal_interrupt.screen_read_at = Some(Instant::now());
+        if (session.status, session.attention) == state {
+            return;
+        }
+        inner.set_terminal_state(session, state)
+    };
+    inner.publish_thread_state(&event);
+}
+
+/// Apply a `terminal-osc` frame through the provider's reading of it.
+pub(super) fn apply_terminal_osc(
+    inner: &Arc<ThreadSessionInner>,
+    thread_id: &str,
+    generation: ExecutionGeneration,
+    read: OscStatusFn,
+    frame: &Value,
+) {
+    let events = frame["events"].as_array().map(Vec::as_slice);
+    if let Some(state) = events.unwrap_or_default().iter().rev().find_map(read) {
+        apply_terminal_state(inner, thread_id, generation, state);
+    }
+}
+
+/// Type the response of a `terminal-auto-response` frame, once per terminal.
+pub(super) fn answer_terminal_prompt(
+    inner: &Arc<ThreadSessionInner>,
+    thread_id: &str,
+    generation: ExecutionGeneration,
+    frame: &Value,
+) {
+    let Some(response) = frame["response"].as_str() else {
+        return;
+    };
+    let answer = {
+        let mut guard = lock_unpoisoned(&inner.state);
+        guard
+            .sessions
+            .get_mut(thread_id)
+            .filter(|session| session.generation == generation)
+            .and_then(|session| session.terminal.as_mut())
+            .filter(|term| !term.auto_answered)
+            .and_then(|term| {
+                term.auto_answered = true;
+                Some((term.instance_id.clone(), term.input()?))
+            })
+    };
+    if let Some((instance_id, input)) = answer {
+        dispatch_terminal_input(
+            inner,
+            thread_id,
+            generation,
+            &instance_id,
+            Some((input, response.to_owned())),
+            |input, response| input.write_input(response.as_bytes()),
+        );
+    }
+}

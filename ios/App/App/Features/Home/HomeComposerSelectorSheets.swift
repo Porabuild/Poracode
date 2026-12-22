@@ -251,14 +251,21 @@ extension HomeQuickComposeView {
       : model.runtime?.variant
     let capabilities = HomeComposerCatalog.capabilities(
       for: agent, presentationMode: mode, runtimeVariant: variant)
+    let raw = HomeComposerCatalog.models(
+      for: agent, presentationMode: mode, runtimeVariant: variant)
+    let hidden = ModelVisibility.hiddenModelIDs(
+      capabilities: capabilities,
+      userHiddenModels: draft.hiddenModels,
+      agentKind: agent.kind,
+      runtimeVariant: variant ?? ModelVisibility.guiRuntimeVariant(
+        for: agent, presentationMode: mode)
+    )
     let accepted = Set(
-      HomeComposerCatalog.pickerModels(
-        for: agent,
-        presentationMode: mode,
-        runtimeVariant: variant,
-        userHiddenModels: draft.hiddenModels,
+      ModelVisibility.visiblePickerIDs(
+        from: raw.map(\.modelID),
+        hidden: hidden,
         currentModelID: effectiveModel
-      ).map(\.modelID))
+      ))
     return ModelFamilies.family(for: effectiveModel, in: capabilities, accepted: accepted)?.model == model.modelID
   }
 

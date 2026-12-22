@@ -175,12 +175,10 @@ describe("zero-client continuity drill (Gate 2.2 freeze matrix, native seam)", (
       expect(existsSync(settingsPath)).toBe(true);
       const committed = JSON.parse(readFileSync(settingsPath, "utf8")) as {
         $poracodeSettingsVersion?: number;
-        customAcpAgents?: Array<{ id?: string }>;
+        agentInstances?: Record<string, { driver?: string }>;
       };
       expect(committed.$poracodeSettingsVersion).toBe(3);
-      expect(committed.customAcpAgents?.some((agent) => agent.id === "zero-client-probe")).toBe(
-        true,
-      );
+      expect(committed.agentInstances?.["zero-client-probe"]?.driver).toBe("acp-generic");
 
       // Still ready, still the SAME generation: continuity held across the
       // client-less window.

@@ -514,7 +514,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     fs::create_dir_all(&staged_plugins).unwrap();
     fs::create_dir_all(staged_exe.parent().unwrap()).unwrap();
     assert_eq!(
-        trusted_bundled_plugins_dir(Some(&staged_exe), None),
+        trusted_bundled_dir(Some(&staged_exe), None, "plugins"),
         Some(staged_plugins.canonicalize().expect("plugins"))
     );
     let bundle = tmp.path().join("Poracode.app/Contents/Resources");
@@ -522,15 +522,15 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     let bundle_exe = bundle.join("hostd/darwin-universal/poracode-hostd");
     fs::create_dir_all(&bundle_plugins).unwrap();
     assert_eq!(
-        trusted_bundled_plugins_dir(Some(&bundle_exe), None),
+        trusted_bundled_dir(Some(&bundle_exe), None, "plugins"),
         cfg!(target_os = "macos").then(|| bundle_plugins.canonicalize().unwrap())
     );
 
     let bin_exe = staged_root.join("bin/poracode-hostd");
     fs::create_dir_all(bin_exe.parent().unwrap()).unwrap();
-    assert_eq!(trusted_bundled_plugins_dir(Some(&bin_exe), None), None);
+    assert_eq!(trusted_bundled_dir(Some(&bin_exe), None, "plugins"), None);
     assert_eq!(
-        trusted_bundled_plugins_dir(None, Some(&staged_plugins)),
+        trusted_bundled_dir(None, Some(&staged_plugins), "plugins"),
         Some(staged_plugins.canonicalize().expect("plugins"))
     );
 
@@ -538,11 +538,11 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     let cwd_plugins = cwd_root.join("resources/plugins");
     fs::create_dir_all(&cwd_plugins).unwrap();
     assert_eq!(
-        trusted_bundled_plugins_dir(Some(&cwd_root.join("bin/poracode-hostd")), None),
+        trusted_bundled_dir(Some(&cwd_root.join("bin/poracode-hostd")), None, "plugins"),
         None
     );
     assert_eq!(
-        trusted_bundled_plugins_dir(None, Some(Path::new("resources/plugins"))),
+        trusted_bundled_dir(None, Some(Path::new("resources/plugins")), "plugins"),
         None
     );
 
@@ -739,38 +739,38 @@ fn skills_manager_smoke_sequence_round_trips() {
     assert_eq!(imported_external["enabled"], true);
     assert_eq!(imported_external["importState"], "already-imported");
 
-    // Disable and re-enable external skill
-    svc.dispatch(
-        "setSkillEnabled",
-        &json!({
-            "absolutePath": imported_external["absolutePath"],
-            "enabled": false,
-            "projectLocation": project_loc,
-        }),
-    )
-    .expect("disable external skill");
-    let disabled_ext_scan = svc
+    // Switching it off takes it out of the folder its provider reads.
+    let toggle = |path: &Value, enabled: bool| {
+        svc.dispatch(
+            "setSkillEnabled",
+            &json!({ "absolutePath": path, "enabled": enabled, "projectLocation": project_loc }),
+        )
+        .expect("external skill toggle");
+    };
+    assert_eq!(imported_external["mutable"], true);
+    toggle(&imported_external["absolutePath"], false);
+    assert!(!external_skill_dir.exists());
+    let off = svc
         .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
-        .expect("disabled external scanSkills");
-    let disabled_ext = disabled_ext_scan["skills"]
+        .expect("scan with an external skill off")["skills"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| {
-            s["name"] == "smoke-external" && s["scope"] == "project" && s["origin"] == "external"
-        })
-        .expect("disabled external skill scanned");
-    assert_eq!(disabled_ext["enabled"], false);
+        .find(|s| s["name"] == "smoke-external" && s["origin"] == "external")
+        .cloned()
+        .expect("disabled external skill listed");
+    assert_eq!(off["enabled"], false);
+    toggle(&off["absolutePath"], true);
+    assert!(external_skill_dir.join("SKILL.md").is_file());
 
-    svc.dispatch(
-        "setSkillEnabled",
-        &json!({
-            "absolutePath": disabled_ext["absolutePath"],
-            "enabled": true,
-            "projectLocation": project_loc,
-        }),
-    )
-    .expect("re-enable external skill");
+    // A state an earlier version saved instead of moving the skill is cleared.
+    let saved = BTreeSet::from([imported_external["absolutePath"]
+        .as_str()
+        .unwrap()
+        .to_owned()]);
+    svc.write_disabled_skill_paths(&saved).expect("saved state");
+    toggle(&imported_external["absolutePath"], true);
+    assert!(svc.read_disabled_skill_paths().is_empty());
 
     // Modify managed copy to verify conflict detection
     fs::write(
@@ -815,4 +815,181 @@ fn skills_manager_smoke_sequence_round_trips() {
         .expect("external skill intact after deleteSkill");
     assert_eq!(remaining_ext["enabled"], true);
     assert_eq!(remaining_ext["importState"], "available");
+}
+
+fn write_skill(root: &Path, name: &str, extra: &str) {
+    let folder = root.join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: A skill\n{extra}---\nBody\n"),
+    )
+    .unwrap();
+}
+
+fn named<'a>(scan: &'a Value, name: &str) -> Option<&'a Value> {
+    scan["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == name)
+}
+
+#[test]
+fn a_wsl_distro_selects_its_own_global_and_project_skill_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    let distro_home = dir.path().join("distro");
+    let resolved = distro_home.clone();
+    svc.hosts.wsl_home = Arc::new(move |distro| {
+        (distro == "Ubuntu").then(|| (resolved.clone(), "/home/me".to_owned()))
+    });
+    write_skill(&distro_home.join(".agents/skills"), "distro-skill", "");
+    write_skill(
+        &dir.path().join("data/home/.agents/skills"),
+        "host-skill",
+        "",
+    );
+    let project = dir.path().join("project");
+    write_skill(&project.join(".claude/skills"), "project-skill", "");
+
+    let global = svc
+        .dispatch("scanSkills", &json!({"wslDistro": "Ubuntu"}))
+        .unwrap();
+    assert!(named(&global, "host-skill").is_none());
+    let skill = named(&global, "distro-skill").unwrap();
+    assert_eq!(
+        skill["skillFilePath"],
+        "/home/me/.agents/skills/distro-skill/SKILL.md"
+    );
+    let absolute = skill["absolutePath"].as_str().unwrap().to_owned();
+    assert!(Path::new(&absolute).starts_with(&distro_home));
+
+    let in_project = svc
+        .dispatch(
+            "scanSkills",
+            &json!({"projectLocation": {
+                "kind": "wsl", "distro": "Ubuntu", "linuxPath": "/srv/app",
+                "uncPath": project.to_string_lossy(),
+            }}),
+        )
+        .unwrap();
+    assert_eq!(
+        named(&in_project, "project-skill").unwrap()["skillFilePath"],
+        "/srv/app/.claude/skills/project-skill/SKILL.md"
+    );
+
+    for enabled in [false, true] {
+        let current = svc
+            .dispatch("scanSkills", &json!({"wslDistro": "Ubuntu"}))
+            .unwrap();
+        let path = named(&current, "distro-skill").unwrap()["absolutePath"].clone();
+        svc.dispatch(
+            "setSkillEnabled",
+            &json!({"absolutePath": path, "enabled": enabled, "wslDistro": "Ubuntu"}),
+        )
+        .unwrap();
+    }
+    svc.dispatch(
+        "importSkills",
+        &json!({"skills": [{
+            "sourcePath": project.join(".claude/skills/project-skill").to_string_lossy(),
+            "destinationScope": "global", "mode": "copy", "wslDistro": "Ubuntu",
+            "sourceProjectLocation": {
+                "kind": "wsl", "distro": "Ubuntu", "linuxPath": "/srv/app",
+                "uncPath": project.to_string_lossy(),
+            },
+        }]}),
+    )
+    .unwrap();
+    assert!(
+        distro_home
+            .join(".agents/skills/project-skill/SKILL.md")
+            .is_file()
+    );
+    svc.dispatch(
+        "deleteSkill",
+        &json!({"absolutePath": absolute, "wslDistro": "Ubuntu"}),
+    )
+    .unwrap();
+    assert!(!Path::new(&absolute).exists());
+
+    let windows = json!({"kind": "windows", "path": project.to_string_lossy()});
+    for params in [
+        json!({"projectLocation": windows, "wslDistro": "Ubuntu"}),
+        json!({"wslDistro": "Missing"}),
+        json!({"wslDistro": "--exec"}),
+    ] {
+        assert!(svc.dispatch("scanSkills", &params).is_err(), "{params}");
+    }
+}
+
+#[test]
+fn a_scan_for_one_agent_lists_the_folders_that_agent_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    let home = dir.path().join("data/home");
+    let codex_home = dir.path().join("codex-home");
+    let configured = codex_home.to_string_lossy().into_owned();
+    svc.hosts.variable = Arc::new(move |name| (name == "CODEX_HOME").then(|| configured.clone()));
+    write_skill(&codex_home.join("skills"), "from-codex", "");
+    write_skill(&home.join(".codex/skills"), "default-codex", "");
+    write_skill(
+        &home.join(".claude/skills"),
+        "from-claude",
+        "user-invocable: false\n",
+    );
+
+    let codex = svc
+        .dispatch("scanSkills", &json!({"agentKind": "codex:work"}))
+        .unwrap();
+    assert!(named(&codex, "from-codex").is_some());
+    assert!(named(&codex, "default-codex").is_none());
+    assert!(named(&codex, "from-claude").is_none());
+    assert_eq!(codex["invocation"], "dollar");
+
+    let claude = svc
+        .dispatch("scanSkills", &json!({"agentKind": "claude"}))
+        .unwrap();
+    assert_eq!(
+        named(&claude, "from-claude").unwrap()["invocation"],
+        "prompt"
+    );
+    assert!(named(&claude, "from-codex").is_none());
+
+    let all = svc.dispatch("scanSkills", &json!({})).unwrap();
+    assert!(named(&all, "from-codex").is_some() && named(&all, "from-claude").is_some());
+}
+
+#[test]
+fn unreadable_plugin_accounts_are_reported_and_left_untouched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let svc = SkillsPluginsService::new(dir.path().to_path_buf(), Arc::new(EventBus::new()));
+    let path = dir.path().join("plugin-accounts.json");
+    let account = r#"{"id":"a","pluginName":"demo","serverName":"docs","label":"Work","selected":true,"url":"https://example.test/mcp"}"#;
+    for saved in [
+        format!(r#"{{"version":2,"accounts":[{account}]}}"#),
+        format!(r#"{{"version":1,"accounts":[{account}"#),
+    ] {
+        fs::write(&path, &saved).expect("store");
+        for params in [
+            json!({"action": "list", "pluginName": "demo"}),
+            json!({"action": "begin", "pluginName": "demo", "serverName": "docs", "label": "New"}),
+            json!({"action": "logout", "pluginName": "demo", "accountId": "a"}),
+        ] {
+            let error = svc
+                .dispatch("pluginAccounts", &params)
+                .expect_err("refused");
+            assert!(error.contains("not changed"), "{error}");
+        }
+        assert!(svc.remove_plugin_accounts("demo").is_err());
+        assert_eq!(fs::read_to_string(&path).expect("store"), saved);
+    }
+    fs::write(&path, format!(r#"{{"version":1,"accounts":[{account}]}}"#)).expect("store");
+    svc.remove_plugin_accounts("demo").expect("remove");
+    assert!(
+        !fs::read_to_string(&path)
+            .expect("store")
+            .contains("example.test")
+    );
 }

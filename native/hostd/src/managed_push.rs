@@ -124,7 +124,7 @@ fn project_fields(value: &Value) -> Value {
 fn routing(value: &Value) -> Option<&Value> {
     value.get("routing").filter(|r| r.is_object())
 }
-fn identity(value: &Value) -> String {
+pub(crate) fn identity(value: &Value) -> String {
     if let Some(route) = routing(value) {
         let id = route
             .get("clientConnectionId")

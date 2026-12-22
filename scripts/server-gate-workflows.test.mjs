@@ -1754,19 +1754,26 @@ void test("release helpers are complete and signed before build manifests freeze
   );
 });
 
-void test("Rust cleanup only runs after a successful same-repository master push", async () => {
+void test("Rust cleanup follows master cache producers even if another job failed", async () => {
   const workflow = await readWorkflow("prune-rust-caches.yml");
   assert.deepEqual(workflow.on, {
     workflow_run: {
-      workflows: [(await readWorkflow("native-ci.yml")).name],
+      workflows: [
+        (await readWorkflow("ci.yml")).name,
+        (await readWorkflow("warm-ci-caches.yml")).name,
+        (await readWorkflow("native-ci.yml")).name,
+      ],
       branches: ["master"],
       types: ["completed"],
     },
   });
   const job = workflow.jobs.prune;
-  assert.match(job.if, /workflow_run\.event == 'push'/u);
-  assert.match(job.if, /workflow_run\.head_repository\.full_name == github\.repository/u);
-  assert.match(job.if, /workflow_run\.conclusion == 'success'/u);
+  assert.equal(
+    job.if,
+    "github.event.workflow_run.event == 'push' && " +
+      "github.event.workflow_run.head_repository.full_name == github.repository && " +
+      "(github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')",
+  );
   assert.deepEqual(job.permissions, { contents: "read", actions: "write" });
   assert.equal(job.steps[0].with.ref, undefined);
   assert.equal(job.steps[0].with["persist-credentials"], false);
@@ -1993,6 +2000,21 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   }
   const wsl = (await readWorkflow("windows-wsl-qualification.yml")).jobs.hosted_nat;
   const host = ci.jobs.host_services;
+  const warmHost = warmWorkflow.jobs.host_services;
+  assert.equal(warmHost.if, "github.ref == 'refs/heads/master'");
+  assert.deepEqual(warmHost.strategy.matrix.os, ["windows-latest", "macos-latest"]);
+  assert.deepEqual(warmHost.env, host.env);
+  assert.deepEqual(rustCache(warmHost), rustCache(host));
+  const warmDeps = warmHost.steps.find((step) => step.run?.includes("cargo check"));
+  const cache = warmHost.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+  assert.equal(warmDeps.if, `steps.${cache.id}.outputs.cache-hit != 'true'`);
+  assert.equal(warmDeps["working-directory"], host.defaults.run["working-directory"]);
+  const lint = host.steps.find((step) => step.name === "Lint host services");
+  assert.equal(
+    warmDeps.run.replace(/\\\s+/gu, "").trim(),
+    lint.run.replace("cargo clippy", "cargo check").replace(" -- -D warnings", "") +
+      "\ncargo build --locked -p poracode-execd -p poracode-hostd",
+  );
   assert.equal(host.env.CARGO_PROFILE_DEV_DEBUG, "0");
   assert.equal(wsl.env.CARGO_PROFILE_DEV_DEBUG, host.env.CARGO_PROFILE_DEV_DEBUG);
   assert.equal(rustCache(wsl)["prefix-key"], rustCache(host)["prefix-key"]);

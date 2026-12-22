@@ -56,8 +56,8 @@ pub fn handle(
         "mcp-settings-read" => handle_mcp_settings_read(ctx),
         "mcp-settings-command" => handle_mcp_settings_command(req, ctx),
         "mcp-settings-operation" => handle_mcp_settings_operation(req, ctx),
-        "agent-profiles-read" => handle_agent_profiles_read(ctx),
-        "agent-profiles-command" => handle_agent_profiles_command(req, ctx),
+        "agent-profiles-read" => super::agent_profiles::read(ctx),
+        "agent-profiles-command" => super::agent_profiles::command(req, ctx),
         "memory-catalog" => handle_memory_catalog(req, ctx),
         "memory-sync" => handle_memory_sync(req, ctx),
         _ => V3Response::error(404, "not_found", "Remote endpoint not found."),
@@ -640,6 +640,19 @@ pub(crate) fn handle_shell_snapshot_response(
     handle_shell_snapshot(req, ctx)
 }
 
+/// The host's workspaces by id and name, which clients use to place its
+/// projects. Settings that cannot be read must not fail the snapshot.
+fn host_workspaces(ctx: &V3DispatchContext<'_>) -> Option<Value> {
+    let (settings, _) =
+        crate::settings_authority::read_compat_shared_object(ctx.settings, ctx.db).ok()?;
+    let named = |workspace: &Value| {
+        let field = |key: &str| workspace[key].as_str().filter(|value| !value.is_empty());
+        Some(json!({ "id": field("id")?, "name": field("name")? }))
+    };
+    let workspaces = settings["workspaces"].as_array();
+    Some(workspaces.map_or_else(|| json!([]), |list| list.iter().filter_map(named).collect()))
+}
+
 fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -668,10 +681,13 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         });
         let seq = i64::try_from(ctx.events.remote_seq()).unwrap_or(i64::MAX);
         let epoch = ctx.events.remote_epoch();
-        let projection = json!({
+        let mut projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
         });
+        if let Some(workspaces) = host_workspaces(ctx) {
+            projection["workspaces"] = workspaces;
+        }
         return match db.catalog_shell_with_git(
             &json!({
                 "projection": projection,
@@ -756,6 +772,9 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         },
     );
     out.insert("threads".to_owned(), Value::Array(threads));
+    if let Some(workspaces) = host_workspaces(ctx) {
+        out.insert("workspaces".to_owned(), workspaces);
+    }
     out.insert("updatedAt".to_owned(), json!(now_iso()));
     V3Response::json(200, Value::Object(out))
 }
@@ -2094,34 +2113,6 @@ fn handle_mcp_settings_operation(req: &V3Request<'_>, ctx: &V3DispatchContext<'_
             }
         }
         _ => V3Response::error(400, "invalid_request", "Unknown MCP settings operation."),
-    }
-}
-
-fn handle_agent_profiles_read(ctx: &V3DispatchContext<'_>) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
-    match crate::settings_authority::read_compat_shared_object(ctx.settings, Some(db)) {
-        Ok((obj, _)) => {
-            let profiles = obj
-                .get("agentInstances")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            V3Response::json(200, json!({ "profiles": profiles }))
-        }
-        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
-    }
-}
-
-fn handle_agent_profiles_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let body = match req.json_body() {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    match ctx.call_supervisor("manageModelProviders", body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(resp) => resp,
     }
 }
 

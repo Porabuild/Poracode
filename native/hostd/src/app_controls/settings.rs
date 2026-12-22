@@ -98,6 +98,10 @@ impl SettingsAuthority {
         self
     }
 
+    pub(super) fn data_root(&self) -> &std::path::Path {
+        self.authority.root()
+    }
+
     /// Read shared settings with secret-bearing transport headers/env and
     /// `agentInstances` environment values redacted.
     pub fn read_redacted(&self) -> Result<Value, SettingsAuthorityError> {
@@ -106,6 +110,38 @@ impl SettingsAuthority {
             .read_full()
             .map_err(|error| SettingsAuthorityError::Database(error.to_string()))?;
         Ok(redact_shared_settings(&Value::Object(snapshot.settings)))
+    }
+
+    /// One stored field, unredacted, for a tool that redacts its own reply.
+    pub(super) fn read_field(&self, field: &str) -> Result<Value, String> {
+        let mut snapshot = self.authority.read_full().map_err(|e| e.to_string())?;
+        Ok(snapshot.settings.remove(field).unwrap_or(Value::Null))
+    }
+
+    /// Replaces one field with `edit`'s result, only while the document is still
+    /// the one it read. For fields `update_settings` refuses, which have their
+    /// own tools.
+    pub(super) fn edit_field(
+        &self,
+        field: &str,
+        edit: impl FnOnce(Value) -> Result<Value, String>,
+    ) -> Result<(), String> {
+        let mut snapshot = self.authority.read_full().map_err(|e| e.to_string())?;
+        let next = edit(snapshot.settings.remove(field).unwrap_or(Value::Null))?;
+        let mut patch = Map::new();
+        patch.insert(field.to_owned(), next);
+        self.authority
+            .patch(
+                patch,
+                Some(snapshot.sequence),
+                crate::settings_authority::SettingsWriteOptions {
+                    allow_privacy_write: false,
+                    allow_owner_managed_write: true,
+                },
+            )
+            .map_err(|error| format!("Settings were not saved: {error}"))?
+            .publish_to(&self.events);
+        Ok(())
     }
 
     /// Apply a deep-merged patch to `shared-settings` enforcing write protection.

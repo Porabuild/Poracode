@@ -786,6 +786,52 @@ final class ModelFamilySelectionTests: XCTestCase {
     )
   }
 
+  func testZeroSelectorFamilyProjectsCollapsesAndTogglesFast() {
+    let family: JSONValue = .object([
+      "model": .string("variant-reg"),
+      "label": .string("Variant"),
+      "selectors": .array([]),
+      "bindings": .object(["effort": .string("config"), "fast": .string("model")]),
+      "members": .array([
+        .object([
+          "model": .string("variant-reg"),
+          "selections": .object([:]),
+          "fast": .bool(false),
+        ]),
+        .object([
+          "model": .string("variant-prio"),
+          "selections": .object([:]),
+          "fast": .bool(true),
+        ]),
+      ]),
+    ])
+    let caps = capability(
+      models: ["variant-reg", "variant-prio", "solo"],
+      families: [family]
+    )
+    let projected = ModelFamilies.project(caps)
+    XCTAssertEqual(projected.count, 1)
+    let rows = ModelFamilies.pickerModels(
+      accepted: [
+        (id: "variant-reg", label: "Variant Medium"),
+        (id: "variant-prio", label: "Variant Priority"),
+        (id: "solo", label: "Solo"),
+      ],
+      capabilities: caps
+    )
+    XCTAssertEqual(rows.map(\.id), ["variant-reg", "solo"])
+    XCTAssertEqual(rows.map(\.label), ["Variant", "Solo"])
+
+    var current = ThreadConfig(model: "variant-reg", effort: "high", fast: false)
+    XCTAssertTrue(ModelFamilies.fastAvailable(caps, config: current))
+    let patchOn = ModelFamilies.apply(.fast(true), to: current, capabilities: caps)
+    XCTAssertEqual(patchOn, ModelSelectionPatch(model: "variant-prio", effort: nil, fast: false))
+    if let patchOn { current.apply(patchOn) }
+    XCTAssertEqual(ModelFamilies.displayConfig(caps, config: current)?.fast, true)
+    let patchOff = ModelFamilies.apply(.fast(false), to: current, capabilities: caps)
+    XCTAssertEqual(patchOff, ModelSelectionPatch(model: "variant-reg", effort: nil, fast: false))
+  }
+
   // MARK: - JSON helpers
 
   private func duoFamilyObject() -> [String: JSONValue] {

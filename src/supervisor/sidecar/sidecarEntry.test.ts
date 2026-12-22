@@ -2,6 +2,7 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
   SIDECAR_CANCELLED_STOP_REASON,
+  DEFAULT_MAX_FRAME_BYTES,
   SIDECAR_PROTOCOL_VERSION,
   runSidecarLoop,
   type SidecarCancelRequest,
@@ -254,9 +255,13 @@ describe("runSidecarLoop", () => {
       effort: "high",
       sandboxMode: "read-only",
     };
-    harness.send({ ...prompt, config });
+    const segments = [{ kind: "attachment", path: "/work/shot.png" }];
+    harness.send({ ...prompt, config, segments });
     await expect(harness.nextEvent()).resolves.toMatchObject({ type: "turn_completed" });
-    expect(sendPrompt).toHaveBeenCalledWith(expect.objectContaining({ config }), expect.anything());
+    expect(sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ config, segments }),
+      expect.anything(),
+    );
     const steer = {
       type: "steer_turn",
       rpcId: "r",
@@ -271,9 +276,9 @@ describe("runSidecarLoop", () => {
     });
     await expect(harness.nextEvent()).resolves.toMatchObject({ type: "rpc_result", ok: false });
     expect(steerTurn).not.toHaveBeenCalled();
-    harness.send({ ...steer, config });
+    harness.send({ ...steer, config, segments });
     await expect(harness.nextEvent()).resolves.toMatchObject({ type: "rpc_result", ok: true });
-    expect(steerTurn).toHaveBeenCalledWith(expect.objectContaining({ config }));
+    expect(steerTurn).toHaveBeenCalledWith(expect.objectContaining({ config, segments }));
     harness.close();
     await harness.loop;
     harness.dispose();
@@ -661,17 +666,10 @@ describe("runSidecarLoop", () => {
       ],
     });
 
-    sendPrompt.mockImplementation((request, turn) => {
-      turn.emit({
-        type: "text_delta",
-        sessionId: request.sessionId,
-        turnId: request.turnId,
-        delta: "Hello",
-      });
-      turn.emit({
+    const events: SidecarEvent[] = [
+      {
         type: "runtime_event",
-        sessionId: request.sessionId,
-        turnId: request.turnId,
+        sessionId: "session-1",
         event: {
           type: "content.delta",
           threadId: "thread-1",
@@ -679,25 +677,22 @@ describe("runSidecarLoop", () => {
           stream: "reasoning_text",
           delta: "Thinking",
         },
-      });
-      turn.emit({
-        type: "tool_call",
-        sessionId: request.sessionId,
-        turnId: request.turnId,
-        toolCallId: "tool-1",
-        name: "Read",
-        status: "running",
-        input: { path: "/work/a.ts" },
-      });
-      turn.emit({
-        type: "tool_call",
-        sessionId: request.sessionId,
-        turnId: request.turnId,
-        toolCallId: "tool-1",
-        name: "Read",
-        status: "completed",
-        result: { text: "contents" },
-      });
+      },
+      {
+        type: "runtime_event",
+        sessionId: "session-1",
+        event: {
+          type: "item.started",
+          threadId: "thread-1",
+          itemId: "tool-1",
+          itemType: "file_change",
+          parentItemId: "agent-1",
+          payload: { name: "Read", status: "running" },
+        },
+      },
+    ];
+    sendPrompt.mockImplementation((_request, turn) => {
+      for (const event of events) turn.emit(event);
       return { stopReason: "end_turn" };
     });
 
@@ -708,42 +703,7 @@ describe("runSidecarLoop", () => {
       prompt: "hello",
     });
 
-    await expect(harness.nextEvent()).resolves.toEqual({
-      type: "text_delta",
-      sessionId: "session-1",
-      turnId: "turn-1",
-      delta: "Hello",
-    });
-    await expect(harness.nextEvent()).resolves.toEqual({
-      type: "runtime_event",
-      sessionId: "session-1",
-      turnId: "turn-1",
-      event: {
-        type: "content.delta",
-        threadId: "thread-1",
-        itemId: "reason-1",
-        stream: "reasoning_text",
-        delta: "Thinking",
-      },
-    });
-    await expect(harness.nextEvent()).resolves.toEqual({
-      type: "tool_call",
-      sessionId: "session-1",
-      turnId: "turn-1",
-      toolCallId: "tool-1",
-      name: "Read",
-      status: "running",
-      input: { path: "/work/a.ts" },
-    });
-    await expect(harness.nextEvent()).resolves.toEqual({
-      type: "tool_call",
-      sessionId: "session-1",
-      turnId: "turn-1",
-      toolCallId: "tool-1",
-      name: "Read",
-      status: "completed",
-      result: { text: "contents" },
-    });
+    for (const event of events) await expect(harness.nextEvent()).resolves.toEqual(event);
     await expect(harness.nextEvent()).resolves.toEqual({
       type: "turn_completed",
       sessionId: "session-1",
@@ -778,10 +738,9 @@ describe("runSidecarLoop", () => {
     let aborted = false;
     sendPrompt.mockImplementation((request, turn) => {
       turn.emit({
-        type: "text_delta",
+        type: "session_status",
         sessionId: request.sessionId,
-        turnId: request.turnId,
-        delta: "streaming",
+        status: "working",
       });
       return new Promise<void>((_resolve, reject) => {
         turn.signal.addEventListener(
@@ -814,10 +773,9 @@ describe("runSidecarLoop", () => {
       prompt: "stream",
     });
     await expect(harness.nextEvent()).resolves.toEqual({
-      type: "text_delta",
+      type: "session_status",
       sessionId: "session-1",
-      turnId: "turn-1",
-      delta: "streaming",
+      status: "working",
     });
 
     harness.send({ type: "cancel", sessionId: "session-1", turnId: "turn-1" });
@@ -945,6 +903,118 @@ describe("runSidecarLoop", () => {
     harness.dispose();
   });
 
+  it("refuses a host that still speaks the narrowed version 4 events", async () => {
+    const { driver } = createDriver();
+    const harness = createHarness(driver, { policy: TEST_POLICY });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ protocolVersion: 5 });
+    harness.send({ type: "hello", protocolVersion: 4, clientVersion: "older-host" });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "protocol_version_mismatch",
+      fatal: true,
+    });
+    await expect(harness.loop).resolves.toEqual({ reason: "fatal" });
+    harness.dispose();
+  });
+
+  it("cancels a turn the provider started while no host turn is running", async () => {
+    const { driver, cancel } = createDriver();
+    const harness = createHarness(driver, { policy: TEST_POLICY });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "hello" });
+    harness.send(HELLO_REQUEST);
+    harness.send({
+      type: "start_session",
+      sessionId: "session-1",
+      threadId: "thread-1",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    harness.send({ type: "cancel", sessionId: "session-1", turnId: "turn-own" });
+    harness.send({ type: "shutdown" });
+    await expect(harness.loop).resolves.toEqual({ reason: "shutdown" });
+    expect(cancel).toHaveBeenCalledWith({
+      type: "cancel",
+      sessionId: "session-1",
+      turnId: "turn-own",
+    });
+    harness.dispose();
+  });
+
+  it("keeps every outgoing frame within the host's line limit", async () => {
+    const delta = "\u{1F600}".repeat(DEFAULT_MAX_FRAME_BYTES / 4);
+    const output = "x".repeat(DEFAULT_MAX_FRAME_BYTES + 1);
+    const { driver, sendPrompt } = createDriver();
+    const harness = createHarness(driver, { policy: TEST_POLICY });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "hello" });
+    harness.send(HELLO_REQUEST);
+    harness.send({
+      type: "start_session",
+      sessionId: "session-1",
+      threadId: "thread-1",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    sendPrompt.mockImplementation((_request, turn) => {
+      turn.emit({
+        type: "runtime_event",
+        sessionId: "session-1",
+        event: {
+          type: "content.delta",
+          threadId: "thread-1",
+          itemId: "message",
+          stream: "assistant_text",
+          delta,
+          replace: true,
+        },
+      });
+      turn.emit({
+        type: "runtime_event",
+        sessionId: "session-1",
+        event: {
+          type: "item.completed",
+          threadId: "thread-1",
+          itemId: "tool-1",
+          payload: {
+            status: "success",
+            result: output,
+            images: [`data:image/png;base64,${output}`],
+          },
+        },
+      });
+      return { stopReason: "end_turn" };
+    });
+    harness.send({ type: "send_prompt", sessionId: "session-1", turnId: "t", prompt: "go" });
+
+    const events: Extract<SidecarEvent, { type: "runtime_event" }>["event"][] = [];
+    for (;;) {
+      const frame = await harness.nextEvent();
+      // The host counts the newline against its limit.
+      expect(Buffer.byteLength(`${JSON.stringify(frame)}\n`)).toBeLessThanOrEqual(
+        DEFAULT_MAX_FRAME_BYTES,
+      );
+      if (frame.type === "turn_completed") break;
+      if (frame.type === "runtime_event") events.push(frame.event);
+    }
+    const deltas = events.filter((event) => event.type === "content.delta");
+    expect(deltas.length).toBeGreaterThan(1);
+    expect(deltas.map((event) => event.delta).join("")).toBe(delta);
+    expect(deltas.map((event) => event.replace)).toEqual([
+      true,
+      ...deltas.slice(1).map(() => undefined),
+    ]);
+    for (const event of deltas) expect(event.delta.isWellFormed()).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      type: "item.completed",
+      itemId: "tool-1",
+      payload: { status: "success", result: expect.stringContaining("[truncated "), images: [] },
+    });
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
   it("dispatches interactive RPCs and emits correlated rpc_result frames", async () => {
     const resolveServerRequest = vi.fn<NonNullable<SidecarSessionDriver["resolveServerRequest"]>>(
       async () => {},
@@ -992,16 +1062,20 @@ describe("runSidecarLoop", () => {
     });
 
     emitOutOfBand?.({
-      type: "request_opened",
+      type: "runtime_event",
       sessionId: "s-rpc",
-      requestId: "req-1",
-      method: "item/tool/requestUserInput",
-      params: { question: "Allow?" },
+      event: {
+        type: "request.opened",
+        threadId: "t-rpc",
+        requestId: "req-1",
+        requestType: "tool_user_input",
+        payload: { summary: "Allow?" },
+      },
     });
     await expect(harness.nextEvent()).resolves.toMatchObject({
-      type: "request_opened",
+      type: "runtime_event",
       sessionId: "s-rpc",
-      requestId: "req-1",
+      event: { type: "request.opened", requestId: "req-1" },
     });
 
     harness.send({

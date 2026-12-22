@@ -1,5 +1,7 @@
 //! Buffered input and output of one terminal session.
 
+use super::super::detection::capabilities::strip_ansi;
+use super::super::providers::Composer;
 use super::*;
 
 pub(super) struct TerminalRuntimeState {
@@ -13,13 +15,52 @@ pub(super) struct TerminalRuntimeState {
     pub(super) input_serial: Arc<Mutex<u64>>,
     pub(super) goal_pending: Arc<AtomicBool>,
     pub(super) initial_submission: Option<PendingTerminalSubmission>,
+    /// Told about output while the CLI's session id is still unknown.
+    pub(super) session_watch: Option<std::sync::mpsc::SyncSender<()>>,
+    pub(super) resume: Option<super::ResumeAttempt>,
+    /// A prompt was already answered automatically.
+    pub(super) auto_answered: bool,
 }
 
+/// The first prompt of a launch, held until the composer can take it.
 pub(super) struct PendingTerminalSubmission {
-    pub(super) provider: String,
+    pub(super) composer: &'static Composer,
     pub(super) output: String,
-    pub(super) input: String,
+    pub(super) prompt: TerminalPrompt,
     pub(super) ready: bool,
+}
+
+/// What a launch types: an optional setup command, then the prompt.
+pub(super) struct TerminalPrompt {
+    pub(super) composer: &'static Composer,
+    pub(super) setup: Option<&'static str>,
+    pub(super) text: String,
+    pub(super) attachments: usize,
+}
+
+impl PendingTerminalSubmission {
+    /// Look for the composer in the next output chunk.
+    pub(super) fn observe(&mut self, chunk: &str) {
+        let Some(ready) = self.composer.ready else {
+            return;
+        };
+        self.output.push_str(chunk);
+        if self.output.len() > 32768 {
+            let start = self
+                .output
+                .char_indices()
+                .find(|(i, _)| *i >= self.output.len() - 16384)
+                .map_or(0, |(i, _)| i);
+            self.output.drain(..start);
+        }
+        let screen = strip_ansi(&self.output);
+        if self.composer.dialog.is_some_and(|dialog| dialog(&screen)) {
+            // The composer is redrawn once the dialog is answered.
+            self.output.clear();
+        } else {
+            self.ready |= ready(&screen);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -41,23 +82,24 @@ impl TerminalRuntimeState {
 
 pub(super) fn take_ready_terminal_input(
     term: &mut TerminalRuntimeState,
-) -> Option<(TerminalInput, String)> {
+) -> Option<(TerminalInput, TerminalPrompt)> {
     if !term.initial_submission.as_ref().is_some_and(|p| p.ready) {
         return None;
     }
     let input = term.input()?;
     let pending = term.initial_submission.take()?;
-    Some((input, pending.input))
+    Some((input, pending.prompt))
 }
 
-pub(super) fn dispatch_initial_terminal_input(
+pub(super) fn dispatch_terminal_input<T: Send + 'static>(
     inner: &Arc<ThreadSessionInner>,
     thread_id: &str,
     generation: ExecutionGeneration,
     instance_id: &str,
-    submission: Option<(TerminalInput, String)>,
+    submission: Option<(TerminalInput, T)>,
+    write: fn(&TerminalInput, &T) -> Result<(), String>,
 ) {
-    let Some((input, prompt)) = submission else {
+    let Some((input, text)) = submission else {
         return;
     };
     let weak = Arc::downgrade(inner);
@@ -75,8 +117,8 @@ pub(super) fn dispatch_initial_terminal_input(
                         .is_some_and(|term| term.instance_id == instance_id && !term.exited)
             })
         };
-        if current && let Err(error) = input.write_input(prompt.as_bytes()) {
-            eprintln!("Failed to submit initial terminal input for {thread_id}: {error}");
+        if current && let Err(error) = write(&input, &text) {
+            eprintln!("Failed to write terminal input for {thread_id}: {error}");
         }
     });
 }
@@ -84,6 +126,35 @@ pub(super) fn dispatch_initial_terminal_input(
 impl TerminalInput {
     pub(super) fn write_input(&self, data: &[u8]) -> Result<(), String> {
         self.write_and_revision(data).map(|_| ())
+    }
+
+    /// Type `text` and submit it with a separate Enter. Other input waits, so
+    /// none lands between the two.
+    pub(super) fn submit(
+        &self,
+        composer: &Composer,
+        text: &str,
+        attachments: usize,
+    ) -> Result<(), String> {
+        let mut serial = lock_unpoisoned(&self.serial);
+        *serial = serial.wrapping_add(1);
+        self.handle.write_input(composer.typed(text).as_bytes())?;
+        std::thread::sleep(composer.pause(attachments));
+        self.handle.write_input(composer.enter.as_bytes())
+    }
+
+    pub(super) fn type_prompt(&self, prompt: &TerminalPrompt) -> Result<(), String> {
+        let composer = prompt.composer;
+        if let Some(setup) = prompt.setup {
+            self.write_input(setup.as_bytes())?;
+            std::thread::sleep(composer.pause(0));
+            self.write_input(composer.enter.as_bytes())?;
+            std::thread::sleep(composer.pause(0));
+        }
+        if prompt.text.is_empty() {
+            return Ok(());
+        }
+        self.submit(composer, &prompt.text, prompt.attachments)
     }
 
     pub(super) fn write_and_revision(&self, data: &[u8]) -> Result<u64, String> {

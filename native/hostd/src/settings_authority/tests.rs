@@ -670,3 +670,239 @@ fn remote_patches_cannot_reach_host_only_settings() {
         })
     );
 }
+
+#[test]
+fn a_write_builds_on_an_edit_made_to_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let theme = || SettingsSubject::Field {
+        field: "themeMode".to_owned(),
+    };
+    let set_theme = |value: &str, revision: Option<&str>| {
+        auth.update_subject(theme(), Some(json!(value)), revision, false)
+    };
+    set_theme("dark", None).expect("first write");
+    let seen = auth.read_subject(&theme()).expect("subject").revision;
+    let on_disk = || -> Value {
+        serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("read"))
+            .expect("json")
+    };
+    let edit_file = |change: &dyn Fn(&mut Value)| {
+        let mut document = on_disk();
+        change(&mut document);
+        fs::write(auth.settings_path(), document.to_string()).expect("edit");
+    };
+
+    // An unrelated edit survives, and clients are told about it.
+    edit_file(&|document| document["remoteAccessEnabled"] = json!(true));
+    let sequence = auth.sequence();
+    let committed = set_theme("light", Some(&seen)).expect("write after edit");
+    assert!(committed.sequence > sequence);
+    assert!(
+        committed
+            .revisions
+            .keys()
+            .any(|id| id.contains("remoteAccessEnabled"))
+    );
+    assert_eq!(on_disk()["remoteAccessEnabled"], true);
+    assert_eq!(on_disk()["themeMode"], "light");
+
+    // An edit to the same setting wins over a client that has not seen it.
+    let seen = auth.read_subject(&theme()).expect("subject").revision;
+    edit_file(&|document| document["themeMode"] = json!("dark"));
+    let error = set_theme("system", Some(&seen)).expect_err("stale revision");
+    assert!(matches!(
+        error,
+        SettingsAuthorityError::Conflict {
+            reason: "revision-changed",
+            ..
+        }
+    ));
+    assert_eq!(on_disk()["themeMode"], "dark");
+
+    // A damaged file is never replaced.
+    fs::write(auth.settings_path(), "{\"themeMode\":").expect("damage");
+    set_theme("light", None).expect_err("damaged file");
+    assert_eq!(
+        fs::read_to_string(auth.settings_path()).expect("read"),
+        "{\"themeMode\":"
+    );
+
+    // A deleted file is written again.
+    fs::remove_file(auth.settings_path()).expect("delete");
+    set_theme("light", None).expect("write after delete");
+    assert_eq!(on_disk()["themeMode"], "light");
+    assert_eq!(on_disk()["remoteAccessEnabled"], true);
+}
+
+#[test]
+fn a_whole_save_keeps_an_edit_the_caller_never_saw() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let document = |value: &Value| value.as_object().cloned().expect("object");
+    let first = auth
+        .update_full(
+            document(&json!({"themeMode": "dark", "locale": "en", "audio": {"volume": 1}})),
+            None,
+            true,
+        )
+        .expect("first save");
+    let held = document(&first.settings);
+    let on_disk = || -> Value {
+        serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("read"))
+            .expect("json")
+    };
+    let edit_file = |change: &dyn Fn(&mut Map<String, Value>)| {
+        let mut edited = document(&on_disk());
+        change(&mut edited);
+        fs::write(auth.settings_path(), Value::Object(edited).to_string()).expect("edit");
+    };
+
+    // Changed, added and removed by hand, while the caller changes another field.
+    edit_file(&|file| {
+        file.insert("themeMode".into(), json!("light"));
+        file.insert("remoteAccessEnabled".into(), json!(true));
+        file.remove("audio");
+    });
+    let mut save = held.clone();
+    save.insert("locale".into(), json!("de"));
+    let committed = auth.update_full(save, None, true).expect("save");
+    let expected = [
+        ("themeMode", json!("light")),
+        ("remoteAccessEnabled", json!(true)),
+        ("locale", json!("de")),
+    ];
+    for (field, value) in &expected {
+        assert_eq!(on_disk()[field], *value, "{field}");
+        assert_eq!(committed.settings[field], *value, "{field}");
+    }
+    assert!(on_disk()["audio"].is_null());
+    let published = committed.events.first().expect("event");
+    assert_eq!(published["settings"]["themeMode"], "light");
+
+    // The caller changed the same field, so its choice stands.
+    let held = document(&committed.settings);
+    edit_file(&|file| {
+        file.insert("themeMode".into(), json!("dark"));
+    });
+    let mut save = held.clone();
+    save.insert("themeMode".into(), json!("system"));
+    auth.update_full(save, None, true).expect("save");
+    assert_eq!(on_disk()["themeMode"], "system");
+
+    // A refused write takes the edit in; the next save still keeps it.
+    let held = auth.read_full().expect("read").settings;
+    edit_file(&|file| {
+        file.insert("themeMode".into(), json!("light"));
+    });
+    auth.update_full(held.clone(), Some(u64::MAX), true)
+        .expect_err("stale sequence");
+    auth.update_full(held, None, true).expect("save");
+    assert_eq!(on_disk()["themeMode"], "light");
+}
+
+/// A window saves every setting it holds, and its copy can be older than an
+/// edit made through the editor or the service that owns the setting.
+#[test]
+fn a_whole_save_cannot_change_managed_settings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let saved = json!({
+        "themeMode": "dark",
+        "mcpServers": [{"id": "srv", "name": "docs", "enabled": true,
+            "transport": {"type": "http", "url": "https://example.test/mcp"}}],
+        "agentInstances": {"work": {"driver": "claude", "displayName": "Work",
+            "environment": {"ANTHROPIC_AUTH_TOKEN":
+                {"value": "lc-safe:v1:sealed", "sensitive": true}}}},
+        "agentHookSupport": {"claude": {"supported": true}},
+        "agentSettings": {"grok": {"sdkApiKey": "lc-safe:v1:global", "transport": "sdk"}},
+        "machineSettings": {
+            "pc": {"agentSettings": {"grok": {"sdkApiKey": "lc-safe:v1:pc"}}}
+        },
+    });
+    fs::write(dir.path().join("settings.json"), saved.to_string()).expect("settings");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let before = auth.read_full().expect("read").settings;
+
+    let stale = json!({
+        "themeMode": "light",
+        "mcpServers": [],
+        "agentInstances": {},
+        "agentSettings": {"grok": {"transport": "cli"}, "grok-sdk": {"sdkApiKey": "plain"}},
+        "machineSettings": {"laptop": {"agentSettings": {"grok": {"sdkApiKey": "plain"}}}},
+    });
+    let after = auth
+        .update_full(stale.as_object().cloned().expect("object"), None, true)
+        .expect("save")
+        .settings;
+
+    assert_eq!(after["themeMode"], "light");
+    for field in ["mcpServers", "agentInstances", "agentHookSupport"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+    assert_eq!(
+        after["agentSettings"]["grok"],
+        json!({"transport": "cli", "sdkApiKey": "lc-safe:v1:global"})
+    );
+    let machines = &after["machineSettings"];
+    assert_eq!(
+        machines["pc"]["agentSettings"]["grok"]["sdkApiKey"],
+        "lc-safe:v1:pc"
+    );
+    for plain in [
+        &after["agentSettings"],
+        &machines["laptop"]["agentSettings"],
+    ] {
+        assert!(!plain.to_string().contains("plain"), "{plain}");
+    }
+}
+
+/// The app compares the list it shows with the saved one before an edit, so the
+/// two must agree while there is nothing saved.
+#[test]
+fn a_new_profile_accepts_its_first_managed_setting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let add = |id: &str| {
+        let snapshot = auth.read_full().expect("read").with_managed_defaults();
+        assert_eq!(snapshot.settings["agentInstances"], json!({}));
+        let mut servers = snapshot.settings["mcpServers"]
+            .as_array()
+            .cloned()
+            .expect("a list");
+        servers.push(json!({"id": id, "name": id, "enabled": true,
+            "transport": {"type": "http", "url": "https://example.test/mcp"}}));
+        let edit = json!({
+            "subject": {"kind": "field", "field": "mcpServers"},
+            "expectedRevision": snapshot.revisions[r#"["field","mcpServers"]"#],
+            "operation": "set",
+            "value": servers,
+        });
+        let result = auth
+            .mutate_transaction(
+                &json!({"version": 1, "authorityId": snapshot.authority_id, "edits": [edit]}),
+                SettingsWriteOptions::user_ui(),
+                None,
+            )
+            .expect("mutate");
+        assert_eq!(
+            serde_json::to_value(&result).expect("json")["status"],
+            "committed"
+        );
+    };
+    add("before-any-save");
+    assert_eq!(
+        auth.read_full().expect("read").settings["mcpServers"][0]["id"],
+        "before-any-save"
+    );
+
+    // A window that saves its preferences first leaves the empty list behind.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fresh = SettingsAuthority::open(dir.path()).expect("open");
+    let window = json!({"themeMode": "light", "mcpServers": [], "agentInstances": {}});
+    let saved = fresh
+        .update_full(window.as_object().cloned().expect("object"), None, true)
+        .expect("save")
+        .settings;
+    assert_eq!(saved["mcpServers"], json!([]));
+    assert_eq!(saved["agentInstances"], json!({}));
+}

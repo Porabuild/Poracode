@@ -22,6 +22,10 @@ fn posix_loc(path: &Path) -> Value {
     json!({ "kind": "posix", "path": path.to_string_lossy() })
 }
 
+/// Ends a wait for an update that was lost. One status runs several Git
+/// commands, which queue behind every other test's, so its time says nothing.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
 fn init_git_repo(dir: &Path) {
     let run = |args: &[&str]| {
         let out = Command::new("git")
@@ -1294,10 +1298,11 @@ fn git_index_event_refreshes_search_for_force_added_files() {
     fs::write(repo.join("hidden.txt"), "hidden").unwrap();
     let (svc, bus) = make_service(tmp.path());
     let mut actor = WatcherActor::new(bus, notify::recommended_watcher(|_| {}).unwrap());
+    let (ack, _armed) = mpsc::sync_channel(1);
     actor.handle_command(WatcherCommand::WatchProject {
         project_id: "project".into(),
         location: serde_json::from_value(posix_loc(&repo)).unwrap(),
-        ack: mpsc::sync_channel(1).0,
+        ack,
     });
     let query = json!({"projectLocation": posix_loc(&repo), "query": "hidden.txt"});
     let matches = || {
@@ -1714,7 +1719,7 @@ fn watcher_reattaches_recreated_root_and_releases_it() {
     assert!(actor.registered.contains(&root));
 
     fs::rename(&root, tmp.path().join("moved")).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + HANG_GUARD;
     while actor.retry_at.is_none() {
         let event: notify::Result<Event> = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1732,7 +1737,7 @@ fn watcher_reattaches_recreated_root_and_releases_it() {
 
     let file = root.join("new.txt");
     fs::write(&file, "new").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + HANG_GUARD;
     loop {
         let event: notify::Result<Event> = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1767,6 +1772,26 @@ fn watcher_retries_failed_registration_only_while_referenced() {
     actor.sync_paths();
     assert!(actor.registered.is_empty());
     assert!(actor.retry_at.is_none());
+}
+
+#[test]
+fn a_watch_armed_after_its_caller_gave_up_reports_the_checkout() {
+    let tmp = TempDir::new().unwrap();
+    init_git_repo(tmp.path());
+    for caller_waits in [true, false] {
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let (ack, armed) = mpsc::sync_channel(1);
+        let armed = caller_waits.then_some(armed);
+        actor.handle_command(WatcherCommand::WatchProject {
+            project_id: "project".into(),
+            location: serde_json::from_value(posix_loc(tmp.path())).unwrap(),
+            ack,
+        });
+        let key = WatchTargetKey::Project("project".into());
+        assert_eq!(actor.targets[&key].pending.is_empty(), caller_waits);
+        assert_eq!(armed.is_some_and(|rx| rx.try_recv().is_ok()), caller_waits);
+    }
 }
 
 #[test]
@@ -1831,7 +1856,7 @@ fn watcher_publishes_tree_and_git_events_and_clean_shutdown() {
     assert!(!search("searchProjectFiles"));
     fs::write(repo.join("watched.txt"), "hello").unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + HANG_GUARD;
     let mut saw_tree = false;
     while Instant::now() < deadline && !saw_tree {
         if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(200))
@@ -1859,7 +1884,7 @@ fn watcher_publishes_tree_and_git_events_and_clean_shutdown() {
         .unwrap();
     assert!(out2.status.success());
 
-    let deadline2 = Instant::now() + Duration::from_secs(3);
+    let deadline2 = Instant::now() + HANG_GUARD;
     let mut saw_git = false;
     while Instant::now() < deadline2 && !saw_git {
         if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(200))
@@ -1894,7 +1919,7 @@ fn watcher_shares_live_status_until_last_remote_disconnects() {
     let (_, desktop) = bus.subscribe_v3(true);
     let interest = vec![json!({"kind":"target","projectId":"p"})];
     let next = |rx: &Receiver<BusMessage>| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG_GUARD;
         loop {
             if let BusMessage::Shared(_, e) = rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1944,14 +1969,14 @@ fn watcher_shares_live_status_until_last_remote_disconnects() {
     let local = json!({"projectId":"p","projectLocation":posix_loc(&repo)});
     svc.dispatch("gitWatchProject", &local).unwrap();
     bus.unsubscribe(&b);
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + HANG_GUARD;
     while !svc.watches.lock().unwrap().remote.is_empty() {
         assert!(Instant::now() < until);
         thread::sleep(Duration::from_millis(10));
     }
     assert!(svc.watches.lock().unwrap().registered.contains_key("p"));
     svc.dispatch("gitUnwatchProject", &local).unwrap();
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + HANG_GUARD;
     while !svc.watches.lock().unwrap().registered.is_empty() {
         assert!(Instant::now() < until);
         thread::sleep(Duration::from_millis(10));
@@ -2020,7 +2045,7 @@ fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
         move |marker: &str| {
             let _keep_watching = &fence;
             fs::write(parent.join(marker), "ready").unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + HANG_GUARD;
             loop {
                 let event = rx
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -2070,7 +2095,7 @@ fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
     // after the quiet assertion so marker writes cannot pollute it.
     fs::write(repo.join("ready.txt"), "ready").unwrap();
     fs::write(repo.join(".git/ORIG_HEAD"), "ready").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + HANG_GUARD;
     let mut tree = false;
     let mut git = false;
     while !(tree && git) {
@@ -2421,6 +2446,30 @@ fn merge_to_source_and_entry_mutations_and_browse() {
 
 #[cfg(windows)]
 #[test]
+fn only_worktree_checkout_overrides_inherited_git_priority() {
+    use super::super::binary_exec::CREATE_NO_WINDOW;
+    use windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS;
+
+    let flags = |args: &[&str]| git_creation_flags(classify_git_process(args));
+    assert_eq!(
+        flags(&[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            "feature",
+            "path",
+            "main"
+        ]),
+        CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS.0
+    );
+    assert_eq!(flags(&["worktree", "list"]), CREATE_NO_WINDOW);
+    assert_eq!(flags(&["status", "--porcelain"]), CREATE_NO_WINDOW);
+    assert_eq!(flags(&["fetch", "origin"]), CREATE_NO_WINDOW);
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_git_wait_reports_exit_and_reaps_timed_out_child() {
     let mut quick = Command::new("cmd.exe")
         .args(["/d", "/c", "exit 7"])
@@ -2445,7 +2494,7 @@ fn run_command_bounded_kills_descendant_process_group_on_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let started = Instant::now();
     let err = run_command_bounded(
-        "sh",
+        super::super::binary_exec::hidden_command("sh"),
         &["-c".to_owned(), "sleep 10 & wait".to_owned()],
         dir.path(),
         &[],
@@ -2599,4 +2648,264 @@ fn helper_manager_reaps_idle_daemon_without_zombie() {
         "expected idle helper daemon to be reaped"
     );
     manager.shutdown();
+}
+
+#[test]
+fn one_client_cannot_end_the_watches_of_another() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, _) = make_service(tmp.path());
+    let call = |method: &str, owner: &str, extra: Value| {
+        let mut payload = json!({ "projectId": "p", "watchOwner": owner });
+        for (key, value) in extra.as_object().unwrap() {
+            payload[key] = value.clone();
+        }
+        svc.dispatch(method, &payload).unwrap();
+    };
+    let watched = || svc.watches.lock().unwrap().registered.contains_key("p");
+    let paths = || {
+        let watches = svc.watches.lock().unwrap();
+        let watch = watches.local.get("p").unwrap();
+        let mut paths: Vec<String> = watch.paths.values().flatten().cloned().collect();
+        paths.sort();
+        paths
+    };
+    let root = json!({ "projectLocation": posix_loc(&repo) });
+    call("gitWatchProject", "one", root.clone());
+    call("gitWatchProject", "two", root);
+    call(
+        "gitWatchWorktrees",
+        "one",
+        json!({ "worktreePaths": ["/a"] }),
+    );
+    call(
+        "gitWatchWorktrees",
+        "two",
+        json!({ "worktreePaths": ["/b"] }),
+    );
+    assert_eq!(paths(), ["/a", "/b"]);
+
+    call("gitUnwatchProject", "one", json!({}));
+    assert!(watched());
+    assert_eq!(paths(), ["/b"]);
+
+    svc.retain_watch_owners(|owner| owner != "two");
+    assert!(!watched());
+    assert!(svc.watches.lock().unwrap().local.is_empty());
+}
+
+#[test]
+fn wsl_paths_open_through_the_distro_share() {
+    let wsl = ProjectLocation::Wsl {
+        distro: "Ubuntu".to_owned(),
+        linux_path: "/home/me/app".to_owned(),
+        unc_path: r"\\wsl.localhost\Ubuntu\home\me\app".to_owned(),
+        remote_server_id: None,
+    };
+    assert_eq!(
+        wsl.host_path("/home/me/.config/tool.toml"),
+        PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\.config\tool.toml")
+    );
+    assert_eq!(
+        wsl.host_path("/mnt/c/notes/a.txt"),
+        PathBuf::from(r"C:\notes\a.txt")
+    );
+    let posix = ProjectLocation::Posix {
+        path: "/srv/app".to_owned(),
+        remote_server_id: None,
+    };
+    assert_eq!(posix.host_path("/etc/hosts"), PathBuf::from("/etc/hosts"));
+}
+
+#[test]
+fn a_failed_fetch_does_not_pull_an_outdated_source_branch() {
+    let tmp = TempDir::new().unwrap();
+    let (upstream, clone) = (tmp.path().join("upstream"), tmp.path().join("clone"));
+    fs::create_dir(&upstream).unwrap();
+    init_git_repo(&upstream);
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(
+        tmp.path(),
+        &["clone", "-q", &upstream.to_string_lossy(), "clone"],
+    );
+    git(&clone, &["config", "user.name", "Test User"]);
+    git(&clone, &["config", "user.email", "test@example.com"]);
+    git(&clone, &["switch", "-q", "-c", "feature"]);
+    fs::write(upstream.join("new.txt"), "new\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-q", "-m", "newer"]);
+    git(&clone, &["fetch", "-q"]);
+    fs::write(clone.join("README.md"), "local edit\n").unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let head = git(&clone, &["rev-parse", "HEAD"]);
+    let pull = || {
+        svc.dispatch(
+            "gitPullFromSource",
+            &json!({
+                "worktreeLocation": posix_loc(&clone),
+                "sourceBranch": "main",
+                "preserveLocalChanges": true,
+            }),
+        )
+        .unwrap()
+    };
+
+    fs::rename(&upstream, tmp.path().join("gone")).unwrap();
+    let reply = pull();
+    assert_eq!(reply["merged"], false, "{reply}");
+    assert!(reply["error"].is_string(), "{reply}");
+    assert_eq!(git(&clone, &["rev-parse", "HEAD"]), head);
+    // Nothing was stashed for a pull that never started.
+    assert_eq!(
+        fs::read_to_string(clone.join("README.md")).unwrap(),
+        "local edit\n"
+    );
+    assert!(reply.get("stashPreserved").is_none(), "{reply}");
+
+    fs::rename(tmp.path().join("gone"), &upstream).unwrap();
+    let reply = pull();
+    assert_eq!(reply["merged"], true, "{reply}");
+    assert!(clone.join("new.txt").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn copying_a_folder_keeps_its_links() {
+    let tmp = TempDir::new().unwrap();
+    let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("file"), "x").unwrap();
+    std::os::unix::fs::symlink("file", src.join("link")).unwrap();
+    std::os::unix::fs::symlink("missing/target", src.join("dangling")).unwrap();
+    copy_dir_recursive_no_overwrite(&src, &dst).unwrap();
+    assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new("file"));
+    assert_eq!(
+        fs::read_link(dst.join("dangling")).unwrap(),
+        Path::new("missing/target")
+    );
+}
+
+/// Windows needs a privilege to create links. Without it a move must fail
+/// with the source intact.
+#[cfg(windows)]
+#[test]
+fn a_folder_whose_link_cannot_be_copied_is_not_removed() {
+    let tmp = TempDir::new().unwrap();
+    let (src, target) = (tmp.path().join("src"), tmp.path().join("target"));
+    fs::create_dir(&src).unwrap();
+    fs::create_dir(&target).unwrap();
+    let linked = super::super::binary_exec::hidden_command("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(src.join("junction"))
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(linked.success());
+    let dst = tmp.path().join("dst");
+    match copy_dir_recursive_no_overwrite(&src, &dst) {
+        Ok(()) => assert!(fs::symlink_metadata(dst.join("junction")).is_ok()),
+        Err(err) => assert!(err.contains("Failed to copy link"), "{err}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_find_tools_from_the_login_shell_path() {
+    let captured = crate::native_supervisor::detection::binary::parse_login_env(
+        "motd\n__PORACODE_ENV_START__\nPATH=/login/bin:/usr/bin\nBASH_FUNC_x%%=() {\n__PORACODE_ENV_END__\nPATH=/late\n",
+    );
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured["PATH"], "/login/bin:/usr/bin");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a WSL distro named by PORACODE_TEST_WSL_DISTRO"]
+fn wsl_checkpoints_leave_the_staged_changes_alone() {
+    let distro = std::env::var("PORACODE_TEST_WSL_DISTRO").unwrap();
+    let linux_path = format!("/tmp/poracode-checkpoint-{}", Uuid::new_v4());
+    struct Cleanup(String, String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = super::super::binary_exec::hidden_command("wsl.exe")
+                .args(["-d", &self.0, "--exec", "rm", "-rf", "--", &self.1])
+                .status();
+        }
+    }
+    let _cleanup = Cleanup(distro.clone(), linux_path.clone());
+    let sh = |script: &str| {
+        let out = super::super::binary_exec::hidden_command("wsl.exe")
+            .args(["-d", &distro, "--exec", "bash", "-c", script, "bash"])
+            .arg(&linux_path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{script}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    sh(
+        "mkdir \"$1\" && cd \"$1\" && git init -q -b main && git config user.name T \
+        && git config user.email t@example.com && printf 1 > staged && printf 1 > edited \
+        && git add . && git commit -qm init && printf 2 > staged && git add staged \
+        && printf 2 > edited && printf new > untracked && mkdir -p .git/hooks \
+        && printf '#!/bin/sh\\nprintf %s \"$PATH\" > hook-path\\n' > .git/hooks/pre-commit \
+        && chmod +x .git/hooks/pre-commit",
+    );
+    let status = "cd \"$1\" && git status --porcelain=v1";
+    let before = sh(status);
+    let location = json!({
+        "kind": "wsl",
+        "distro": distro,
+        "linuxPath": linux_path,
+        "uncPath": location_unc_path(&distro, &linux_path),
+    });
+    let tmp = TempDir::new().unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let checkpoint = svc.dispatch(
+        "createFileCheckpoint",
+        &json!({
+            "threadId": "thread",
+            "checkpointItemId": "item",
+            "projectLocation": location,
+        }),
+    );
+    let after = sh(status);
+    let leftovers = sh("cd \"$1\" && ls -A .git | grep -c 'index.poracode' || true");
+    let commit = checkpoint
+        .as_ref()
+        .ok()
+        .and_then(|reply| reply["checkpoint"]["commit"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let files = sh(&format!("cd \"$1\" && git ls-tree --name-only {commit}"));
+    let external = svc.dispatch(
+        "readExternalFile",
+        &json!({
+            "projectLocation": location,
+            "absolutePath": format!("{linux_path}/untracked"),
+        }),
+    );
+    svc.dispatch(
+        "gitCommit",
+        &json!({ "projectLocation": location, "message": "from host" }),
+    )
+    .unwrap();
+    let hook_path = sh("cat \"$1/hook-path\"");
+    assert_eq!(before, after, "{checkpoint:?}");
+    assert_eq!(leftovers.trim(), "0");
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["edited", "staged", "untracked"]
+    );
+    assert_eq!(external.unwrap()["content"], "new");
+    assert!(hook_path.contains(".local/bin"), "{hook_path}");
 }

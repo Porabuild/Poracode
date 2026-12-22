@@ -1,0 +1,5 @@
+disallowed-methods = [
+  { path = "std::net::TcpStream::try_clone", reason = "Windows child processes inherit the clone and hold the connection open; use `socket::PrivateClone`" },
+  { path = "std::net::TcpListener::try_clone", reason = "Windows child processes inherit the clone and hold the port" },
+  { path = "std::net::UdpSocket::try_clone", reason = "Windows child processes inherit the clone and hold the port" },
+]

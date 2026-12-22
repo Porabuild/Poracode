@@ -372,7 +372,7 @@ fn windows_drive_absolute(path: &str) -> bool {
         && matches!(bytes[2], b'/' | b'\\')
 }
 
-fn mime_for_path(path: &Path) -> Option<&'static str> {
+pub(crate) fn mime_for_path(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     IMAGE_TYPES
         .iter()

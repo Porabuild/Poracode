@@ -6,6 +6,8 @@ use std::path::Path;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::portable_path::is_portable_relative_path;
+
 const ENTRY: &str = "node_modules/expo-device-hub/dist/server/cli.mjs";
 const NATIVE_MODULE: &str = "node_modules/expo-device-hub/vendor/serve-emu/dist/scrcpy.js";
 const NATIVE_MODULE_SHA256: &str =
@@ -57,28 +59,6 @@ fn hex_digest(bytes: &[u8]) -> String {
             ]
         })
         .collect()
-}
-fn valid_path(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 1024
-        && path.split('/').all(|part| {
-            let stem = part
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_uppercase();
-            !part.is_empty()
-                && part != "."
-                && part != ".."
-                && !part.ends_with(['.', ' '])
-                && !part
-                    .chars()
-                    .any(|c| c.is_control() || r#"\:<>"|?*"#.contains(c))
-                && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                && !(stem.len() == 4
-                    && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                    && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-        })
 }
 
 fn plain(meta: &fs::Metadata) -> bool {
@@ -143,7 +123,7 @@ fn manifest_files(manifest: Manifest, abi: &str) -> Result<BTreeMap<String, Stri
     let mut files = BTreeMap::new();
     let mut folded = HashSet::new();
     for file in manifest.files {
-        if !valid_path(&file.path)
+        if !is_portable_relative_path(&file.path)
             || file.path.eq_ignore_ascii_case("manifest.json")
             || file.sha256.len() != 64
             || !file
@@ -202,7 +182,7 @@ fn verify_tree(root: &Path, files: &BTreeMap<String, String>) -> Result<(), Stri
             } else {
                 format!("{prefix}/{name}")
             };
-            if !valid_path(&relative) {
+            if !is_portable_relative_path(&relative) {
                 return Err("Invalid device hub path".into());
             }
             let path = entry.path();
@@ -399,8 +379,10 @@ mod tests {
             "NUL.txt",
             "a.",
         ] {
-            assert!(!valid_path(path));
+            assert!(!is_portable_relative_path(path));
         }
-        assert!(valid_path("node_modules/@scope/package/index.mjs"));
+        assert!(is_portable_relative_path(
+            "node_modules/@scope/package/index.mjs"
+        ));
     }
 }

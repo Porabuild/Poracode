@@ -18,8 +18,9 @@ use sha2::{Digest, Sha256};
 use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
+use crate::durable::ScheduleError;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
-use crate::project_commands::{ProjectCommandError, ProjectCommands, publish_projects_changed};
+use crate::project_commands::{ProjectCommands, publish_projects_changed};
 
 use super::session::sanitize_remote_project;
 use super::{V3DispatchContext, V3Request, V3Response};
@@ -165,7 +166,8 @@ pub fn handle(
         "pr-watch-read" => handle_pr_watch_read(req, ctx),
         "pr-watch-check" => handle_pr_watch_check(req, ctx),
         "pr-watch-agent-sync" => handle_pr_watch_agent_sync(req, ctx),
-        "pr-watch-upsert" | "pr-watch-scoped-upsert" => handle_pr_watch_upsert(req, ctx),
+        "pr-watch-upsert" => handle_pr_watch_upsert(req, ctx),
+        "pr-watch-scoped-upsert" => handle_pr_watch_scoped_upsert(req, ctx),
         "pr-watch-delete" => handle_pr_watch_delete(req, ctx),
         "browser-state" => handle_browser_state(ctx),
         "browser-command" => handle_browser_command(req, ctx),
@@ -300,7 +302,7 @@ fn can_manage_host_files(session: Option<&AuthenticatedSession>) -> bool {
     session.is_some_and(|s| s.scopes.iter().any(|sc| sc == "projects:manage"))
 }
 
-fn normalize_posix_path(raw: &str) -> String {
+pub(crate) fn normalize_posix_path(raw: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let absolute = raw.starts_with('/');
     for seg in raw.split('/') {
@@ -1699,8 +1701,13 @@ fn handle_schedules_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     }
 }
 
-fn compute_next_schedule_run_at(task: &Map<String, Value>, now: u64) -> Value {
-    crate::durable::compute_next_run_iso(&Value::Object(task.clone()), now)
+fn schedule_error(error: ScheduleError) -> V3Response {
+    let (status, code) = match error {
+        ScheduleError::Invalid(_) => (400, "invalid_schedule"),
+        ScheduleError::NotFound => (404, "schedule_not_found"),
+        ScheduleError::Failed(_) => (500, "schedule_failed"),
+    };
+    V3Response::error(status, code, &error.to_string())
 }
 
 fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1708,191 +1715,47 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
         Ok(d) => d,
         Err(resp) => return resp,
     };
+    let Some(durable) = ctx.durable else {
+        return V3Response::error(
+            500,
+            "schedules_not_configured",
+            "The host schedule service is not configured.",
+        );
+    };
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let Some(kind) = body.get("kind").and_then(Value::as_str) else {
-        return V3Response::error(
-            400,
-            "invalid_schedule",
-            "Schedule command kind is required.",
-        );
+    let id = || {
+        body.get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| ScheduleError::Invalid("Schedule id is required.".to_owned()))
     };
-    match kind {
-        "delete" => {
-            let Some(id) = body.get("id").and_then(Value::as_str) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            if let Err(msg) = db.delete_schedule(id, ctx.events) {
-                return V3Response::error(400, "invalid_schedule", &msg);
-            }
-            match db.schedules() {
-                Ok(val) => V3Response::json(200, val),
-                Err(_) => {
-                    V3Response::error(500, "database_error", "The host database read failed.")
-                }
-            }
-        }
-        "create" => {
-            let Some(task) = body.get("task").and_then(Value::as_object) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule task is required.");
-            };
-            let mut task_obj = task.clone();
-            let has_id = task_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            if !has_id {
-                task_obj.insert("id".to_owned(), json!(uuid::Uuid::new_v4().to_string()));
-            }
-            let now = now_ms();
-            let now_iso_str = format_iso_ms(now);
-            if task_obj.get("createdAt").is_none_or(Value::is_null) {
-                task_obj.insert("createdAt".to_owned(), json!(now_iso_str));
-            }
-            if task_obj.get("updatedAt").is_none_or(Value::is_null) {
-                task_obj.insert("updatedAt".to_owned(), json!(now_iso_str));
-            }
-            if task_obj.get("lastStatus").is_none_or(Value::is_null) {
-                task_obj.insert("lastStatus".to_owned(), json!("never"));
-            }
-            if task_obj.get("nextRunAt").is_none_or(Value::is_null) {
-                let next_run_at = compute_next_schedule_run_at(&task_obj, now);
-                task_obj.insert("nextRunAt".to_owned(), next_run_at);
-            }
-            let task_val = Value::Object(task_obj);
-            let stored = match db.upsert_schedule(&task_val, ctx.events) {
-                Ok(s) => s,
-                Err(msg) => return V3Response::error(400, "invalid_schedule", &msg),
-            };
-            let list = db
-                .schedules()
-                .unwrap_or_else(|_| json!({ "schedules": [] }));
-            let schedules = list.get("schedules").cloned().unwrap_or_else(|| json!([]));
-            V3Response::json(200, json!({ "schedule": stored, "schedules": schedules }))
-        }
-        "update" => {
-            let Some(task) = body.get("task").and_then(Value::as_object) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule task is required.");
-            };
-            let mut task_obj = task.clone();
-            let id = task_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    body.get("id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .map(str::to_owned);
-            let Some(id) = id else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            task_obj.insert("id".to_owned(), json!(id));
-
-            let existing = db.schedules().ok().and_then(|val| {
-                val.get("schedules")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| {
-                        arr.iter()
-                            .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                            .cloned()
-                    })
-            });
-
-            let now = now_ms();
-            let now_iso_str = format_iso_ms(now);
-            if task_obj.get("createdAt").is_none_or(Value::is_null) {
-                let created_at = existing
-                    .as_ref()
-                    .and_then(|e| e.get("createdAt"))
-                    .filter(|v| !v.is_null())
-                    .cloned()
-                    .unwrap_or_else(|| json!(now_iso_str));
-                task_obj.insert("createdAt".to_owned(), created_at);
-            }
-            task_obj.insert("updatedAt".to_owned(), json!(now_iso_str));
-
-            if task_obj.get("lastStatus").is_none_or(Value::is_null) {
-                let last_status = existing
-                    .as_ref()
-                    .and_then(|e| e.get("lastStatus"))
-                    .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-                    .cloned()
-                    .unwrap_or_else(|| json!("never"));
-                task_obj.insert("lastStatus".to_owned(), last_status);
-            }
-            for field in [
-                "lastRunAt",
-                "lastCompletedAt",
-                "lastResult",
-                "lastError",
-                "iterationCount",
-            ] {
-                if !task_obj.contains_key(field)
-                    && let Some(val) = existing.as_ref().and_then(|e| e.get(field))
-                {
-                    task_obj.insert(field.to_owned(), val.clone());
-                }
-            }
-            if task_obj.get("nextRunAt").is_none_or(Value::is_null) {
-                let enabled = task_obj
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let next_run_at = if !enabled {
-                    Value::Null
-                } else {
-                    existing
-                        .as_ref()
-                        .and_then(|e| e.get("nextRunAt"))
-                        .filter(|v| !v.is_null())
-                        .cloned()
-                        .unwrap_or_else(|| compute_next_schedule_run_at(&task_obj, now))
-                };
-                task_obj.insert("nextRunAt".to_owned(), next_run_at);
-            }
-
-            let task_val = Value::Object(task_obj);
-            let stored = match db.upsert_schedule(&task_val, ctx.events) {
-                Ok(s) => s,
-                Err(msg) => return V3Response::error(400, "invalid_schedule", &msg),
-            };
-            let list = db
-                .schedules()
-                .unwrap_or_else(|_| json!({ "schedules": [] }));
-            let schedules = list.get("schedules").cloned().unwrap_or_else(|| json!([]));
-            V3Response::json(200, json!({ "schedule": stored, "schedules": schedules }))
-        }
-        "run-now" | "runNow" => {
-            let Some(id) = body.get("id").and_then(Value::as_str) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            let now = format_iso_ms(now_ms());
-            let advanced = db.execute_op(
-                "patch_schedule_runtime",
-                &json!({ "id": id, "patch": { "nextRunAt": now, "updatedAt": now } }),
-            );
-            if advanced.is_ok() {
-                ctx.events
-                    .publish(json!({"type":"schedule-updated","scheduleId":id}));
-            }
-            if let Some(durable) = ctx.durable {
-                let _ = durable.tick_schedules_once(now_ms());
-            }
-            match db.schedules() {
-                Ok(val) => V3Response::json(200, val),
-                Err(_) => {
-                    V3Response::error(500, "database_error", "The host database read failed.")
-                }
-            }
-        }
-        _ => V3Response::error(400, "invalid_schedule", "Unknown schedule command kind."),
+    let outcome = match body.get("kind").and_then(Value::as_str) {
+        Some("create") => durable.create_schedule(&body["task"]).map(Some),
+        Some("update") => id()
+            .and_then(|id| durable.update_schedule(id, &body["task"]))
+            .map(Some),
+        Some("delete") => id()
+            .and_then(|id| durable.delete_schedule(id))
+            .map(|()| None),
+        Some("run") => id().and_then(|id| durable.run_schedule_now(id)).map(Some),
+        _ => Err(ScheduleError::Invalid(
+            "Unknown schedule command kind.".to_owned(),
+        )),
+    };
+    let schedule = match outcome {
+        Ok(schedule) => schedule,
+        Err(error) => return schedule_error(error),
+    };
+    let Ok(mut response) = db.schedules() else {
+        return V3Response::error(500, "database_error", "The host database read failed.");
+    };
+    if let Some(schedule) = schedule {
+        response["schedule"] = schedule;
     }
+    V3Response::json(200, response)
 }
 
 fn handle_schedule_runs_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1945,27 +1808,16 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
     match body.get("kind").and_then(Value::as_str) {
         Some("cancel") => {
             let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-            if let Some(durable) = ctx.durable {
-                match durable.cancel_schedule_run(id) {
-                    Ok(cancelled) => V3Response::json(200, json!({ "cancelled": cancelled })),
-                    Err(msg) => V3Response::error(400, "invalid_schedule", &msg),
-                }
-            } else {
-                let now_iso_str = format_iso_ms(now_ms());
-                let res = db.execute_op(
-                    "update_schedule_run",
-                    &json!({
-                        "id": id,
-                        "patch": {
-                            "status": "cancelled",
-                            "completedAt": now_iso_str,
-                        }
-                    }),
+            let Some(durable) = ctx.durable else {
+                return V3Response::error(
+                    500,
+                    "schedules_not_configured",
+                    "The host schedule service is not configured.",
                 );
-                if res.is_ok() {
-                    ctx.events.publish(json!({"type":"schedule-run-updated","kind":"schedule-run-updated","runId":id,"status":"cancelled"}));
-                }
-                V3Response::json(200, json!({ "cancelled": res.is_ok() }))
+            };
+            match durable.cancel_schedule_run(id) {
+                Ok(cancelled) => V3Response::json(200, json!({ "cancelled": cancelled })),
+                Err(msg) => V3Response::error(400, "invalid_schedule", &msg),
             }
         }
         Some(_) => {
@@ -1996,30 +1848,6 @@ fn inbox_query_json(req: &V3Request<'_>) -> Value {
     Value::Object(map)
 }
 
-fn remote_pr_watch(mut watch: Value) -> Value {
-    if let Some(fields) = watch.as_object_mut() {
-        fields.retain(|key, _| !key.contains('_'));
-        for key in ["watchEnabled", "autoMerge"] {
-            if let Some(value) = fields.get_mut(key) {
-                *value = json!(*value == 1 || *value == true);
-            }
-        }
-        for key in ["worktreePath", "agentKind", "config", "reviewScope"] {
-            if fields.get(key).is_some_and(Value::is_null) {
-                fields.remove(key);
-            }
-        }
-        for key in ["config", "reviewScope"] {
-            if let Some(raw) = fields.get(key).and_then(Value::as_str)
-                && let Ok(parsed) = serde_json::from_str(raw)
-            {
-                fields.insert(key.to_owned(), parsed);
-            }
-        }
-    }
-    watch
-}
-
 fn handle_pr_watch_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -2047,7 +1875,7 @@ fn handle_pr_watch_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
                 })
                 .cloned()
                 .unwrap_or(Value::Null);
-            V3Response::json(200, json!({ "watch": remote_pr_watch(found) }))
+            V3Response::json(200, json!({ "watch": found }))
         }
         Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
     }
@@ -2134,8 +1962,27 @@ fn handle_pr_watch_upsert(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match db.upsert_pr_watch(&body, ctx.events) {
-        Ok(watch) => V3Response::json(200, json!({ "watch": remote_pr_watch(watch) })),
+    pr_watch_saved(db.save_pr_watch(&body, None, ctx.events))
+}
+
+fn handle_pr_watch_scoped_upsert(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(durable) = ctx.durable else {
+        return V3Response::error(
+            501,
+            "forge_watch_scope_unavailable",
+            "Scoped review watches are unavailable on this host. Update the host before enabling automation.",
+        );
+    };
+    pr_watch_saved(durable.save_forge_pr_watch(&body))
+}
+
+fn pr_watch_saved(saved: Result<Value, String>) -> V3Response {
+    match saved {
+        Ok(watch) => V3Response::json(200, json!({ "watch": watch })),
         Err(msg) => V3Response::error(400, "invalid_pr_watch", &msg),
     }
 }
@@ -2620,6 +2467,22 @@ fn handle_procedure_call(
     ) {
         return resp;
     }
+    if let Some(db) = ctx.db
+        && !session.is_some_and(AuthenticatedSession::is_app_window)
+        && let Err(error) = crate::experiment_guard::check_procedure(db, procedure, &payload)
+    {
+        return V3Response::error(error.status, &error.code, &error.message);
+    }
+    if matches!(
+        procedure,
+        "gitWatchProject" | "gitWatchWorktrees" | "gitUnwatchProject"
+    ) && let Err(resp) = own_project_watch(ctx, session, &mut payload)
+    {
+        return resp;
+    }
+    if procedure == "gitAddWorktree" {
+        place_new_worktree(ctx, &mut payload);
+    }
     if procedure == "readProjectFile"
         && let Some(batch) = body.get("fileRevisions")
     {
@@ -2646,8 +2509,21 @@ fn handle_procedure_call(
         receipt.complete(&out);
         return V3Response::json(200, out);
     }
+    if procedure == "startThread" && !payload["providerSwitch"].is_null() {
+        return super::threads::switch_provider(
+            ctx,
+            &receipt,
+            &payload,
+            |started| json!({ "result": started }),
+        );
+    }
+    let observed = matches!(procedure, "gitProjectSnapshot" | "gitListWorktrees")
+        .then(|| payload["projectLocation"].clone());
     match ctx.call_supervisor(procedure, payload) {
         Ok(result) => {
+            if let Some(location) = observed {
+                repair_worktree_links(ctx, &location, &result["worktrees"]);
+            }
             let out = if is_void_remote_procedure(procedure) {
                 json!({})
             } else {
@@ -2664,6 +2540,142 @@ fn handle_procedure_call(
             }
             resp
         }
+    }
+}
+
+/// Ties a watch to the client that asked for it and to the project's own
+/// folder. Also ends the watches of sessions that expired or were revoked.
+fn own_project_watch(
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+    payload: &mut Value,
+) -> Result<(), V3Response> {
+    // The app's window gets a new session on every reconnect, but it does not
+    // register its watches again.
+    const APP_WINDOW: &str = "app-window";
+    if let (Some(auth), Some(native)) = (ctx.auth, ctx.native_supervisor) {
+        native
+            .git_workspace()
+            .retain_watch_owners(|owner| owner == APP_WINDOW || auth.session_exists(owner));
+    }
+    payload["watchOwner"] = match session {
+        Some(session) if !session.is_app_window() => json!(session.session_id),
+        _ => json!(APP_WINDOW),
+    };
+    if payload["projectLocation"].is_null() {
+        return Ok(());
+    }
+    let project = ctx
+        .require_db()?
+        .execute_op("read_project", &json!({ "id": payload["projectId"] }))
+        .map_err(|e| V3Response::error(500, "database_error", &e.message))?;
+    if project.is_null() {
+        return Err(V3Response::error(
+            404,
+            "project_not_found",
+            "Project not found.",
+        ));
+    }
+    payload["projectLocation"] = project["location"].clone();
+    Ok(())
+}
+
+/// Applies the host's worktree folder settings when the client did not choose a
+/// place. Mirrors `resolveWorktreePlacement` in `src/shared/worktree.ts`.
+fn place_new_worktree(ctx: &V3DispatchContext<'_>, payload: &mut Value) {
+    let chosen = |key: &str| payload[key].as_str().is_some_and(|v| !v.trim().is_empty());
+    if chosen("path") || chosen("worktreeRoot") {
+        return;
+    }
+    let location = &payload["projectLocation"];
+    let saved = ctx
+        .settings
+        .and_then(|settings| {
+            settings.persisted_settings_for_keys(&[
+                "worktreeStorageMode",
+                "worktreeBasePath",
+                "wslWorktreeBasePath",
+            ])
+        })
+        .unwrap_or_default();
+    let project = ctx
+        .db
+        .and_then(|db| {
+            db.execute_op("read_project_by_location", &json!({ "location": location }))
+                .ok()
+        })
+        .unwrap_or_default();
+    if let Some((root, omit_repo_dir)) =
+        worktree_placement(&saved, &project["worktreeLocation"], location)
+    {
+        payload["worktreeRoot"] = json!(root);
+        payload["worktreeOmitRepoDir"] = json!(omit_repo_dir);
+    }
+}
+
+/// The worktree root, and whether the project folder already separates it from
+/// other projects. `None` leaves the built-in root.
+pub(crate) fn worktree_placement(
+    settings: &Value,
+    project: &Value,
+    location: &Value,
+) -> Option<(String, bool)> {
+    let wsl = location["kind"] == "wsl";
+    let mode = project["mode"]
+        .as_str()
+        .or(settings["worktreeStorageMode"].as_str());
+    if mode == Some("project-relative") {
+        let base = location[if wsl { "linuxPath" } else { "path" }].as_str()?;
+        let separator = if location["kind"] == "windows" {
+            "\\"
+        } else {
+            "/"
+        };
+        let base = base.trim_end_matches(['/', '\\']);
+        let root = [base, ".poracode", "worktrees"].join(separator);
+        return Some((root, true));
+    }
+    let global = if wsl {
+        "wslWorktreeBasePath"
+    } else {
+        "worktreeBasePath"
+    };
+    [&project["basePath"], &settings[global]]
+        .into_iter()
+        .filter_map(|value| value.as_str().map(str::trim))
+        .find(|path| !path.is_empty())
+        .map(|path| (path.to_owned(), false))
+}
+
+/// A worktree that was moved or renamed outside the app keeps its threads. The
+/// listing just read from Git is the proof of where it is now.
+fn repair_worktree_links(ctx: &V3DispatchContext<'_>, location: &Value, worktrees: &Value) {
+    let Some(db) = ctx.db.filter(|_| worktrees.is_array()) else {
+        return;
+    };
+    let repaired = db
+        .execute_op("read_project_by_location", &json!({ "location": location }))
+        .and_then(|project| {
+            if project.is_null() {
+                return Ok(Value::Null);
+            }
+            let input = json!({
+                "projectId": project["id"],
+                "location": location,
+                "worktrees": worktrees,
+            });
+            db.execute_op("reconcile_worktree_links", &input)
+        });
+    match repaired {
+        Ok(Value::Array(ids)) if !ids.is_empty() => {
+            ctx.events
+                .publish(json!({ "type": "remote-threads-changed", "threadIds": ids }));
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!(
+            "poracode-hostd: could not repair worktree links: {}",
+            error.message
+        ),
     }
 }
 
@@ -2954,21 +2966,6 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Keep the status and code of a supervisor refusal, so a client can tell a
-/// busy repository from a rejected request.
-fn project_supervisor_error(response: V3Response) -> ProjectCommandError {
-    let body: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
-    ProjectCommandError::new(
-        response.status,
-        body["error"]["code"]
-            .as_str()
-            .unwrap_or("project_command_failed"),
-        response
-            .error_message()
-            .unwrap_or_else(|| "The project command failed.".to_owned()),
-    )
-}
-
 fn handle_project_command(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -3010,7 +3007,7 @@ fn handle_project_command(
 
     let supervisor = |method: &str, payload: Value| {
         ctx.call_supervisor_opt(method, payload)
-            .map(|reply| reply.map_err(project_supervisor_error))
+            .map(|reply| reply.map_err(V3Response::into_command_error))
     };
     let commands = ProjectCommands::new(db, &supervisor);
     let result = match commands.run(&body) {

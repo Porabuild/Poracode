@@ -80,6 +80,50 @@ pub(super) fn prepare(
     }
 }
 
+/// Every server as a stdio one an agent inside `distro` can start, for agents
+/// that take their servers when the session opens. HTTP servers, built-in ones
+/// included, go through the Windows relay, which reaches the host's loopback.
+pub(super) fn relay_as_stdio(
+    distro: &str,
+    builtins: &[McpServer],
+    users: &[UserMcpServer],
+    default_cwd: &str,
+) -> Result<(Vec<UserMcpServer>, Vec<PrivateMcpFile>), String> {
+    let mut servers = with_builtins(builtins, users);
+    // Only the relay can start a server in a directory of its own.
+    let force_stdio = servers.iter().any(|server| {
+        matches!(
+            server.transport,
+            super::user_mcp::UserMcpTransport::Stdio { cwd: Some(_), .. }
+        )
+    });
+    let mut files = Vec::new();
+    prepare(
+        distro,
+        &[],
+        &mut servers,
+        &mut files,
+        force_stdio,
+        default_cwd,
+    )?;
+    Ok((servers, files))
+}
+
+fn with_builtins(builtins: &[McpServer], users: &[UserMcpServer]) -> Vec<UserMcpServer> {
+    builtins
+        .iter()
+        .map(|server| {
+            let mut server = UserMcpServer::from_builtin(server);
+            // A sub-agent run is one long tool call.
+            if server.name == "crossagents" {
+                server.timeout_ms = 600_000;
+            }
+            server
+        })
+        .chain(users.iter().cloned())
+        .collect()
+}
+
 #[cfg(any(windows, test))]
 fn prepare_users_with_relay(
     relay: Option<&str>,
@@ -382,7 +426,7 @@ fn prepare_with_relay(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use poracode_supervisor::acp_client::HttpHeader;
@@ -395,6 +439,36 @@ mod tests {
                 name: "Authorization".to_owned(),
                 value: "Bearer fixture-token".to_owned(),
             }],
+        }
+    }
+
+    #[test]
+    fn built_in_servers_become_relayed_stdio_servers() {
+        let builtins = [
+            server("poracode", "http://127.0.0.1:4001/mcp"),
+            server("crossagents", "http://127.0.0.1:4002/mcp"),
+        ];
+        let mut servers = with_builtins(&builtins, &[]);
+        assert_eq!(servers[1].timeout_ms, 600_000);
+        let mut files = Vec::new();
+        prepare_users_with_relay(
+            Some("/mnt/c/relay.exe"),
+            None,
+            &mut servers,
+            &mut files,
+            false,
+            "/home/test",
+        )
+        .expect("relay built-ins");
+        assert_eq!(files.len(), 2);
+        for (server, file) in servers.iter().zip(&files) {
+            let UserMcpTransport::Stdio { command, args, .. } = &server.transport else {
+                panic!("{} is not a stdio server", server.name);
+            };
+            assert_eq!(command, "/mnt/c/relay.exe");
+            assert_eq!(args[0], "--launch-file");
+            assert_eq!(args[1], file.path().to_string_lossy());
+            assert!(!args.iter().any(|arg| arg.contains("fixture-token")));
         }
     }
 

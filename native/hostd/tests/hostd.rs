@@ -1763,6 +1763,7 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
     assert_eq!(body["projects"].as_array().expect("projects").len(), 1);
     assert_eq!(body["threads"].as_array().expect("threads").len(), 1);
 
+    // There is no unversioned search that scans raw transcript payloads.
     let (status, body) = http_json(
         &addr,
         "GET",
@@ -1770,22 +1771,8 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
         Some(&access),
         None,
     );
-    assert_eq!(status, 200, "{body}");
-    assert!(
-        body["results"]
-            .as_array()
-            .expect("results")
-            .iter()
-            .any(|hit| hit["threadId"] == "t-seed"),
-        "{body}"
-    );
-
-    // An empty query is refused instead of dumping the whole database.
-    for path in ["/api/search/conversations?q=", "/api/search/conversations"] {
-        let (status, body) = http_json(&addr, "GET", path, Some(&access), None);
-        assert_eq!(status, 400, "{path}: {body}");
-        assert_eq!(body["error"]["code"], json!("invalid_search_query"));
-    }
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_search_query"));
 
     // JSON/auth responses carry the safe header set.
     let auth_header = format!("Bearer {access}");
@@ -3738,7 +3725,9 @@ fn v1_stateful_mutations_round_trip_and_broadcast_ws_events() {
                 "projectId": "p-seed",
                 "prNumber": 7,
                 "headBranch": "feat/v1",
-                "watchEnabled": true
+                // An enabled watch is evaluated at once and reports its
+                // missing source scope with a second upsert event.
+                "watchEnabled": false
             }
         })),
     );
@@ -5096,6 +5085,7 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         .join("../../resources/execd")
         .join(target)
         .join(name);
+    let log = dir.path().join("hostd.log");
     let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
     command
         .args(["--serve", "--root"])
@@ -5114,7 +5104,7 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         .env_remove("PORACODE_EXECD_BIN")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(std::fs::File::create(&log).expect("host log"));
     if packaged.is_file() {
         command.arg("--execd").arg(&packaged);
     }
@@ -5138,7 +5128,11 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         let _ = TcpStream::connect(address);
     }
     let relay_result = relay.join();
-    assert!(registered.is_ok(), "hostd did not register");
+    assert!(
+        registered.is_ok(),
+        "hostd did not register: {}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
     relay_result.expect("relay thread");
     assert!(
         status.is_some_and(|s| !s.success()),

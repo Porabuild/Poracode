@@ -1,11 +1,30 @@
 //! MCP servers for one launch.
 
+use super::super::providers::{HookCommand, TerminalAttach, terminal_provider};
 use super::*;
 
+/// Whether a structured launch in a distribution can be given MCP servers
+/// through the Windows relay.
 pub(super) fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
+    match lane {
+        RuntimeLane::CodexJsonRpc => true,
+        RuntimeLane::NodeSidecar => super::super::providers::sidecar_reaches_wsl_mcp(provider),
+        lane => takes_stdio_at_open(lane),
+    }
+}
+
+/// Protocols that receive stdio MCP servers when the session opens and keep
+/// them: the host hands these every server as a relay. The others change
+/// servers between turns, which the relay does not do yet.
+pub(super) fn takes_stdio_at_open(lane: RuntimeLane) -> bool {
     matches!(
-        (lane, provider),
-        (RuntimeLane::CodexJsonRpc, "codex") | (RuntimeLane::NodeSidecar, "claude")
+        lane,
+        RuntimeLane::Acp
+            | RuntimeLane::AntigravityAcp
+            | RuntimeLane::GrokAcp
+            | RuntimeLane::DevinAcp
+            | RuntimeLane::MuseMsp
+            | RuntimeLane::PiJsonl
     )
 }
 
@@ -17,6 +36,42 @@ pub(super) struct LaunchMcp {
     pub(super) browser_access: Vec<(&'static str, super::super::browser_mcp::BrowserAccess)>,
     pub(super) builtins: Vec<McpServer>,
     pub(super) users: Vec<super::super::user_mcp::UserMcpServer>,
+    /// Relay configurations, which live as long as the session.
+    pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
+    /// Why the chat starts without servers it asked for.
+    pub(super) warning: Option<String>,
+    /// Saved servers the session cannot be given, already reported.
+    pub(super) omitted: Vec<String>,
+}
+
+impl LaunchMcp {
+    /// Replace every server with a relay the agent in `distro` can start. Where
+    /// that fails the chat starts without them and says so.
+    pub(super) fn relay_into_wsl(&mut self, distro: &str, linux_cwd: &str, agent: &str) {
+        match super::super::wsl_mcp::relay_as_stdio(distro, &self.builtins, &self.users, linux_cwd)
+        {
+            Ok((users, files)) => {
+                self.users = users;
+                self.files = files;
+            }
+            Err(error) => {
+                let names: Vec<_> = self
+                    .builtins
+                    .iter()
+                    .map(|server| super::super::user_mcp::UserMcpServer::from_builtin(server).name)
+                    .chain(self.users.iter().map(|server| server.name.clone()))
+                    .collect();
+                let unreachable =
+                    super::super::providers::unreachable_in_wsl(agent, &names, &error);
+                self.warning = Some(match self.warning.take() {
+                    Some(first) => format!("{first} {unreachable}"),
+                    None => unreachable,
+                });
+                self.users.clear();
+            }
+        }
+        self.builtins.clear();
+    }
 }
 
 #[derive(Default)]
@@ -28,10 +83,19 @@ pub(super) struct TerminalMcpLaunch {
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
     pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
+    /// Status hooks are part of this launch.
+    pub(super) hooked: bool,
 }
 
 impl TerminalMcpLaunch {
-    pub(super) fn prepare(provider: &str, mut mcp: LaunchMcp) -> Result<Self, String> {
+    /// `command` is the CLI about to be launched.
+    pub(super) fn prepare(
+        provider: &str,
+        command: &str,
+        config: &Value,
+        hooks: Option<(HookCommand, BTreeMap<String, String>)>,
+        mut mcp: LaunchMcp,
+    ) -> Result<Self, String> {
         let mut launch = Self {
             access: mcp.access,
             app_controls_access: mcp.app_controls_access,
@@ -39,45 +103,56 @@ impl TerminalMcpLaunch {
             browser_access: mcp.browser_access,
             ..Self::default()
         };
-        match provider {
-            "codex" => {
-                (launch.args, launch.env) = super::super::terminal_mcp::prepare(
-                    &mut mcp.users,
-                    &mcp.builtins,
-                    &mut launch.files,
-                )?
-            }
-            "pi" => {
-                (launch.args, launch.env) = super::super::pi_mcp::pi_mcp_launch(
-                    &mcp.builtins,
-                    &mcp.users,
-                    &mut launch.files,
-                )?
-            }
-            "claude" => {
-                if let Some(config) =
-                    super::super::claude_mcp::ClaudeMcpConfig::stage(&mcp.builtins, &mcp.users)?
-                {
-                    launch.args.extend([
-                        "--mcp-config".to_owned(),
-                        config.path().to_string_lossy().into_owned(),
-                    ]);
-                    launch.files.push(config);
-                }
-            }
-            _ => {}
+        if let Some(connect) = terminal_provider(provider).and_then(|terminal| terminal.attach) {
+            (launch.args, launch.env) = connect(TerminalAttach {
+                builtins: &mcp.builtins,
+                users: &mut mcp.users,
+                files: &mut launch.files,
+                command,
+                config,
+                hooks: hooks.as_ref().map(|(command, _)| command),
+            })?;
+        }
+        if let Some((_, env)) = hooks {
+            launch.env.extend(env);
+            launch.hooked = true;
         }
         Ok(launch)
     }
 }
 
+pub(super) fn locked_secret_warning(servers: &[String]) -> String {
+    format!(
+        "A saved secret could not be opened, so this chat runs without these MCP servers: {}. Enter the secret again in Settings.",
+        servers.join(", ")
+    )
+}
+
 impl ThreadSessionInner {
+    /// The thread's saved servers by name, for a session that can be given none.
+    pub(super) fn saved_mcp_names(
+        &self,
+        settings: &Value,
+        thread_id: &str,
+        config: &Value,
+    ) -> Result<Vec<String>, String> {
+        let (servers, _) = super::super::user_mcp::resolve(
+            &self.db,
+            settings,
+            thread_id,
+            &config["mcpServerOverrides"],
+        )?;
+        Ok(servers.into_iter().map(|server| server.name).collect())
+    }
+
     pub(super) fn resolve_mcp_servers(
         &self,
         settings: &Value,
         thread_id: &str,
         config: &Value,
         scope: McpScope,
+        // Receives the servers left out because a secret could not be opened.
+        locked: &mut Vec<String>,
     ) -> Result<Vec<super::super::user_mcp::UserMcpServer>, String> {
         let (mut servers, project) = super::super::user_mcp::resolve(
             &self.db,
@@ -94,7 +169,7 @@ impl ThreadSessionInner {
             }
             return Ok(servers);
         }
-        super::super::user_mcp::open_secrets(&self.secrets, &mut servers);
+        *locked = super::super::user_mcp::open_secrets(&self.secrets, &mut servers);
         let mcp = lock_unpoisoned(&self.mcp).clone();
         if let Some(mcp) = mcp {
             super::super::user_mcp::apply_cached_tokens(&mcp, &mut servers);
@@ -134,6 +209,12 @@ impl ThreadSessionInner {
                 kind,
                 &mut servers,
             )?;
+            let mcp = lock_unpoisoned(&self.mcp).clone();
+            super::super::skills_plugins::accounts::authorize_launch(
+                &self.base_dir,
+                &mut servers,
+                |keys| mcp.map_or_else(Default::default, |mcp| mcp.valid_tokens_for_keys(keys)),
+            );
         }
         Ok(servers)
     }

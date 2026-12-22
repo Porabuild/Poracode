@@ -4,6 +4,7 @@
 //! WebSocket, then relays complete text/binary messages using length-prefixed
 //! stdio frames. Credentials are read from stdin and never placed in argv.
 
+use crate::socket::PrivateClone as _;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -195,7 +196,10 @@ fn relay(request: Request, target: Target) -> Result<(), &'static str> {
         crate::device_hub::read_handshake_headers(&mut reader, deadline, MAX_HANDSHAKE_BYTES)?;
     crate::device_hub::validate_websocket_handshake(&headers, &expected_accept)?;
 
-    let write_stream = reader.get_ref().try_clone().map_err(|_| "connect-failed")?;
+    let write_stream = reader
+        .get_ref()
+        .try_clone_private()
+        .map_err(|_| "connect-failed")?;
     let write_stream = Arc::new(Mutex::new(write_stream));
     let close_sent = Arc::new(AtomicBool::new(false));
     write_stdio_frame(STDIO_OPEN, &[]).map_err(|_| "invalid-frame")?;

@@ -212,9 +212,9 @@ fn project_commands_reorder_via_catalog_intent_and_read_local_file() {
 #[test]
 fn schedules_command_create_without_id_update_and_delete() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let (durable, _lease) = crate::durable::tests::test_services(tmp.path());
+    let (db, events) = crate::durable::tests::shared_state(&durable);
     let auth = AuthStore::open(&tmp.path().join("auth.json"));
-    let events = EventBus::new();
 
     let (pairing, _, _) = auth
         .mint_pairing_with_options(
@@ -255,7 +255,7 @@ fn schedules_command_create_without_id_update_and_delete() {
         provider_dispatcher: None,
         settings: None,
         base_dir: None,
-        durable: None,
+        durable: Some(&durable),
         uploads: None,
         local_images: None,
         image_store: None,
@@ -286,7 +286,7 @@ fn schedules_command_create_without_id_update_and_delete() {
             "prompt": "Summarize overnight changes",
             "agentKind": "codex",
             "config": { "model": "gpt-5" },
-            "recurrence": { "kind": "interval", "everyMinutes": 30 },
+            "recurrence": { "kind": "interval", "every": 30, "unit": "minutes" },
             "enabled": true
         }
     }))
@@ -335,7 +335,7 @@ fn schedules_command_create_without_id_update_and_delete() {
             "prompt": "Summarize overnight changes",
             "agentKind": "codex",
             "config": { "model": "gpt-5" },
-            "recurrence": { "kind": "interval", "everyMinutes": 30 },
+            "recurrence": { "kind": "interval", "every": 30, "unit": "minutes" },
             "enabled": false
         }
     }))
@@ -358,7 +358,34 @@ fn schedules_command_create_without_id_update_and_delete() {
     assert_eq!(updated_json["schedule"]["createdAt"], created_at);
     assert_eq!(updated_json["schedule"]["lastStatus"], "never");
 
-    // 3. Delete schedule
+    // 3. Run it now: the reply carries the schedule and its next run is kept.
+    let command = |body: Value| {
+        let body = serde_json::to_vec(&body).expect("command body");
+        dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/schedules/command",
+                query: &[],
+                headers: &headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched command")
+    };
+    let run = command(json!({ "kind": "run", "id": created_id }));
+    assert_eq!(run.status, 200);
+    let run: Value = serde_json::from_slice(&run.body).expect("run json");
+    assert_eq!(run["schedule"]["id"], created_id);
+    assert_eq!(run["schedule"]["nextRunAt"], Value::Null);
+    assert_eq!(run["schedule"]["iterationCount"], 1);
+    assert_eq!(run["schedules"].as_array().map(Vec::len), Some(1));
+    let missing = command(json!({ "kind": "run", "id": uuid::Uuid::new_v4().to_string() }));
+    assert_eq!(missing.status, 404);
+    let invalid = command(json!({ "kind": "create", "task": { "name": "no prompt" } }));
+    assert_eq!(invalid.status, 400);
+
+    // 4. Delete schedule
     let delete_body = serde_json::to_vec(&json!({
         "kind": "delete",
         "id": created_id
@@ -701,7 +728,8 @@ fn file_media_ticket_range_renew_release_lifecycle() {
 #[test]
 fn void_remote_procedures_omit_result_field_on_wire() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let skills_root = tmp.path().join("home").join(".claude").join("skills");
+    // A managed folder under the supervisor's test home, `<base>/home`.
+    let skills_root = tmp.path().join("home/home/.agents/skills");
     let skill_dir = skills_root.join("sample-skill");
     std::fs::create_dir_all(&skill_dir).expect("mkdir skill");
     std::fs::write(
@@ -1166,4 +1194,32 @@ fn push_config_register_and_unregister_use_vapid_and_managed_push() {
     let list_after = crate::managed_push::dispatch(dir.path(), "host.push.list", &json!({}))
         .expect("list after");
     assert_eq!(list_after.as_array().expect("arr").len(), 0);
+}
+
+#[test]
+fn new_worktrees_follow_the_project_then_the_host_setting() {
+    let windows = json!({ "kind": "windows", "path": "C:\\repo\\" });
+    let wsl = json!({ "kind": "wsl", "distro": "U", "linuxPath": "/repo" });
+    let saved = json!({ "worktreeStorageMode": "global", "worktreeBasePath": " D:\\trees ",
+        "wslWorktreeBasePath": "/trees" });
+    let place = |settings: &Value, project: Value, location: &Value| {
+        worktree_placement(settings, &project, location)
+    };
+    let at = |root: &str, omit: bool| Some((root.to_owned(), omit));
+    assert_eq!(place(&json!({}), json!(null), &windows), None);
+    assert_eq!(place(&saved, json!(null), &windows), at("D:\\trees", false));
+    assert_eq!(place(&saved, json!(null), &wsl), at("/trees", false));
+    assert_eq!(
+        place(&saved, json!({ "basePath": "E:\\mine" }), &windows),
+        at("E:\\mine", false)
+    );
+    let relative = json!({ "mode": "project-relative" });
+    assert_eq!(
+        place(&saved, relative.clone(), &windows),
+        at("C:\\repo\\.poracode\\worktrees", true)
+    );
+    assert_eq!(
+        place(&saved, relative, &wsl),
+        at("/repo/.poracode/worktrees", true)
+    );
 }

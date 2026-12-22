@@ -1191,3 +1191,206 @@ describe("modelFamilyPickerModels", () => {
     expect(rows).toBe(capabilities.models);
   });
 });
+
+describe("zero-selector model families", () => {
+  const variantFamilyA: ModelFamilySelection = {
+    model: "variant-a-reg",
+    label: "Variant A",
+    selectors: [],
+    bindings: { effort: "config", fast: "model" },
+    redundantValues: { fast: [false] },
+    members: [
+      { model: "variant-a-reg", selections: {}, fast: false },
+      { model: "variant-a-fast", selections: {}, fast: true },
+    ],
+  };
+  const variantFamilyB: ModelFamilySelection = {
+    model: "variant-b-reg",
+    label: "Variant B",
+    selectors: [],
+    bindings: { effort: "config", fast: "model" },
+    redundantValues: { fast: [false] },
+    members: [
+      { model: "variant-b-reg", selections: {}, fast: false },
+      { model: "variant-b-fast", selections: {}, fast: true },
+    ],
+  };
+  const configVariantA: ModelFamilySelection = {
+    model: "variant-a-reg",
+    label: "Variant A",
+    selectors: [],
+    bindings: { effort: "config", fast: "config" },
+    members: [{ model: "variant-a-reg", selections: {} }],
+  };
+  const configVariantB: ModelFamilySelection = {
+    model: "variant-b-reg",
+    label: "Variant B",
+    selectors: [],
+    bindings: { effort: "config", fast: "config" },
+    members: [{ model: "variant-b-reg", selections: {} }],
+  };
+
+  const guiCaps: AgentCapability = {
+    models: [
+      { id: "variant-a-reg", label: "Variant A Medium" },
+      { id: "variant-a-fast", label: "Variant A Priority" },
+      { id: "variant-b-reg", label: "Variant B High" },
+      { id: "variant-b-fast", label: "Variant B Priority" },
+    ],
+    efforts: ["low", "medium", "high"],
+    modelEfforts: {
+      "variant-a-reg": ["low", "medium", "high"],
+      "variant-a-fast": ["low", "medium", "high"],
+      "variant-b-reg": ["low", "medium", "high"],
+      "variant-b-fast": ["low", "medium", "high"],
+    },
+    fastModels: [],
+    modes: [],
+    approvalPolicies: [],
+    sandboxModes: [],
+    supportsResume: true,
+    supportsDirectInput: true,
+    liveInputMode: "server",
+    presentationMode: "gui",
+    settingDefs: [],
+    modelFamilies: [variantFamilyA, variantFamilyB],
+  };
+
+  const termCaps: AgentCapability = {
+    ...guiCaps,
+    models: [
+      { id: "variant-a-reg", label: "Variant A" },
+      { id: "variant-b-reg", label: "Variant B" },
+    ],
+    fastModels: ["variant-a-reg", "variant-b-reg"],
+    liveInputMode: "terminal",
+    presentationMode: "terminal",
+    modelFamilies: [configVariantA, configVariantB],
+  };
+
+  it("projects, collapses, displays Fast, and toggles Fast on zero-selector families", () => {
+    expect(modelFamilyPickerModels(guiCaps)).toEqual([
+      { id: "variant-a-reg", label: "Variant A" },
+      { id: "variant-b-reg", label: "Variant B" },
+    ]);
+    expect(
+      modelFamilyDisplayConfig(guiCaps, { model: "variant-b-fast", effort: "high", fast: false }),
+    ).toEqual({
+      model: "variant-b-fast",
+      effort: "high",
+      fast: true,
+    });
+    expect(
+      modelFamilyFastAvailable(guiCaps, { model: "variant-b-reg", effort: "high", fast: false }),
+    ).toBe(true);
+    expect(
+      applyModelSelectionEdit(
+        guiCaps,
+        { model: "variant-b-reg", effort: "high", fast: false },
+        { kind: "fast", value: true },
+      ),
+    ).toEqual({ model: "variant-b-fast", fast: false });
+    expect(
+      applyModelSelectionEdit(
+        guiCaps,
+        { model: "variant-b-fast", effort: "high", fast: false },
+        { kind: "fast", value: false },
+      ),
+    ).toEqual({ model: "variant-b-reg", fast: false });
+  });
+
+  it("distinguishes multiple zero-selector families by label during presentation transitions", () => {
+    expect(
+      resolveFamilyPresentationTransition(termCaps, guiCaps, {
+        model: "variant-b-reg",
+        effort: "high",
+        fast: true,
+      }),
+    ).toEqual({ model: "variant-b-fast", effort: "high", fast: false });
+
+    expect(
+      resolveFamilyPresentationTransition(guiCaps, termCaps, {
+        model: "variant-b-fast",
+        effort: "high",
+        fast: false,
+      }),
+    ).toEqual({ model: "variant-b-reg", effort: "high", fast: true });
+  });
+
+  it("returns null when source or target has colliding zero-selector labels", () => {
+    const dupA = { ...variantFamilyA, label: "Shared Variant" };
+    const dupB = { ...variantFamilyB, label: "Shared Variant" };
+    const dupGuiCaps: AgentCapability = {
+      ...guiCaps,
+      modelFamilies: [dupA, dupB],
+    };
+    const dupTermCaps: AgentCapability = {
+      ...termCaps,
+      modelFamilies: [
+        { ...configVariantA, label: "Shared Variant" },
+        { ...configVariantB, label: "Shared Variant" },
+      ],
+    };
+    expect(
+      resolveFamilyPresentationTransition(dupTermCaps, dupGuiCaps, {
+        model: "variant-b-reg",
+        effort: "high",
+        fast: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveFamilyPresentationTransition(
+        { ...termCaps, modelFamilies: [{ ...configVariantB, label: "Shared Variant" }] },
+        dupGuiCaps,
+        { model: "variant-b-reg", effort: "high", fast: true },
+      ),
+    ).toBeNull();
+  });
+
+  it("resolves zero-selector families binding both effort and fast to model", () => {
+    const dualCaps: AgentCapability = {
+      ...guiCaps,
+      models: [
+        { id: "m-lo", label: "Model Low" },
+        { id: "m-hi", label: "Model High" },
+        { id: "m-hi-fast", label: "Model High Fast" },
+      ],
+      efforts: ["low", "high"],
+      modelEfforts: {},
+      modelFamilies: [
+        {
+          model: "m-lo",
+          label: "Model",
+          selectors: [],
+          bindings: { effort: "model", fast: "model" },
+          members: [
+            { model: "m-lo", selections: {}, effort: "low", fast: false },
+            { model: "m-hi", selections: {}, effort: "high", fast: false },
+            { model: "m-hi-fast", selections: {}, effort: "high", fast: true },
+          ],
+        },
+      ],
+    };
+    expect(
+      modelFamilyDisplayConfig(dualCaps, { model: "m-hi-fast", effort: "", fast: false }),
+    ).toEqual({
+      model: "m-hi-fast",
+      effort: "high",
+      fast: true,
+    });
+    expect(
+      applyModelSelectionEdit(
+        dualCaps,
+        { model: "m-lo", effort: "", fast: false },
+        { kind: "effort", value: "high" },
+      ),
+    ).toEqual({ model: "m-hi", effort: "", fast: false });
+    expect(
+      applyModelSelectionEdit(
+        dualCaps,
+        { model: "m-hi", effort: "", fast: false },
+        { kind: "fast", value: true },
+      ),
+    ).toEqual({ model: "m-hi-fast", effort: "", fast: false });
+  });
+});

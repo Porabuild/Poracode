@@ -419,8 +419,9 @@ impl GitWorkspaceService {
     pub(super) fn handle_read_absolute_file(&self, payload: &Value) -> Result<Value, String> {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let raw_path = required_str(payload, "absolutePath")?;
-        let full = if Path::new(raw_path).is_absolute() {
-            PathBuf::from(raw_path)
+        let absolute = location.host_path(raw_path);
+        let full = if absolute.is_absolute() {
+            absolute
         } else {
             let root = PathBuf::from(location.fs_path());
             match resolve_contained_existing_path(&root, raw_path) {
@@ -439,12 +440,12 @@ impl GitWorkspaceService {
     }
 
     pub(super) fn handle_read_external_file(&self, payload: &Value) -> Result<Value, String> {
-        let _location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let raw_path = required_str(payload, "absolutePath")?;
         if !Path::new(raw_path).is_absolute() && !raw_path.starts_with('/') {
             return Err("Path must be absolute.".to_owned());
         }
-        match read_text_file_payload(Path::new(raw_path), Some(raw_path), true) {
+        match read_text_file_payload(&location.host_path(raw_path), Some(raw_path), true) {
             Ok(v) => Ok(v),
             Err(err) if err == "ENOENT" => Ok(json!({
                 "path": raw_path,
@@ -475,7 +476,7 @@ impl GitWorkspaceService {
     }
 
     pub(super) fn handle_write_external_file(&self, payload: &Value) -> Result<Value, String> {
-        let _location: ProjectLocation = parse_field(payload, "projectLocation")?;
+        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let raw_path = required_str(payload, "absolutePath")?;
         if !Path::new(raw_path).is_absolute() && !raw_path.starts_with('/') {
             return Err("Path must be absolute.".to_owned());
@@ -490,7 +491,12 @@ impl GitWorkspaceService {
             .filter(|v| v.is_finite() && *v >= 0.0)
             .ok_or_else(|| "baseModifiedAtMs is required".to_owned())?;
 
-        self.write_editor_file_native(Path::new(raw_path), content, base_modified_at_ms, None)
+        self.write_editor_file_native(
+            &location.host_path(raw_path),
+            content,
+            base_modified_at_ms,
+            None,
+        )
     }
 
     pub(super) fn handle_create_project_entry(&self, payload: &Value) -> Result<Value, String> {
@@ -537,6 +543,7 @@ impl GitWorkspaceService {
         if fs::rename(src, dst).is_ok() {
             return Ok(());
         }
+        // The source goes only after everything in it, links included, was copied.
         copy_dir_recursive_no_overwrite(src, dst)?;
         let meta = fs::symlink_metadata(src)
             .map_err(|err| format!("Failed to inspect source {}: {err}", src.display()))?;

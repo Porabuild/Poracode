@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poracode_custody::ExecutionGeneration;
@@ -53,18 +54,28 @@ use crate::scrollback::{
     TerminalColumnChange, TerminalScrollbackPersistence,
 };
 
+mod activity;
 mod controlled;
 mod follow_ups;
+mod hook_launch;
 mod input;
 mod launch;
+mod launch_instructions;
 mod launch_mcp;
 mod launch_profile;
 mod provider_sink;
 mod retire;
+mod skill_prompts;
+mod stop;
 mod subagent_routing;
 mod terminal_io;
+mod terminal_session_ref;
 mod terminal_state;
+mod terminal_status;
+mod turn_prep;
+mod user_message;
 mod voice;
+mod wsl_input;
 
 use follow_ups::*;
 pub(crate) use input::*;
@@ -72,7 +83,9 @@ use launch_mcp::*;
 pub(crate) use launch_profile::*;
 use provider_sink::*;
 use subagent_routing::*;
+use terminal_session_ref::*;
 use terminal_state::*;
+use terminal_status::*;
 use voice::*;
 
 /// All 35 thread-session supervisor IPC procedure names handled by [`ThreadSessionService`].
@@ -127,9 +140,9 @@ const MAX_BUFFERED_SUBAGENT_BYTES_PER_PARENT: usize = 256 * 1024;
 const MAX_BUFFERED_SUBAGENT_EVENTS_GLOBAL: usize = 2048;
 const MAX_BUFFERED_SUBAGENT_BYTES_GLOBAL: usize = 2 * 1024 * 1024;
 const MAX_CHILD_TO_PARENT_ENTRIES: usize = 10_000;
-const THREAD_EXECUTION_CONTROL_VERSION: u64 = 2;
-const THREAD_EXECUTION_RESERVATION_VERSION: u64 = 1;
-const CONTROLLED_THREAD_REQUEST_VERSION: u64 = 2;
+pub(crate) const THREAD_EXECUTION_CONTROL_VERSION: u64 = 2;
+pub(crate) const THREAD_EXECUTION_RESERVATION_VERSION: u64 = 1;
+pub(crate) const CONTROLLED_THREAD_REQUEST_VERSION: u64 = 2;
 const APP_THREAD_REQUESTS_VERSION: u64 = 1;
 const MAX_RETAINED_TERMINALS: usize = 16;
 
@@ -262,10 +275,14 @@ struct LiveThreadSession {
     persistence_failed: bool,
     thread_status_source: &'static str,
     has_cli_hook_plugin_activity: bool,
+    terminal_interrupt: terminal_status::TerminalInterrupt,
     slash_commands: Option<Value>,
     session_config_options: Option<Value>,
     thread_mention_tools_available: bool,
+    /// Told to the agent with the next prompt, never shown in the transcript.
+    handoff_note: Option<String>,
     mcp_title: Option<String>,
+    launch_instructions: Option<launch_instructions::LaunchInstructions>,
     computer_use_access: Option<ComputerUseSessionAccess>,
     app_controls_access: Option<AppControlsSessionAccess>,
     crossagent_access: Option<CrossagentSessionAccess>,
@@ -274,15 +291,25 @@ struct LiveThreadSession {
     disabled_built_in_mcp_tools: HashMap<String, Vec<String>>,
     wsl_launch: bool,
     wsl_distro: Option<String>,
+    /// Set when the structured agent process runs in a distribution, so the
+    /// files a turn refers to are named as it sees them.
+    agent_wsl: Option<super::wsl_launch::WslTarget>,
     cwd: String,
+    /// The project folder the agent runs in, for its skills.
+    skill_location: Value,
     active_turn_id: Option<String>,
     last_completed_event_turn_id: Option<String>,
     pending_steer: Option<PendingSteerSlot>,
+    interrupting: Option<stop::PendingInterrupt>,
     structured_handle: Option<Arc<dyn ProviderSessionHandle>>,
     terminal: Option<TerminalRuntimeState>,
     pending_requests: BTreeMap<String, PendingServerRequest>,
     voice_connection: Option<VoiceConnection>,
     background_tasks: Vec<Value>,
+    /// Held so the WSL MCP relay can read them while the session lives.
+    _relay_files: Vec<super::private_mcp::PrivateMcpFile>,
+    /// Saved MCP servers the chat already said it runs without.
+    omitted_mcp: Vec<String>,
 }
 
 impl LiveThreadSession {
@@ -429,6 +456,17 @@ struct SessionsState {
     controlled_owners: HashMap<String, String>,
     reservations: HashMap<String, ExecutionReservation>,
     subagents: SubagentSubscriptionState,
+    /// Threads whose running turn has a newly painted user message.
+    message_boundaries: HashSet<String>,
+    /// Threads stopped while their session was still opening.
+    stopped_starts: HashSet<String>,
+    /// The model that answered each thread's latest chat turn. It outlives the
+    /// session, so a switch made while the thread was stopped is noticed too.
+    last_turn_model: HashMap<String, String>,
+    /// The id a client already gave the divider it painted for a model switch.
+    model_switch_items: HashMap<String, String>,
+    /// Replaces the default wait for an interrupt to be confirmed.
+    interrupt_deadline: Option<Duration>,
 }
 
 impl SessionsState {
@@ -458,6 +496,8 @@ impl SessionsState {
 /// Native supervisor thread-session manager owning all 35 thread/provider RPCs.
 pub struct ThreadSessionService {
     inner: Arc<ThreadSessionInner>,
+    /// False for the handle an internal relaunch borrows.
+    owns_sessions: bool,
 }
 
 /// Only the session owner can prove that a command did not deliver input.
@@ -485,9 +525,11 @@ struct AgentStartGuard<'a>(&'a ThreadSessionInner, String);
 
 impl Drop for AgentStartGuard<'_> {
     fn drop(&mut self) {
-        lock_unpoisoned(&self.0.state)
-            .pending_starts
-            .remove(&self.1);
+        {
+            let mut state = lock_unpoisoned(&self.0.state);
+            state.pending_starts.remove(&self.1);
+            state.stopped_starts.remove(&self.1);
+        }
         self.0.agent_started.notify_all();
     }
 }
@@ -508,6 +550,8 @@ struct ThreadSessionInner {
     mcp: Mutex<Option<Arc<super::mcp::McpService>>>,
     plugins: OnceLock<Arc<super::skills_plugins::SkillsPluginsService>>,
     app_controls: Mutex<Option<Arc<AppControlsMcpServer>>>,
+    /// Where the packaged helpers, including the hook forwarder, are installed.
+    helpers_dir: Mutex<Option<PathBuf>>,
     computer_use: Mutex<Option<Arc<ComputerUseService>>>,
     extra_env: Mutex<BTreeMap<String, String>>,
     state: Mutex<SessionsState>,
@@ -661,6 +705,7 @@ impl ThreadSessionService {
             mcp: Mutex::new(None),
             plugins: OnceLock::new(),
             app_controls: Mutex::new(None),
+            helpers_dir: Mutex::new(hook_launch::installed_helpers_dir()),
             computer_use: Mutex::new(None),
             extra_env: Mutex::new(BTreeMap::new()),
             state: Mutex::new(SessionsState::default()),
@@ -668,7 +713,10 @@ impl ThreadSessionService {
             disposed: AtomicBool::new(false),
         });
         inner.runtime.set_owner(Arc::downgrade(&inner));
-        Self { inner }
+        Self {
+            inner,
+            owns_sessions: true,
+        }
     }
 
     /// Attach or replace the host's [`ComputerUseService`].
@@ -677,6 +725,7 @@ impl ThreadSessionService {
     }
 
     pub(super) fn set_app_controls(&self, server: Arc<AppControlsMcpServer>) {
+        self.receive_hooks_from(&server);
         *lock_unpoisoned(&self.inner.app_controls) = Some(server);
     }
 
@@ -771,9 +820,13 @@ impl ThreadSessionService {
                 .map(|()| Value::Null),
             "createRevertAnchor" => self.create_revert_anchor(payload),
             "restoreToRevertAnchor" => self.restore_to_revert_anchor(payload).map(|()| Value::Null),
-            "setPendingSteer" => self.set_pending_steer(payload).map(|()| Value::Null),
+            "setPendingSteer" => self
+                .with_activity(payload, || self.set_pending_steer(payload))
+                .map(|()| Value::Null),
             "clearPendingSteer" => self.clear_pending_steer(payload).map(|()| Value::Null),
-            "queueThreadFollowUp" => self.queue_thread_follow_up(payload).map(|()| Value::Null),
+            "queueThreadFollowUp" => self
+                .with_activity(payload, || self.queue_thread_follow_up(payload))
+                .map(|()| Value::Null),
             "removeQueuedThreadFollowUp" => self
                 .remove_queued_thread_follow_up(payload)
                 .map(|()| Value::Null),
@@ -791,7 +844,7 @@ impl ThreadSessionService {
             "getThreadFollowUpQueue" => self.get_thread_follow_up_queue(payload),
             "stageThreadInput" => self.stage_thread_input(payload).map(|()| Value::Null),
             "resolveThreadServerRequest" => self
-                .resolve_thread_server_request(payload)
+                .with_activity(payload, || self.resolve_thread_server_request(payload))
                 .map(|()| Value::Null),
             "reloadAgentMcpServers" => {
                 req_str(payload, "agentKind")?;
@@ -896,6 +949,7 @@ impl ThreadSessionService {
                             newly_discovered_ref = Some(sid.to_owned());
                         }
                         if let Some(transition) = acceptance.transition {
+                            session.terminal_interrupt.settled_by_hook();
                             session.status = transition.status;
                             session.attention = transition.attention;
                             if transition.status != ThreadStatus::Error {
@@ -1326,7 +1380,9 @@ impl ThreadSessionService {
 
 impl Drop for ThreadSessionService {
     fn drop(&mut self) {
-        self.clean_shutdown();
+        if self.owns_sessions {
+            self.clean_shutdown();
+        }
     }
 }
 

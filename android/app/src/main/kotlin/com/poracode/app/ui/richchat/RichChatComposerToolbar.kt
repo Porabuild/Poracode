@@ -114,12 +114,13 @@ internal fun RichChatWideComposerPills(
             )
         }
         if (supportsFast) {
+            val fastEnabled = catalog.displayFast(configuration) == true
             ComposerInlinePill(
                 label = stringResource(R.string.rich_chat_fast_short),
                 icon = PoracodeIcons.Zap,
-                selected = configuration.fast == true,
+                selected = fastEnabled,
                 enabled = enabled,
-                onClick = { onConfigurationChange(configuration.copy(fast = !(configuration.fast == true))) },
+                onClick = { onConfigurationChange(catalog.applyFast(configuration, !fastEnabled)) },
             )
         }
         if (!permissionLabel.isNullOrBlank() && configuration.mode != "plan") {

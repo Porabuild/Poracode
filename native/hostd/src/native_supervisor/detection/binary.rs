@@ -178,8 +178,49 @@ fn windows_search_dirs() -> Vec<PathBuf> {
     normal
 }
 
+const LOGIN_ENV_START: &str = "__PORACODE_ENV_START__";
+const LOGIN_ENV_END: &str = "__PORACODE_ENV_END__";
+
+/// Shell command that prints the environment between two marker lines.
+pub(crate) fn login_env_script() -> String {
+    format!("printf '{LOGIN_ENV_START}\\n'; env; printf '\\n{LOGIN_ENV_END}\\n'")
+}
+
+/// Read the environment printed by [`login_env_script`], ignoring shell noise.
+pub(crate) fn parse_login_env(stdout: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let mut in_block = false;
+    for line in stdout.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed == LOGIN_ENV_START {
+            in_block = true;
+            continue;
+        }
+        if trimmed == LOGIN_ENV_END {
+            break;
+        }
+        if !in_block {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=')
+            && !k.is_empty()
+            && !k.contains(char::is_whitespace)
+            && !k.starts_with("BASH_FUNC_")
+        {
+            map.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    map
+}
+
+/// The login-shell environment, when an earlier call already captured it.
 #[cfg(not(windows))]
-fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
+pub(crate) fn cached_login_shell_env() -> Option<BTreeMap<String, String>> {
+    PRIMED_POSIX_ENV.get()?.try_lock().ok()?.clone().flatten()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
     let cell = PRIMED_POSIX_ENV.get_or_init(|| Mutex::new(None));
     let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(cached) = guard.as_ref() {
@@ -187,9 +228,7 @@ fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
     }
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
     let home = user_home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
-    const START_MARKER: &str = "__PORACODE_ENV_START__";
-    const END_MARKER: &str = "__PORACODE_ENV_END__";
-    let script = format!("printf '{START_MARKER}\\n'; env; printf '\\n{END_MARKER}\\n'");
+    let script = login_env_script();
     let out = run_raw_command_with_timeout(
         Path::new(&shell),
         &["-l", "-i", "-c", &script],
@@ -198,28 +237,7 @@ fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
         Duration::from_secs(5),
     );
     let parsed = if out.ok {
-        let mut map = BTreeMap::new();
-        let mut in_block = false;
-        for line in out.stdout.lines() {
-            let trimmed = line.trim_end_matches('\r');
-            if trimmed == START_MARKER {
-                in_block = true;
-                continue;
-            }
-            if trimmed == END_MARKER {
-                break;
-            }
-            if !in_block {
-                continue;
-            }
-            if let Some((k, v)) = trimmed.split_once('=')
-                && !k.is_empty()
-                && !k.contains(char::is_whitespace)
-                && !k.starts_with("BASH_FUNC_")
-            {
-                map.insert(k.to_owned(), v.to_owned());
-            }
-        }
+        let map = parse_login_env(&out.stdout);
         if map.is_empty() { None } else { Some(map) }
     } else {
         None
@@ -832,7 +850,7 @@ fn wait_child_output(cmd: Command, timeout: Duration) -> CommandOutput {
 
 // Interactive probes exchange messages before exiting. Keep the process tree
 // and its reader together even when protocol parsing returns early via `?`.
-pub(super) struct InteractiveProbe<T> {
+pub(crate) struct InteractiveProbe<T> {
     stdin: Option<std::sync::mpsc::SyncSender<String>>,
     pub rx: std::sync::mpsc::Receiver<T>,
     child: Child,
@@ -874,7 +892,7 @@ impl<T> Drop for InteractiveProbe<T> {
     }
 }
 
-pub(super) fn spawn_interactive_probe<T: Send + 'static>(
+pub(crate) fn spawn_interactive_probe<T: Send + 'static>(
     cmd: Command,
     name: &str,
     parse: impl Fn(&str) -> Option<T> + Send + 'static,

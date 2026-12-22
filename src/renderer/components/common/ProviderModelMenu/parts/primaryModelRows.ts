@@ -39,9 +39,10 @@ export function separatePrimaryModelRows(
   const rest = rows.filter((row) => !primaryRows.has(row));
   // A group containing only promoted choices has no remaining header.
   const regular = removeEmptyModelHeaders(rest);
+  const hasModelsHeader = regular.some((row) => row.id === `models:${providerKey}`);
   return [
     ...primary,
-    ...(regular.length > 0
+    ...(regular.length > 0 && !hasModelsHeader
       ? [{ type: "header-plain" as const, id: `models:${providerKey}`, label: msg`Models` }]
       : []),
     ...regular,

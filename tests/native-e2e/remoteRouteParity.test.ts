@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { REMOTE_COMMAND_ID_HEADER, REMOTE_PROTOCOL_VERSION_HEADER } from "@/shared/remote/protocol";
 import {
   remoteHttpErrorSchema,
@@ -79,7 +79,6 @@ const covered = new Set<string>([
 ] satisfies RemoteHttpRouteId[]);
 
 const methods: Record<string, string> = {
-  "agent-profiles-command": "manageModelProviders",
   "agent-slash-commands": "getAgentSlashCommands",
   "agent-statuses": "getAgentStatuses",
   "browser-command": "browserCommand",
@@ -201,6 +200,16 @@ function requestBody(fixture: Host, id: string) {
       return { kind: "rename", title: "updated" };
     case "project-command":
       return { kind: "add-existing", path: fixture.location.path };
+    case "agent-profiles-command":
+      return {
+        kind: "create",
+        payload: {
+          driver: "codex",
+          id: "profile-fixture",
+          displayName: "Fixture",
+          config: { homeDir: join(fixture.location.path, "codex-home") },
+        },
+      };
     case "pr-watch-check":
       return { projectId: FIXTURE_PROJECT_ID, prNumber: 77 };
     case "file-media-ticket":
@@ -473,22 +482,49 @@ describe.each(["desktop", "helper"])("real %s HTTP contract", (mode) => {
     ]);
   });
 
+  // The source host answers for the repository and account the user reviewed.
+  function reviewedPr(input: Record<string, unknown>) {
+    return {
+      number: input.prNumber,
+      state: "open",
+      headSha: "0".repeat(40),
+      baseBranch: "main",
+      source: { ...(input.reviewScope as object), capabilities: { mergeMethods: ["squash"] } },
+    };
+  }
+
   it.each(["pr-watch-upsert", "pr-watch-scoped-upsert"] as const)(
     "reads back the %s response",
     async (id) => {
-      const input = requestBody(fixture, id);
-      const result = await json(id, input);
-      expect(result.watch).toMatchObject(input);
-      expect(await json("pr-watch-read")).toEqual(result);
-      const start = fixture.calls.length;
-      const key = { projectId: FIXTURE_PROJECT_ID, prNumber: 1 };
-      expect(await json("pr-watch-check", key)).toEqual({ ok: true });
-      expect(fixture.calls.slice(start)).toContainEqual({
-        type: "forgeGetPrDetails",
-        payload: key,
-      });
+      const input = requestBody(fixture, id) as Record<string, unknown>;
+      replies.set("forgeGetPrForBranch", reviewedPr(input));
+      try {
+        const result = await json(id, input);
+        expect(result.watch).toMatchObject(input);
+        expect(await json("pr-watch-read")).toEqual(result);
+      } finally {
+        replies.delete("forgeGetPrForBranch");
+      }
     },
   );
+
+  it("refuses a scoped watch when the source host answers for another account", async () => {
+    const input = requestBody(fixture, "pr-watch-scoped-upsert") as Record<string, unknown>;
+    const pr = reviewedPr(input);
+    const account = { forge: "github", host: "https://example.test/fixture", login: "other" };
+    const saved = await json("pr-watch-read");
+    replies.set("forgeGetPrForBranch", { ...pr, source: { ...pr.source, account } });
+    try {
+      await checkError(
+        await send("pr-watch-scoped-upsert", { ...input, headBranch: "other-branch" }),
+        400,
+        "invalid_pr_watch",
+      );
+      expect(await json("pr-watch-read")).toEqual(saved);
+    } finally {
+      replies.delete("forgeGetPrForBranch");
+    }
+  });
 
   it.each(["file-media-ticket", "local-image-ticket"] as const)(
     "serves the real bytes for %s",
@@ -551,15 +587,28 @@ describe.each(["desktop", "helper"])("real %s HTTP contract", (mode) => {
       });
     },
   );
-  it("reports failed watch checks without exposing downstream diagnostics", async () => {
-    await json("pr-watch-upsert");
-    replies.set("forgeGetPrDetails", new Error("private diagnostic"));
+  it("acknowledges a watch check at once and records its failure on the watch", async () => {
+    const input = {
+      ...(requestBody(fixture, "pr-watch-scoped-upsert") as Record<string, unknown>),
+      watchEnabled: true,
+      agentKind: "grok",
+      config: { model: "sample" },
+    };
+    replies.set("forgeGetPrForBranch", reviewedPr(input));
     try {
-      const result = await send("pr-watch-check", { projectId: FIXTURE_PROJECT_ID, prNumber: 1 });
-      expect(await result.clone().text()).not.toContain("private diagnostic");
-      await checkError(result, 400, "pr_watch_check_failed");
+      await json("pr-watch-scoped-upsert", input);
+      replies.set("forgeGetPrForBranch", new Error("source host unavailable"));
+      const key = { projectId: FIXTURE_PROJECT_ID, prNumber: 1 };
+      expect(await json("pr-watch-check", key)).toEqual({ ok: true });
+      await vi.waitFor(
+        async () =>
+          expect((await json("pr-watch-read")).watch).toMatchObject({
+            lastError: expect.stringContaining("source host unavailable"),
+          }),
+        { timeout: 5_000 },
+      );
     } finally {
-      replies.delete("forgeGetPrDetails");
+      replies.delete("forgeGetPrForBranch");
     }
   });
 

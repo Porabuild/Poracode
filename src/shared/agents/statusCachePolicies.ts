@@ -18,7 +18,7 @@ export const copilotStatusCachePolicy = { kind: "copilot", minimumVersion: 95 };
 
 export const deepSeekStatusCachePolicy = { kind: "deepseek", minimumVersion: 93 };
 
-export const devinStatusCachePolicy = { kind: "devin", minimumVersion: 94 };
+export const devinStatusCachePolicy = { kind: "devin", minimumVersion: 96 };
 
 export const factoryStatusCachePolicy = { kind: "factory", minimumVersion: 93 };
 
