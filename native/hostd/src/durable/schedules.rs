@@ -1,15 +1,20 @@
-//! Schedule timing, runs and settlement.
+//! Schedule timing and launch.
 
 use super::recurrence::Recurrence;
+use super::schedule_settlement::ended_run;
+use super::schedule_turn::{Outcome, TurnProgress};
 use super::*;
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct ActiveScheduleRun {
     pub(super) run_id: String,
     pub(super) thread_id: String,
+    /// The thread's last runtime item before this run.
+    pub(super) cursor: i64,
+    pub(super) turn: TurnProgress,
 }
 
 #[derive(Default)]
@@ -28,7 +33,7 @@ pub(super) enum Attempt {
     Skipped,
 }
 
-/// The final state of one scheduled run and what its schedule shows for it.
+/// The state of one scheduled run and what its schedule shows for it.
 #[derive(Clone, Debug)]
 pub(super) struct ScheduleSettlement {
     pub(super) schedule_id: String,
@@ -41,224 +46,6 @@ pub(super) struct ScheduleSettlement {
 }
 
 impl DurableServices {
-    /// Cancel an in-flight scheduled task run and interrupt its thread if active.
-    pub fn cancel_schedule_run(&self, run_id: &str) -> Result<bool, String> {
-        let trimmed = run_id.trim();
-        if trimmed.is_empty() {
-            return Err("Schedule run id is required.".to_owned());
-        }
-        let run = self
-            .db
-            .execute_op("read_schedule_run", &json!({ "id": trimmed }))
-            .map_err(|e| e.message)?;
-        if run.is_null() {
-            return Ok(false);
-        }
-        let status = run.get("status").and_then(Value::as_str).unwrap_or("");
-        if matches!(status, "succeeded" | "failed" | "cancelled") {
-            return Ok(false);
-        }
-        let now_iso = format_iso_ms(now_ms());
-        let cancelled = json!({
-            "id": trimmed,
-            "patch": {
-                "status": "cancelled",
-                "completedAt": now_iso,
-            }
-        });
-        self.db
-            .execute_op("update_schedule_run", &cancelled)
-            .map_err(|e| e.message)?;
-
-        let schedule_id = run
-            .get("scheduleId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let thread_id = run
-            .get("threadId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-
-        if !schedule_id.is_empty() {
-            {
-                let mut st = lock_unpoisoned(&self.schedule_state);
-                if st
-                    .in_flight
-                    .get(&schedule_id)
-                    .is_some_and(|active| active.run_id == trimmed)
-                {
-                    st.in_flight.remove(&schedule_id);
-                }
-            }
-        }
-
-        self.interrupt_schedule_thread(&thread_id);
-
-        self.settle_schedule_run(ScheduleSettlement {
-            schedule_update: (!schedule_id.is_empty()).then(|| {
-                json!({
-                    "id": schedule_id,
-                    "patch": {
-                        "lastStatus": "cancelled",
-                        "lastCompletedAt": now_iso,
-                        "updatedAt": now_iso,
-                    }
-                })
-            }),
-            schedule_id,
-            run: ActiveScheduleRun {
-                run_id: trimmed.to_owned(),
-                thread_id,
-            },
-            status: "cancelled",
-            run_update: cancelled,
-        });
-        Ok(true)
-    }
-
-    pub(super) fn interrupt_schedule_thread(&self, thread_id: &str) {
-        if thread_id.is_empty()
-            || (self.native_supervisor.is_none() && self.supervisor_bridge.is_none())
-        {
-            return;
-        }
-        if let Err(error) = crate::native_supervisor::dispatch_native_or_bridge(
-            self.native_supervisor.as_deref(),
-            self.supervisor_bridge.as_deref(),
-            "interruptThread",
-            json!({ "threadId": thread_id }),
-        ) {
-            eprintln!("poracode-hostd: could not interrupt scheduled run thread: {error}");
-        }
-    }
-
-    /// Observe runtime thread completion events and transition any matching
-    /// active scheduled run to `"succeeded"` or `"failed"`.
-    #[cfg(test)]
-    pub(crate) fn handle_schedule_bus_event(&self, event: &Value) {
-        let Some((thread_id, outcome, error_msg)) = extract_thread_completion(event) else {
-            return;
-        };
-        let run_id = lock_unpoisoned(&self.schedule_state)
-            .in_flight
-            .values()
-            .find(|run| run.thread_id == thread_id)
-            .map(|run| run.run_id.clone());
-        if let Some(run_id) = run_id {
-            self.finish_scheduled_run(run_id, outcome, error_msg);
-        }
-    }
-
-    pub(super) fn finish_scheduled_run(
-        &self,
-        run_id: String,
-        outcome: bool,
-        error_msg: Option<String>,
-    ) {
-        let matched = {
-            let mut st = lock_unpoisoned(&self.schedule_state);
-            let schedule_key = st
-                .in_flight
-                .iter()
-                .find(|(_, active)| active.run_id == run_id)
-                .map(|(k, _)| k.clone());
-            schedule_key.and_then(|k| st.in_flight.remove(&k).map(|active| (k, active)))
-        };
-        let Some((schedule_id, active)) = matched else {
-            return;
-        };
-        let finished_at = format_iso_ms(now_ms());
-        let final_status = if outcome { "succeeded" } else { "failed" };
-        self.settle_schedule_run(ScheduleSettlement {
-            run_update: json!({
-                "id": active.run_id,
-                "patch": {
-                    "status": final_status,
-                    "completedAt": finished_at,
-                    "error": error_msg,
-                }
-            }),
-            schedule_update: Some(json!({
-                "id": schedule_id,
-                "patch": {
-                    "lastStatus": final_status,
-                    "lastCompletedAt": finished_at,
-                    "lastError": error_msg,
-                    "updatedAt": finished_at,
-                }
-            })),
-            schedule_id,
-            run: active,
-            status: final_status,
-        });
-    }
-
-    /// Save a run's outcome and announce it. A refused write keeps the outcome
-    /// for the timer to retry, so a finished run cannot stay "running".
-    pub(super) fn settle_schedule_run(&self, settlement: ScheduleSettlement) {
-        if let Err(error) = self.save_schedule_settlement(&settlement) {
-            eprintln!(
-                "poracode-hostd: could not save scheduled run {}; will retry: {error}",
-                settlement.run.run_id
-            );
-            {
-                let mut state = lock_unpoisoned(&self.schedule_state);
-                if state.unsaved.len() >= MAX_UNSAVED_SCHEDULE_RUNS {
-                    state.unsaved.remove(0);
-                }
-                state.unsaved.push(settlement);
-            }
-            self.db.wake_schedules();
-        }
-    }
-
-    pub(super) fn save_schedule_settlement(
-        &self,
-        settlement: &ScheduleSettlement,
-    ) -> Result<(), String> {
-        self.db
-            .execute_op("update_schedule_run", &settlement.run_update)
-            .map_err(|e| e.message)?;
-        if let Some(update) = &settlement.schedule_update {
-            self.db
-                .execute_op("patch_schedule_runtime", update)
-                .map_err(|e| e.message)?;
-        }
-        self.events.publish(json!({
-            "type": "schedule-run-updated",
-            "kind": "schedule-run-updated",
-            "scheduleId": settlement.schedule_id,
-            "runId": settlement.run.run_id,
-            "threadId": settlement.run.thread_id,
-            "status": settlement.status,
-        }));
-        Ok(())
-    }
-
-    pub(super) fn has_unsaved_schedule_runs(&self) -> bool {
-        !lock_unpoisoned(&self.schedule_state).unsaved.is_empty()
-    }
-
-    /// Retry refused outcomes in order.
-    pub(super) fn retry_unsaved_schedule_runs(&self) {
-        // Do not wait for a launch in progress when there is nothing to save.
-        if !self.has_unsaved_schedule_runs() {
-            return;
-        }
-        // A run started meanwhile must not be overwritten by an older outcome.
-        let _tick = lock_unpoisoned(&self.schedule_tick);
-        let unsaved = std::mem::take(&mut lock_unpoisoned(&self.schedule_state).unsaved);
-        let mut refused: Vec<_> = unsaved
-            .into_iter()
-            .filter(|settlement| self.save_schedule_settlement(settlement).is_err())
-            .collect();
-        let mut state = lock_unpoisoned(&self.schedule_state);
-        refused.append(&mut state.unsaved);
-        state.unsaved = refused;
-    }
-
     /// Evaluate due schedules once: creates a durable `scheduled_task_runs`
     /// attempt BEFORE dispatching to `SupervisorBridgeClient`, then records run
     /// outcome and publishes updates onto `EventBus`.
@@ -345,6 +132,21 @@ impl DurableServices {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
         let iteration = task["iterationCount"].as_i64().unwrap_or(0) + 1;
+        let cursor = self
+            .db
+            .execute_op(
+                "read_thread_runtime_cursor",
+                &json!({ "threadId": thread_id }),
+            )
+            .map_err(|e| e.message)?
+            .as_i64()
+            .unwrap_or(-1);
+        let run = ActiveScheduleRun {
+            run_id: run_id.clone(),
+            thread_id: thread_id.clone(),
+            cursor,
+            turn: TurnProgress::default(),
+        };
 
         // Step 1: Enforce durable run record BEFORE launching via supervisor.
         let insert_res = self.db.execute_op(
@@ -360,11 +162,6 @@ impl DurableServices {
                     "iteration": iteration,
                     "startedAt": started_at,
                     "status": "running",
-                    "result": {
-                        "version": 1,
-                        "unread": true,
-                        "archivedAt": null
-                    }
                 }
             }),
         );
@@ -420,21 +217,14 @@ impl DurableServices {
                 Err(err) => ("failed", err.message.clone()),
                 _ => ("cancelled", "Schedule changed before dispatch.".to_owned()),
             };
-            let _ = self.db.execute_op(
-                "update_schedule_run",
-                &json!({
-                    "id": run_id,
-                    "patch": {
-                        "status": status,
-                        "completedAt": advanced_at,
-                        "error": error,
-                    }
-                }),
+            let mut refused = ended_run(
+                schedule_id.to_owned(),
+                run,
+                &Outcome::new(status, Some(&error), None),
+                &Value::Null,
             );
-            self.events.publish(json!({
-                "type":"schedule-run-updated","kind":"schedule-run-updated",
-                "scheduleId":schedule_id,"runId":run_id,"status":status
-            }));
+            refused.schedule_update = None;
+            self.settle_schedule_run(refused);
             return match advance {
                 Err(err) => Err(err.message),
                 _ => Ok(Attempt::Skipped),
@@ -448,13 +238,7 @@ impl DurableServices {
                     older.schedule_update = None;
                 }
             }
-            state.in_flight.insert(
-                schedule_id.to_owned(),
-                ActiveScheduleRun {
-                    run_id: run_id.clone(),
-                    thread_id: thread_id.clone(),
-                },
-            );
+            state.in_flight.insert(schedule_id.to_owned(), run.clone());
         }
 
         self.events.publish(json!({
@@ -503,56 +287,45 @@ impl DurableServices {
         .map_err(|e| e.to_string());
 
         if let Err(err) = &launch_result {
+            let _settle = lock_unpoisoned(&self.schedule_settle);
             let active = {
                 let mut state = lock_unpoisoned(&self.schedule_state);
-                if state
+                let active = state
                     .in_flight
                     .get(schedule_id)
-                    .is_some_and(|run| run.run_id == run_id)
-                {
+                    .is_some_and(|run| run.run_id == run_id);
+                if active {
                     state.in_flight.remove(schedule_id);
-                    true
-                } else {
-                    false
                 }
+                active
             };
             if active {
-                let finished_at = format_iso_ms(now_ms());
-                self.settle_schedule_run(ScheduleSettlement {
-                    schedule_id: schedule_id.to_owned(),
-                    run: ActiveScheduleRun {
-                        run_id: run_id.clone(),
-                        thread_id,
-                    },
-                    status: "failed",
-                    run_update: json!({
-                        "id": run_id,
-                        "patch": {
-                            "status": "failed",
-                            "completedAt": finished_at,
-                            "error": err,
-                        }
-                    }),
-                    schedule_update: Some(json!({
-                        "id": schedule_id,
-                        "expected": {
-                            "nextRunAt": next_run_at,
-                            "enabled": enabled,
-                            "updatedAt": advanced_at,
-                        },
-                        "patch": {
-                            "lastStatus": "failed",
-                            "lastError": err,
-                            "updatedAt": finished_at,
-                        }
-                    })),
-                });
+                let mut failed = ended_run(
+                    schedule_id.to_owned(),
+                    run,
+                    &Outcome::new("failed", Some(err), Some("launch-error")),
+                    &Value::Null,
+                );
+                if let Some(update) = &mut failed.schedule_update {
+                    update["expected"] = json!({
+                        "nextRunAt": next_run_at,
+                        "enabled": enabled,
+                        "updatedAt": advanced_at,
+                    });
+                }
+                self.settle_schedule_run(failed);
             }
+            return Ok(Attempt::Failed);
         }
-        Ok(match launch_result {
-            Ok(_) => Attempt::Launched,
-            Err(_) => Attempt::Failed,
-        })
+        // A Cancel during the launch could not interrupt a thread not yet there.
+        let stored = self
+            .db
+            .execute_op("read_schedule_run", &json!({ "id": run_id }))
+            .map_err(|e| e.message)?;
+        if stored["status"] == "cancelled" {
+            self.interrupt_schedule_thread(&thread_id);
+        }
+        Ok(Attempt::Launched)
     }
 
     /// Stop a schedule that must not run again, unless it was edited meanwhile.
@@ -653,143 +426,6 @@ pub(super) fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHand
             }
         })
         .map_err(|e| format!("failed to spawn hostd-schedules: {e}"))
-}
-
-pub(super) fn spawn_schedule_observer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let pending = Arc::new(Mutex::new(std::collections::HashSet::new()));
-    let pending_sink = Arc::clone(&pending);
-    let weak_svc = Arc::downgrade(&svc);
-    let sink: crate::events::V3LiveSink = Arc::new(move |message, _| {
-        let crate::events::BusMessage::Shared(_, event) = message else {
-            return;
-        };
-        let Some((thread_id, outcome, error)) = extract_thread_completion(event) else {
-            return;
-        };
-        let Some(svc) = weak_svc.upgrade() else {
-            return;
-        };
-        if svc.shutdown.is_triggered() {
-            return;
-        }
-        let run_id = lock_unpoisoned(&svc.schedule_state)
-            .in_flight
-            .values()
-            .find(|run| run.thread_id == thread_id)
-            .map(|run| run.run_id.clone());
-        let Some(run_id) = run_id else {
-            return;
-        };
-        if lock_unpoisoned(&pending_sink).insert(run_id.clone()) {
-            let _ = tx.send((run_id, outcome, error));
-        }
-    });
-    let sub_id = {
-        let mut subscription = lock_unpoisoned(&svc.schedule_observer_subscription);
-        if svc.shutdown.is_triggered() {
-            return Err("durable services are shutting down".to_owned());
-        }
-        let id = svc
-            .events
-            .subscribe_v3_sink_and_plan(false, None, None, None, sink)
-            .connection_id;
-        *subscription = Some(id.clone());
-        id
-    };
-    let worker_svc = Arc::clone(&svc);
-    let worker_id = sub_id.clone();
-    let result = std::thread::Builder::new()
-        .name("hostd-schedule-observer".to_owned())
-        .spawn(move || {
-            let svc = worker_svc;
-            while let Ok((run_id, outcome, error)) = rx.recv() {
-                if svc.shutdown.is_triggered() {
-                    break;
-                }
-                svc.finish_scheduled_run(run_id.clone(), outcome, error);
-                lock_unpoisoned(&pending).remove(&run_id);
-            }
-            svc.events.unsubscribe(&worker_id);
-            let mut subscription = lock_unpoisoned(&svc.schedule_observer_subscription);
-            if subscription.as_ref() == Some(&worker_id) {
-                subscription.take();
-            }
-        });
-    if result.is_err() {
-        svc.events.unsubscribe(&sub_id);
-        lock_unpoisoned(&svc.schedule_observer_subscription).take();
-    }
-    result.map_err(|e| format!("failed to start hostd-schedule-observer: {e}"))
-}
-
-pub(super) fn extract_thread_completion(event: &Value) -> Option<(String, bool, Option<String>)> {
-    let ev_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-    let thread_id = event.get("threadId").and_then(Value::as_str)?;
-    if thread_id.is_empty() {
-        return None;
-    }
-    match ev_type {
-        "thread-state" => match event.get("status").and_then(Value::as_str) {
-            Some("idle" | "inactive" | "completed") => Some((thread_id.to_owned(), true, None)),
-            Some("error" | "failed") => {
-                let err = event
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                Some((thread_id.to_owned(), false, err))
-            }
-            _ => None,
-        },
-        "thread-exited" => {
-            let code = event.get("exitCode").and_then(Value::as_i64).unwrap_or(0);
-            if code == 0 {
-                Some((thread_id.to_owned(), true, None))
-            } else {
-                Some((
-                    thread_id.to_owned(),
-                    false,
-                    Some(format!("Process exited with code {code}")),
-                ))
-            }
-        }
-        "thread-runtime-events" => {
-            let items = event.get("events").and_then(Value::as_array)?;
-            for item in items.iter().rev() {
-                let sub_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-                let sub_status = item.get("status").and_then(Value::as_str);
-                if matches!(
-                    sub_type,
-                    "turn.completed"
-                        | "turn/completed"
-                        | "turn-completed"
-                        | "thread.closed"
-                        | "thread/closed"
-                ) || matches!(sub_status, Some("idle" | "completed"))
-                {
-                    let is_err = item
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-                    return Some((
-                        thread_id.to_owned(),
-                        is_err.is_none(),
-                        is_err.map(str::to_owned),
-                    ));
-                }
-                if sub_type == "error" || matches!(sub_status, Some("error" | "failed")) {
-                    let err = item
-                        .get("error")
-                        .or_else(|| item.get("message"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    return Some((thread_id.to_owned(), false, err));
-                }
-            }
-            None
-        }
-        _ => None,
-    }
 }
 
 /// `enabled` and `nextRunAt` for a schedule computed from `now`. A schedule with

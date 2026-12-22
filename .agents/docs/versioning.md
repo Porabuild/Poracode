@@ -128,6 +128,10 @@ its background services. It is idempotent and needs no schema version bump. A
 one-time schedule whose `lastRunAt` is at or after its `runAt` has already fired
 and is disabled instead of launched.
 
+Those hosts also stored a run `result` of only `version`, `unread` and
+`archivedAt` from the moment the run started. The run reader completes such a
+row from its status (a running one reads as no result), so no rows are rewritten.
+
 Native terminal font selection uses the device-local UserDefaults string slot
 `poracode.terminal-font.v1` (`TerminalFontPreference.swift`). Empty or absent names
 retain the system monospaced default. Missing or malformed names fall back

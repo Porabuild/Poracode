@@ -1413,7 +1413,7 @@ ORDER BY position DESC
 LIMIT ?"#;
 
 pub(crate) mod schedule_runs;
-pub use schedule_runs::op_read_schedule_runs;
+pub use schedule_runs::{op_read_schedule_runs, schedule_run_result};
 
 // ── Thread pages, runtime history, and legacy thread catalog ─────────
 

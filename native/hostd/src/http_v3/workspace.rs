@@ -1811,27 +1811,16 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
     match body.get("kind").and_then(Value::as_str) {
         Some("cancel") => {
             let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-            if let Some(durable) = ctx.durable {
-                match durable.cancel_schedule_run(id) {
-                    Ok(cancelled) => V3Response::json(200, json!({ "cancelled": cancelled })),
-                    Err(msg) => V3Response::error(400, "invalid_schedule", &msg),
-                }
-            } else {
-                let now_iso_str = format_iso_ms(now_ms());
-                let res = db.execute_op(
-                    "update_schedule_run",
-                    &json!({
-                        "id": id,
-                        "patch": {
-                            "status": "cancelled",
-                            "completedAt": now_iso_str,
-                        }
-                    }),
+            let Some(durable) = ctx.durable else {
+                return V3Response::error(
+                    500,
+                    "schedules_not_configured",
+                    "The host schedule service is not configured.",
                 );
-                if res.is_ok() {
-                    ctx.events.publish(json!({"type":"schedule-run-updated","kind":"schedule-run-updated","runId":id,"status":"cancelled"}));
-                }
-                V3Response::json(200, json!({ "cancelled": res.is_ok() }))
+            };
+            match durable.cancel_schedule_run(id) {
+                Ok(cancelled) => V3Response::json(200, json!({ "cancelled": cancelled })),
+                Err(msg) => V3Response::error(400, "invalid_schedule", &msg),
             }
         }
         Some(_) => {

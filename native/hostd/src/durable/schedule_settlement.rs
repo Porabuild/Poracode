@@ -1,0 +1,344 @@
+//! Ends scheduled runs from thread events or Cancel, and stores the outcome.
+
+use poracode_hostdb_writer::reader::schedule_run_result;
+
+use super::schedule_turn::{Outcome, Signal, Step, Wait, thread_signals};
+use super::*;
+
+impl DurableServices {
+    /// Cancel an in-flight scheduled task run and interrupt its thread.
+    pub fn cancel_schedule_run(&self, run_id: &str) -> Result<bool, String> {
+        let run_id = run_id.trim();
+        if run_id.is_empty() {
+            return Err("Schedule run id is required.".to_owned());
+        }
+        let thread_id = {
+            let _settle = lock_unpoisoned(&self.schedule_settle);
+            let stored = self
+                .db
+                .execute_op("read_schedule_run", &json!({ "id": run_id }))
+                .map_err(|e| e.message)?;
+            if !matches!(
+                stored["status"].as_str(),
+                Some("running" | "waiting-for-approval")
+            ) {
+                return Ok(false);
+            }
+            let cancelled = Outcome::new("cancelled", None, Some("cancelled"));
+            match self.take_schedule_run(run_id) {
+                Some((schedule_id, run)) => {
+                    let thread_id = run.thread_id.clone();
+                    self.finish_run(schedule_id, run, cancelled);
+                    Some(thread_id)
+                }
+                // A row no run owns: its schedule may have run again since.
+                None => {
+                    let run = ActiveScheduleRun {
+                        run_id: run_id.to_owned(),
+                        thread_id: stored["threadId"].as_str().unwrap_or_default().to_owned(),
+                        ..ActiveScheduleRun::default()
+                    };
+                    let schedule_id = stored["scheduleId"].as_str().unwrap_or_default();
+                    let mut stale =
+                        ended_run(schedule_id.to_owned(), run, &cancelled, &Value::Null);
+                    stale.schedule_update = None;
+                    self.settle_schedule_run(stale);
+                    None
+                }
+            }
+        };
+        if let Some(thread_id) = thread_id {
+            self.interrupt_schedule_thread(&thread_id);
+        }
+        Ok(true)
+    }
+
+    fn take_schedule_run(&self, run_id: &str) -> Option<(String, ActiveScheduleRun)> {
+        let mut state = lock_unpoisoned(&self.schedule_state);
+        let schedule_id = state
+            .in_flight
+            .iter()
+            .find(|(_, run)| run.run_id == run_id)
+            .map(|(schedule_id, _)| schedule_id.clone())?;
+        state.in_flight.remove_entry(&schedule_id)
+    }
+
+    pub(super) fn interrupt_schedule_thread(&self, thread_id: &str) {
+        if thread_id.is_empty()
+            || (self.native_supervisor.is_none() && self.supervisor_bridge.is_none())
+        {
+            return;
+        }
+        if let Err(error) = crate::native_supervisor::dispatch_native_or_bridge(
+            self.native_supervisor.as_deref(),
+            self.supervisor_bridge.as_deref(),
+            "interruptThread",
+            json!({ "threadId": thread_id }),
+        ) {
+            eprintln!("poracode-hostd: could not interrupt scheduled run thread: {error}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handle_schedule_bus_event(&self, event: &Value) {
+        for (thread_id, signal) in thread_signals(event) {
+            self.observe_schedule_signal(thread_id, signal);
+        }
+    }
+
+    /// Move the run on `thread_id` forward by one thread signal.
+    fn observe_schedule_signal(&self, thread_id: &str, signal: Signal) {
+        let _settle = lock_unpoisoned(&self.schedule_settle);
+        let (schedule_id, run, step) = {
+            let mut state = lock_unpoisoned(&self.schedule_state);
+            let Some((schedule_id, run)) = state
+                .in_flight
+                .iter_mut()
+                .find(|(_, run)| run.thread_id == thread_id)
+            else {
+                return;
+            };
+            let Some(step) = run.turn.apply(signal) else {
+                return;
+            };
+            let (schedule_id, run) = (schedule_id.clone(), run.clone());
+            if matches!(step, Step::Finished(_)) {
+                state.in_flight.remove(&schedule_id);
+            }
+            (schedule_id, run, step)
+        };
+        match step {
+            Step::Finished(outcome) => self.finish_run(schedule_id, run, outcome),
+            Step::Waiting(wait) => self.show_wait(schedule_id, run, Some(wait)),
+            Step::Resumed => self.show_wait(schedule_id, run, None),
+        }
+    }
+
+    /// Store the outcome of a run that just left `in_flight`, with what its
+    /// thread produced. Callers hold `schedule_settle`.
+    fn finish_run(&self, schedule_id: String, run: ActiveScheduleRun, mut outcome: Outcome) {
+        if let Some(native) = &self.native_supervisor {
+            native.flush_runtime_events(&run.thread_id);
+        }
+        let items = self
+            .db
+            .execute_op(
+                "read_schedule_run_result_items",
+                &json!({ "threadId": run.thread_id, "cursor": run.cursor }),
+            )
+            .unwrap_or_else(|error| {
+                if outcome.status == "succeeded" {
+                    outcome =
+                        Outcome::new("failed", Some(&error.message), Some("result-unavailable"));
+                }
+                Value::Null
+            });
+        self.settle_schedule_run(ended_run(schedule_id, run, &outcome, &items));
+    }
+
+    fn show_wait(&self, schedule_id: String, run: ActiveScheduleRun, wait: Option<Wait>) {
+        let status = if wait.is_some() {
+            "waiting-for-approval"
+        } else {
+            "running"
+        };
+        let error = wait.map(Wait::message);
+        let result =
+            wait.map(|wait| schedule_run_result(status, None, &[], Some(wait.stop_reason()), None));
+        self.settle_schedule_run(ScheduleSettlement {
+            run_update: json!({
+                "id": run.run_id,
+                "patch": { "status": status, "error": error, "result": result }
+            }),
+            schedule_update: Some(json!({
+                "id": schedule_id,
+                "patch": {
+                    "lastStatus": status,
+                    "lastError": error,
+                    "updatedAt": format_iso_ms(now_ms()),
+                }
+            })),
+            schedule_id,
+            run,
+            status,
+        });
+    }
+
+    /// Save a run's state and announce it. A refused write is kept for the timer
+    /// to retry, so a finished run cannot stay "running".
+    pub(super) fn settle_schedule_run(&self, settlement: ScheduleSettlement) {
+        // A newer state of the same run replaces one still waiting to be saved.
+        lock_unpoisoned(&self.schedule_state)
+            .unsaved
+            .retain(|older| older.run.run_id != settlement.run.run_id);
+        if let Err(error) = self.save_schedule_settlement(&settlement) {
+            eprintln!(
+                "poracode-hostd: could not save scheduled run {}; will retry: {error}",
+                settlement.run.run_id
+            );
+            {
+                let mut state = lock_unpoisoned(&self.schedule_state);
+                if state.unsaved.len() >= MAX_UNSAVED_SCHEDULE_RUNS {
+                    state.unsaved.remove(0);
+                }
+                state.unsaved.push(settlement);
+            }
+            self.db.wake_schedules();
+        }
+    }
+
+    fn save_schedule_settlement(&self, settlement: &ScheduleSettlement) -> Result<(), String> {
+        self.db
+            .execute_op("update_schedule_run", &settlement.run_update)
+            .map_err(|e| e.message)?;
+        if let Some(update) = &settlement.schedule_update {
+            self.db
+                .execute_op("patch_schedule_runtime", update)
+                .map_err(|e| e.message)?;
+        }
+        self.events.publish(json!({
+            "type": "schedule-run-updated",
+            "kind": "schedule-run-updated",
+            "scheduleId": settlement.schedule_id,
+            "runId": settlement.run.run_id,
+            "threadId": settlement.run.thread_id,
+            "status": settlement.status,
+        }));
+        Ok(())
+    }
+
+    pub(super) fn has_unsaved_schedule_runs(&self) -> bool {
+        !lock_unpoisoned(&self.schedule_state).unsaved.is_empty()
+    }
+
+    /// Retry refused outcomes in order.
+    pub(super) fn retry_unsaved_schedule_runs(&self) {
+        // Do not wait for a launch in progress when there is nothing to save.
+        if !self.has_unsaved_schedule_runs() {
+            return;
+        }
+        // A run started meanwhile must not be overwritten by an older outcome.
+        let _tick = lock_unpoisoned(&self.schedule_tick);
+        let _settle = lock_unpoisoned(&self.schedule_settle);
+        let unsaved = std::mem::take(&mut lock_unpoisoned(&self.schedule_state).unsaved);
+        let mut refused: Vec<_> = unsaved
+            .into_iter()
+            .filter(|settlement| self.save_schedule_settlement(settlement).is_err())
+            .collect();
+        let mut state = lock_unpoisoned(&self.schedule_state);
+        refused.append(&mut state.unsaved);
+        state.unsaved = refused;
+    }
+}
+
+/// The stored form of a run that ended with `outcome`. `items` is the
+/// `read_schedule_run_result_items` projection, or null when there is none.
+pub(super) fn ended_run(
+    schedule_id: String,
+    run: ActiveScheduleRun,
+    outcome: &Outcome,
+    items: &Value,
+) -> ScheduleSettlement {
+    let finished_at = format_iso_ms(now_ms());
+    let summary = items["summary"].as_str();
+    let result = schedule_run_result(
+        outcome.status,
+        summary,
+        items["changedFiles"].as_array().map_or(&[], Vec::as_slice),
+        outcome.stop_reason,
+        Some(&finished_at),
+    );
+    ScheduleSettlement {
+        run_update: json!({
+            "id": run.run_id,
+            "patch": {
+                "status": outcome.status,
+                "completedAt": finished_at,
+                "summary": summary,
+                "error": outcome.error,
+                "result": result,
+            }
+        }),
+        schedule_update: Some(json!({
+            "id": schedule_id,
+            "patch": {
+                "lastStatus": outcome.status,
+                "lastCompletedAt": finished_at,
+                "lastResult": summary,
+                "lastError": outcome.error,
+                "updatedAt": finished_at,
+            }
+        })),
+        status: outcome.status,
+        schedule_id,
+        run,
+    }
+}
+
+pub(super) fn spawn_schedule_observer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let weak_svc = Arc::downgrade(&svc);
+    let sink: crate::events::V3LiveSink = Arc::new(move |message, _| {
+        let crate::events::BusMessage::Shared(_, event) = message else {
+            return;
+        };
+        let signals = thread_signals(event);
+        if signals.is_empty() {
+            return;
+        }
+        let Some(svc) = weak_svc.upgrade() else {
+            return;
+        };
+        if svc.shutdown.is_triggered() {
+            return;
+        }
+        let state = lock_unpoisoned(&svc.schedule_state);
+        for (thread_id, signal) in signals {
+            if state
+                .in_flight
+                .values()
+                .any(|run| run.thread_id == thread_id)
+            {
+                let _ = tx.send((thread_id.to_owned(), signal));
+            }
+        }
+    });
+    let sub_id = {
+        let mut subscription = lock_unpoisoned(&svc.schedule_observer_subscription);
+        if svc.shutdown.is_triggered() {
+            return Err("durable services are shutting down".to_owned());
+        }
+        let id = svc
+            .events
+            .subscribe_v3_sink_and_plan(false, None, None, None, sink)
+            .connection_id;
+        *subscription = Some(id.clone());
+        id
+    };
+    let worker_svc = Arc::clone(&svc);
+    let worker_id = sub_id.clone();
+    let result = std::thread::Builder::new()
+        .name("hostd-schedule-observer".to_owned())
+        .spawn(move || {
+            let svc = worker_svc;
+            while let Ok((thread_id, signal)) = rx.recv() {
+                if svc.shutdown.is_triggered() {
+                    break;
+                }
+                svc.observe_schedule_signal(&thread_id, signal);
+            }
+            svc.events.unsubscribe(&worker_id);
+            let mut subscription = lock_unpoisoned(&svc.schedule_observer_subscription);
+            if subscription.as_ref() == Some(&worker_id) {
+                subscription.take();
+            }
+        });
+    if result.is_err() {
+        svc.events.unsubscribe(&sub_id);
+        lock_unpoisoned(&svc.schedule_observer_subscription).take();
+    }
+    result.map_err(|e| format!("failed to start hostd-schedule-observer: {e}"))
+}
+
+#[cfg(test)]
+mod tests;

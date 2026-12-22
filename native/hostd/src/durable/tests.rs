@@ -153,9 +153,14 @@ fn stale_schedule_completion_does_not_finish_reused_thread() {
         ActiveScheduleRun {
             run_id: "new-run".to_owned(),
             thread_id: "reused-thread".to_owned(),
+            ..ActiveScheduleRun::default()
         },
     );
-    svc.finish_scheduled_run("old-run".to_owned(), true, None);
+    // The completion of a turn this run never saw start.
+    svc.handle_schedule_bus_event(&json!({
+        "type": "thread-runtime-events", "threadId": "reused-thread",
+        "events": [{"type": "turn.completed", "turnId": "older", "state": "completed"}]
+    }));
     assert_eq!(
         lock_unpoisoned(&svc.schedule_state).in_flight["schedule"].run_id,
         "new-run"
@@ -176,8 +181,11 @@ fn schedule_observer_survives_unrelated_bus_overflow() {
         ActiveScheduleRun {
             run_id: "run".to_owned(),
             thread_id: "thread".to_owned(),
+            ..ActiveScheduleRun::default()
         },
     );
+    svc.events
+        .publish(json!({"type":"thread-state", "threadId":"thread", "status":"working"}));
     svc.events
         .publish(json!({"type":"thread-state", "threadId":"thread", "status":"idle"}));
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -486,7 +494,10 @@ fn schedule_advances_before_fast_completion() {
         let service = receive_service.recv().expect("service");
         service.handle_schedule_bus_event(&json!({
             "type": "thread-runtime-events", "threadId": thread_id,
-            "events": [{"type": "turn.completed"}]
+            "events": [
+                {"type": "turn.started", "turnId": "a"},
+                {"type": "turn.completed", "turnId": "a", "state": "completed"}
+            ]
         }));
         write_frame(
             &mut stream,
@@ -1104,12 +1115,16 @@ fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
         ActiveScheduleRun {
             run_id: "run-1".to_owned(),
             thread_id: "thread-obs-1".to_owned(),
+            ..ActiveScheduleRun::default()
         },
     );
     svc.handle_schedule_bus_event(&json!({
         "type": "thread-runtime-events",
         "threadId": "thread-obs-1",
-        "events": [{ "type": "turn.completed" }]
+        "events": [
+            { "type": "turn.started", "turnId": "a" },
+            { "type": "turn.completed", "turnId": "a", "state": "completed" }
+        ]
     }));
     let run1 = svc
         .db

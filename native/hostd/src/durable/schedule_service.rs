@@ -143,6 +143,8 @@ impl DurableServices {
 
     pub(crate) fn delete_schedule(&self, id: &str) -> Result<(), ScheduleError> {
         let _edit = lock_unpoisoned(&self.schedule_tick);
+        // No settlement may be half written while the rows go away.
+        let _settle = lock_unpoisoned(&self.schedule_settle);
         let running = {
             let mut state = lock_unpoisoned(&self.schedule_state);
             state.unsaved.retain(|entry| entry.schedule_id != id);

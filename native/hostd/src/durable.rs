@@ -42,6 +42,8 @@ mod pr_watch;
 mod recurrence;
 mod schedule_input;
 mod schedule_service;
+mod schedule_settlement;
+mod schedule_turn;
 mod schedules;
 pub(crate) use schedule_service::ScheduleError;
 
@@ -49,6 +51,7 @@ pub use control::*;
 pub use git_state::*;
 use memory_capture::*;
 use pr_watch::*;
+use schedule_settlement::spawn_schedule_observer;
 use schedules::*;
 
 /// B4 bound: maximum runtime item rows inspected in a single memory capture pass.
@@ -202,6 +205,8 @@ pub struct DurableServices {
     memory_wakeup: Arc<(Mutex<u64>, Condvar)>,
     schedule_state: Mutex<ScheduleLoopState>,
     schedule_tick: Mutex<()>,
+    /// Held while a run's state changes; taken after `schedule_tick`.
+    schedule_settle: Mutex<()>,
     schedule_observer_subscription: Mutex<Option<String>>,
     shutdown: Arc<ShutdownSignal>,
     workers: Mutex<Vec<JoinHandle<()>>>,
@@ -247,6 +252,7 @@ impl DurableServices {
             memory_wakeup: Arc::new((Mutex::new(0), Condvar::new())),
             schedule_state: Mutex::new(ScheduleLoopState::default()),
             schedule_tick: Mutex::new(()),
+            schedule_settle: Mutex::new(()),
             schedule_observer_subscription: Mutex::new(None),
             shutdown: Arc::new(ShutdownSignal::new()),
             workers: Mutex::new(Vec::new()),
