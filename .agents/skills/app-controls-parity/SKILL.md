@@ -13,23 +13,19 @@ identities, and transport metadata.
 - Reuse the shared command schema, defaults, and owning service. The MCP adapter
   may resolve omitted values, translate an existing tool format, or fill in a
   host-owned identity. Keep scope and capability checks at the owner.
-- Use `defineAppControlTool` in `src/host/app-controls/mcp/defineTools.ts` to
-  derive both the MCP JSON schema and dispatch validator. Use `pick`, `omit`,
-  and `extend` to adapt the shared public schema at the tool boundary.
-- Register the tool in its `DOMAIN_ENTRIES` domain in
-  `src/host/app-controls/mcp/toolRegistry.ts` and in
-  `BUILT_IN_MCP_SERVER_TOOL_NAMES` for the app's permission controls. Only
-  high-frequency hot-path operations belong in `DIRECT_TOOL_NAMES`; all other
-  operations are discovered via `poracode_discover` and dispatched through
-  `poracode_read` (read-only) or `poracode_run` (mutating). Shared nested
-  sub-schemas (composer config, selection bindings, segments, forge accounts)
-  are compacted centrally in `src/host/app-controls/mcp/wireSchemas.ts`. Update
-  the shipped `app-controls` skill and follow the
+- Add the tool to `build_tool_catalog` in
+  `native/hostd/src/app_controls/catalog.rs` (project tools are in
+  `projects.rs`) and handle it in `dispatch.rs`. Gap: input schemas are
+  hand-written JSON, not derived from the shared validator.
+- List it in `BUILT_IN_MCP_SERVER_TOOL_NAMES` (`src/shared/contracts/`) for the
+  app's permission controls. Only high-frequency hot-path operations set
+  `direct`; all other operations are discovered via `poracode_discover` and
+  dispatched through `poracode_read` (read-only) or `poracode_run` (mutating).
+  Update the shipped `app-controls` skill and follow the
   [bundled plugin versioning rule](../../docs/versioning.md#bundled-plugin-versions)
   when the catalog or guidance changes.
-- Add its effect to `src/host/app-controls/mcp/toolAnnotations.ts`. MCP
-  advertises hints for the whole schema. For a multi-action tool, inspect
-  every action and advertise the strongest potential effect.
+- Set `read_only` on the spec; `transport.rs` derives the MCP hints from it. For
+  a multi-action tool, set it false if any action mutates.
 - Prove discovery and effects. Check `tools/list`, the actual handler, false
   values and omitted defaults, older requests, and one matching app action.
   Exercise both host compositions when the action is host-owned.
@@ -58,6 +54,16 @@ Thread and app tools not offered by the Rust host:
 - `thread_context` has no pending-request or transcript actions.
 
 ## Thread entry points
+
+Gap: the Rust catalog is smaller than the former TypeScript one, which the rest
+of this file describes. Of the names below it has `create_thread`,
+`send_to_thread`, `update_thread`, `reopen_thread`, `thread_goal`,
+`read_thread_history`, `stop_thread`, `get_project`, the Project Notes tools and
+`git_sync`, and `gh_get_pr` (without `waitForChecks`). Memory uses
+`memory_list`, `memory_save` and `memory_delete`. Check `catalog.rs` before
+relying on any other name; a missing one is a parity gap to restore. Dispatch
+also does not retry calls that a busy Git queue refused. `create_thread` passes
+its arguments straight to `startThread` and creates no worktree.
 
 | App action                                                    | MCP entry point                                        | Shared boundary                                                                                                                     |
 | ------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
