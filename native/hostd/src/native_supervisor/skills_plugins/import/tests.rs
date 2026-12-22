@@ -144,3 +144,23 @@ fn only_a_valid_provider_skill_is_imported_and_only_global_ones_as_links() {
             .is_file()
     );
 }
+
+#[test]
+fn a_linked_import_follows_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    // Both characters mean something to the shell that creates the link.
+    let base = dir.path().join("a & (b)");
+    let service = service(&base);
+    let source = base.join("data/home/.claude/skills/x");
+    skill(&source, BODY);
+    import(
+        &service,
+        json!({ "sourcePath": source, "destinationScope": "global", "mode": "link" }),
+    )
+    .unwrap();
+
+    let edited = format!("{BODY}edited");
+    fs::write(source.join("SKILL.md"), &edited).unwrap();
+    let linked = base.join("data/home/.agents/skills/x");
+    assert_eq!(fs::read_to_string(linked.join("SKILL.md")).unwrap(), edited);
+}

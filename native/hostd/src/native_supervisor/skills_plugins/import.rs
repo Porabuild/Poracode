@@ -41,11 +41,7 @@ impl SkillsPluginsService {
                     return copy_dir_safely(&import.source, staged);
                 }
                 let target = strip_windows_verbatim(&import.source);
-                #[cfg(unix)]
-                let linked = std::os::unix::fs::symlink(&target, staged);
-                #[cfg(windows)]
-                let linked = std::os::windows::fs::symlink_dir(&target, staged);
-                linked.map_err(|e| format!("Failed linking skill: {e}"))
+                link_dir(&target, staged).map_err(|e| format!("Failed linking skill: {e}"))
             })?;
             imported.push(destination.to_string_lossy().into_owned());
             self.sync_copies(&import.environment, None, &BTreeMap::new());
@@ -134,6 +130,37 @@ impl SkillsPluginsService {
             replace: item["replace"].as_bool().unwrap_or(false),
         })
     }
+}
+
+#[cfg(unix)]
+fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Most Windows accounts may not create symlinks, but anyone can create a
+/// junction, which only `cmd` offers.
+#[cfg(windows)]
+fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // `cmd` reads a forward slash as the start of a switch.
+    let native = |path: &Path| path.components().collect::<PathBuf>();
+    // A path cannot contain a quote, and `cmd` does not parse arguments the way
+    // `args` escapes them.
+    let output = std::process::Command::new("cmd.exe")
+        .raw_arg(format!(
+            "/D /S /C \"mklink /J \"{}\" \"{}\"\"",
+            native(link).display(),
+            native(target).display()
+        ))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // A network folder cannot be the target of a junction.
+    std::os::windows::fs::symlink_dir(target, link)
 }
 
 /// `canonicalize` for a path that may not exist yet.
