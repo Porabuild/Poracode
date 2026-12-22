@@ -23,6 +23,12 @@ use crate::events::EventBus;
 use crate::host_memory::MemorySettings;
 use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 
+mod pr_watches;
+pub(crate) use pr_watches::{
+    PR_WATCH_SCOPE_MISSING, PR_WATCH_SCOPE_UNSUPPORTED, normalize_pr_watch, same_review_scope,
+    upserted as pr_watch_upserted,
+};
+
 /// Estimated read payload threshold (256 KiB) above which SQLite page cache
 /// and OS heap pages are trimmed after a read completes.
 const LARGE_READ_SHRINK_THRESHOLD_BYTES: usize = 256 * 1024;
@@ -2076,55 +2082,6 @@ impl EmbeddedDb {
         Ok(existed)
     }
 
-    /// Update `agent_kind` and `config` across every PR watch belonging to
-    /// `project_id`, publishing `pr-watch-upserted` for each modified row.
-    pub fn sync_pr_watch_agent(
-        &self,
-        project_id: &str,
-        agent_kind: &str,
-        config: &Value,
-        events: &EventBus,
-    ) -> Result<usize, String> {
-        let project_id = project_id.trim();
-        let agent_kind = agent_kind.trim();
-        if project_id.is_empty() || agent_kind.is_empty() {
-            return Err("pr watch agent sync requires projectId and agentKind".to_owned());
-        }
-        if !config.is_object() {
-            return Err("pr watch agent sync config must be an object".to_owned());
-        }
-        let config_json = serde_json::to_string(config)
-            .map_err(|error| format!("failed to serialize pr watch config: {error}"))?;
-        let conn = self.lock();
-        let changed = conn
-            .execute(
-                "UPDATE pr_watches SET agent_kind = ?1, config = ?2 WHERE project_id = ?3",
-                rusqlite::params![agent_kind, config_json, project_id],
-            )
-            .map_err(|error| format!("failed to update pr watch agent config: {error}"))?;
-        if changed > 0 {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT pr_number FROM pr_watches WHERE project_id = ?1 ORDER BY pr_number ASC",
-                )
-                .map_err(|error| format!("failed to query updated pr watches: {error}"))?;
-            let pr_numbers: Vec<i64> = stmt
-                .query_map(rusqlite::params![project_id], |row| row.get(0))
-                .map_err(|error| format!("failed to read updated pr watches: {error}"))?
-                .collect::<Result<Vec<i64>, _>>()
-                .map_err(|error| format!("failed to collect updated pr watches: {error}"))?;
-            for pr_number in pr_numbers {
-                let stored = pr_watch_row_locked(&conn, project_id, pr_number);
-                events.publish(json!({
-                    "type": "pr-watch-upserted",
-                    "kind": "pr-watch-upserted",
-                    "watch": stored,
-                }));
-            }
-        }
-        Ok(changed)
-    }
-
     /// Upsert one project through the writer's `upsert_project` op, then
     /// publish `project-upserted` with the stored row under the same lock
     /// (commit order = event order).
@@ -2755,7 +2712,7 @@ impl EmbeddedDb {
         query_rows(
             &self.lock(),
             "SELECT project_id AS projectId, pr_number AS prNumber, watch_enabled AS watchEnabled,
-                    last_check_key AS lastCheckKey FROM pr_watches WHERE watch_enabled <> 0
+                    last_check_key AS lastCheckKey FROM pr_watches WHERE watch_enabled <> 0 OR auto_merge <> 0
              ORDER BY project_id, pr_number",
             &[],
         )
@@ -2798,7 +2755,10 @@ impl EmbeddedDb {
             &[],
         );
         Ok(json!({
-            "prWatches": rows.into_iter().map(with_camel_aliases).collect::<Vec<_>>(),
+            "prWatches": rows
+                .into_iter()
+                .map(|row| normalize_pr_watch(&with_camel_aliases(row)))
+                .collect::<Vec<_>>(),
         }))
     }
 
@@ -3457,7 +3417,7 @@ fn pr_watch_row_locked(conn: &Connection, project_id: &str, pr_number: i64) -> V
     )
     .ok()
     .and_then(|rows| rows.into_iter().next())
-    .map(with_camel_aliases)
+    .map(|row| normalize_pr_watch(&with_camel_aliases(row)))
     .unwrap_or(Value::Null)
 }
 

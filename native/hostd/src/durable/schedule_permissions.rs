@@ -63,6 +63,44 @@ pub(crate) fn agent_status<'a>(
         .find(|status| status["kind"] == agent_kind)
 }
 
+/// Whether the agent is installed and signed in for native chat here.
+pub(super) fn can_run_gui(
+    statuses: &Value,
+    agent_kind: &str,
+    location: &Value,
+    runtime_variant: Option<&str>,
+) -> bool {
+    let Some(agent) = project_statuses(statuses, location)
+        .into_iter()
+        .find(|status| status["kind"] == agent_kind)
+    else {
+        return false;
+    };
+    let (status, capabilities, auth) = match runtime_variant {
+        Some(variant) => {
+            let found = &agent["runtimeVariants"][variant];
+            if found["presentationMode"] != "gui" {
+                return false;
+            }
+            (found, &found["capabilities"], &found["authState"])
+        }
+        None => {
+            let gui_auth = &agent["presentationAuthStates"]["gui"];
+            let auth = if gui_auth.is_null() {
+                &agent["authState"]
+            } else {
+                gui_auth
+            };
+            (agent, &agent["capabilities"], auth)
+        }
+    };
+    let has_gui = match capabilities["presentationModes"].as_array() {
+        Some(modes) => modes.iter().any(|mode| mode == "gui"),
+        None => capabilities["presentationMode"] == "gui",
+    };
+    status["installed"] == true && auth != "missing" && has_gui
+}
+
 /// The status rows for the environment `location` runs in.
 fn project_statuses<'a>(statuses: &'a Value, location: &Value) -> Vec<&'a Value> {
     let rows = |key: &str| statuses[key].as_array().into_iter().flatten();

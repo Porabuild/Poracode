@@ -1720,14 +1720,13 @@ impl DesktopHostContext for HostdServiceContext {
     fn upsert_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
         self.support
             .db
-            .upsert_pr_watch(input, &self.support.events)
+            .save_pr_watch(input, None, &self.support.events)
             .map_err(ServiceRpcError::Failed)
     }
 
     fn upsert_forge_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
-        self.support
-            .db
-            .upsert_pr_watch(input, &self.support.events)
+        self.durable
+            .save_forge_pr_watch(input)
             .map_err(ServiceRpcError::Failed)
     }
 

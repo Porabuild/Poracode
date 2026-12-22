@@ -280,7 +280,7 @@ impl AppControlsMcpServer {
                 Some("list") | None => self.db.pr_watches(),
                 Some("upsert") => {
                     let watch = args.get("watch").unwrap_or(args);
-                    self.db.upsert_pr_watch(watch, &self.events)
+                    self.db.save_pr_watch(watch, None, &self.events)
                 }
                 Some("delete") => {
                     let project_id = req_str(args, "projectId")?;

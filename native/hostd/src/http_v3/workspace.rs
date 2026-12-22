@@ -166,7 +166,8 @@ pub fn handle(
         "pr-watch-read" => handle_pr_watch_read(req, ctx),
         "pr-watch-check" => handle_pr_watch_check(req, ctx),
         "pr-watch-agent-sync" => handle_pr_watch_agent_sync(req, ctx),
-        "pr-watch-upsert" | "pr-watch-scoped-upsert" => handle_pr_watch_upsert(req, ctx),
+        "pr-watch-upsert" => handle_pr_watch_upsert(req, ctx),
+        "pr-watch-scoped-upsert" => handle_pr_watch_scoped_upsert(req, ctx),
         "pr-watch-delete" => handle_pr_watch_delete(req, ctx),
         "browser-state" => handle_browser_state(ctx),
         "browser-command" => handle_browser_command(req, ctx),
@@ -1851,30 +1852,6 @@ fn inbox_query_json(req: &V3Request<'_>) -> Value {
     Value::Object(map)
 }
 
-fn remote_pr_watch(mut watch: Value) -> Value {
-    if let Some(fields) = watch.as_object_mut() {
-        fields.retain(|key, _| !key.contains('_'));
-        for key in ["watchEnabled", "autoMerge"] {
-            if let Some(value) = fields.get_mut(key) {
-                *value = json!(*value == 1 || *value == true);
-            }
-        }
-        for key in ["worktreePath", "agentKind", "config", "reviewScope"] {
-            if fields.get(key).is_some_and(Value::is_null) {
-                fields.remove(key);
-            }
-        }
-        for key in ["config", "reviewScope"] {
-            if let Some(raw) = fields.get(key).and_then(Value::as_str)
-                && let Ok(parsed) = serde_json::from_str(raw)
-            {
-                fields.insert(key.to_owned(), parsed);
-            }
-        }
-    }
-    watch
-}
-
 fn handle_pr_watch_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -1902,7 +1879,7 @@ fn handle_pr_watch_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
                 })
                 .cloned()
                 .unwrap_or(Value::Null);
-            V3Response::json(200, json!({ "watch": remote_pr_watch(found) }))
+            V3Response::json(200, json!({ "watch": found }))
         }
         Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
     }
@@ -1989,8 +1966,27 @@ fn handle_pr_watch_upsert(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match db.upsert_pr_watch(&body, ctx.events) {
-        Ok(watch) => V3Response::json(200, json!({ "watch": remote_pr_watch(watch) })),
+    pr_watch_saved(db.save_pr_watch(&body, None, ctx.events))
+}
+
+fn handle_pr_watch_scoped_upsert(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(durable) = ctx.durable else {
+        return V3Response::error(
+            501,
+            "forge_watch_scope_unavailable",
+            "Scoped review watches are unavailable on this host. Update the host before enabling automation.",
+        );
+    };
+    pr_watch_saved(durable.save_forge_pr_watch(&body))
+}
+
+fn pr_watch_saved(saved: Result<Value, String>) -> V3Response {
+    match saved {
+        Ok(watch) => V3Response::json(200, json!({ "watch": watch })),
         Err(msg) => V3Response::error(400, "invalid_pr_watch", &msg),
     }
 }
