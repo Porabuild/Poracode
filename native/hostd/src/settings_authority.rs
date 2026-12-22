@@ -115,6 +115,10 @@ pub const OWNER_MANAGED_FIELDS: [&str; 5] = [
     "crossagentRoutingOverrides",
 ];
 
+/// Agent settings that hold a sealed secret (`sensitiveAgentSettingKeys`).
+pub(crate) const SENSITIVE_AGENT_SETTINGS: [(&str, &str); 2] =
+    [("grok", "sdkApiKey"), ("grok-sdk", "sdkApiKey")];
+
 const RESERVED_ENTRY_KEYS: [&str; 3] = ["__proto__", "prototype", "constructor"];
 const MAX_CROSSAGENT_TAGS: usize = 5;
 const RENAME_RETRIES: usize = 5;
@@ -259,6 +263,26 @@ pub struct SettingsSnapshot {
     pub settings: Map<String, Value>,
     pub revisions: BTreeMap<String, String>,
     pub counters: BTreeMap<String, u64>,
+}
+
+impl SettingsSnapshot {
+    /// Shows a managed setting that was never saved as empty, with the revision
+    /// its first edit has to name.
+    #[must_use]
+    pub(crate) fn with_managed_defaults(mut self) -> Self {
+        for field in managed_fields() {
+            if !self.settings.contains_key(field) {
+                self.settings
+                    .insert(field.to_owned(), managed_default(field));
+                let subject = SettingsSubject::Field {
+                    field: field.to_owned(),
+                };
+                self.revisions
+                    .insert(subject.id(), SETTINGS_MISSING_REVISION.to_owned());
+            }
+        }
+        self
+    }
 }
 
 /// Write policy enforced by [`SettingsAuthority`] mutations.
@@ -692,30 +716,44 @@ impl SettingsAuthority {
         Ok(committed)
     }
 
-    /// Replace the full settings view (preserving unknown disk fields and
-    /// enforcing optional optimistic `expected_sequence` and `privacy` protection).
+    /// Save the preferences of a window that sends every setting it holds
+    /// (preserving unknown disk fields and enforcing optional optimistic
+    /// `expected_sequence` and `privacy` protection). Settings that have an
+    /// editor or an owner of their own keep their saved value, because the
+    /// window's copy may be old.
     pub fn update_full(
         &self,
         incoming: Map<String, Value>,
         expected_sequence: Option<u64>,
         allow_privacy_write: bool,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
-        self.update_full_with_options(
+        self.write_full(
             incoming,
             expected_sequence,
             SettingsWriteOptions {
                 allow_privacy_write,
                 allow_owner_managed_write: true,
             },
+            true,
         )
     }
 
     /// Replace the full settings view with explicit [`SettingsWriteOptions`].
     pub fn update_full_with_options(
         &self,
+        incoming: Map<String, Value>,
+        expected_sequence: Option<u64>,
+        options: SettingsWriteOptions,
+    ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
+        self.write_full(incoming, expected_sequence, options, false)
+    }
+
+    fn write_full(
+        &self,
         mut incoming: Map<String, Value>,
         expected_sequence: Option<u64>,
         options: SettingsWriteOptions,
+        keep_managed: bool,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
         let encoded_len = serde_json::to_vec(&Value::Object(incoming.clone()))
             .map(|buf| buf.len())
@@ -764,6 +802,10 @@ impl SettingsAuthority {
                     None => incoming.remove(&field),
                 };
             }
+        }
+
+        if keep_managed {
+            keep_managed_settings(&state.settings, &mut incoming);
         }
 
         // Enforce telemetry consent protection if `privacy` would be altered.
@@ -1697,6 +1739,93 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
         }
     }
     Ok(obj.clone())
+}
+
+fn managed_fields() -> impl Iterator<Item = &'static str> {
+    OWNER_MANAGED_FIELDS
+        .into_iter()
+        .chain(["mcpServers", "agentInstances"])
+}
+
+fn managed_default(field: &str) -> Value {
+    match field {
+        "acpRegistryInstalledAgents" | "agentHookSupport" | "agentInstances" => {
+            Value::Object(Map::new())
+        }
+        _ => Value::Array(Vec::new()),
+    }
+}
+
+/// Mirrors `mergeManagedSharedSettings`: `incoming` keeps every saved setting
+/// that preferences cannot change.
+fn keep_managed_settings(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
+    for field in managed_fields() {
+        let value = saved.get(field).cloned();
+        incoming.insert(
+            field.to_owned(),
+            value.unwrap_or_else(|| managed_default(field)),
+        );
+    }
+    keep_agent_secrets(saved, incoming);
+    let machines = |settings: &Map<String, Value>| -> Vec<String> {
+        settings
+            .get("machineSettings")
+            .and_then(Value::as_object)
+            .map(|machines| machines.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let mut names = machines(saved);
+    names.extend(machines(incoming));
+    let none = Map::new();
+    for name in names {
+        let stored = saved
+            .get("machineSettings")
+            .and_then(|machines| machines[&name].as_object())
+            .unwrap_or(&none);
+        let mut entry = incoming
+            .get("machineSettings")
+            .and_then(|machines| machines[&name].as_object())
+            .cloned();
+        let known = entry.is_some();
+        let settings = entry.get_or_insert_default();
+        keep_agent_secrets(stored, settings);
+        if (known || !settings.is_empty())
+            && let Some(machines) = incoming
+                .entry("machineSettings")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+        {
+            machines.insert(name, Value::Object(entry.unwrap_or_default()));
+        }
+    }
+}
+
+/// Keep the stored secrets of the `agentSettings` in one scope.
+fn keep_agent_secrets(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
+    for (agent, key) in SENSITIVE_AGENT_SETTINGS {
+        let stored = saved
+            .get("agentSettings")
+            .and_then(|agents| agents[agent].get(key));
+        if let Some(stored) = stored {
+            let agents = incoming
+                .entry("agentSettings")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(agents) = agents.as_object_mut()
+                && let Some(values) = agents
+                    .entry(agent)
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+            {
+                values.insert(key.to_owned(), stored.clone());
+            }
+        } else if let Some(values) = incoming
+            .get_mut("agentSettings")
+            .and_then(|agents| agents.get_mut(agent))
+            .and_then(Value::as_object_mut)
+        {
+            values.remove(key);
+        }
+    }
 }
 
 fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), SettingsAuthorityError> {

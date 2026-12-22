@@ -486,7 +486,7 @@ impl EmbeddedServiceSupport {
 }
 
 fn is_sensitive_agent_setting(owner_kind: &str, key: &str) -> bool {
-    matches!(owner_kind, "grok" | "grok-sdk") && key == "sdkApiKey"
+    crate::settings_authority::SENSITIVE_AGENT_SETTINGS.contains(&(owner_kind, key))
 }
 
 fn canonical_profile_driver(driver: &str) -> &str {
@@ -1111,7 +1111,7 @@ impl HostdServiceContext {
 impl DesktopHostContext for HostdServiceContext {
     fn get_shared_settings(&self) -> Result<Value, ServiceRpcError> {
         let snapshot = self.settings.read_full().map_err(Self::map_settings_err)?;
-        Ok(Value::Object(snapshot.settings))
+        Ok(Value::Object(snapshot.with_managed_defaults().settings))
     }
 
     fn get_locked_use_flags(&self) -> Result<Option<(bool, bool)>, ServiceRpcError> {
@@ -1196,7 +1196,11 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError> {
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
+        let snap = self
+            .settings
+            .read_full()
+            .map_err(Self::map_settings_err)?
+            .with_managed_defaults();
         let contents = self.settings.persisted_contents();
         Ok(json!({
             "authorityId": snap.authority_id,

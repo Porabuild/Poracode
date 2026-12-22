@@ -800,3 +800,109 @@ fn a_whole_save_keeps_an_edit_the_caller_never_saw() {
     auth.update_full(held, None, true).expect("save");
     assert_eq!(on_disk()["themeMode"], "light");
 }
+
+/// A window saves every setting it holds, and its copy can be older than an
+/// edit made through the editor or the service that owns the setting.
+#[test]
+fn a_whole_save_cannot_change_managed_settings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let saved = json!({
+        "themeMode": "dark",
+        "mcpServers": [{"id": "srv", "name": "docs", "enabled": true,
+            "transport": {"type": "http", "url": "https://example.test/mcp"}}],
+        "agentInstances": {"work": {"driver": "claude", "displayName": "Work",
+            "environment": {"ANTHROPIC_AUTH_TOKEN":
+                {"value": "lc-safe:v1:sealed", "sensitive": true}}}},
+        "agentHookSupport": {"claude": {"supported": true}},
+        "agentSettings": {"grok": {"sdkApiKey": "lc-safe:v1:global", "transport": "sdk"}},
+        "machineSettings": {
+            "pc": {"agentSettings": {"grok": {"sdkApiKey": "lc-safe:v1:pc"}}}
+        },
+    });
+    fs::write(dir.path().join("settings.json"), saved.to_string()).expect("settings");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let before = auth.read_full().expect("read").settings;
+
+    let stale = json!({
+        "themeMode": "light",
+        "mcpServers": [],
+        "agentInstances": {},
+        "agentSettings": {"grok": {"transport": "cli"}, "grok-sdk": {"sdkApiKey": "plain"}},
+        "machineSettings": {"laptop": {"agentSettings": {"grok": {"sdkApiKey": "plain"}}}},
+    });
+    let after = auth
+        .update_full(stale.as_object().cloned().expect("object"), None, true)
+        .expect("save")
+        .settings;
+
+    assert_eq!(after["themeMode"], "light");
+    for field in ["mcpServers", "agentInstances", "agentHookSupport"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+    assert_eq!(
+        after["agentSettings"]["grok"],
+        json!({"transport": "cli", "sdkApiKey": "lc-safe:v1:global"})
+    );
+    let machines = &after["machineSettings"];
+    assert_eq!(
+        machines["pc"]["agentSettings"]["grok"]["sdkApiKey"],
+        "lc-safe:v1:pc"
+    );
+    for plain in [
+        &after["agentSettings"],
+        &machines["laptop"]["agentSettings"],
+    ] {
+        assert!(!plain.to_string().contains("plain"), "{plain}");
+    }
+}
+
+/// The app compares the list it shows with the saved one before an edit, so the
+/// two must agree while there is nothing saved.
+#[test]
+fn a_new_profile_accepts_its_first_managed_setting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let add = |id: &str| {
+        let snapshot = auth.read_full().expect("read").with_managed_defaults();
+        assert_eq!(snapshot.settings["agentInstances"], json!({}));
+        let mut servers = snapshot.settings["mcpServers"]
+            .as_array()
+            .cloned()
+            .expect("a list");
+        servers.push(json!({"id": id, "name": id, "enabled": true,
+            "transport": {"type": "http", "url": "https://example.test/mcp"}}));
+        let edit = json!({
+            "subject": {"kind": "field", "field": "mcpServers"},
+            "expectedRevision": snapshot.revisions[r#"["field","mcpServers"]"#],
+            "operation": "set",
+            "value": servers,
+        });
+        let result = auth
+            .mutate_transaction(
+                &json!({"version": 1, "authorityId": snapshot.authority_id, "edits": [edit]}),
+                SettingsWriteOptions::user_ui(),
+                None,
+            )
+            .expect("mutate");
+        assert_eq!(
+            serde_json::to_value(&result).expect("json")["status"],
+            "committed"
+        );
+    };
+    add("before-any-save");
+    assert_eq!(
+        auth.read_full().expect("read").settings["mcpServers"][0]["id"],
+        "before-any-save"
+    );
+
+    // A window that saves its preferences first leaves the empty list behind.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fresh = SettingsAuthority::open(dir.path()).expect("open");
+    let window = json!({"themeMode": "light", "mcpServers": [], "agentInstances": {}});
+    let saved = fresh
+        .update_full(window.as_object().cloned().expect("object"), None, true)
+        .expect("save")
+        .settings;
+    assert_eq!(saved["mcpServers"], json!([]));
+    assert_eq!(saved["agentInstances"], json!({}));
+}
