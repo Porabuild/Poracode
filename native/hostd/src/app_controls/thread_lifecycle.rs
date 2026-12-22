@@ -1,0 +1,396 @@
+//! Forking, deleting, moving and importing threads.
+
+use serde_json::{Value, json};
+
+use super::host::{arg, object, refuse_self, text};
+use super::thread_launch::generate_worktree_branch;
+use super::*;
+use crate::command_receipts::CommandReceipt;
+use crate::db::{ForkThreadError, HOME_PROJECT_ID};
+use crate::thread_commands::worktree_key;
+
+const TITLE_MAX: u64 = 200;
+
+impl AppControlsMcpServer {
+    pub(super) fn thread_lifecycle_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Option<Result<Value, String>> {
+        let run: fn(&Self, &Value, &McpThreadIdentity) -> Result<Value, String> = match name {
+            "fork_thread" => Self::fork_thread,
+            "delete_thread" => Self::delete_thread,
+            "delete_worktree_group" => Self::delete_worktree_group,
+            "move_thread_to_worktree" => Self::move_thread_to_worktree,
+            "list_importable_sessions" => Self::list_importable_sessions,
+            "import_session" => Self::import_session,
+            _ => return None,
+        };
+        Some(
+            self.check_args(name, args)
+                .and_then(|()| run(self, args, identity)),
+        )
+    }
+
+    fn fork_thread(&self, args: &Value, _: &McpThreadIdentity) -> Result<Value, String> {
+        let source = arg(args, "sourceThreadId");
+        self.require_thread(source)?;
+        let title = arg(args, "title").trim();
+        if title.is_empty() {
+            return Err("title cannot be blank.".to_owned());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.db
+            .fork_thread(
+                &id,
+                source,
+                title,
+                args["throughItemId"].as_str(),
+                newest_sort_order(),
+                &self.events,
+            )
+            .map_err(|error| match error {
+                ForkThreadError::AlreadyExists => {
+                    "A thread with this id already exists.".to_owned()
+                }
+                ForkThreadError::SourceNotFound => "Source thread not found.".to_owned(),
+                ForkThreadError::ItemNotFound => {
+                    "Target fork item was not found in source thread.".to_owned()
+                }
+                ForkThreadError::Invalid(message) | ForkThreadError::Db(message) => message,
+            })?;
+        self.publish_threads_changed(&[&id]);
+        Ok(json!({ "threadId": id, "title": title, "sourceThreadId": source }))
+    }
+
+    fn delete_thread(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+        let id = arg(args, "threadId");
+        refuse_self(identity, id, "delete")?;
+        let thread = self.require_thread(id)?;
+        // Like the sidebar, a worktree goes with its last thread.
+        let owned = match thread["worktreePath"].as_str().filter(|p| !p.is_empty()) {
+            Some(path) if args["removeOwnedWorktree"] != false => {
+                let project = self.require_project(arg(&thread, "projectId"))?;
+                let windows = project["location"]["kind"] == "windows";
+                let key = worktree_key(path, windows);
+                let shared = self
+                    .read_op("read_threads", json!({}))?
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|other| {
+                        other["id"] != id
+                            && other["projectId"] == thread["projectId"]
+                            && other["worktreePath"]
+                                .as_str()
+                                .is_some_and(|p| worktree_key(p, windows) == key)
+                    });
+                (!shared).then_some(path)
+            }
+            _ => None,
+        };
+        self.with_thread_commands(|commands| match owned {
+            Some(path) => {
+                commands.delete_worktree_group(arg(&thread, "projectId"), path, &[id.to_owned()])
+            }
+            None => commands.delete(id),
+        })?;
+        Ok(json!({ "threadId": id, "deleted": true, "removedOwnedWorktree": owned.is_some() }))
+    }
+
+    fn delete_worktree_group(
+        &self,
+        args: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Result<Value, String> {
+        let ids: Vec<String> = args["threadIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        for id in &ids {
+            refuse_self(identity, id, "delete")?;
+        }
+        let project = arg(args, "projectId");
+        let path = arg(args, "worktreePath");
+        self.with_thread_commands(|commands| commands.delete_worktree_group(project, path, &ids))?;
+        Ok(json!({
+            "projectId": project,
+            "worktreePath": path,
+            "threadIds": ids,
+            "deleted": true,
+        }))
+    }
+
+    fn move_thread_to_worktree(
+        &self,
+        args: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Result<Value, String> {
+        let id = arg(args, "threadId");
+        refuse_self(identity, id, "move")?;
+        let command = format!("app-controls:move-thread:{}", arg(args, "operationKey"));
+        let receipt = match CommandReceipt::claim(
+            Some((&self.db, command.as_str())),
+            "app-controls:move_thread_to_worktree",
+            None,
+            args,
+        ) {
+            Ok(receipt) => receipt,
+            // An earlier attempt with this key: its stored answer.
+            Err(response) => {
+                let body: Value =
+                    serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
+                return match body["error"]["message"].as_str() {
+                    Some(message) => Err(message.to_owned()),
+                    None => Ok(body),
+                };
+            }
+        };
+        // Refusals up to the close have no effect, so the key stays usable.
+        let source = self.movable_thread(id).inspect_err(|_| receipt.reset())?;
+        let closed = self.guarded("closeThreadConfirmed", json!({ "threadId": id }))?;
+        if closed["confirmed"] != true {
+            receipt.fail();
+            return Err("The original runtime's exit could not be confirmed.".to_owned());
+        }
+        let moved = self.move_closed_thread(args, &source)?;
+        receipt.complete(&moved);
+        Ok(moved)
+    }
+
+    fn movable_thread(&self, id: &str) -> Result<MoveSource, String> {
+        let thread = self.require_thread(id)?;
+        if thread["archived"] == true
+            || thread["worktreePath"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty())
+            || thread["projectId"] == HOME_PROJECT_ID
+        {
+            return Err(
+                "Choose a non-archived thread in a Git project's main checkout.".to_owned(),
+            );
+        }
+        if thread["status"] == "launching" {
+            return Err("Wait for the thread to finish starting.".to_owned());
+        }
+        let project = self.require_project(arg(&thread, "projectId"))?;
+        crate::experiment_guard::refuse_candidates(&self.db, [id])
+            .map_err(|error| error.message)?;
+        self.with_thread_commands(|commands| commands.refuse_running_revert(&[id.to_owned()]))?;
+        let status = self.call_supervisor(
+            "getGitStatus",
+            json!({ "projectLocation": project["location"] }),
+        )?;
+        if status["isRepo"] != true {
+            return Err("The thread's project is outside a Git repository.".to_owned());
+        }
+        Ok(MoveSource { thread, project })
+    }
+
+    fn move_closed_thread(&self, args: &Value, source: &MoveSource) -> Result<Value, String> {
+        let id = arg(args, "threadId");
+        let with_changes = args["withChanges"] == true;
+        let was_active = source.thread["status"] != "inactive";
+        let branch = generate_worktree_branch();
+        let settings = self.settings.read_redacted().map_err(|e| e.to_string())?;
+        let added = self.add_worktree(
+            &source.project,
+            &settings,
+            json!({
+                "branch": branch,
+                "createBranch": true,
+                "transferUncommitted": with_changes,
+                "keepChangesInSource": false,
+            }),
+        );
+        let Some((path, changes)) = added.as_ref().ok().and_then(|added| {
+            Some((
+                added["path"].as_str()?.to_owned(),
+                added["changesTransferred"].clone(),
+            ))
+        }) else {
+            // A clean checkout leaves the source files alone, so the thread can
+            // go back. After a transfer the files may be in the stash.
+            let recovery = if !with_changes && was_active && self.reopen_moved(id).is_ok() {
+                "The thread was reopened in its source checkout."
+            } else {
+                "Check the original thread and any stashed changes before reopening."
+            };
+            let cause = added
+                .err()
+                .unwrap_or_else(|| "Git reported no folder.".to_owned());
+            return Err(format!(
+                "Could not confirm creation of worktree for branch {branch}: {cause} {recovery}"
+            ));
+        };
+        let mut result = json!({ "threadId": id, "worktreePath": path, "branch": branch });
+        if !changes.is_null() {
+            result["changesTransferred"] = changes;
+        }
+        if let Err(error) =
+            self.with_thread_commands(|commands| commands.set_worktree(id, &path, Some(&branch)))
+        {
+            result["outcome"] = json!("checkout_created");
+            result["runtime"] = json!("not_reopened");
+            result["note"] = json!(format!(
+                "The checkout was created and kept. The thread assignment did not complete: {error}"
+            ));
+            return Ok(result);
+        }
+        if let Err(error) = self.run_worktree_setup(&source.project, Some(&path)) {
+            result["setupError"] = json!(error);
+        }
+        result["outcome"] = json!("moved");
+        result["runtime"] = json!("not_reopened");
+        if was_active {
+            match self.reopen_moved(id) {
+                Ok(()) => result["runtime"] = json!("reopened"),
+                Err(error) => {
+                    result["runtime"] = json!("reopen_unconfirmed");
+                    result["note"] = json!(error);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn reopen_moved(&self, id: &str) -> Result<(), String> {
+        let launch = crate::http_v3::threads::build_reopen_launch_payload(&self.db, id, &json!({}))
+            .map_err(|_| format!("Cannot reopen thread {id}."))?;
+        self.guarded("ensureThreadRunning", launch).map(|_| ())
+    }
+
+    fn list_importable_sessions(
+        &self,
+        args: &Value,
+        _: &McpThreadIdentity,
+    ) -> Result<Value, String> {
+        self.call_supervisor("listImportableSessions", args.clone())
+    }
+
+    fn import_session(&self, args: &Value, _: &McpThreadIdentity) -> Result<Value, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut request = args.clone();
+        request["threadId"] = json!(id);
+        let check = self.read_op("inspect_session_import", request.clone())?;
+        if let Some(existing) = check["existing"]["id"].as_str()
+            && check["existing"]["pending"] != true
+        {
+            return Ok(json!({ "threadId": existing, "alreadyImported": true }));
+        }
+        crate::http_v3::threads::import_session(&self.db, &request).map_err(|response| {
+            serde_json::from_slice::<Value>(&response.body)
+                .ok()
+                .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| "The session could not be imported.".to_owned())
+        })?;
+        self.publish_threads_changed(&[&id]);
+        Ok(json!({ "threadId": id, "alreadyImported": false }))
+    }
+}
+
+struct MoveSource {
+    thread: Value,
+    project: Value,
+}
+
+/// New rows sort to the top, as the other launchers do it.
+pub(super) fn newest_sort_order() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| -i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+pub(super) fn specs() -> Vec<ToolSpec> {
+    let write =
+        |name, description, schema| tool(name, "threads", description, false, false, schema);
+    vec![
+        write(
+            "fork_thread",
+            "Fork an inactive or settled Chat thread into a new independent conversation in the same checkout. Use throughItemId to copy through a completed turn anchor from read_thread; omit it to fork at the latest completed turn. The fork starts inactive and keeps its transcript.",
+            object(
+                &["sourceThreadId", "title"],
+                json!({
+                    "sourceThreadId": text(),
+                    "title": { "type": "string", "minLength": 1, "maxLength": TITLE_MAX },
+                    "throughItemId": text(),
+                }),
+            ),
+        ),
+        write(
+            "delete_thread",
+            "Delete a thread and its saved transcript. Like the sidebar action, it also removes a linked worktree only when this is its last thread. Pass removeOwnedWorktree:false to keep the checkout. Requires explicit user authorization. You cannot delete the calling thread.",
+            object(
+                &["threadId"],
+                json!({
+                    "threadId": text(),
+                    "removeOwnedWorktree": { "type": "boolean", "default": true },
+                }),
+            ),
+        ),
+        write(
+            "delete_worktree_group",
+            "Remove a registered worktree and delete every linked thread and transcript using the Worktree group's Delete action. Cleanup scripts run and the host applies the same branch cleanup policy as the app. Use list_threads with projectId and include every thread on the worktree, including archived threads. The host refuses if membership has changed. Requires explicit user authorization for the exact checkout and threads. The calling thread cannot be in the group.",
+            object(
+                &["projectId", "worktreePath", "threadIds"],
+                json!({
+                    "projectId": text(),
+                    "worktreePath": text(),
+                    "threadIds": { "type": "array", "items": text(), "minItems": 1 },
+                }),
+            ),
+        ),
+        write(
+            "move_thread_to_worktree",
+            "Move a saved thread in a Git project's main checkout to a new worktree and branch. Set withChanges:true to move uncommitted changes out of the source checkout. The default creates a clean checkout. The host confirms runtime retirement and tries to reopen a previously active thread in the new worktree. Requires user authorization, including approval to move uncommitted changes. Pass a unique operationKey for this move and reuse it to check the outcome after a lost response.",
+            object(
+                &["threadId", "operationKey"],
+                json!({
+                    "threadId": text(),
+                    "withChanges": { "type": "boolean" },
+                    "operationKey": { "type": "string", "minLength": 8, "maxLength": 128 },
+                }),
+            ),
+        ),
+        tool(
+            "list_importable_sessions",
+            "threads",
+            "List saved CLI conversations on the owning host using the app's Import Sessions filters. Filter by agentKind, original folder cwd, or query over titles, previews, and folders. The host returns bounded results, filter choices, and a truncated flag. Use an exact returned path and providerSessionId for import_session.",
+            true,
+            false,
+            object(
+                &[],
+                json!({ "agentKind": text(), "cwd": text(), "query": text() }),
+            ),
+        ),
+        write(
+            "import_session",
+            "Import a selected CLI conversation as an inactive, resumable Chat thread. Confirm the conversation and destination with the user. From list_importable_sessions pass its agentKind, providerSessionId and path. Supply a title, a supported model for that provider, and the registered projectId to hold the thread. An already saved conversation returns its existing thread ID.",
+            object(
+                &[
+                    "projectId",
+                    "agentKind",
+                    "model",
+                    "title",
+                    "path",
+                    "providerSessionId",
+                ],
+                json!({
+                    "projectId": text(),
+                    "agentKind": text(),
+                    "model": text(),
+                    "title": text(),
+                    "path": text(),
+                    "providerSessionId": text(),
+                }),
+            ),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests;

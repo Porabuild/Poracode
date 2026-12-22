@@ -34,12 +34,14 @@ mod projects;
 mod schedules;
 mod search;
 mod thread_launch;
+mod thread_lifecycle;
 mod thread_runtime;
 mod threads;
 
 mod access;
 mod args;
 mod catalog;
+mod catalog_order;
 mod dispatch;
 mod hooks;
 mod settings;

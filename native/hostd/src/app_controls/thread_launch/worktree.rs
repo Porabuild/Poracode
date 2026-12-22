@@ -149,7 +149,7 @@ impl AppControlsMcpServer {
         implicit_base(project["worktreeBaseBranch"].as_str(), &snapshot)
     }
 
-    pub(super) fn run_worktree_setup(
+    pub(in super::super) fn run_worktree_setup(
         &self,
         project: &Value,
         path: Option<&str>,

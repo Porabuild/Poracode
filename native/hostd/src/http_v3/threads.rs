@@ -24,8 +24,8 @@ mod history;
 mod runtime_gap;
 mod start;
 
-pub(crate) use commands::start_worktree_setup;
 use commands::*;
+pub(crate) use commands::{import_session, start_worktree_setup};
 pub(crate) use history::decode_completed_turn_cursor;
 use history::*;
 use runtime_gap::*;

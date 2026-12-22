@@ -348,7 +348,7 @@ impl ThreadCommands<'_> {
 
     /// The database refuses to delete a thread while its checkpoint revert
     /// runs. Find that out before removing any files.
-    fn refuse_running_revert(&self, thread_ids: &[String]) -> Outcome<()> {
+    pub(crate) fn refuse_running_revert(&self, thread_ids: &[String]) -> Outcome<()> {
         let running = self.op(
             "read_mutation_admission",
             &json!({ "threadIds": thread_ids }),

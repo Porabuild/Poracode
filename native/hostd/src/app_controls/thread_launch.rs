@@ -12,6 +12,7 @@ mod config;
 mod worktree;
 
 use config::{LaunchRequest, launch_defaults};
+pub(super) use worktree::generate_worktree_branch;
 
 const PROMPT_MAX: u64 = 50_000;
 const TITLE_MAX: u64 = 200;
@@ -267,12 +268,12 @@ impl AppControlsMcpServer {
                 thread[key] = value;
             }
         }
-        // A new row sorts to the top, as the other launchers do it.
-        let sort_order = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| -i64::try_from(d.as_millis()).unwrap_or(0));
         self.db
-            .upsert_thread(&thread, sort_order, &self.events)
+            .upsert_thread(
+                &thread,
+                super::thread_lifecycle::newest_sort_order(),
+                &self.events,
+            )
             .map_err(refused)?;
         self.publish_threads_changed(&[&id]);
 

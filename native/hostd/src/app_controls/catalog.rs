@@ -216,6 +216,8 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(threads::specs());
     tools.extend(thread_runtime::specs());
     tools.extend(thread_launch::specs());
+    tools.extend(thread_lifecycle::specs());
+    tools.extend(catalog_order::specs());
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());

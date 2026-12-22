@@ -155,7 +155,7 @@ pub(super) fn prepare_worktree(
     Ok(())
 }
 
-pub(super) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Response> {
+pub(crate) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Response> {
     use crate::native_supervisor::detection_usage::DetectionUsageService;
     for key in [
         "projectId",
