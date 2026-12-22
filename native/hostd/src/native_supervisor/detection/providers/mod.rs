@@ -100,7 +100,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "antigravity",
-        minimum_version: 94,
+        minimum_version: 95,
         retired_kinds: &["acp-generic:antigravity-acp"],
     },
     StatusCachePolicy {
@@ -120,7 +120,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "copilot",
-        minimum_version: 93,
+        minimum_version: 95,
         retired_kinds: &[],
     },
     StatusCachePolicy {

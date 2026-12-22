@@ -434,19 +434,30 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
     ] {
         root.mkdir(path);
     }
+    // Slow file creation and ignored writes can span the watcher's one-second
+    // maximum debounce. Keep them out of the burst whose exact count we check.
+    let files: Vec<_> = (0..80)
+        .map(|index| {
+            fs::File::create(root.0.join(format!("src/file-{index}.ts"))).expect("create source")
+        })
+        .collect();
     let mut daemon = Daemon::new();
     daemon.watch(1, &root.0);
     daemon.watch(2, &other.0);
     // Drain setup events (macOS FSEvents can deliver pre-watch mkdirs asynchronously).
     let _ = daemon.changed_for(Duration::from_millis(800));
     for index in 0..80 {
-        root.write(&format!("src/file-{index}.ts"), "export {}\n");
         root.write(".git/index.lock", "noise");
         root.write(&format!("node_modules/a/file-{index}.js"), "noise");
         root.write(
             &format!(".poracode/worktrees/topic/src/file-{index}.ts"),
             "noise",
         );
+    }
+    let noise = daemon.changed_for(Duration::from_millis(500));
+    assert!(noise.is_empty(), "{noise:?}");
+    for mut file in files {
+        file.write_all(b"export {}\n").expect("write source");
     }
     root.write(".git/refs/heads/main", "ref-change\n");
     let messages = daemon.changed_for(Duration::from_millis(1000));

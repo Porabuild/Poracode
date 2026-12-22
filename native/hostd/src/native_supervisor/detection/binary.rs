@@ -958,7 +958,8 @@ pub fn extract_semver_like(text: &str) -> Option<String> {
     for token in text.split_whitespace() {
         let cleaned = token
             .trim_start_matches('v')
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-')
+            .trim_end_matches('.');
         let parts: Vec<&str> = cleaned.split('.').collect();
         if parts.len() >= 2 && !parts[0].is_empty() && parts[0].chars().all(|c| c.is_ascii_digit())
         {
@@ -972,6 +973,22 @@ pub fn extract_semver_like(text: &str) -> Option<String> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_sentence_punctuation_after_cli_versions() {
+        assert_eq!(
+            extract_semver_like(
+                "GitHub Copilot CLI 1.0.129.\nRun 'copilot update' to check for updates."
+            )
+            .as_deref(),
+            Some("1.0.129")
+        );
+        assert_eq!(
+            extract_semver_like("v1.0.129-beta.2.").as_deref(),
+            Some("1.0.129-beta.2")
+        );
+    }
+
     #[test]
     fn probe_pipe_holder_fixture() {
         match std::env::var("PORACODE_PROBE_PIPE_FIXTURE").as_deref() {
