@@ -1474,6 +1474,10 @@ and never evaluate query responses as code.
 
 ### 7.2 Explicit managed user service
 
+These commands are the `server.cjs` ones (`node lib/server.cjs service …`). The
+native `poracode service` has only `status` and `uninstall` (`--root`, `--json`);
+`poracode up` installs and starts the native service.
+
 ```sh
 poracode --base-dir /absolute/profile service install --prefix /absolute/installed-prefix
 poracode --base-dir /absolute/profile service status --prefix /absolute/installed-prefix --json
@@ -1515,8 +1519,8 @@ effects; the CLI does not parse `launchctl print`. Native enablement overrides
 are reported as unknown, rather than inferred from the saved plist. The existing
 manual service recipes in section 4 are separate from this registration.
 
-The service runs the verified release selected by `current`, with an explicit
-profile selection, and an optional absolute `--config` path supplied
+The service runs the Node.js recorded at installation with `server.cjs` from
+the release selected by `current`, with an explicit profile selection, and an optional absolute `--config` path supplied
 at installation. Run installation using native Node.js; an Electron-hosted CLI is
 refused before registration because its run-as-node mode is not persisted.
 With no explicit config, the usual namespace configuration
