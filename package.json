@@ -246,7 +246,7 @@
     "@vitest/coverage-v8": "5.1.0",
     "acorn": "^8.19.0",
     "babel-plugin-react-compiler": "1.0.0",
-    "bun": "1.4.4-canary.20261109.1",
+    "bun": "1.5.0",
     "concurrently": "^10.0.7",
     "cross-env": "^10.1.0",
     "electron": "45.3.2",
@@ -318,7 +318,7 @@
   "engines": {
     "node": ">=26.13.0"
   },
-  "packageManager": "bun@1.4.4-canary.20261109.1",
+  "packageManager": "bun@1.5.0",
   "packageExtensions": {
     "@heroui/react@3.2.4": {
       "dependencies": {
@@ -343,7 +343,7 @@
   },
   "patchedDependencies": {
     "@legendapp/list@3.3.3": "patches/@legendapp__list@3.3.3.patch",
-    "bun@1.4.4-canary.20261109.1": "patches/bun@1.4.4-canary.20261109.1.patch",
+    "bun@1.5.0": "patches/bun@1.5.0.patch",
     "micromark-extension-math-extended@3.2.2": "patches/micromark-extension-math-extended@3.2.2.patch",
     "monaco-editor@0.57.0": "patches/monaco-editor@0.57.0.patch",
     "@expo/hub-client@1.12.2": "patches/@expo%2Fhub-client@1.12.2.patch"

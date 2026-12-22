@@ -5,12 +5,13 @@ import { delimiter, dirname, join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const commands = {
-  typecheck: [[process.execPath, "check", "-p", "tsconfig.json"]],
+  typecheck: [[process.execPath, "check", "--no-script", "-p", "tsconfig.json"]],
   lint: [
-    [process.execPath, "lint", "--deny-warnings", "."],
+    [process.execPath, "lint", "--no-script", "--deny-warnings", "."],
     [
       process.execPath,
       "lint",
+      "--no-script",
       "--type-aware",
       "--deny-warnings",
       "-c",
@@ -18,7 +19,7 @@ const commands = {
       ".",
     ],
   ],
-  "fmt:check": [[process.execPath, "fmt", "--check"]],
+  "fmt:check": [[process.execPath, "fmt", "--no-script", "--check"]],
   "build:renderer": [
     ["node", join(dirname(require.resolve("vite/package.json")), "bin/vite.js"), "build"],
   ],
@@ -36,14 +37,7 @@ if (Object.hasOwn(commands, task)) {
       pathToFileURL(join(import.meta.dirname, "heavy-run-gate.mjs")).href
     );
     for (const [executable, ...command] of commands[task]) {
-      const status = await runGated(executable, [...command, ...args], {
-        env: {
-          ...process.env,
-          ...(executable === process.execPath && command[0] !== "run"
-            ? { npm_lifecycle_event: command[0] }
-            : {}),
-        },
-      });
+      const status = await runGated(executable, [...command, ...args]);
       if (status !== 0) process.exit(status);
     }
     process.exit(0);

@@ -400,7 +400,7 @@ Before selecting a reference implementation, apply the [cross-provider integrati
   `PREFERRED_MODEL` entry, or use its detected-model fallback when no model is
   universally available (the test skips when the CLI is not installed).
 - Run `bun run typecheck`, `bun run lint`, targeted `bun run vitest run`, and
-  `bun run cross-env npm_lifecycle_event=fmt bun fmt --check <changed paths>`.
+  `bun fmt --no-script --check <changed paths>`.
 
 ### Capability-specific
 
