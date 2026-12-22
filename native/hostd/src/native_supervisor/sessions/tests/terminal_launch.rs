@@ -424,7 +424,8 @@ fn a_hooked_cli_reports_its_state_to_the_host() {
 /// The fake CLI is a batch file on Windows, which a shell would re-parse.
 #[test]
 fn a_launch_prompt_is_an_argument_unless_a_shell_would_reparse_it() {
-    let (h, cli) = fake_provider("gemini");
+    // Windows types the prompt, and a CLI that is already gone fails the start.
+    let (h, cli) = scripted_provider("gemini", "set /p LINE=", "");
     create_thread(&h, "argv", "gemini");
     let mut payload = start_payload("argv", "gemini", json!({}));
     payload["prompt"] = json!("explain this");
