@@ -263,9 +263,22 @@ pub(super) fn map_acp_session_update(
         }
         SessionUpdateKind::Other(kind) => {
             if kind == "plan"
-                && let Some(text) = update.payload.get("text").and_then(Value::as_str)
+                && let Some(entries) = update.payload["entries"]
+                    .as_array()
+                    .or_else(|| update.payload["content"]["entries"].as_array())
             {
-                mapper.emit_plan_delta(sink, text);
+                let steps = entries
+                    .iter()
+                    .map(|entry| {
+                        let status = match entry["status"].as_str() {
+                            Some("completed") => "completed",
+                            Some("in_progress") => "in_progress",
+                            _ => "pending",
+                        };
+                        json!({"step": entry["content"].as_str().unwrap_or_default(), "status": status})
+                    })
+                    .collect();
+                mapper.emit_plan_steps(sink, steps);
             }
         }
     }

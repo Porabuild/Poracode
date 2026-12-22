@@ -325,3 +325,46 @@ fn an_mcp_server_the_agent_cannot_take_is_reported() {
                 .is_some_and(|text| text.ends_with("without them: poracode."))
     }));
 }
+
+#[test]
+fn an_acp_plan_shows_its_steps() {
+    let cases = format!(
+        r#"{ACP_HANDSHAKE}
+    *'"method":"session/prompt"'*)
+      for status in in_progress completed; do
+        printf '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"plan","entries":[{{"content":"ship","priority":"high","status":"%s"}}]}}}}}}\n' "$status"
+      done
+      reply '"result":{{"stopReason":"end_turn"}}' ;;
+"#
+    );
+    let agent = agent("qwen", &cases, |_| {});
+    assert_eq!(agent.turn("one"), "completed");
+    let plan: Vec<_> = agent
+        .sink
+        .snapshot()
+        .into_iter()
+        .filter(|event| {
+            event["itemId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("plan-"))
+        })
+        .map(|event| {
+            (
+                event["type"].as_str().unwrap_or_default().to_owned(),
+                event["payload"]["steps"][0]["status"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("item.started", "in_progress"),
+        ("item.updated", "completed"),
+        ("item.completed", ""),
+    ];
+    assert_eq!(
+        plan,
+        expected.map(|(kind, status)| (kind.to_owned(), status.to_owned()))
+    );
+}

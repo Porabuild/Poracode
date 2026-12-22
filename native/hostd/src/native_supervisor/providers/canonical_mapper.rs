@@ -283,6 +283,32 @@ impl CanonicalTurnMapper {
         }
     }
 
+    /// Replaces the open plan with a whole step list. A finished list closes it.
+    pub(super) fn emit_plan_steps(&mut self, sink: &dyn ProviderEventSink, steps: Vec<Value>) {
+        let done = !steps.is_empty() && steps.iter().all(|step| step["status"] == "completed");
+        let payload = json!({ "steps": steps });
+        let (item_id, event) = match &self.open_plan_item_id {
+            Some(id) => (id.clone(), "item.updated"),
+            None => {
+                self.split_after_user_message(sink);
+                self.close_assistant(sink);
+                self.close_reasoning(sink);
+                (format!("plan-{}", Uuid::new_v4()), "item.started")
+            }
+        };
+        sink.on_runtime_event(json!({
+            "type": event,
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "itemType": "plan",
+            "payload": payload,
+        }));
+        self.open_plan_item_id = Some(item_id);
+        if done {
+            self.close_plan(sink);
+        }
+    }
+
     pub(super) fn close_plan(&mut self, sink: &dyn ProviderEventSink) {
         if let Some(item_id) = self.open_plan_item_id.take() {
             sink.on_runtime_event(json!({
