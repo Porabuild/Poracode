@@ -95,7 +95,7 @@ class Android37WireLabFamilyInstrumentedTest {
 
     @org.junit.After
     fun tearDown() {
-        launchedActivity?.let { instrumentation.runOnMainSync { it.finish() } }
+        launchedActivity?.let(instrumentation::finishAndAwaitDestroyed)
     }
 
     @Test
