@@ -77,12 +77,19 @@ impl ForgeService {
         )?;
         let wf: Value = serde_json::from_str(&wf_json).unwrap_or_else(|_| json!({}));
         let path = wf["path"].as_str().unwrap_or_default();
-        let head = self.git(&repo.place, &["symbolic-ref", "--short", "HEAD"])?;
-        let default_branch = Some(head)
-            .filter(ToolOutput::success)
-            .map(|head| head.stdout.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "main".to_owned());
+        // The repository's default branch, which need not be the one checked out.
+        let default_branch = self
+            .run_gh(
+                &repo,
+                &[
+                    "api",
+                    &format!("repos/{}", repo.repository),
+                    "--jq",
+                    ".default_branch",
+                ],
+            )?
+            .trim()
+            .to_owned();
         let ref_name = params["ref"].as_str().unwrap_or(&default_branch).to_owned();
         let yaml_text = if !path.is_empty() {
             let content_json = self

@@ -412,6 +412,28 @@ fn actions_pick_the_account_that_can_see_the_repository() {
 }
 
 #[test]
+fn a_workflow_is_read_from_the_default_branch_not_the_checkout() {
+    let (service, _runtime, _dir) = fake(|_, invocation| {
+        if invocation.program == "git" {
+            return github_git(invocation);
+        }
+        match invocation.args.get(1).map(String::as_str) {
+            Some("repos/acme/app") => ok("trunk\n"),
+            Some("repos/acme/app/actions/workflows/3") => ok(r#"{"path": "ci.yml"}"#),
+            _ => ok("{}"),
+        }
+    });
+    let result = service
+        .dispatch(
+            "ghGetWorkflowDefinition",
+            &json!({ "projectLocation": wsl_project(), "workflowId": 3 }),
+        )
+        .unwrap();
+    assert_eq!(result["definition"]["defaultBranch"], "trunk");
+    assert_eq!(result["definition"]["ref"], "trunk");
+}
+
+#[test]
 fn a_clone_uses_the_account_that_listed_the_repository() {
     let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
     service
