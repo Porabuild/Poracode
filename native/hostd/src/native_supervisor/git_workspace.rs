@@ -403,6 +403,7 @@ mod status;
 mod sync;
 mod transfer;
 mod watcher;
+pub(crate) use watcher::strip_windows_verbatim;
 mod worktrees;
 
 use super::wsl::{location_unc_path, wsl_drvf_to_windows_path};

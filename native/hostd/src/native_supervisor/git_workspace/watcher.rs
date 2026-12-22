@@ -58,7 +58,9 @@ pub(super) enum WatcherInput {
     Wake,
 }
 
-pub(super) fn strip_windows_verbatim(path: &Path) -> PathBuf {
+/// Windows `canonicalize` returns a `\\?\` path. Saved projects and most tools
+/// use the plain form.
+pub(crate) fn strip_windows_verbatim(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let raw = path.to_string_lossy();
