@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
@@ -19,21 +20,19 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.Until
 import com.poracode.app.session.richchat.RichChatOperationFailure
 import com.poracode.app.wirelab.AwaitTimeoutException
 import com.poracode.app.wirelab.WireLabArgs
 import com.poracode.app.wirelab.WireLabControl
 import com.poracode.app.wirelab.assertObserved
 import java.io.FileInputStream
-import java.util.regex.Pattern
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -103,24 +102,7 @@ class Android37WireLabJourneyInstrumentedTest {
         waitForText(context.getString(R.string.local_network_permission_title))
         compose.onNodeWithText(context.getString(R.string.local_network_permission_continue))
             .performClick()
-        val denyByResource = By.res(Pattern.compile(".*:id/permission_deny_button"))
-        val denyByText = By.text(Pattern.compile("(?i)don.?t allow|deny"))
-        val denyFromResource = device.wait(Until.findObject(denyByResource), 5_000)
-        val denySelector = if (denyFromResource != null) denyByResource else denyByText
-        val deny = denyFromResource ?: device.wait(Until.findObject(denyByText), 5_000)
-        assertNotNull("Android 17 local-network denial action was not shown", deny)
-        deny!!.click()
-        if (!device.wait(Until.gone(denySelector), 5_000)) {
-            // API 37's software-rendered permission controller occasionally
-            // accepts UiObject2.click() without dispatching it. Back dismisses
-            // the still-visible denial dialog and returns the same denied
-            // permission result to the pending Activity Result callback.
-            device.pressBack()
-            assertTrue(
-                "Android 17 local-network permission dialog did not dismiss",
-                device.wait(Until.gone(denySelector), 5_000),
-            )
-        }
+        device.denyLocalNetworkPermission()
         waitForText(context.getString(R.string.local_network_permission_denied_title))
         assertEquals(
             "denial blocks all production discovery I/O",
@@ -297,7 +279,6 @@ class Android37WireLabJourneyInstrumentedTest {
             interruptBefore + 1,
             control.operationCount("primary", "route:thread-interrupt"),
         )
-        val historyBeforeConfirmation = control.operationCount("primary", "route:thread-history")
         // Quiescence gate: the refresh control stays disabled while the
         // interrupt op is still settling app-side (and refreshSelectedThread
         // no-ops while a history op is active), so a click swallowed by the
@@ -311,16 +292,16 @@ class Android37WireLabJourneyInstrumentedTest {
         ).performClick()
         compose.waitUntil(15_000) {
             runCatching {
-                compose.onNode(sheetActionRow(refreshLabel)).assertIsEnabled()
+                compose.onNode(sheetActionRow(refreshLabel)).assertIsDisplayed().assertIsEnabled()
             }.isSuccess
         }
-        compose.onNode(sheetActionRow(refreshLabel)).performClick()
-        control.waitUntilOperationCount(
-            "primary",
-            "route:thread-history",
-            historyBeforeConfirmation + 1,
-            20_000L,
-        )
+        val historyBeforeConfirmation = control.operationCount("primary", "route:thread-history")
+        compose.onNode(sheetActionRow(refreshLabel)).performSemanticsAction(SemanticsActions.OnClick) { click ->
+            assertTrue("Refresh transcript must accept the click", click())
+        }
+        compose.waitUntil(20_000L) {
+            control.operationCount("primary", "route:thread-history") > historyBeforeConfirmation
+        }
         compose.onNodeWithContentDescription(context.getString(R.string.rich_chat_back)).performClick()
 
         // PHASE 6 — background/foreground reconnect from the retained cursor.

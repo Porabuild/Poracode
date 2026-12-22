@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -131,16 +132,7 @@ class Android37MultihostInstrumentedTest {
         compose.onNodeWithText("Allow local network access?").assertIsDisplayed()
         compose.onNodeWithText("Continue").performClick()
 
-        val device = UiDevice.getInstance(instrumentation)
-        val deny = device.wait(
-            Until.findObject(By.res(Pattern.compile(".*:id/permission_deny_button"))),
-            5_000,
-        ) ?: device.wait(
-            Until.findObject(By.text(Pattern.compile("(?i)don.?t allow|deny"))),
-            5_000,
-        )
-        assertNotNull("System local-network deny action was not shown", deny)
-        deny.click()
+        UiDevice.getInstance(instrumentation).denyLocalNetworkPermission()
 
         waitForText("Local network access denied")
         compose.onNodeWithText("Local network access denied").assertIsDisplayed()
@@ -270,4 +262,19 @@ class Android37MultihostInstrumentedTest {
             input.readBytes().toString(Charsets.UTF_8)
         } }
     }
+}
+
+internal fun UiDevice.denyLocalNetworkPermission() {
+    val byId = By.res(Pattern.compile(".*:id/permission_deny_button"))
+    val byText = By.text(Pattern.compile("(?i)don.?t allow|deny"))
+    val button = wait(Until.findObject(byId), 5_000)
+    val selector = if (button != null) byId else byText
+    val deny = button ?: wait(Until.findObject(byText), 5_000)
+    assertNotNull("Android 17 local-network denial action was not shown", deny)
+    // The permission window's input sink can drop coordinate taps during its entrance.
+    assertTrue(
+        "System Deny button rejected the click",
+        deny!!.accessibilityNodeInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK),
+    )
+    assertTrue("Permission dialog did not dismiss", wait(Until.gone(selector), 5_000))
 }
