@@ -412,10 +412,7 @@ impl AppControlsMcpServer {
                             "name": spec.name,
                             "description": spec.description,
                             "inputSchema": spec.input_schema,
-                            "annotations": {
-                                "readOnlyHint": spec.read_only,
-                                "destructiveHint": !spec.read_only,
-                            }
+                            "annotations": super::annotations::annotations(spec.name, spec.read_only),
                         })
                     })
                     .collect();

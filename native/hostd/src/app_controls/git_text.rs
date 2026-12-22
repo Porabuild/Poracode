@@ -203,7 +203,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             name,
             "git",
             description,
-            true,
+            false,
             false,
             object(required, properties),
         )

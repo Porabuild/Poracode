@@ -44,6 +44,7 @@ mod workspaces;
 mod worktrees;
 
 mod access;
+mod annotations;
 mod args;
 mod catalog;
 mod catalog_order;

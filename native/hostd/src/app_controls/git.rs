@@ -329,7 +329,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     let side_chars = json!({ "type": "integer", "minimum": 2, "maximum": SIDE_MAX_CHARS, "default": SIDE_DEFAULT_CHARS });
     let offset = json!({ "type": "integer", "minimum": 0 });
     vec![
-        read(
+        // Old hints: a status or diff can run repository-configured programs.
+        write(
             "git_status",
             "Read the calling checkout's branch, head SHA, ahead/behind and staged/unstaged changes. Use include: [] for compact status, or include: ['headFiles'] to also list files changed by that commit in one call. Omitting include adds all branches and worktrees. Read-only.",
             true,
@@ -338,7 +339,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "include": { "type": "array", "items": { "type": "string", "enum": ["branches", "worktrees", "headFiles"] } },
             }),
         ),
-        read(
+        write(
             "git_diff",
             "Show uncommitted changes as a unified diff. For committed changes discover git_range_diff and git_log. Pass filePath for one file (set staged to diff the staged copy), or omit it for every changed file. Output is capped at 80000 characters (truncation is flagged). Read-only.",
             true,
