@@ -306,6 +306,7 @@ pub(super) fn handle_control_connection(
             false,
         )
     } else {
+        let watch = stream.try_clone().ok();
         dispatch_control_operation(
             &parsed,
             config,
@@ -315,6 +316,7 @@ pub(super) fn handle_control_connection(
             receipts,
             on_admit,
             stop,
+            &|| watch.as_ref().is_some_and(caller_closed),
         )
     };
     if invalid_envelope {
@@ -517,6 +519,7 @@ pub(super) fn dispatch_control_operation(
     receipts: &ControlReceiptCache,
     on_admit: Option<&AdmitCallback>,
     stop: &Arc<AtomicBool>,
+    caller_gone: &dyn Fn() -> bool,
 ) -> (Value, bool, bool) {
     let now = now_ms();
     let existing = {
@@ -780,9 +783,13 @@ pub(super) fn dispatch_control_operation(
             (res, false)
         }
         "admin" => {
+            // A held command (a CLI run or a sign-in) lasts only as long as
+            // its caller's connection.
             let active_guard = || {
                 if stop.load(Ordering::SeqCst) {
                     Err("Host control server is stopping.".to_owned())
+                } else if caller_gone() {
+                    Err("The caller closed its control request.".to_owned())
                 } else {
                     Ok(())
                 }
@@ -812,6 +819,18 @@ pub(super) fn dispatch_control_operation(
 
     finish_receipt(&entry, outcome.clone());
     (outcome, false, false)
+}
+
+/// Whether the client closed its side. It sends one request and then only
+/// waits, so an end of stream means nobody is waiting for the reply.
+fn caller_closed(stream: &TcpStream) -> bool {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    // Nothing is read from the stream after its request.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1)));
+    match stream.peek(&mut [0]) {
+        Ok(read) => read == 0,
+        Err(error) => !matches!(error.kind(), WouldBlock | TimedOut | Interrupted),
+    }
 }
 
 pub(super) fn finish_receipt(entry: &ControlReceiptEntry, outcome: Value) {
@@ -972,4 +991,34 @@ pub(super) fn write_control_status(stream: &mut TcpStream, status: u16) {
             .as_bytes(),
     );
     let _ = stream.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    use super::caller_closed;
+
+    #[test]
+    fn a_waiting_caller_is_open_until_it_closes_its_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let mut client = TcpStream::connect(address).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        assert!(!caller_closed(&server));
+        client.write_all(b"x").expect("write");
+        assert!(!caller_closed(&server));
+        drop(client);
+        let other = TcpStream::connect(address).expect("connect");
+        let (idle, _) = listener.accept().expect("accept");
+        drop(other);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !caller_closed(&idle) {
+            assert!(Instant::now() < deadline, "close was not observed");
+        }
+    }
 }
