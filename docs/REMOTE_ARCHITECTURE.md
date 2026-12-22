@@ -63,8 +63,10 @@ authorization.
 This is the intended authority split. Desktop and standalone hosts share one
 owned `.host-v1` data root (automatic journaled promotion on first managed
 launch), bind modes `loopback`/`lan`/`tailnet`, optional TLS with Electron/native
-certificate pinning, rotating refresh tokens, and a Host-header gate. Gap: the
-Rust remote server writes no remote audit log. The listener starts after owner admission; attach mode is a first-class
+certificate pinning, rotating refresh tokens, and a Host-header gate.
+Security-relevant remote events are written to `<root>/remote-audit.jsonl`
+(`native/hostd/src/remote_audit.rs`). The listener starts after owner
+admission; attach mode is a first-class
 renderer flavor. See [Host ownership and local control](HOST_OWNERSHIP.md) for
 `PORACODE_BASE_DIR`, the authenticated pairing command, and the host-control
 protocol.

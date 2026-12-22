@@ -8,7 +8,9 @@ MCP, and hook-runtime subsystems are in [Provider Runtime](provider-runtime.md).
 ## Provider Isolation — Hard Rules
 
 Shared code is code that is not inside one provider's own module
-(`native/hostd/src/native_supervisor/providers/<kind>.rs`,
+(`native/hostd/src/native_supervisor/providers/<kind>.rs` and its `<kind>_*.rs`
+siblings, `providers/terminal/<kind>.rs`,
+`native/hostd/src/agent_profiles/<kind>.rs`,
 `native/crates/poracode-supervisor/src/<kind>_client.rs`,
 `src/supervisor/agents/<kind>/` or `src/renderer/components/providers/<kind>/`).
 It belongs to every provider equally, so a change made there for one agent is a
@@ -56,11 +58,15 @@ Existing extension points built on the same pattern:
   catalog text into a numeric hint plus a localized explanation; the shared
   picker never parses vendor pricing formats.
 
+Terminal launches compose a `TerminalProvider` per provider
+(`providers/terminal/<kind>.rs`). ACP mode mapping (`ModeProfile`) and MCP
+quirks (`McpAssumption`) are registered in `providers/acp_profiles.rs`.
+
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering
 profiles, dropped-session recovery) were deleted with the Node supervisor, and
-the Rust host has no general form of them. Check the provider module before
-relying on a behavior one of them used to provide.
+the Rust host has no general form of them beyond the two above. Check the
+provider module before relying on a behavior one of them used to provide.
 
 If none of the three fits, add a new hook with a capability-shaped name and
 document it here — not a branch.
@@ -119,10 +125,11 @@ for the Node sidecar code. A provider consists of these parts:
   for providers that do not use the shared `acp_client.rs`.
 - **Session mapping** — `ProviderSessionHandle` and `ProviderEventSink`; events
   must match `src/shared/contracts/runtimeEvent.ts`.
-- **Terminal presentation** — argv and environment in
-  `native_supervisor/sessions/launch.rs`; status comes from hook plugins and
-  process events. Gap: the Rust host has no per-provider terminal-output status
-  heuristics or OSC status parsing.
+- **Terminal presentation** — a `TerminalProvider` in
+  `native_supervisor/providers/terminal/<kind>.rs`, listed in
+  `terminal_provider` (`providers/terminal.rs`): argv and environment, session
+  ids, MCP and hook attachment, output status rules and OSC parsing, and the
+  launch prompt. `sessions/launch.rs` composes it.
 - **Session import** — `session_roots` and `session_ext` on the detection spec.
   `listImportableSessions` scans only inside those roots and writes nothing to
   provider homes. Remote clients import with the host's `import-session` thread
@@ -204,8 +211,8 @@ Before selecting a reference implementation, apply the [cross-provider integrati
   - **Often missed — `base_spawn_env`:** if the CLI runs a background
     self-updater (or another opt-out-able side effect) on spawn, declare the
     opt-out env here.
-- Build launch and resume argv: pass a trust/skip-prompt flag so the PTY never
-  blocks.
+- Build launch and resume argv in `providers/terminal/<kind>.rs`: pass a
+  trust/skip-prompt flag so the PTY never blocks.
 - Add the protocol client and session mapping for a structured (GUI) session,
   with Rust tests beside them.
 
@@ -247,12 +254,12 @@ Before selecting a reference implementation, apply the [cross-provider integrati
 
 - ACP/structured GUI session → an ACP manifest or protocol client, plus
   `presentation_modes` on the detection spec.
-- L1 hook plugin → a `plugin/` dir under `src/supervisor/agents/<kind>/` with
-  `plugin.json` and a declarative hook-spec.json, and `hook_plugin_dir_name` on
-  the detection spec. See the command and deployment details in
+- Status hooks for terminal launches → a `plugin/` dir under
+  `src/supervisor/agents/<kind>/` with `plugin.json` and a declarative
+  hook-spec.json, and `takes_hooks` plus `attach` on the `TerminalProvider`. See
   [Provider Runtime](provider-runtime.md#hook-runtime-resolution).
 
-For an ACP provider with a hook plugin, see `commandcode`. Use detected presentation capabilities rather than assuming a provider is terminal-only.
+For launch hooks, see `providers/terminal/qoder.rs`. Use detected presentation capabilities rather than assuming a provider is terminal-only.
 
 ## Giving a Provider Multiple Profiles
 
@@ -267,8 +274,12 @@ Generic code already handles profiles (sealing settings writer,
 profile list UI, `removeAgentInstance` cleanup). The host probes each instance
 with its driver's detection spec and applies its environment, binary, args and
 home at launch (`native_supervisor/sessions/launch_profile.rs`). Adding profiles
-is three declarations:
+is four declarations:
 
+- **Host driver** — a `ProfileDriver` in
+  `native/hostd/src/agent_profiles/<kind>.rs`, listed in `PROFILE_DRIVERS`. It
+  mirrors the shared contract and validates the profile's config and
+  credential variable.
 - **Register the driver** — add `{ driver: "<id>" }` (plus `credentialEnvVar`
   when the provider authenticates with a single secret) to
   `AGENT_PROFILE_DRIVERS` in `src/shared/contracts/agentProfiles.ts`.

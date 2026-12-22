@@ -202,7 +202,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Runtime inline image blobs**
   - Version constant: Migration 72 (`forward-only`); `native/hostdb-writer/src/writer/cluster2.rs` `$poracodeInlineImageBlob: 1` stub + `runtime_inline_image_blobs` / `thread_runtime_item_image_refs`
   - Mirrored copies / consumers: `native/hostdb-writer/src/reader/inline_images.rs`, `export_session.rs`, `transfer_import.rs`, `migrations/transforms.rs`; wire `RemoteImageRef`
-  - Old artifacts: Canonical >= 8 KiB inline images are externalized losslessly and tracked in `thread_runtime_item_image_refs`; smaller or non-canonical strings remain inline, and untrusted stubs without a ref row stay inert JSON. Gap: the native remote server does not produce `RemoteImageRef`.
+  - Old artifacts: Canonical >= 8 KiB inline images are externalized losslessly and tracked in `thread_runtime_item_image_refs`; smaller or non-canonical strings remain inline, and untrusted stubs without a ref row stay inert JSON. The native remote server produces `RemoteImageRef` on bounded history pages and item reads (`native/hostdb-writer/src/reader/inline_images.rs`) and serves the bytes from `http_v3/workspace.rs`; live runtime events carry images inline.
 - **Crossagents provider marker**
   - Version constant: `src/shared/contracts/runtimeEvent.ts` `toolCallPayloadSchema.crossagentProvider` (optional `z.string().min(1)`)
   - Mirrored copies / consumers: Persisted runtime items; remote runtime-event stream; renderer sub-agent tiles
@@ -236,9 +236,9 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Each store's normalizer
   - Old artifacts: Tolerant parsing; an incompatible change needs a migration or a new version field plus legacy handling.
 - **Plugin catalogs and service accounts**
-  - Version constant: `native/hostd/src/native_supervisor/skills_plugins.rs` `PLUGIN_CATALOG_STORE_VERSION` (3), `PLUGIN_ACCOUNT_STORE_VERSION` (1); `src/shared/contracts/pluginCatalog.ts` receipt `formatVersion` (1)
+  - Version constant: `native/hostd/src/native_supervisor/skills_plugins.rs` `PLUGIN_CATALOG_STORE_VERSION` (3); `skills_plugins/accounts.rs` `STORE_VERSION` (1, `plugin-accounts.json`); `src/shared/contracts/pluginCatalog.ts` receipt `formatVersion` (1)
   - Mirrored copies / consumers: Package swaps use a version-1 `plugin-install-transaction.json` journal
-  - Old artifacts: Artwork uses a separate read-only `pluginCatalog` action with inner version 1; older peers reject the unknown action and the UI retains its fallback. Artwork is a PNG of at most 24 KiB read on request, never persisted. Catalog store v3 adds the authored `category` to catalog entries; v1 and v2 are read in memory and the next mutation persists v3. Gap: v1 no longer registers missing default marketplaces. A v2 snapshot keeps entries readable without a re-fetch; they stay uncategorized until the source is refreshed. Future catalog versions are refused without overwrite. Gap: a future `plugin-accounts.json` is read as empty and the next write replaces it; swap recovery preserves the previous package; receipts retain source provenance.
+  - Old artifacts: Artwork uses a separate read-only `pluginCatalog` action with inner version 1; older peers reject the unknown action and the UI retains its fallback. Artwork is a PNG of at most 24 KiB read on request, never persisted. Catalog store v3 adds the authored `category` to catalog entries; v1 and v2 are read in memory and the next mutation persists v3. Gap: v1 no longer registers missing default marketplaces. A v2 snapshot keeps entries readable without a re-fetch; they stay uncategorized until the source is refreshed. Future catalog versions are refused without overwrite. A damaged or future-version `plugin-accounts.json` fails reads and is not written over; swap recovery preserves the previous package; receipts retain source provenance.
 - **MCP OAuth credentials**
   - Version constant: `native/hostd/src/native_supervisor/mcp/oauth_store.rs` `VERSION` (1)
   - Mirrored copies / consumers: Supervisor MCP and plugin-account authorization
@@ -283,6 +283,10 @@ back to local probes or deterministic tinted monograms when absent.
   - Version constant: `src/shared/contracts/experiment.ts` `EXPERIMENT_STORE_VERSION` (1)
   - Mirrored copies / consumers: Host writer `native/hostdb-writer/src/writer/experiment.rs`; renderer `experimentStore.ts` is memory-only
   - Old artifacts: Migrate in the host authority.
+- **PR watch review scope**
+  - Version constant: `src/shared/contracts/forge.ts` `forgeReviewScopeSchema.version` (1), `review_scope` column of the PR watch rows
+  - Mirrored copies / consumers: `native/hostd/src/db/pr_watches.rs`, `durable/pr_watch.rs` and `durable/pr_watch/check.rs`
+  - Old artifacts: A scope of another version is reported as `reviewScopeUnsupported`; the watch neither saves nor runs over it.
 - **Durable package-install pins**
   - Version constant: `src/supervisor/runtime/packageInstallPin.ts` `PACKAGE_INSTALL_PIN_FILE_VERSION` (1)
   - Mirrored copies / consumers: `packageInstallPinsPath` in `src/shared/poracodePaths.ts`; provider claims such as `cursor/sdkInstallPin.ts`
@@ -325,7 +329,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: Format 1 stays readable and `fencingEpoch` is an additive integer. `.host-fencing-epoch` survives owner release, starts at 1 when absent, and advances before serving; a present but unparsable counter refuses acquisition instead of reusing an epoch. The SQLite owner lease remains the authority, and `.host-owner.json` is removed on release.
 - **Host credentials, import, keys**
   - Version constant: `src/shared/hostOwnership/` `HOST_CREDENTIAL_STATE_VERSION`, `HOST_IMPORT_RECEIPT_VERSION`, `HOST_KEY_ADOPTION_OFFER_VERSION`, `HOST_KEY_ADOPTION_PROTOCOL_VERSION` (all 1)
-  - Mirrored copies / consumers: `hostCredentialState.ts`, `stageHostImport.ts`, `nativeSecretKey.ts`
+  - Mirrored copies / consumers: `hostCredentialState.ts`, `stageHostImport.ts`, `nativeSecretKey.ts`; `native/hostd/src/secret_keyring.rs` reads `host-credentials.json` and creates `secret-key.headless` only for a root with neither
   - Old artifacts: Malformed, cross-mode, or foreign-version state is refused, never silently converted.
 - **Credential migration journal**
   - Version constant: `src/shared/hostOwnership/credentialMigrationJournal.ts` `CREDENTIAL_MIGRATION_FORMAT_VERSION` (1), `CREDENTIAL_MIGRATION_RECORD_FORMAT_VERSION` (1), `credential-migration.json` (`formatVersion: 1`)
@@ -352,13 +356,13 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Legacy and current CLI installers, service registration and profile selection
   - Old artifacts: Format 2 pins source and destination profiles and builds. Completed format 1 remains readable; interrupted format 1, unknown and malformed records are preserved and refused. Service registration formats remain unchanged.
 - **Host review viewed marks**
-  - Version constant: `native/hostd/src/native_supervisor/forges.rs`, `review-viewed-files.json` (no version field)
+  - Version constant: `native/hostd/src/native_supervisor/forges/review_store.rs` `DOCUMENT_VERSION` (1), `review-viewed-files.json`
   - Mirrored copies / consumers: Desktop, PWA and native clients use scoped forge procedures; GitHub owns its native marks
-  - Old artifacts: The store is a JSON map of path/fingerprint pairs per review. Gap: the Rust host does not read or write the version-1 document of the TypeScript store, and treats an unreadable file as empty.
+  - Old artifacts: The `{version: 1, reviews}` document that earlier releases wrote, holding path/fingerprint pairs per review. A file without `version`, written by early native hosts, reads as empty. A damaged or other-version file is refused and not written over.
 - **Host review guides**
-  - Version constant: `native/hostd/src/native_supervisor/forges.rs`, `review-guides.json`; `src/shared/contracts/forge.ts` `forgeReviewGuideSchema.version` (1)
+  - Version constant: `native/hostd/src/native_supervisor/forges/review_store.rs` `DOCUMENT_VERSION` (1), `review-guides.json`; `src/shared/contracts/forge.ts` `forgeReviewGuideSchema.version` (1)
   - Mirrored copies / consumers: Authorized clients of the same host/repository; generated remote-v3 bindings
-  - Old artifacts: The Rust host returns a stored guide and marks it stale when the diff hash differs. Gap: it never generates a guide, does not check the store version, and treats an unreadable file as empty.
+  - Old artifacts: The Rust host returns a stored `{version: 1, guides}` entry, always marked stale. A file without `version` reads as empty; a damaged or other-version file is refused. Gap: it never generates a guide.
 - **Offline review snapshots**
   - Version constant: iOS/Android `ForgeReviewDiskCache` version 1; PWA `src/renderer/browser/offlineReviewCache.ts` database/row version 1
   - Mirrored copies / consumers: Native disk caches and browser IndexedDB
@@ -374,7 +378,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Host workspace names**
   - Version constant: `src/shared/remote/protocol/resources.ts` (optional `workspaces` on `remoteShellSnapshotSchema`)
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, bounded shell pages
-  - Old artifacts: Additive only: protocol 14 stays. Older hosts omit the field and browser clients keep their own filing; older clients and native decoders strip it. The browser's new `explicitProjectWorkspaceIds` record in the remote-server store is additive; older apps ignore it. Fallback covered in `hostWorkspacePlacement.test.ts`. Gap: the Rust shell snapshot does not send `workspaces`.
+  - Old artifacts: Additive only: protocol 14 stays. Older hosts omit the field and browser clients keep their own filing; older clients and native decoders strip it. The browser's new `explicitProjectWorkspaceIds` record in the remote-server store is additive; older apps ignore it. Fallback covered in `hostWorkspacePlacement.test.ts`. The Rust host sends the field from its settings (`native/hostd/src/http_v3/session.rs`).
 - **Worktree base defaults and pins**
   - Version constant: `GitBranchListResult.defaultBranch` (`git.ts`); `Project.worktreeBaseBranch`, `Project.pinnedBranches` (`project.ts`; migration 69 columns)
   - Mirrored copies / consumers: Remote protocol 14 peers, generated native bindings, renderer git cache, project catalog and patch wire
@@ -398,7 +402,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Model-switch transcript divider**
   - Version constant: `src/shared/contracts/runtimeEvent.ts` (`model_switch` item, `modelSwitchItemPayloadSchema`, optional user-message `model`); optional `previousTurnModel` on `thread.ts` start payload
   - Mirrored copies / consumers: Remote protocol 15 peers, generated native bindings, persisted runtime items, TUI transcript
-  - Old artifacts: Protocol bumps 14 -> 15 (closed-enum item decoding); exact-match pairing keeps v14 clients from receiving the new rows. DB item types are open strings, so no migration: newer rows stay inert history for an older binary on the same host. The optional fields are additive; older hosts strip them and never record a divider, and pre-upgrade transcripts have no per-turn model record, so the first post-upgrade switch may start a fresh baseline. Coverage: `src/shared/remote/client.test.ts` (v14 host refused), shared rich fixtures. Gap: the Rust supervisor neither reads `previousTurnModel` nor records a divider.
+  - Old artifacts: Protocol bumps 14 -> 15 (closed-enum item decoding); exact-match pairing keeps v14 clients from receiving the new rows. DB item types are open strings, so no migration: newer rows stay inert history for an older binary on the same host. The optional fields are additive; older hosts strip them and never record a divider, and pre-upgrade transcripts have no per-turn model record, so the first post-upgrade switch may start a fresh baseline. Coverage: `src/shared/remote/client.test.ts` (v14 host refused), shared rich fixtures. The Rust supervisor reads `previousTurnModel` as the baseline for a thread it has not run and records the divider (`native/hostd/src/native_supervisor/sessions/user_message.rs`).
 - **Chunked attachment uploads**
   - Version constant: `src/shared/attachmentUpload.ts` `CHUNKED_ATTACHMENT_UPLOAD_VERSION` (1), `PARALLEL_CHUNKED_ATTACHMENT_UPLOAD_VERSION` (2), `MAX_PARALLEL_ATTACHMENT_CHUNKS` (4), capability `chunkedAttachmentUpload` in `src/shared/remote/protocol/core.ts`, routes `attachment-upload-create`/`-chunk`/`-cancel`
   - Mirrored copies / consumers: `native/hostd/src/managed_upload.rs` (`MAX_PARALLEL_CHUNKS` 4), generated remote-v3 artifacts, iOS and Android clients
@@ -424,7 +428,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: Policy4 rebuilds at owning startup; readonly/validate require readiness. Preflight future generations before writes; reject old cursors.
 - **Agent-status cache**
   - Version constant: `src/shared/agentStatusCache.ts` `STATUS_CACHE_VERSION` (94); `native/hostd/src/native_supervisor/detection/status_cache.rs` (94, oldest compatible 67)
-  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 89); `native/hostd/src/host_admin.rs` still declares 93 as its newest readable version
+  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 89); `native/hostd/src/host_admin/providers.rs` reads the same range
   - Old artifacts: Provider policies retain compatible rows; raise the minimum for shared changes. Bump both writers; test previous fixtures.
 - **Provider usage cache**
   - Version constant: `native/hostd/src/native_supervisor/usage/mod.rs` `USAGE_CACHE_VERSION` (21)
@@ -443,9 +447,9 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: `layoutVersion` in installed-agent records
   - Old artifacts: Gap: the Rust host has no repair for older layouts.
 - **Managed skill manifest**
-  - Version constant: History: `.poracode-skill.json`, written by the deleted Node supervisor
-  - Mirrored copies / consumers: `native/hostd/src/native_supervisor/skills_plugins.rs` excludes it from package digests
-  - Old artifacts: Gap: the Rust host neither writes nor reprojects managed skill manifests.
+  - Version constant: `native/hostd/src/native_supervisor/skills_plugins/manifest.rs` `VERSION` (1), `.poracode-skill.json`
+  - Mirrored copies / consumers: `skills_plugins/projection.rs` and `marketplace.rs` write it; `skills_plugins.rs` excludes it from package digests
+  - Old artifacts: The same file and version the Node host wrote, so its folders stay owned. A folder without a readable version-1 manifest is left as it is.
 - **Renderer gallery cache**
   - Version constant: `src/renderer/state/galleryCacheAdmission.ts` `GALLERY_CACHE_FORMAT_VERSION` (3)
   - Mirrored copies / consumers: Volatile
@@ -642,7 +646,7 @@ forward-only to preserve that write boundary after restart.
 
 App Controls thread transfer uses the version-1 `appThreadTransferRequestSchema`
 and `appThreadTransferReplySchema` over a desktop window's private message port.
-Gap (this and the next four paragraphs): the schemas and desktop side exist, but
+Gap (this and the next two paragraphs): the schemas and desktop side exist, but
 the Rust app-controls catalog has no tool that sends these requests.
 The distinct backend-native operation is additive. Older clients time out
 before admitting the request, and the remote transfer contract stays v1.
@@ -778,7 +782,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Old artifacts: Never rename or reuse; previously served origins stay reserved.
 - **CLI hook event protocol**
   - Version constant: `src/shared/contracts/agentEvent.ts` `PROTOCOL_VERSION` (1), `MIN_PROTOCOL_VERSION` (1); same pair in `native/crates/poracode-hook-contract/src/lib.rs`
-  - Mirrored copies / consumers: `native/poracode-hook/src/lib.rs` `HOOK_PROTOCOL_VERSION` (1), OpenCode forwarder, `native/hostd/src/managed_supervisor/hook.rs`, WSL bridge
+  - Mirrored copies / consumers: `native/poracode-hook/src/lib.rs` `HOOK_PROTOCOL_VERSION` (1), OpenCode forwarder, `native/hostd/src/lib.rs` `AGENT_EVENT_PROTOCOL_VERSION` (1), `native/hostd/src/managed_supervisor/hook.rs`, WSL bridge
   - Old artifacts: Raise the minimum only when deliberately dropping compatibility.
 - **Chrome sidebar bootstrap**
   - Version constant: `src/shared/chromeSidebarProtocol.ts` `CHROME_SIDEBAR_PROTOCOL_VERSION` (2); `chrome-extension/manifest.json` `version`
@@ -873,7 +877,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: Staged WSL helper copy
   - Old artifacts: A stale staged copy must fail the handshake.
 - **Node sidecar**
-  - Version constant: `src/supervisor/sidecar/sidecarEntry.ts` and `native/crates/poracode-supervisor/src/sidecar.rs` `SIDECAR_PROTOCOL_VERSION` (4)
+  - Version constant: `src/supervisor/sidecar/sidecarEntry.ts` and `native/crates/poracode-supervisor/src/sidecar.rs` `SIDECAR_PROTOCOL_VERSION` (5)
   - Mirrored copies / consumers: `native/hostd/src/native_supervisor/sidecar_host.rs`, `sidecarEntry.cjs`
   - Old artifacts: Exact-match handshake; the host and the bundled sidecar ship together.
 - **MCP launch helpers**
@@ -922,7 +926,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Old artifacts: Bump when the installed artifact changes.
 - **Provider hook plugins**
   - Version constant: `src/supervisor/agents/*/plugin/plugin.json` `version`
-  - Mirrored copies / consumers: `native/poracode-hook` and staged `hook-spec.json`; installer in `native/hostd/src/native_supervisor/detection_usage.rs`
+  - Mirrored copies / consumers: `native/poracode-hook` and the packaged `hook-spec.json`, attached per terminal launch (`native/hostd/src/native_supervisor/sessions/hook_launch.rs`); the host installs no plugins
   - Old artifacts: Bump the semver whenever installed files or behavior change.
 - **Bundled app plugins**
   - Version constant: `resources/plugins/*/plugin.json` `version`

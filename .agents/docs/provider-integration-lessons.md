@@ -74,7 +74,7 @@ A linked test documents an intended regression contract, not a new passing test 
 
 Each entry identifies concrete lessons and a representative code/test pair. Follow the linked files for vendor details instead of copying their flags or wire shapes into shared code.
 
-"Deleted TypeScript adapter" means the lesson was proven there and is history. Confirm it in the Rust code before relying on it: Gemini `[MODE_UPDATE]` normalization, Factory mid-turn steering, fx Fast binding, Muse child-view polling and Antigravity background-report recovery are not in the Rust host.
+"Deleted TypeScript adapter" means the lesson was proven there and is history. Confirm it in the Rust code before relying on it: Gemini `[MODE_UPDATE]` normalization, fx Fast binding, Muse child-view polling and Antigravity background-report recovery are not in the Rust host, and Factory and fx mid-turn steers are sent as a second `session/prompt` without the vendor's `_meta` mark.
 
 - **Claude (`claude`, L6/L10):** immediate SDK steering preserves live tool output; user-only and model-only skills have different invocation forms. [Runtime](../../src/supervisor/agents/claude/sdkSession.ts), [Claude integration regressions](../../tests/integration/claude-steer.integration.test.ts), [skill prompt regressions](../../src/supervisor/agents/claude/skillPrompt.test.ts).
 - **Copilot (`copilot`, L9/L10):** MCP launch/resume uses a protected `@file` and environment substitutions instead of secret-bearing argv, with staged-file cleanup (deleted TypeScript adapter).

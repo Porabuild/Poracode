@@ -43,20 +43,23 @@ must not turn provider session discovery into a second thread index.
   (`native_supervisor/sessions/follow_ups.rs`).
 - Terminal presentation stays PTY-owned. Do not add queueing or fake
   stop/steering UI to terminal-native threads.
-- Gap: the Rust ACP lane sends prompts as text blocks only; it does not convert
-  file segments into ACP resource links.
+- `providers/acp_content.rs` sends attachments and file mentions as ACP content
+  blocks: inline when the agent advertises the capability, up to
+  `INLINE_MAX_BYTES` a prompt, and as resource links otherwise.
 
 ### Client terminals
 
 Terminals that an ACP agent asks the host to run live in
 `providers/acp_terminals.rs`.
 
+A tool call that references a client terminal shows that terminal's output.
+
 ### Gaps
 
 The Node ACP stack was deleted. The Rust host does not have its stable
-text-stream snapshots, shared agent processes, command-status metadata and
-terminal correlation, prompt usage reporting, or SDK 1.x wire-compatibility
-layer.
+text-stream snapshots, shared agent processes, command-status metadata,
+matching of unreferenced terminals to command calls, prompt usage reporting, or
+SDK 1.x wire-compatibility layer.
 
 ## MCP
 
@@ -65,7 +68,8 @@ layer.
 Composer `mcpScope.terminal` declares whether the selected MCP set can be
 supplied at launch. Providers with per-launch config flags stage private files
 and attach cleanup to both launch and resume argv
-(`native_supervisor/terminal_mcp.rs`, `user_mcp.rs`). Native Windows ACLs and
+(`native_supervisor/providers/terminal/attach.rs`, `terminal_mcp.rs`,
+`user_mcp.rs`). Native Windows ACLs and
 in-distro Linux permissions protect credential-bearing files before they are
 written.
 
@@ -106,11 +110,17 @@ The `native-mcp-owned-<kind>.json` record lists the entries the host installed.
 
 ## Hook Runtime Resolution
 
-The seven command-based provider plugins use the Rust poracode-hook binary
-on native hosts and in WSL. Staging copies the executable, plugin.json and
-hook-spec.json. An installation missing the target binary or spec must be
-restaged. A missing binary fails installation before rewriting provider commands.
-No Node probe, runtime download or Electron wrapper is needed for these hooks.
+Terminal CLIs that accept hooks for one launch (`takes_hooks` in
+`providers/terminal/<kind>.rs`) get them attached at launch:
+`sessions/hook_launch.rs` runs the packaged `poracode-hook` binary with
+`agent-plugins/<provider>/hook-spec.json`, which posts events to the host's
+loopback ingress (`app_controls/hooks.rs`). Launches in WSL and launches with a
+command override get no hooks. When the binary or the spec is missing, the
+launch goes ahead without them. No Node probe, runtime download or Electron
+wrapper is needed.
+
+Gap: the host cannot install CLI hook plugins, so `installAgentHookPlugin` and
+`uninstallAgentHookPlugin` refuse.
 
 The Node sidecar uses `PORACODE_NODE_PATH` or `node` on `PATH`. Gap: the host no
 longer downloads a pinned Node runtime into a WSL distro.

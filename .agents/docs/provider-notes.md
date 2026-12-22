@@ -313,8 +313,8 @@ CLI/ACP references cannot resume and their saved history remains available.
   live; a paused snapshot would display as Paused.
 - Both Terminal and structured Chat default to Bypass permissions (`Plan` still
   selects the ACP plan mode). Signed-in ACP also advertises Smart and Ask;
-  Bypass remains the default policy. The adapter declares a `resolveMode` hook
-  for this mapping; shared ACP code has no provider-specific mode rules.
+  Bypass remains the default policy. `devin_mode` (`providers/devin.rs`) does
+  this mapping; shared ACP code has no provider-specific mode rules.
 - ACP runs only for GUI threads, because `session/new` alone does not persist a
   native session. Terminal launches use native SQLite ID discovery without
   reading transcript content; overlapping discoveries in the same cwd stay

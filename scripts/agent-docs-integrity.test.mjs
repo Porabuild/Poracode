@@ -60,8 +60,6 @@ void test("agent docs and skills have no broken local markdown links", () => {
 const ABSENT_PATHS = new Set([
   // Built and downloaded by the release workflow.
   "resources/tui/manifest.json",
-  // Named by the "Enforcement" section of agent-adapters.md, which another change rewrites.
-  "src/supervisor/agents/acp/providerIsolation.test.ts",
 ]);
 
 void test("agent docs and skills name only existing repository paths", () => {

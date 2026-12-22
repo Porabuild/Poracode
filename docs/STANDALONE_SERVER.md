@@ -1475,7 +1475,8 @@ and never evaluate query responses as code.
 ### 7.2 Explicit managed user service
 
 These commands are the `server.cjs` ones (`node lib/server.cjs service …`). The
-native `poracode service` has only `status` and `uninstall` (`--root`, `--json`);
+native `poracode service` has only `status` (`--root` or `--prefix`, `--json`)
+and `uninstall` (`--root`, `--json`);
 `poracode up` installs and starts the native service.
 
 ```sh
