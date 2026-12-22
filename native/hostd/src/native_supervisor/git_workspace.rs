@@ -7157,7 +7157,7 @@ impl GitWorkspaceService {
                     .ok_or_else(|| "source.url is required".to_owned())?;
                 exec_git_opts(
                     &parent,
-                    &["clone", url, &name],
+                    &["clone", "--", url, &name],
                     &GitExecOptions {
                         timeout: GIT_CLONE_TIMEOUT,
                         ..GitExecOptions::default()
@@ -7170,6 +7170,10 @@ impl GitWorkspaceService {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "source.nameWithOwner is required".to_owned())?;
+                // gh would read either value as an option.
+                if name_with_owner.starts_with('-') || name.starts_with('-') {
+                    return Err("The repository or folder name is not valid.".to_owned());
+                }
                 let args = vec![
                     "repo".to_owned(),
                     "clone".to_owned(),
@@ -12671,6 +12675,21 @@ mod tests {
         svc.dispatch("gitUnwatchProject", &json!({ "projectId": "proj-noise" }))
             .unwrap();
         svc.clean_shutdown();
+    }
+
+    #[test]
+    fn clone_sources_are_never_read_as_options() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let clone = |source: Value| {
+            let payload = json!({ "parentLocation": posix_loc(tmp.path()), "name": "copy", "source": source });
+            svc.dispatch("cloneRepo", &payload).unwrap_err()
+        };
+        // Without the separator git reports an unknown option instead.
+        let refused = clone(json!({ "kind": "url", "url": "--no-such-option" }));
+        assert!(refused.contains("does not exist"), "{refused}");
+        let refused = clone(json!({ "kind": "github", "nameWithOwner": "--help" }));
+        assert!(refused.contains("not valid"), "{refused}");
     }
 
     #[test]

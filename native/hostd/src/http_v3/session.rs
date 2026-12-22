@@ -1500,24 +1500,6 @@ fn read_mcp_scope(
     }
 }
 
-fn publish_remote_projects_changed(db: &EmbeddedDb, events: &crate::events::EventBus) {
-    let projects = db
-        .execute_op("read_projects", &json!({}))
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .map(|mut arr| {
-            for p in &mut arr {
-                sanitize_remote_project(p);
-            }
-            arr
-        })
-        .unwrap_or_default();
-    events.publish(json!({
-        "type": "remote-projects-changed",
-        "projects": projects,
-    }));
-}
-
 fn same_mcp_server_name(left: &str, right: &str) -> bool {
     left.trim().eq_ignore_ascii_case(right.trim())
 }
@@ -1731,8 +1713,11 @@ where
         }
         McpScope::Project(pid) => match db.edit_project_mcp_servers(pid, edit) {
             Ok(changed) => {
-                if changed {
-                    publish_remote_projects_changed(db, events);
+                if changed
+                    && let Err(message) =
+                        crate::project_commands::publish_projects_changed(db, events)
+                {
+                    eprintln!("could not announce a project change: {message}");
                 }
                 Ok(())
             }

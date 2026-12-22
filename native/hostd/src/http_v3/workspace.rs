@@ -12,7 +12,6 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use poracode_hostdb_writer::stdio::HostReply;
-use poracode_hostdb_writer::writer::now_iso;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -20,6 +19,7 @@ use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
+use crate::project_commands::{ProjectCommandError, ProjectCommands, publish_projects_changed};
 
 use super::session::sanitize_remote_project;
 use super::{V3DispatchContext, V3Request, V3Response};
@@ -2958,463 +2958,19 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
     }
 }
 
-fn derive_project_location(path: &str) -> Value {
-    if let Some(rest) = path
-        .strip_prefix("\\\\wsl.localhost\\")
-        .or_else(|| path.strip_prefix("\\\\wsl$\\"))
-    {
-        let mut parts = rest.splitn(2, '\\');
-        if let (Some(distro), Some(tail)) = (parts.next(), parts.next())
-            && !distro.is_empty()
-        {
-            let linux_path = format!("/{}", tail.replace('\\', "/"));
-            return json!({
-                "kind": "wsl",
-                "distro": distro,
-                "linuxPath": linux_path,
-                "uncPath": path,
-            });
-        }
-    }
-    let is_windows = (path.len() >= 3
-        && path.as_bytes()[0].is_ascii_alphabetic()
-        && path.as_bytes()[1] == b':'
-        && matches!(path.as_bytes()[2], b'\\' | b'/'))
-        || path.starts_with("\\\\");
-    if is_windows {
-        json!({ "kind": "windows", "path": path })
-    } else {
-        json!({ "kind": "posix", "path": path })
-    }
-}
-
-fn default_project_name_from_path(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(path)
-        .to_owned()
-}
-
-fn read_sanitized_projects(db: &crate::db::EmbeddedDb) -> Result<Vec<Value>, String> {
-    let val = db
-        .execute_op("read_projects", &json!({}))
-        .map_err(|e| e.message)?;
-    let mut projects = val.as_array().cloned().unwrap_or_default();
-    for project in &mut projects {
-        sanitize_remote_project(project);
-    }
-    Ok(projects)
-}
-
-fn read_sanitized_project(db: &crate::db::EmbeddedDb, id: &str) -> Result<Option<Value>, String> {
-    let mut val = db
-        .execute_op("read_project", &json!({ "id": id }))
-        .map_err(|e| e.message)?;
-    if val.is_null() {
-        return Ok(None);
-    }
-    sanitize_remote_project(&mut val);
-    Ok(Some(val))
-}
-
-type ProjectCommandOutcome = Result<(Option<Value>, Option<bool>), (u16, &'static str, String)>;
-
-fn execute_project_command(
-    db: &crate::db::EmbeddedDb,
-    ctx: &V3DispatchContext<'_>,
-    kind: &str,
-    body: &Value,
-) -> ProjectCommandOutcome {
-    match kind {
-        "add-existing" => {
-            let path = body
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "Project path is required.".to_owned(),
-                    )
-                })?;
-            let location = derive_project_location(path);
-            let existing = db
-                .execute_op("read_project_by_location", &json!({ "location": location }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if !existing.is_null() {
-                let mut proj = existing;
-                sanitize_remote_project(&mut proj);
-                return Ok((Some(proj), Some(false)));
-            }
-            let id = uuid::Uuid::new_v4().to_string();
-            let name = body
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| default_project_name_from_path(path));
-            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
-            let sort_order = i64::try_from(existing_count).unwrap_or(0);
-            let mut project_obj = Map::new();
-            project_obj.insert("id".to_owned(), json!(id));
-            project_obj.insert("name".to_owned(), json!(name));
-            project_obj.insert("location".to_owned(), location);
-            if let Some(ws) = body.get("workspaceId").and_then(Value::as_str) {
-                project_obj.insert("workspaceId".to_owned(), json!(ws));
-            }
-            project_obj.insert("mcpServers".to_owned(), json!([]));
-            project_obj.insert("disabled".to_owned(), json!(false));
-            project_obj.insert("createdAt".to_owned(), json!(now_iso()));
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": Value::Object(project_obj), "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, Some(true)))
-        }
-        "create" => {
-            if let Some(project) = body.get("project") {
-                let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
-                let id = project
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                db.execute_op(
-                    "upsert_project",
-                    &json!({ "project": project, "sortOrder": sort_order }),
-                )
-                .map_err(|e| (400, "invalid_project", e.message))?;
-                let stored = if id.is_empty() {
-                    None
-                } else {
-                    read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?
-                };
-                return Ok((stored, Some(true)));
-            }
-            let parent = body
-                .get("parentPath")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| (400, "invalid_project", "parentPath is required.".to_owned()))?;
-            let name = body
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "Project name is required.".to_owned(),
-                    )
-                })?;
-            let target = Path::new(parent).join(name);
-            if let Err(err) = std::fs::create_dir(&target) {
-                return Err((
-                    400,
-                    "invalid_project",
-                    format!("Cannot create project folder: {err}"),
-                ));
-            }
-            let path_str = target.to_string_lossy().into_owned();
-            let id = uuid::Uuid::new_v4().to_string();
-            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
-            let sort_order = i64::try_from(existing_count).unwrap_or(0);
-            let project_val = json!({
-                "id": id,
-                "name": name,
-                "location": derive_project_location(&path_str),
-                "mcpServers": [],
-                "disabled": false,
-                "createdAt": now_iso(),
-            });
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": project_val, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, Some(true)))
-        }
-        "upsert" => {
-            let project = body.get("project").unwrap_or(body);
-            let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
-            let id = project
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": project, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored = if id.is_empty() {
-                None
-            } else {
-                read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?
-            };
-            Ok((stored, None))
-        }
-        "clone" => {
-            let parent = body
-                .get("parentPath")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| (400, "invalid_project", "parentPath is required.".to_owned()))?;
-            let name = body
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "Project name is required.".to_owned(),
-                    )
-                })?;
-            let source = body
-                .get("source")
-                .ok_or_else(|| (400, "invalid_project", "source is required.".to_owned()))?;
-            let cloned = ctx
-                .call_supervisor(
-                    "cloneRepo",
-                    json!({
-                        "parentLocation": derive_project_location(parent),
-                        "name": name,
-                        "source": source,
-                    }),
-                )
-                .map_err(|resp| (resp.status, "invalid_project", "Clone failed.".to_owned()))?;
-            let cloned_path = cloned
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| Path::new(parent).join(name).to_string_lossy().into_owned());
-            let id = uuid::Uuid::new_v4().to_string();
-            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
-            let sort_order = i64::try_from(existing_count).unwrap_or(0);
-            let project_val = json!({
-                "id": id,
-                "name": name,
-                "location": derive_project_location(&cloned_path),
-                "mcpServers": [],
-                "disabled": false,
-                "createdAt": now_iso(),
-            });
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": project_val, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, Some(true)))
-        }
-        "update" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let existing = db
-                .execute_op("read_project", &json!({ "id": project_id }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if existing.is_null() {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let mut updated = existing.clone();
-            if let (Some(target), Some(patch)) = (
-                updated.as_object_mut(),
-                body.get("patch").and_then(Value::as_object),
-            ) {
-                for (k, v) in patch {
-                    if v.is_null() {
-                        target.remove(k);
-                    } else {
-                        target.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-            let sort_order = updated
-                .get("sortOrder")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": updated, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored =
-                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, None))
-        }
-        "relocate" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let path = body
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "Project path is required.".to_owned(),
-                    )
-                })?;
-            let existing = db
-                .execute_op("read_project", &json!({ "id": project_id }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if existing.is_null() {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let new_loc = derive_project_location(path);
-            if let Some(res) = ctx.call_supervisor_opt(
-                "relocateProjectRuntime",
-                json!({ "projectId": project_id, "location": new_loc }),
-            ) {
-                res.map_err(|resp| {
-                    let message = resp
-                        .error_message()
-                        .unwrap_or_else(|| "Failed to relocate project runtime.".to_owned());
-                    (400, "invalid_project", message)
-                })?;
-            }
-            let mut updated = existing.clone();
-            if let Some(obj) = updated.as_object_mut() {
-                obj.insert("location".to_owned(), new_loc);
-            }
-            let sort_order = updated
-                .get("sortOrder")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": updated, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored =
-                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, None))
-        }
-        "remove" | "delete" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let existing = db
-                .execute_op("read_project", &json!({ "id": project_id }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if existing.is_null() {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let op_name = if body.get("reviewToken").is_some() {
-                "delete_project_reviewed"
-            } else {
-                "delete_project"
-            };
-            db.execute_op(op_name, &json!({ "projectId": project_id }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            Ok((None, None))
-        }
-        "reorder" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let target_id = body
-                .get("targetProjectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "targetProjectId is required.".to_owned(),
-                    )
-                })?;
-            let placement = body
-                .get("placement")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "placement is required.".to_owned()))?;
-            let res = db
-                .execute_op(
-                    "catalog_intent_v2",
-                    &json!({
-                        "kind": "reorder-project",
-                        "projectId": project_id,
-                        "targetProjectId": target_id,
-                        "placement": placement,
-                    }),
-                )
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            let status = res.get("status").and_then(Value::as_str).unwrap_or("");
-            if status.ends_with("_missing") {
-                Err((
-                    404,
-                    "project_not_found",
-                    "Project or target not found.".to_owned(),
-                ))
-            } else {
-                Ok((None, None))
-            }
-        }
-        "set-workspace" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let workspace_id = body.get("workspaceId").cloned().unwrap_or(Value::Null);
-            let res = db
-                .execute_op(
-                    "catalog_intent_v2",
-                    &json!({
-                        "kind": "project-workspace",
-                        "projectId": project_id,
-                        "workspaceId": workspace_id,
-                    }),
-                )
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if res.get("status").and_then(Value::as_str) == Some("missing") {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let stored =
-                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, None))
-        }
-        "set-draft-config" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let last_draft = body.get("lastDraftConfig").cloned().unwrap_or(Value::Null);
-            let res = db
-                .execute_op(
-                    "catalog_intent_v2",
-                    &json!({
-                        "kind": "project-draft",
-                        "projectId": project_id,
-                        "lastDraftConfig": last_draft,
-                    }),
-                )
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if res.get("status").and_then(Value::as_str) == Some("missing") {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let stored =
-                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, None))
-        }
-        _ => Err((
-            400,
-            "invalid_project",
-            format!("Unsupported project command kind: {kind}"),
-        )),
-    }
+/// Keep the status and code of a supervisor refusal, so a client can tell a
+/// busy repository from a rejected request.
+fn project_supervisor_error(response: V3Response) -> ProjectCommandError {
+    let body: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+    ProjectCommandError::new(
+        response.status,
+        body["error"]["code"]
+            .as_str()
+            .unwrap_or("project_command_failed"),
+        response
+            .error_message()
+            .unwrap_or_else(|| "The project command failed.".to_owned()),
+    )
 }
 
 fn handle_project_command(
@@ -3456,41 +3012,40 @@ fn handle_project_command(
         Err(resp) => return resp,
     };
 
-    let op_res = execute_project_command(db, ctx, kind, &body);
-
-    match op_res {
-        Ok((project, created)) => {
-            // The command already applied. Never announce an unreadable catalog
-            // as an empty one: clients would drop every project.
-            let all_projects = match read_sanitized_projects(db) {
-                Ok(projects) => projects,
-                Err(message) => return V3Response::error(500, "database_error", &message),
-            };
-            let mut out = Map::new();
-            if bounded {
-                out.insert("ok".to_owned(), json!(true));
+    let supervisor = |method: &str, payload: Value| {
+        ctx.call_supervisor_opt(method, payload)
+            .map(|reply| reply.map_err(project_supervisor_error))
+    };
+    let commands = ProjectCommands::new(db, &supervisor);
+    let result = match commands.run(&body) {
+        Ok(result) => result,
+        Err(error) => {
+            if commands.effect_started() {
+                receipt.uncertain();
             } else {
-                out.insert("projects".to_owned(), Value::Array(all_projects.clone()));
+                receipt.fail();
             }
-            if let Some(proj) = project {
-                out.insert("project".to_owned(), proj);
-            }
-            if let Some(flag) = created {
-                out.insert("created".to_owned(), json!(flag));
-            }
-            let response = Value::Object(out);
-            receipt.complete(&response);
-            ctx.events.publish(json!({
-                "type": "remote-projects-changed",
-                "projects": all_projects,
-            }));
-            V3Response::json(200, response)
+            return V3Response::error(error.status, &error.code, &error.message);
         }
-        Err((status, code, msg)) => {
-            receipt.fail();
-            V3Response::error(status, code, &msg)
-        }
+    };
+    let projects = match publish_projects_changed(db, ctx.events) {
+        Ok(projects) => projects,
+        Err(message) => return V3Response::error(500, "database_error", &message),
+    };
+    let mut response = if bounded {
+        json!({ "ok": true })
+    } else {
+        json!({ "projects": projects })
+    };
+    if let Some(mut project) = result.project {
+        sanitize_remote_project(&mut project);
+        response["project"] = project;
     }
+    if let Some(created) = result.created {
+        response["created"] = json!(created);
+    }
+    receipt.complete(&response);
+    V3Response::json(200, response)
 }
 
 fn handle_project_settings(

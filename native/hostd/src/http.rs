@@ -3115,8 +3115,8 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
         return Response::error(500, "database_not_configured");
     };
     // Stateful v1 mutation routes are backed by the writer ops and publish
-    // their live events under the writer lock. Every one requires
-    // `session:operate`, including POST and DELETE.
+    // their live events under the writer lock. Project rows require
+    // `projects:manage`; every other one requires `session:operate`.
     match (method, segments.as_slice()) {
         ("PUT", ["api", "v1", "projects", project_id, "notes"]) => {
             return match require_api_scopes(request, state, &["session:operate"]) {
@@ -3125,13 +3125,13 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             };
         }
         ("POST", ["api", "v1", "projects"]) => {
-            return match require_api_scopes(request, state, &["session:operate"]) {
+            return match require_api_scopes(request, state, &["projects:manage"]) {
                 Ok(()) => post_v1_project(request, state, db),
                 Err(response) => response,
             };
         }
         ("DELETE", ["api", "v1", "projects", project_id]) => {
-            return match require_api_scopes(request, state, &["session:operate"]) {
+            return match require_api_scopes(request, state, &["projects:manage"]) {
                 Ok(()) => delete_v1_project(state, db, project_id),
                 Err(response) => response,
             };
@@ -4510,6 +4510,29 @@ mod tests {
             assert_eq!(response.status, 403, "{method} {path}");
             let body: Value = serde_json::from_slice(&response.body).expect("error body");
             assert_eq!(body["error"]["code"], json!("missing_scope"), "{body}");
+        }
+    }
+
+    #[test]
+    fn v1_project_writes_require_the_project_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let scopes = ["session:read".to_owned(), "session:operate".to_owned()];
+        let grant = auth
+            .exchange_pairing(&pairing, Some(&scopes), None)
+            .expect("exchange");
+        let access = grant["accessToken"].as_str().expect("access").to_owned();
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_db(db)
+            .with_auth(auth);
+        for (method, path) in [
+            ("POST", "/api/v1/projects"),
+            ("DELETE", "/api/v1/projects/p1"),
+        ] {
+            let response = api_dispatch(&v1_request(method, path, &access), &state);
+            assert_eq!(response.status, 403, "{method} {path}");
         }
     }
 

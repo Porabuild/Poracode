@@ -28,6 +28,8 @@ use crate::db::{EmbeddedDb, ProjectNotesSave, find_forbidden_setting_key};
 use crate::events::EventBus;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
+mod projects;
+
 /// MCP Streamable HTTP protocol version supported by this ingress.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Redacted sentinel matching `REDACTED_SECRET_VALUE` in `src/shared/secretFormat.ts`.
@@ -1684,6 +1686,9 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
+        if let Some(result) = self.project_tool(name, args, identity) {
+            return result;
+        }
         match name {
             // Settings tools (enforcing allow_privacy_write = false)
             "get_settings" => {
@@ -1746,26 +1751,6 @@ impl AppControlsMcpServer {
                 self.db.search_conversations(query)
             }
             // Projects & notes
-            "list_projects" => {
-                let projects = self.db.projects()?;
-                Ok(json!({ "projects": projects }))
-            }
-            "get_project" => {
-                let id = req_str(args, "projectId")?;
-                self.db
-                    .execute_op("read_project", &json!({ "id": id }))
-                    .map_err(|e| e.message)
-            }
-            "create_project" | "update_project" => {
-                let project = args.get("project").unwrap_or(args);
-                let sort_order = args.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
-                self.db.upsert_project(project, sort_order, &self.events)
-            }
-            "remove_project" => {
-                let id = req_str(args, "projectId")?;
-                let deleted = self.db.delete_project(id, &self.events)?;
-                Ok(json!({ "ok": true, "deleted": deleted }))
-            }
             "get_project_notes" => {
                 let id = req_str(args, "projectId")?;
                 let notes = self
@@ -2141,7 +2126,7 @@ fn tool(
 }
 
 fn build_tool_catalog() -> Vec<ToolSpec> {
-    vec![
+    let mut tools = vec![
         // 3 discovery gateway tools
         tool(
             "poracode_discover",
@@ -2278,14 +2263,6 @@ fn build_tool_catalog() -> Vec<ToolSpec> {
             json!({"type":"object","required":["terminalId"],"properties":{"terminalId":{"type":"string"}}}),
         ),
         tool(
-            "list_projects",
-            "projects",
-            "List registered projects.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
             "search",
             "settings",
             "Search conversations across the host database.",
@@ -2381,38 +2358,6 @@ fn build_tool_catalog() -> Vec<ToolSpec> {
             true,
             false,
             json!({"type":"object"}),
-        ),
-        tool(
-            "get_project",
-            "projects",
-            "Get project details by id.",
-            true,
-            false,
-            json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
-        ),
-        tool(
-            "create_project",
-            "projects",
-            "Register a new project.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "update_project",
-            "projects",
-            "Update an existing project.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "remove_project",
-            "projects",
-            "Delete a project.",
-            false,
-            false,
-            json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
         ),
         tool(
             "get_project_notes",
@@ -2542,7 +2487,9 @@ fn build_tool_catalog() -> Vec<ToolSpec> {
             false,
             json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
         ),
-    ]
+    ];
+    tools.extend(projects::specs());
+    tools
 }
 
 #[cfg(test)]
@@ -2551,7 +2498,7 @@ mod tests {
 
     use super::*;
 
-    fn test_mcp() -> (tempfile::TempDir, AppControlsMcpServer) {
+    pub(super) fn test_mcp() -> (tempfile::TempDir, AppControlsMcpServer) {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db"));
         let events = Arc::new(EventBus::new());

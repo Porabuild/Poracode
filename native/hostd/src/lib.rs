@@ -55,6 +55,7 @@ pub mod native_supervisor;
 pub mod ownership;
 mod packaged_assets;
 pub mod profile_service;
+pub mod project_commands;
 pub mod promotion;
 pub mod provider_registry;
 pub mod provider_store;
