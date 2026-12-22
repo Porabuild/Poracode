@@ -1,5 +1,7 @@
 //! Terminal output for one connection: attaching with a baseline, then live.
 
+use std::cmp::Reverse;
+
 use super::*;
 use crate::ws_scoping::{
     TerminalCursorSyncRequest, build_terminal_watch_result_message,
@@ -123,6 +125,9 @@ pub(super) struct PendingV2Baseline {
     pub(super) max_window_bytes: usize,
     pub(super) next_chunk_index: usize,
     pub(super) acked_cursor: u64,
+    /// Bytes sent and not yet acknowledged, from chunk `first_unacked` on.
+    pub(super) in_flight: usize,
+    pub(super) first_unacked: usize,
     pub(super) live: LiveBuffer,
 }
 
@@ -160,12 +165,20 @@ impl PendingV2Baseline {
 
     /// Splits `data` so that each encoded frame stays within `max_bytes`.
     pub(super) fn split(&mut self, from: u64, data: &str, max_bytes: usize, spans: &SnapshotSpans) {
-        // The frame around the text, with its numbers at their widest.
+        // The frame around the text, with its numbers at their widest. A chunk
+        // carries at most the boundary it starts at and the one it ends at.
+        let mut boundaries: Vec<&Value> = spans
+            .boundaries
+            .iter()
+            .filter(|(at, _)| *at >= from)
+            .map(|(_, boundary)| boundary)
+            .collect();
+        boundaries.sort_by_cached_key(|boundary| Reverse(boundary.to_string().len()));
         let widest = BaselineChunk {
             from_cursor: u64::MAX,
             to_cursor: u64::MAX,
             columns: Some(u64::from(u16::MAX)),
-            boundaries: spans.boundaries.iter().map(|(_, b)| b.clone()).collect(),
+            boundaries: boundaries.into_iter().take(2).cloned().collect(),
             ..BaselineChunk::default()
         };
         let overhead = self.frame(data.len(), data.len(), &widest).len();
@@ -259,21 +272,25 @@ impl WsOutbound {
         let Some(pending) = self.pending_v2_baselines.get_mut(terminal_id) else {
             return true;
         };
-        let mut in_flight: usize = pending.chunks[..pending.next_chunk_index]
-            .iter()
-            .filter(|chunk| chunk.to_cursor > pending.acked_cursor)
-            .map(|chunk| chunk.bytes)
-            .sum();
+        // Chunks end in order, so acknowledged ones leave the window from the front.
+        while pending.first_unacked < pending.next_chunk_index
+            && pending.chunks[pending.first_unacked].to_cursor <= pending.acked_cursor
+        {
+            pending.in_flight -= pending.chunks[pending.first_unacked].bytes;
+            pending.first_unacked += 1;
+        }
         let count = pending.chunks.len();
         let mut frames = Vec::new();
         while pending.next_chunk_index < count {
             let index = pending.next_chunk_index;
             let bytes = pending.chunks[index].bytes;
-            if in_flight > 0 && in_flight.saturating_add(bytes) > pending.max_window_bytes {
+            if pending.in_flight > 0
+                && pending.in_flight.saturating_add(bytes) > pending.max_window_bytes
+            {
                 break;
             }
             frames.push(pending.frame(index, count, &pending.chunks[index]));
-            in_flight = in_flight.saturating_add(bytes);
+            pending.in_flight = pending.in_flight.saturating_add(bytes);
             // Sent data is never retransmitted. Keep cursor and byte metadata
             // for acknowledgements without retaining the baseline text.
             pending.chunks[index].data = String::new();
@@ -501,13 +518,15 @@ impl WsOutbound {
             .get("terminalSize")
             .cloned()
             .unwrap_or_else(|| json!({ "cols": 80, "rows": 24 }));
-        let replies_from = generation
+        // Claimed now, so a client attaching meanwhile is not told the same.
+        let claim = generation
             .as_deref()
             .filter(|_| process_state == "running")
             .and_then(|generation| {
                 self.deliveries
-                    .replies_from(terminal_id, generation, from, to)
+                    .claim_replies(terminal_id, generation, from, to)
             });
+        let replies_from = claim.as_ref().map(|claim| claim.from);
         let held = match self.terminal_watches.insert(
             terminal_id.to_owned(),
             TerminalWatchMode::Reliable {
@@ -580,11 +599,8 @@ impl WsOutbound {
                     .to_string(),
             )
         };
-        if sent
-            && replies_from.is_some()
-            && let Some(generation) = &generation
-        {
-            self.deliveries.delivered(terminal_id, generation, to);
+        if !sent && let Some(claim) = claim {
+            self.deliveries.release(claim);
         }
         sent && held
             .since(generation.as_deref())

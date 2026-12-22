@@ -24,10 +24,37 @@ struct Delivery {
     last_used: u64,
 }
 
+impl Delivery {
+    fn unanswered_from(&self, from: u64, to: u64, now: Instant) -> Option<u64> {
+        let start = from.max(self.delivered_through);
+        let stale = self
+            .first_unstreamed
+            .is_some_and(|since| now.saturating_duration_since(since) > REPLY_WINDOW);
+        (start < to && !stale).then_some(start)
+    }
+
+    fn deliver(&mut self, through: u64) {
+        self.delivered_through = self.delivered_through.max(through);
+        if self.delivered_through >= self.observed_through {
+            self.first_unstreamed = None;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Deliveries {
     terminals: HashMap<String, Delivery>,
     clock: u64,
+}
+
+/// The unanswered output one baseline was told to answer.
+pub(super) struct ReplyClaim {
+    pub(super) from: u64,
+    id: String,
+    generation: String,
+    through: u64,
+    delivered_before: u64,
+    first_unstreamed: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -128,13 +155,11 @@ impl TerminalDeliveries {
         else {
             return;
         };
-        entry.delivered_through = entry.delivered_through.max(through);
-        if entry.delivered_through >= entry.observed_through {
-            entry.first_unstreamed = None;
-        }
+        entry.deliver(through);
     }
 
     /// Where the part of a baseline that no client has parsed yet starts.
+    #[cfg(test)]
     pub(super) fn replies_from(
         &self,
         id: &str,
@@ -145,6 +170,7 @@ impl TerminalDeliveries {
         self.replies_from_at(id, generation, from, to, Instant::now())
     }
 
+    #[cfg(test)]
     fn replies_from_at(
         &self,
         id: &str,
@@ -158,11 +184,43 @@ impl TerminalDeliveries {
             .terminals
             .get(id)
             .filter(|entry| entry.generation == generation)?;
-        let start = from.max(entry.delivered_through);
-        let stale = entry
-            .first_unstreamed
-            .is_some_and(|since| now.saturating_duration_since(since) > REPLY_WINDOW);
-        (start < to && !stale).then_some(start)
+        entry.unanswered_from(from, to, now)
+    }
+
+    pub(super) fn claim_replies(
+        &self,
+        id: &str,
+        generation: &str,
+        from: u64,
+        to: u64,
+    ) -> Option<ReplyClaim> {
+        let mut state = self.lock();
+        let entry = state
+            .terminals
+            .get_mut(id)
+            .filter(|entry| entry.generation == generation)?;
+        let claim = ReplyClaim {
+            from: entry.unanswered_from(from, to, Instant::now())?,
+            id: id.to_owned(),
+            generation: generation.to_owned(),
+            through: to,
+            delivered_before: entry.delivered_through,
+            first_unstreamed: entry.first_unstreamed,
+        };
+        entry.deliver(to);
+        Some(claim)
+    }
+
+    /// Gives back a claim whose baseline was not sent.
+    pub(super) fn release(&self, claim: ReplyClaim) {
+        let mut state = self.lock();
+        // Output delivered since then stays delivered.
+        if let Some(entry) = state.terminals.get_mut(&claim.id).filter(|entry| {
+            entry.generation == claim.generation && entry.delivered_through == claim.through
+        }) {
+            entry.delivered_through = claim.delivered_before;
+            entry.first_unstreamed = claim.first_unstreamed;
+        }
     }
 
     pub(crate) fn forget(&self, id: &str) {
@@ -177,6 +235,20 @@ mod tests {
 
     fn output(from: u64, to: u64) -> Value {
         json!({"threadId":"t", "terminalInstanceId":"g", "fromCursor":from, "outputLength":to})
+    }
+
+    #[test]
+    fn one_attaching_client_claims_an_unanswered_range() {
+        let deliveries = TerminalDeliveries::default();
+        deliveries.observe(&output(0, 5));
+        let first = deliveries.claim_replies("t", "g", 0, 5);
+        assert_eq!(first.as_ref().map(|claim| claim.from), Some(0));
+        assert!(deliveries.claim_replies("t", "g", 0, 5).is_none());
+        // A baseline that could not be sent leaves the questions to the next one.
+        first
+            .into_iter()
+            .for_each(|claim| deliveries.release(claim));
+        assert!(deliveries.claim_replies("t", "g", 0, 5).is_some());
     }
 
     #[test]

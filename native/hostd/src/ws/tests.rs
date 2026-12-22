@@ -260,6 +260,32 @@ fn baseline_chunks_split_where_the_width_or_the_process_changes() {
 }
 
 #[test]
+fn restarts_do_not_shrink_a_baseline_chunk() {
+    let boundary =
+        |at: u64| json!({"fromCursor": at, "generation": format!("{at:036}"), "count": 256});
+    let text = "x".repeat(4000);
+    // Restarts before a resumed window, then one restart at every cursor of
+    // the history that precedes a long run of text.
+    for (from, restarts) in [(1000, 0..256), (0, 0..256)] {
+        let spans = SnapshotSpans::read(&json!({
+            "generationBoundaries": restarts.map(boundary).collect::<Vec<_>>(),
+        }));
+        let mut pending = PendingV2Baseline::default();
+        pending.split(from, &text, 1024, &spans);
+        let count = pending.chunks.len();
+        for (index, chunk) in pending.chunks.iter().enumerate() {
+            assert!(pending.frame(index, count, chunk).len() <= 1024);
+        }
+        let tail = pending
+            .chunks
+            .iter()
+            .filter(|chunk| chunk.from_cursor >= 256)
+            .count();
+        assert!(tail <= 16, "{tail} chunks for the text after {from}");
+    }
+}
+
+#[test]
 fn output_that_arrives_while_a_terminal_attaches_follows_its_baseline() {
     let output = |generation: &str, from: u64, data: &str| {
         json!({"threadId":"t", "terminalInstanceId":generation, "fromCursor":from,
