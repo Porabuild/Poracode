@@ -31,6 +31,8 @@
  *   STRUCTURED_LOAD_READY_MARKER      file written with the pid once started
  *   STRUCTURED_LOAD_EXIT_MARKER       file written with the pid on process exit
  *   STRUCTURED_LOAD_STDERR_TEXT       one diagnostic stderr line at startup
+ *   STRUCTURED_LOAD_PERMISSION        "1" asks session/request_permission before
+ *                                     streaming each turn and waits for the reply
  *
  * Bounded producer: exactly one stdout write is in flight at a time and the
  * next frame is scheduled only from that write's completion callback, so a slow
@@ -60,6 +62,7 @@ const CANCEL_MARKER = env.STRUCTURED_LOAD_CANCEL_MARKER;
 const READY_MARKER = env.STRUCTURED_LOAD_READY_MARKER;
 const EXIT_MARKER = env.STRUCTURED_LOAD_EXIT_MARKER;
 const STDERR_TEXT = env.STRUCTURED_LOAD_STDERR_TEXT;
+const PERMISSION = env.STRUCTURED_LOAD_PERMISSION === "1";
 
 if (CHUNK_BYTES < MARKER.length + 32) {
   process.stderr.write(
@@ -301,8 +304,33 @@ function startTurn(requestId) {
     state.resolve = resolve;
   });
   activeTurn = state;
-  schedule(state);
+  if (PERMISSION) requestPermission(state);
+  else schedule(state);
   state.done.then((result) => respond(requestId, result)).catch(() => process.exit(0));
+}
+
+function requestPermission(state) {
+  state.permissionId = `${MARKER}-permission-${state.turn}`;
+  const gatedCallId = `${MARKER}-t${state.turn}-gated`;
+  send({
+    jsonrpc: "2.0",
+    id: state.permissionId,
+    method: "session/request_permission",
+    params: {
+      sessionId,
+      toolCall: {
+        toolCallId: gatedCallId,
+        title: `echo ${gatedCallId}`,
+        kind: "execute",
+        status: "pending",
+        rawInput: { command: `echo ${gatedCallId}` },
+      },
+      options: [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    },
+  }).catch(() => process.exit(0));
 }
 
 function cancelTurn() {
@@ -328,6 +356,15 @@ rl.on("line", (line) => {
     return;
   }
   const { id, method, params } = message;
+
+  if (method === undefined) {
+    // A reply to our own request; only an outstanding permission is awaited.
+    if (activeTurn?.permissionId !== undefined && activeTurn.permissionId === id) {
+      delete activeTurn.permissionId;
+      schedule(activeTurn);
+    }
+    return;
+  }
 
   switch (method) {
     case "initialize":

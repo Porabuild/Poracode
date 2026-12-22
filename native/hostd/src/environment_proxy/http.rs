@@ -1,3 +1,4 @@
+use crate::socket::PrivateClone as _;
 use std::collections::HashSet;
 use std::net::TcpStream;
 use std::sync::OnceLock;
@@ -522,11 +523,11 @@ pub(super) fn stream_media(
         return Err(denied());
     }
     socket.stream.set_nonblocking(true).map_err(|_| failure())?;
-    let client_socket = client.socket().try_clone().map_err(|_| failure())?;
+    let client_socket = client.socket().try_clone_private().map_err(|_| failure())?;
     let _client_guard = lifetime
         .register_socket(&client_socket)
         .map_err(|_| denied())?;
-    let shutdown = client_socket.try_clone().map_err(|_| failure())?;
+    let shutdown = client_socket.try_clone_private().map_err(|_| failure())?;
     client.set_nonblocking(true).map_err(|_| failure())?;
     drop((raw_headers, uri));
 

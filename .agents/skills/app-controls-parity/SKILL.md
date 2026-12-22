@@ -13,23 +13,20 @@ identities, and transport metadata.
 - Reuse the shared command schema, defaults, and owning service. The MCP adapter
   may resolve omitted values, translate an existing tool format, or fill in a
   host-owned identity. Keep scope and capability checks at the owner.
-- Use `defineAppControlTool` in `src/host/app-controls/mcp/defineTools.ts` to
-  derive both the MCP JSON schema and dispatch validator. Use `pick`, `omit`,
-  and `extend` to adapt the shared public schema at the tool boundary.
-- Register the tool in its `DOMAIN_ENTRIES` domain in
-  `src/host/app-controls/mcp/toolRegistry.ts` and in
-  `BUILT_IN_MCP_SERVER_TOOL_NAMES` for the app's permission controls. Only
-  high-frequency hot-path operations belong in `DIRECT_TOOL_NAMES`; all other
-  operations are discovered via `poracode_discover` and dispatched through
-  `poracode_read` (read-only) or `poracode_run` (mutating). Shared nested
-  sub-schemas (composer config, selection bindings, segments, forge accounts)
-  are compacted centrally in `src/host/app-controls/mcp/wireSchemas.ts`. Update
-  the shipped `app-controls` skill and follow the
+- Add the tool to `build_tool_catalog` in
+  `native/hostd/src/app_controls/catalog.rs` (project tools are in
+  `projects.rs`) and handle it in `dispatch.rs`. Input schemas are hand-written
+  JSON in the Rust specs, not derived from the shared validator; `args.rs`
+  holds every call to the advertised schema.
+- List it in `BUILT_IN_MCP_SERVER_TOOL_NAMES` (`src/shared/contracts/`) for the
+  app's permission controls. Only high-frequency hot-path operations set
+  `direct`; all other operations are discovered via `poracode_discover` and
+  dispatched through `poracode_read` (read-only) or `poracode_run` (mutating).
+  Update the shipped `app-controls` skill and follow the
   [bundled plugin versioning rule](../../docs/versioning.md#bundled-plugin-versions)
   when the catalog or guidance changes.
-- Add its effect to `src/host/app-controls/mcp/toolAnnotations.ts`. MCP
-  advertises hints for the whole schema. For a multi-action tool, inspect
-  every action and advertise the strongest potential effect.
+- Set `read_only` on the spec; `transport.rs` derives the MCP hints from it. For
+  a multi-action tool, set it false if any action mutates.
 - Prove discovery and effects. Check `tools/list`, the actual handler, false
   values and omitted defaults, older requests, and one matching app action.
   Exercise both host compositions when the action is host-owned.
@@ -39,6 +36,16 @@ identities, and transport metadata.
   in the tool schema and description. Keep shared workflow guidance in the
   shipped skill. For large read results, offer a bounded page and preserve the
   existing response when callers omit the new inputs.
+
+## Rust host
+
+The tools live in `native/hostd/src/app_controls/`, one module per group. The
+Node paths and helpers named above are history there: add the spec and handler
+to the group's module, its effect to `annotations.rs`, and the module to the
+source list in `mcpServer.test.ts`.
+
+What the Rust host does not offer is listed under
+[Rust host gaps](#rust-host-gaps).
 
 ## Thread entry points
 
@@ -53,8 +60,8 @@ identities, and transport metadata.
 | Fork or delete a conversation                                 | `fork_thread`, `delete_thread`                         | Durable thread commands used by interactive clients                                                                                 |
 | Remove a checkout and its linked conversations                | `delete_worktree_group`                                | Complete group membership check, thread custody, cleanup scripts, and Git worktree removal                                          |
 | Move a thread into a new worktree                             | `move_thread_to_worktree`                              | Confirmed retirement, Git checkout and optional change transfer, catalog assignment, and host reopen                                |
-| Continue in another provider                                  | `handoff_thread`                                       | Shared handoff strategy and context formatting, host provider switch and replacement launch                                         |
-| Move a thread to another machine                              | `thread_transfer`                                      | Existing paired desktop client selects and streams to the destination. The source host confirms archive after commit                |
+| Continue in another provider                                  | `handoff_thread` (not offered)                         | Shared handoff strategy and context formatting, host provider switch and replacement launch                                         |
+| Move a thread to another machine                              | `thread_transfer` (not offered)                        | Existing paired desktop client selects and streams to the destination. The source host confirms archive after commit                |
 | Reorder projects, threads and thread blocks                   | `reorder_project`, `reorder_thread`                    | Relative catalog transactions and bounded membership publication                                                                    |
 | Unload a runtime                                              | `stop_thread`                                          | Supervisor close. Pane dismissal is owned by the interactive client                                                                 |
 
@@ -81,16 +88,15 @@ operations to its scope, and preserves incognito mode.
 The same tool uses the Memory Settings Dream and undo commands, the composer's
 thread mode command, and the Skills panel's suggestion actions. Dream runs
 coalesce across entry points, and suggestion decisions use exact pending IDs.
-Memory sync delegates to the desktop client that owns the existing paired
-grants and uses the same sync function as **Sync now**.
+Gap: the Rust host has no path to the desktop client that owns the paired grants,
+so `sync` is refused and **Sync now** stays client-only. Dream consolidates by rule;
+no model is called.
 
-`manage_experiment` uses the owning desktop's experiment authority for reads,
-rename, and manual crown selection. Mutations preserve the store-wide revision
-check and notify the desktop projection. Stats use the stored candidate checkout
-and base commit.
-Launch, judge, merge, publication, and cleanup use the desktop's existing
-workflows after private-port admission. The host claims an operation receipt
-before dispatch. Judge cancellation uses the existing supervisor procedure.
+`manage_experiment` reads this host's experiments and applies rename and manual
+crown selection under the store-wide revision check. Stats use the stored
+candidate checkout and base commit. Judge cancellation uses the existing
+supervisor procedure. Launch, judge, merge, publication, and cleanup are done in
+the desktop app.
 
 `list_local_ports`, `open_local_port`, and `close_local_port` use the owning
 desktop's Ports panel service. Close retains exact process identity validation.
@@ -103,8 +109,8 @@ endpoint when an edit omits it, and keeps credentials write-only.
 an exact package target for changes.
 `manage_provider_auth` uses the supervisor's sign-in and sign-out procedures.
 Terminal sign-in opens the owning desktop's login overlay for the user.
-Provider installation and hooks use the supervisor's existing registry,
-updater and hook operations.
+Provider installation uses the supervisor's existing registry and updater
+operations.
 Provider profiles use the settings owner's guarded writes, the app's
 environment sealing and dependency validation, and atomic removal of
 profile-scoped settings. Local provider configs use the same action. Ollama
@@ -119,9 +125,6 @@ as the New Thread composer.
 Integrated workspace shells use `manage_terminal`. Launch reuses the app's
 supervisor shell start. Other actions bind the checkout at the supervisor
 before accessing the PTY. Tab focus and layout belong to the client.
-`project_action` launches saved scripts through the same supervisor PTY.
-Host-started action runs expose their terminal identity, output, exit status
-and confirmed close independently of a client window.
 
 The host-only Git tools batch explicit staging paths, read history with
 `git_log` and `git_range_diff`, and read job output with `github_actions`
@@ -153,9 +156,6 @@ a step it would otherwise poll from a shell, as `gh_get_pr` does with
 returns an empty list. Dispatch retries reads and staging that a busy Git queue
 refused, and tells the caller how to continue for other operations.
 
-Thread transfer uses established desktop client grants for both hosts. The
-standalone host does not own the browser's paired connections. Native clients
-can open transferred threads through their existing paired catalog.
 Window placement, pane focus, and local draft editing are client actions.
 
 Telemetry consent (`privacy` in shared settings) is deliberately user-only:
@@ -163,3 +163,32 @@ Telemetry consent (`privacy` in shared settings) is deliberately user-only:
 analytics/crash-report consent. There is no MCP counterpart by design; the
 controls live in Settings → Privacy and the first-run choice (see
 `docs/TELEMETRY.md`).
+
+## Rust host gaps
+
+These tools are not registered until the host command behind them works. A tool
+that reports success for an action the host does not perform is worse than none.
+
+- `manage_provider_hooks`: the host cannot install or remove CLI hook plugins;
+  the commands report them as unsupported.
+- `list_devices`, `open_device`, `inspect_device`, `control_device` and
+  `screenshot_device`: the host has no agent-owned device lease.
+- `open_thread`, `notify_user`: no route from the host to the desktop window.
+- `thread_transfer`: needs the desktop client's paired connections.
+- `handoff_thread`: the handoff strategy and context formatting are not ported.
+- `project_action`: the host has no saved-script run service.
+
+Registered with less than the app does:
+
+- `manage_experiment` offers reads, rename, winner selection and judge
+  cancellation. Its workflows belong to the desktop client.
+- `manage_provider_installation` `remove` does not stop the provider's live
+  threads.
+- Pull request tools on GitLab, Gitea, Forgejo and GitCafe cover only part of
+  what they do on GitHub, and those hosts have no automatic fixes
+  (`native_supervisor/forges/capabilities.rs`).
+
+The other provider account tools are registered, and the host refuses what it
+cannot do: model routes are DeepSeek only and packages OpenCode only, neither
+inside WSL; sign-in and account listing cover only providers in
+`providers/account_support.rs`.

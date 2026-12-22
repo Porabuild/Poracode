@@ -6,6 +6,72 @@ use super::*;
 // PiJsonl lane
 // ---------------------------------------------------------------------------
 
+const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+fn thinking_level(effort: &str) -> Option<&str> {
+    PI_THINKING_LEVELS.contains(&effort).then_some(effort)
+}
+
+/// The model and thinking level the running agent was last told to use.
+struct PiSelection {
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+impl PiSelection {
+    fn apply<R: Read, W: Write>(
+        &mut self,
+        client: &mut PiClient<R, W>,
+        turn: Option<&Value>,
+    ) -> Result<(), PiClientError> {
+        let get = |key: &str| turn.and_then(|turn| turn[key].as_str());
+        if let Some(model) = get("model").filter(|model| self.model.as_deref() != Some(model))
+            && let Some((provider, id)) = model.split_once('/')
+            && !provider.is_empty()
+            && !id.is_empty()
+        {
+            client.request("set_model", json!({"provider": provider, "modelId": id}))?;
+            self.model = Some(model.to_owned());
+        }
+        let effort = get("effort").or_else(|| get("reasoningEffort"));
+        if let Some(level) = effort
+            .and_then(thinking_level)
+            .filter(|level| self.effort.as_deref() != Some(level))
+        {
+            match client.request("set_thinking_level", json!({"level": level})) {
+                Ok(_) => self.effort = Some(level.to_owned()),
+                // A model without that level still answers at its own.
+                Err(error @ PiClientError::Rejected { .. }) => {
+                    eprintln!("Pi kept its thinking level: {error}");
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Custom arguments leave out the conversation, model and thinking level, which
+/// a resumed thread needs.
+fn launch_args(config: &ProviderSessionConfig) -> Vec<String> {
+    let model = config.model.as_deref().filter(|id| !id.trim().is_empty());
+    let level = config.reasoning_effort.as_deref().and_then(thinking_level);
+    let mut args = config
+        .args_override
+        .clone()
+        .unwrap_or_else(|| ["--mode", "rpc", "--approve"].map(str::to_owned).to_vec());
+    for (flag, value) in [
+        ("--session", config.resume_session_id.as_deref()),
+        ("--model", model),
+        ("--thinking", level),
+    ] {
+        if let Some(value) = value {
+            args.extend([flag.to_owned(), value.to_owned()]);
+        }
+    }
+    args
+}
+
 pub(super) fn open_pi_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -16,20 +82,7 @@ pub(super) fn open_pi_session(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("pi");
-    let mut args = config.args_override.clone().unwrap_or_else(|| {
-        let mut a = vec![
-            "--mode".to_owned(),
-            "rpc".to_owned(),
-            "--approve".to_owned(),
-        ];
-        if let Some(model) = &config.model
-            && !model.trim().is_empty()
-        {
-            a.push("--model".to_owned());
-            a.push(model.clone());
-        }
-        a
-    });
+    let mut args = launch_args(config);
     let mut mcp_files = Vec::new();
     let (mcp_args, mcp_env) = super::super::pi_mcp::pi_mcp_launch(
         &config.mcp_servers,
@@ -44,12 +97,16 @@ pub(super) fn open_pi_session(
 
     let mut client = PiClient::new(reader, writer);
     let pi_oob_waiters = client.oob_waiters();
-    if let Some(session_path) = &config.resume_session_id {
-        client.switch_session(session_path).map_err(|err| {
-            let _ = writer_for_handle.close();
-            err.to_string()
-        })?;
-    }
+    // Recorded so the thread can resume this conversation.
+    let session_id = client.get_session_id().map_err(|err| {
+        let _ = writer_for_handle.close();
+        format!("Pi did not report its session identity: {err}")
+    })?;
+    sink.on_session_ref(&session_id);
+    let mut selection = PiSelection {
+        model: config.model.clone(),
+        effort: config.reasoning_effort.clone(),
+    };
 
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
@@ -70,7 +127,10 @@ pub(super) fn open_pi_session(
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
-                        turn_id, prompt, ..
+                        turn_id,
+                        prompt,
+                        turn_config,
+                        ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let mut streamed_error = None;
@@ -113,7 +173,10 @@ pub(super) fn open_pi_session(
                             }
                             PiEvent::AgentEnd(_) | PiEvent::Other { .. } => {}
                         };
-                        match client.prompt(&prompt, &mut on_event) {
+                        let result = selection
+                            .apply(&mut client, turn_config.as_deref())
+                            .and_then(|()| client.prompt(&prompt, &mut on_event));
+                        match result {
                             Ok(end) => {
                                 let state = if worker_cancel.load(Ordering::Acquire) {
                                     "cancelled"
@@ -123,18 +186,13 @@ pub(super) fn open_pi_session(
                                     if streamed_error.is_none() {
                                         mapper.emit_error(worker_sink.as_ref(), reason);
                                     }
-                                    exit_reason = Some(reason.to_owned());
                                     "failed"
                                 } else {
                                     "completed"
                                 };
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
-                                if exit_reason.is_some() {
-                                    break;
-                                }
                             }
                             Err(err) => {
-                                exit_reason = Some(err.to_string());
                                 if streamed_error.is_none() {
                                     mapper.emit_error(worker_sink.as_ref(), &err.to_string());
                                 }
@@ -143,7 +201,10 @@ pub(super) fn open_pi_session(
                                     &turn_id,
                                     "failed",
                                 );
-                                break;
+                                if matches!(err, PiClientError::Io(_) | PiClientError::Closed) {
+                                    exit_reason = Some(err.to_string());
+                                    break;
+                                }
                             }
                         }
                     }
@@ -181,7 +242,7 @@ pub(super) fn open_pi_session(
         codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
-        session_id: Arc::new(Mutex::new(config.resume_session_id.clone())),
+        session_id: Arc::new(Mutex::new(Some(session_id))),
         lane: RuntimeLane::PiJsonl,
         tx: Mutex::new(Some(tx)),
         worker: Mutex::new(Some(worker)),
@@ -203,4 +264,28 @@ pub(super) fn open_pi_session(
         sink,
         on_close_hook: None,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_arguments_keep_the_conversation() {
+        let config = ProviderSessionConfig::new("pi", "thread", ".")
+            .with_args_override(vec!["--mode".into(), "rpc".into()])
+            .with_resume_session_id("saved")
+            .with_model("anthropic/one");
+        assert_eq!(
+            launch_args(&config),
+            [
+                "--mode",
+                "rpc",
+                "--session",
+                "saved",
+                "--model",
+                "anthropic/one"
+            ]
+        );
+    }
 }

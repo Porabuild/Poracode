@@ -1,5 +1,7 @@
 # Muse Code — Native Windows Support (retire the WSL routing workaround)
 
+> Historical record. Paths named below may no longer exist.
+
 Status: plan (2026-09-16). Phases 1, 3, 4, 5 implemented; Phase 0, Phase 2, and the Windows QA matrix still need a Windows host. Authored against `poracode/v2` at `889d2d79e`.
 
 Read `.agents/docs/agent-adapters.md` ("Provider Isolation — Hard Rules") and

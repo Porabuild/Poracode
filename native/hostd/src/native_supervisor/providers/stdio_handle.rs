@@ -57,7 +57,10 @@ impl StdioSessionHandle {
         let turn_config = config
             .filter(|_| {
                 self.acp_dispatch.is_some()
-                    || matches!(self.lane, RuntimeLane::DevinAcp | RuntimeLane::MuseMsp)
+                    || matches!(
+                        self.lane,
+                        RuntimeLane::DevinAcp | RuntimeLane::MuseMsp | RuntimeLane::PiJsonl
+                    )
             })
             .and_then(Value::as_object)
             .map(|config| {
@@ -84,7 +87,7 @@ impl StdioSessionHandle {
             turn_id: turn_id.to_owned(),
             prompt: prompt.to_owned(),
             segments: segments
-                .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
+                .filter(|_| self.lane == RuntimeLane::CodexJsonRpc || self.acp_dispatch.is_some())
                 .cloned(),
             settings,
             turn_config,
@@ -180,12 +183,17 @@ impl ProviderSessionHandle for StdioSessionHandle {
         config: &Value,
         servers: &[UserMcpServer],
         builtins: &[McpServer],
+        _segments: Option<&Value>,
     ) -> Result<(), String> {
         if self.lane != RuntimeLane::ClaudeStreamJson {
             return Err("This provider does not support live MCP updates.".to_owned());
         }
         let desired = super::super::claude_mcp::ClaudeMcpConfig::servers(builtins, servers)?;
         self.enqueue_turn(turn_id, prompt, Some(config), Some(desired), None)
+    }
+
+    fn supports_native_steer(&self) -> bool {
+        self.steer_fn.is_some()
     }
 
     fn steer_turn(

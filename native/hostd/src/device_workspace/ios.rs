@@ -923,16 +923,11 @@ fn redact_secure_values(value: &mut Value) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::cell::Cell;
-    use std::os::unix::fs::PermissionsExt;
 
     use serde_json::json;
 
     use super::*;
-
-    fn executable(path: &Path, script: &str) {
-        std::fs::write(path, script).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    use crate::test_script::write_executable as executable;
 
     fn fixture() -> (tempfile::TempDir, IosDevice) {
         let directory = tempfile::tempdir().unwrap();

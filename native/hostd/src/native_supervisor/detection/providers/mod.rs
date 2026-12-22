@@ -6,6 +6,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod cli_providers;
 pub mod codex;
+pub(super) mod devin_models;
 pub mod opencode;
 
 use std::collections::{BTreeMap, HashSet};
@@ -130,7 +131,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "devin",
-        minimum_version: 94,
+        minimum_version: 96,
         retired_kinds: &[],
     },
     StatusCachePolicy {

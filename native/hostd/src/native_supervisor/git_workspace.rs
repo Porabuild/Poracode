@@ -395,12 +395,18 @@ mod files;
 mod location;
 mod parse;
 mod search;
+mod shell_env;
+pub(crate) use shell_env::wsl_full_login_env;
+#[cfg(windows)]
+pub(crate) use shell_env::wsl_login_env;
 mod status;
 mod sync;
 mod transfer;
 mod watcher;
+pub(crate) use watcher::strip_windows_verbatim;
 mod worktrees;
 
+use super::wsl::{location_unc_path, wsl_drvf_to_windows_path};
 use exec::*;
 pub(crate) use files::*;
 use location::*;
@@ -547,7 +553,7 @@ impl GitWorkspaceService {
             "threadTransferGitHaves" => self.handle_thread_transfer_git_haves(payload),
             "threadTransferExportGit" => self.handle_thread_transfer_export_git(payload),
             "threadTransferImportGit" => self.handle_thread_transfer_import_git(payload),
-            "cloneRepo" => self.handle_clone_repo(payload),
+            "cloneRepo" => self.clone_repo(payload, None),
             "relocateProject" => self.handle_relocate_project(payload),
             "detectSetupScript" => self.handle_detect_setup_script(payload),
             // 3. File Checkpoints
@@ -815,16 +821,8 @@ impl GitWorkspaceService {
                 } = location
                 {
                     return run_command_bounded(
-                        "wsl.exe",
-                        &[
-                            "-d".to_owned(),
-                            distro.clone(),
-                            "--cd".to_owned(),
-                            linux_path.clone(),
-                            "--exec".to_owned(),
-                            "gh".to_owned(),
-                            "--version".to_owned(),
-                        ],
+                        super::binary_exec::hidden_command("wsl.exe"),
+                        &super::wsl::exec_args(distro, Some(linux_path), ["gh", "--version"]),
                         Path::new("."),
                         &[],
                         None,
@@ -839,7 +837,7 @@ impl GitWorkspaceService {
         let cwd = Path::new(location.posix_path());
         let dir = if cwd.is_dir() { cwd } else { Path::new(".") };
         run_command_bounded(
-            "gh",
+            super::binary_exec::hidden_command("gh"),
             &["--version".to_owned()],
             dir,
             &[],
@@ -850,7 +848,12 @@ impl GitWorkspaceService {
         .is_ok_and(|(st, _, _)| st.success())
     }
 
-    fn handle_clone_repo(&self, payload: &Value) -> Result<Value, String> {
+    /// `cloneRepo`. A GitHub source is cloned through the account that listed it.
+    pub(super) fn clone_repo(
+        &self,
+        payload: &Value,
+        forges: Option<&super::forges::ForgeService>,
+    ) -> Result<Value, String> {
         let parent: ProjectLocation = parse_field(payload, "parentLocation")?;
         let name = validate_entry_name(required_str(payload, "name")?)?;
         let source = payload
@@ -887,30 +890,14 @@ impl GitWorkspaceService {
                 if name_with_owner.starts_with('-') || name.starts_with('-') {
                     return Err("The repository or folder name is not valid.".to_owned());
                 }
-                let args = vec![
-                    "repo".to_owned(),
-                    "clone".to_owned(),
-                    name_with_owner.to_owned(),
-                    name.clone(),
-                ];
-                let (status, _, stderr) = run_command_bounded(
-                    "gh",
-                    &args,
-                    Path::new(&parent.fs_path()),
-                    &[],
-                    None,
-                    GIT_CLONE_TIMEOUT,
-                    1024 * 1024,
-                )
-                .map_err(|e| e.message)?;
-                if !status.success() {
-                    let msg = stderr.trim();
-                    return Err(if msg.is_empty() {
-                        format!("gh repo clone exited with status {status}")
-                    } else {
-                        msg.to_owned()
-                    });
-                }
+                forges
+                    .ok_or_else(|| "GitHub is not available.".to_owned())?
+                    .clone_github(
+                        &payload["parentLocation"],
+                        &source["account"],
+                        name_with_owner,
+                        &name,
+                    )?;
             }
             other => return Err(format!("Unsupported clone source kind: {other}")),
         }

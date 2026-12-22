@@ -106,14 +106,23 @@ export function refreshPairedHostSettings(key: string, generation: number): void
   pendingReads.set(pendingKey, request);
 }
 
-export function usePairedHostSettings(key: string | undefined): Entry | undefined {
+export function usePairedHostSettingsSelector<T>(
+  key: string | undefined,
+  selector: (entry: Entry | undefined) => T,
+): T {
   const generation = key ? currentRemoteServerGeneration(key) : 0;
   const status = useRemoteServersStore((s) => (key ? s.runtime[key]?.status : undefined));
-  const entry = useDocuments((s) => (key ? s[key] : undefined));
   useEffect(() => {
     if (key && status === "online") refreshPairedHostSettings(key, generation);
   }, [key, generation, status]);
-  return status === "online" && entry?.generation === generation ? entry : undefined;
+  return useDocuments((s) => {
+    const entry = key ? s[key] : undefined;
+    return selector(status === "online" && entry?.generation === generation ? entry : undefined);
+  });
+}
+
+export function usePairedHostSettings(key: string | undefined): Entry | undefined {
+  return usePairedHostSettingsSelector(key, (entry) => entry);
 }
 
 /**

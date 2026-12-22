@@ -1414,3 +1414,111 @@ fn handle_agent_vision_serves_computer_use_vision_when_active() {
 
     service.dispose();
 }
+
+fn context<'a>(
+    db: &'a EmbeddedDb,
+    auth: &'a AuthStore,
+    events: &'a EventBus,
+) -> V3DispatchContext<'a> {
+    V3DispatchContext {
+        owner_generation: "gen-1",
+        desktop_id: "desk-1",
+        host_label: "Host",
+        host_mode: "desktop",
+        app_version: "1.0.0",
+        http_base_url: "http://127.0.0.1:8080",
+        ws_base_url: "ws://127.0.0.1:8080/ws",
+        direct_loopback_peer: true,
+        forwards: None,
+        environments: None,
+        db: Some(db),
+        auth: Some(auth),
+        events,
+        native_supervisor: None,
+        supervisor_bridge: None,
+        supervisor_sessions: None,
+        provider_dispatcher: None,
+        settings: None,
+        base_dir: None,
+        durable: None,
+        uploads: None,
+        local_images: None,
+        image_store: None,
+        child_media: None,
+        uptime_ms: 0,
+        requests_total: 0,
+        ws_active: 0,
+        helpers: None,
+        service_support: None,
+        native_requests: None,
+        host_capabilities: None,
+        computer_use: None,
+    }
+}
+
+#[test]
+fn starting_a_saved_thread_keeps_what_belongs_to_it() {
+    const NOW: &str = "2026-01-01T00:00:00.000Z";
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("state.sqlite");
+    let db = EmbeddedDb::open(&path).unwrap();
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let ctx = context(&db, &auth, &events);
+    let project = json!({
+        "id": "p", "name": "P", "createdAt": NOW,
+        "location": { "kind": "posix", "path": "/repo" },
+    });
+    db.upsert_project(&project, 0, &events).unwrap();
+    let thread = json!({
+        "id": "t", "projectId": "p", "title": "Mine", "agentKind": "sample",
+        "config": { "model": "m1", "pluginOverrides": { "x": false } },
+        "status": "idle", "attention": "none", "starred": true, "presentationMode": "gui",
+        "worktreePath": "/trees/a", "createdAt": NOW, "updatedAt": NOW,
+    });
+    db.upsert_thread(&thread, 7, &events).unwrap();
+    let start = |extra: Value| {
+        let mut body = json!({
+            "projectId": "p", "agentKind": "sample", "config": { "model": "m2" }, "prompt": "go",
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        persist_and_prepare_thread_start(&ctx, &db, "t", &body)
+    };
+
+    let refused = start(json!({ "worktreePath": "/trees/b" })).unwrap_err();
+    assert_eq!(refused.status, 409);
+    let launch = start(json!({ "worktreePath": "/trees/a/" })).unwrap();
+    assert_eq!(launch["projectLocation"]["path"], "/trees/a");
+    let saved = db.execute_op("read_thread", &json!({ "id": "t" })).unwrap();
+    assert_eq!(saved["title"], "Mine");
+    assert_eq!(saved["starred"], true);
+    assert_eq!(saved["status"], "launching");
+    assert_eq!(saved["config"]["model"], "m2");
+    assert_eq!(saved["config"]["pluginOverrides"]["x"], false);
+    let order: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT sort_order FROM threads", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(order, 7);
+}
+
+#[test]
+fn a_new_thread_is_named_after_its_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).unwrap();
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let ctx = context(&db, &auth, &events);
+    let project = json!({
+        "id": "p", "name": "P", "createdAt": "2026-01-01T00:00:00.000Z",
+        "location": { "kind": "posix", "path": "/repo" },
+    });
+    db.upsert_project(&project, 0, &events).unwrap();
+    for (id, prompt, title) in [("a", "fix\n  it", "fix it"), ("b", " ", "New thread")] {
+        let body = json!({ "projectId": "p", "agentKind": "sample", "prompt": prompt });
+        let launch = persist_and_prepare_thread_start(&ctx, &db, id, &body).unwrap();
+        assert_eq!(launch["title"], title);
+    }
+}

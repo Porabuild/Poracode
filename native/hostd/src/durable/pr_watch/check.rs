@@ -1,0 +1,246 @@
+//! One evaluation of one watch.
+
+use crate::db::{PR_WATCH_SCOPE_MISSING, PR_WATCH_SCOPE_UNSUPPORTED};
+
+use super::*;
+
+// The renderer localizes these by their exact English text (`shared/messages.ts`).
+pub(super) const WATCH_CHANGED: &str =
+    "The watched pull request changed. Review the watch before continuing.";
+pub(super) const AUTO_FIX_UNAVAILABLE: &str = "Automation requires a branch in this repository.";
+pub(super) const AUTO_MERGE_UNAVAILABLE: &str =
+    "This source host does not support safe automatic merge.";
+
+/// The source-host request for one watch's branch and pull request.
+pub(super) fn source_query(project: &Value, watch: &Value, scope: &Value) -> Value {
+    json!({
+        "projectLocation": project["location"],
+        "forgeAccount": scope["account"],
+        "forgeRepository": scope["repository"],
+        "branch": watch["headBranch"],
+        "prNumber": watch["prNumber"],
+    })
+}
+
+/// The review scope a source host answered for.
+pub(super) fn scope_of(answer: &Value) -> Value {
+    let source = &answer["source"];
+    if !source["account"].is_object() {
+        return Value::Null;
+    }
+    json!({
+        "version": 1,
+        "forge": source["forge"],
+        "host": source["host"],
+        "repository": source["repository"],
+        "account": source["account"],
+    })
+}
+
+/// What a fix or an automatic merge is decided on.
+pub(super) struct Observation {
+    pub(super) pr: Value,
+    pub(super) details: Value,
+    pub(super) threads: Value,
+    pub(super) signals: Value,
+}
+
+impl DurableServices {
+    pub(super) fn check_watch(&self, watch: &Value) -> Result<(), String> {
+        let key = watch_key(watch);
+        if watch["blockedReason"] == "duplicate-project-watches" || self.fix_is_running(watch)? {
+            return Ok(());
+        }
+        let project = self
+            .db
+            .execute_op("read_project", &json!({ "id": key.0 }))
+            .map_err(|error| error.message)?;
+        if project.is_null() {
+            return self.delete_watch(&key);
+        }
+        if watch["watchEnabled"] != true && watch["autoMerge"] != true {
+            return Ok(());
+        }
+        if watch["reviewScopeUnsupported"] == true {
+            return Err(PR_WATCH_SCOPE_UNSUPPORTED.to_owned());
+        }
+        let scope = &watch["reviewScope"];
+        if scope.is_null() {
+            return Err(PR_WATCH_SCOPE_MISSING.to_owned());
+        }
+        let query = source_query(&project, watch, scope);
+
+        let pr = self.source_call("forgeGetPrForBranch", query.clone())?;
+        if !self.is_unchanged(watch) {
+            return Ok(());
+        }
+        if pr.is_null() {
+            return self.delete_watch(&key);
+        }
+        if pr["number"] != watch["prNumber"] || !same_review_scope(scope, &scope_of(&pr)) {
+            return Err(WATCH_CHANGED.to_owned());
+        }
+        if pr["state"] == "merged" {
+            self.on_pr_merged(watch, pr["baseBranch"].as_str().unwrap_or_default());
+        }
+        if pr["state"] == "merged" || pr["state"] == "closed" {
+            return self.delete_watch(&key);
+        }
+
+        // A submitted head is left alone unless it now visibly needs repair.
+        let needs_repair = watch["watchEnabled"] == true
+            && (pr["mergeable"] == "CONFLICTING"
+                || pr["mergeStateStatus"] == "DIRTY"
+                || pr["checksStatus"] == "FAILURE"
+                || pr["reviewDecision"] == "CHANGES_REQUESTED");
+        let submitted = merge_receipt(&pr);
+        if watch["lastCheckKey"] == submitted.as_str() && !needs_repair {
+            return Ok(());
+        }
+        // A blocker only the host's policy can lift was already inspected.
+        let passive =
+            crate::managed_pr_watch::evaluate(&json!({ "pr": pr }))?["passiveBlockerKey"].clone();
+        if passive.is_string() && passive == watch["lastCheckKey"] {
+            return Ok(());
+        }
+
+        let details = self.source_call("forgeGetPrDetails", query.clone())?;
+        let threads = if pr["source"]["capabilities"]["reviewThreads"] == false {
+            json!([])
+        } else {
+            self.source_call("forgeGetPrReviewComments", query.clone())?["threads"].clone()
+        };
+        if !self.is_unchanged(watch) {
+            return Ok(());
+        }
+        // Some adapters answer details without repeating the summary.
+        let pr = if details["pr"].is_object() {
+            details["pr"].clone()
+        } else {
+            pr
+        };
+        let body = &details["details"];
+        if pr["number"] != watch["prNumber"]
+            || body["headBranch"] != watch["headBranch"]
+            || !same_review_scope(scope, &scope_of(&pr))
+            || !same_review_scope(scope, &scope_of(body))
+        {
+            return Err(WATCH_CHANGED.to_owned());
+        }
+        let submitted = merge_receipt(&pr);
+        // Another client may have queued this head already.
+        if details["isInMergeQueue"] == true {
+            if watch["autoMerge"] == true && pr["headSha"].as_str().is_some_and(|h| !h.is_empty()) {
+                self.patch_pr_watch(&key, settled(json!(submitted)))?;
+            }
+            return Ok(());
+        }
+        let signals = crate::managed_pr_watch::evaluate(&json!({
+            "pr": pr,
+            "details": body,
+            "reviewThreads": threads,
+            "queueEnabled": details["isMergeQueueEnabled"] == true,
+        }))?;
+        // Absent while checks run, null once nothing is wrong.
+        let observed = match signals.get("issueKey") {
+            None => watch["lastCheckKey"].clone(),
+            Some(Value::Null) => passive,
+            Some(issue) => issue.clone(),
+        };
+        let actionable =
+            signals["issueKey"].is_string() && signals["issueKey"] != watch["lastCheckKey"];
+        let seen = Observation {
+            details: body.clone(),
+            threads,
+            signals,
+            pr,
+        };
+
+        if watch["watchEnabled"] == true && actionable {
+            if seen.details["source"]["capabilities"]["autoFix"] == false {
+                return Err(AUTO_FIX_UNAVAILABLE.to_owned());
+            }
+            return self.launch_pr_fix(watch, &project, &seen, observed);
+        }
+        if watch["lastCheckKey"] == submitted.as_str() {
+            return Ok(());
+        }
+        if watch["autoMerge"] == true && seen.signals["autoMergeReady"] == true {
+            return self.auto_merge(watch, query, &seen.pr);
+        }
+        self.patch_pr_watch(&key, settled(observed))
+    }
+
+    /// Merge the inspected head, and nothing pushed after it.
+    fn auto_merge(&self, watch: &Value, mut query: Value, pr: &Value) -> Result<(), String> {
+        let preferred = self.host_setting("prMergeMethod");
+        let preferred = preferred.as_str().unwrap_or("squash");
+        let methods = pr["source"]["capabilities"]["mergeMethods"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let method = methods
+            .iter()
+            .find(|method| *method == preferred)
+            .or_else(|| methods.first())
+            .cloned()
+            .ok_or(AUTO_MERGE_UNAVAILABLE)?;
+        query["method"] = method;
+        query["expectedHeadSha"] = pr["headSha"].clone();
+        query["admin"] = json!(false);
+        self.source_call("forgeMergePrAtHead", query.clone())?;
+
+        // The merge is submitted: a failed read must not submit it again.
+        let state = match self.source_call("forgeGetPrDetails", query) {
+            Ok(after) => after["pr"]["state"].clone(),
+            Err(error) => {
+                eprintln!("poracode-hostd: could not read a merged pull request: {error}");
+                Value::Null
+            }
+        };
+        let key = watch_key(watch);
+        let Some(current) = self.db.pr_watch(&key.0, key.1) else {
+            return Ok(());
+        };
+        if current["headBranch"] != watch["headBranch"]
+            || !same_review_scope(&current["reviewScope"], &watch["reviewScope"])
+        {
+            return Ok(());
+        }
+        if state != "merged" {
+            return self.patch_pr_watch(&key, settled(json!(merge_receipt(pr))));
+        }
+        self.on_pr_merged(&current, pr["baseBranch"].as_str().unwrap_or_default());
+        self.delete_watch(&key)
+    }
+
+    /// Whether the user's choices are still the ones this check read.
+    pub(super) fn is_unchanged(&self, watch: &Value) -> bool {
+        let key = watch_key(watch);
+        self.db
+            .pr_watch(&key.0, key.1)
+            .is_some_and(|current| watch_inputs(&current) == watch_inputs(watch))
+    }
+
+    fn delete_watch(&self, key: &WatchKey) -> Result<(), String> {
+        self.db.delete_pr_watch(&key.0, key.1, &self.events)?;
+        Ok(())
+    }
+}
+
+/// Marks a head whose merge was submitted.
+fn merge_receipt(pr: &Value) -> String {
+    format!(
+        "forge-merge-v1:{}",
+        pr["headSha"].as_str().unwrap_or_default()
+    )
+}
+
+/// A check that ended with nothing to report.
+fn settled(last_check_key: Value) -> Value {
+    json!({
+        "lastCheckKey": last_check_key,
+        "activeThreadId": null,
+        "lastError": null,
+        "blockedReason": null,
+    })
+}

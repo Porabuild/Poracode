@@ -25,6 +25,42 @@ pub(super) fn parse_fork_command_params(
     Ok((source_thread_id, title, through_item_id))
 }
 
+/// Runs the project's setup script in a new worktree's terminal.
+pub(crate) fn start_worktree_setup(
+    native: &crate::native_supervisor::NativeSupervisor,
+    project: &Value,
+    registered: &str,
+    script: &str,
+) -> Result<(), String> {
+    let location = &project["location"];
+    let project_id = project["id"].as_str().unwrap_or_default();
+    let mut key = registered
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_owned();
+    if location["kind"] == "windows" {
+        key = key.to_lowercase();
+    }
+    // Match worktreeScriptShellId so a desktop can attach to this setup PTY.
+    let hash = format!("{project_id}\0{key}")
+        .encode_utf16()
+        .fold(0x811c9dc5u32, |hash, unit| {
+            (hash ^ u32::from(unit)).wrapping_mul(0x01000193)
+        });
+    let worktree =
+        crate::native_supervisor::sessions::apply_reopen_worktree_location(location, registered);
+    native
+        .terminal()
+        .start_shell(
+            &json!({
+                "shellId":format!("shell:worktree-setup:{hash:08x}"),"projectLocation":worktree,
+                "worktreePath":registered,"windowsShellRuntime":"powershell"
+            }),
+            Some(script),
+        )
+        .map(|_| ())
+}
+
 pub(super) fn prepare_worktree(
     ctx: &V3DispatchContext<'_>,
     body: &Value,
@@ -113,30 +149,13 @@ pub(super) fn prepare_worktree(
                 "Supervisor is not available.",
             )
         })?;
-        // Match worktreeScriptShellId so a desktop can attach to this setup PTY.
-        let hash = format!("{project_id}\0{key}")
-            .encode_utf16()
-            .fold(0x811c9dc5u32, |hash, unit| {
-                (hash ^ u32::from(unit)).wrapping_mul(0x01000193)
-            });
-        let worktree = crate::native_supervisor::sessions::apply_reopen_worktree_location(
-            location, registered,
-        );
-        native
-            .terminal()
-            .start_shell(
-                &json!({
-                    "shellId":format!("shell:worktree-setup:{hash:08x}"),"projectLocation":worktree,
-                    "worktreePath":registered,"windowsShellRuntime":"powershell"
-                }),
-                Some(script),
-            )
+        start_worktree_setup(native, &project, registered, script)
             .map_err(|msg| V3Response::error(502, "worktree_setup_failed", &msg))?;
     }
     Ok(())
 }
 
-pub(super) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Response> {
+pub(crate) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Response> {
     use crate::native_supervisor::detection_usage::DetectionUsageService;
     for key in [
         "projectId",
@@ -200,25 +219,55 @@ pub(super) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result
         .map_err(|msg| V3Response::error(500, "session_import_failed", &msg))
 }
 
-pub(super) fn close_worktree_threads(
+/// Runs one shared thread command and answers with its error, if any.
+fn run_thread_command(
     ctx: &V3DispatchContext<'_>,
-    ids: &[String],
-) -> Result<(), String> {
-    let mut result = Ok(());
-    for id in ids {
-        let request = json!({ "threadId": id, "waitForStart": true });
-        match ctx.call_supervisor_opt("closeThreadConfirmed", request) {
-            Some(Ok(reply)) if reply["confirmed"] == true => {}
-            Some(Err(resp)) => {
-                result = Err(resp
-                    .error_message()
-                    .unwrap_or_else(|| format!("Failed to stop thread {id}.")));
-            }
-            None if !ctx.has_supervisor() => {}
-            _ => result = Err(format!("Could not confirm thread {id} stopped.")),
-        }
+    db: &crate::db::EmbeddedDb,
+    run: impl FnOnce(&ThreadCommands<'_>) -> Outcome<()>,
+) -> V3Response {
+    match with_thread_commands(ctx, db, run) {
+        Ok(()) => V3Response::json(200, json!({ "ok": true })),
+        Err(error) => V3Response::error(error.status, &error.code, &error.message),
     }
-    result
+}
+
+pub(super) fn with_thread_commands<T>(
+    ctx: &V3DispatchContext<'_>,
+    db: &crate::db::EmbeddedDb,
+    run: impl FnOnce(&ThreadCommands<'_>) -> T,
+) -> T {
+    let supervisor = |method: &str, payload: Value| {
+        let reply = match method {
+            "startThread" => Some(ctx.call_supervisor(method, payload)),
+            _ => ctx.call_supervisor_opt(method, payload),
+        };
+        reply.map(|reply| reply.map_err(V3Response::into_command_error))
+    };
+    let run_script = |location: &Value, script: &str| match ctx.native_supervisor {
+        Some(native) => native.terminal().run_script(location, script),
+        None => Err("Supervisor is not available.".to_owned()),
+    };
+    run(&ThreadCommands {
+        db,
+        events: ctx.events,
+        supervisor: &supervisor,
+        run_script: &run_script,
+    })
+}
+
+/// The listed ids, or only the thread in the path when there is no list.
+fn command_thread_ids(body: &Value, thread_id: &str) -> Vec<String> {
+    let listed: Vec<String> = body["threadIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    if listed.is_empty() {
+        vec![thread_id.to_owned()]
+    } else {
+        listed
+    }
 }
 
 pub(super) fn handle_thread_command(
@@ -265,6 +314,20 @@ pub(super) fn handle_thread_command(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    let guarded = match kind.as_str() {
+        "start" if session.is_some_and(AuthenticatedSession::is_app_window) => Vec::new(),
+        "create" | "start" => vec![thread_id],
+        "fork" => vec![
+            thread_id,
+            body["sourceThreadId"].as_str().unwrap_or_default(),
+        ],
+        _ => Vec::new(),
+    };
+    if !guarded.is_empty()
+        && let Err(error) = experiment_guard::refuse_candidates(db, guarded)
+    {
+        return V3Response::error(error.status, &error.code, &error.message);
+    }
     match kind.as_str() {
         "prepare-worktree" | "import-session" => {
             let receipt = match CommandReceipt::claim(
@@ -321,7 +384,7 @@ pub(super) fn handle_thread_command(
                 Ok(())
             };
             let launch = match preflight
-                .and_then(|()| persist_and_prepare_thread_start(db, thread_id, &body))
+                .and_then(|()| persist_and_prepare_thread_start(ctx, db, thread_id, &body))
             {
                 Ok(l) => l,
                 Err(resp) => {
@@ -342,6 +405,11 @@ pub(super) fn handle_thread_command(
                     let result = json!({ "ok": true });
                     receipt.complete(&result);
                     V3Response::json(200, result)
+                }
+                // Refused before any agent process existed.
+                Err(refused) if refused.status == 422 => {
+                    receipt.fail();
+                    refused
                 }
                 Err(_) => {
                     receipt.uncertain();
@@ -388,42 +456,13 @@ pub(super) fn handle_thread_command(
                 }
                 _ => json!({ "kind": "acknowledge" }),
             };
-            let res = db.execute_op(
-                "catalog_thread_edit",
-                &json!({
-                    "threadId": thread_id,
-                    "changes": [change],
-                    "now": now_iso(),
-                }),
-            );
-            match res {
-                Ok(Value::Bool(false)) => {
-                    V3Response::error(404, "thread_not_found", "Thread not found.")
-                }
-                Ok(_) => {
-                    if kind == "rename" {
-                        let _ = ctx.call_supervisor_opt("threadCommand", body.clone());
-                    }
-                    ctx.events.publish(json!({
-                        "type": "remote-threads-changed",
-                        "threadIds": [thread_id],
-                    }));
-                    V3Response::json(200, json!({ "ok": true }))
-                }
-                Err(err) => V3Response::error(400, "invalid_thread", &err.message),
+            let response = run_thread_command(ctx, db, |commands| commands.edit(thread_id, change));
+            if kind == "rename" && response.status == 200 {
+                let _ = ctx.call_supervisor_opt("threadCommand", body.clone());
             }
+            response
         }
-        "delete" => match db.delete_thread(thread_id, ctx.events) {
-            Ok(_) => {
-                ctx.events.publish(json!({
-                    "type": "remote-threads-changed",
-                    "threadIds": [thread_id],
-                    "deleted": true,
-                }));
-                V3Response::json(200, json!({ "ok": true }))
-            }
-            Err(msg) => V3Response::error(400, "invalid_thread", &msg),
-        },
+        "delete" => run_thread_command(ctx, db, |commands| commands.delete(thread_id)),
         "reorder" | "reorder-flat" | "set-workspace" => {
             let Some(cid) = cmd_id.as_deref() else {
                 return V3Response::error(
@@ -519,261 +558,68 @@ pub(super) fn handle_thread_command(
             finish_thread_ack(&receipt, response)
         }
         "remove-threads" => {
-            let ids: Vec<String> = body
-                .get("threadIds")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_else(|| vec![thread_id.to_owned()]);
-            if ids.first().map(String::as_str) != Some(thread_id) {
+            let ids = command_thread_ids(&body, thread_id);
+            if ids[0] != thread_id {
                 return V3Response::error(
                     400,
                     "invalid_request",
                     "Bulk thread removal anchor must be the first thread id.",
                 );
             }
-            let archive_only = body.get("action").and_then(Value::as_str) == Some("archive");
-            if archive_only {
-                let now = now_iso();
-                for id in &ids {
-                    if let Err(err) = db.execute_op(
-                        "catalog_thread_edit",
-                        &json!({
-                            "threadId": id,
-                            "changes": [{ "kind": "archive" }],
-                            "now": now,
-                        }),
-                    ) {
-                        return V3Response::error(400, "invalid_thread", &err.message);
-                    }
-                }
-                ctx.events.publish(json!({
-                    "type": "remote-threads-changed",
-                    "threadIds": ids,
-                }));
-            } else {
-                let target_set: HashSet<String> = ids.iter().cloned().collect();
-                let mut deleted_ids: Vec<String> = Vec::new();
-                let mut skipped_ids: HashSet<String> = HashSet::new();
-                let mut first_worktree_error: Option<String> = None;
-
-                if body.get("removeOwnedWorktrees").and_then(Value::as_bool) == Some(true) {
-                    let mut groups: BTreeMap<(String, String), String> = BTreeMap::new();
-                    for id in &ids {
-                        if let Ok(Some((proj_id, Some(wp), _))) = db.thread_worktree_info(id) {
-                            groups.entry((proj_id, wp)).or_insert_with(|| id.clone());
-                        }
-                    }
-                    for ((proj_id, wp), _) in groups {
-                        let Ok(siblings) = db.worktree_group_threads(&proj_id, &wp) else {
-                            continue;
-                        };
-                        if siblings.is_empty()
-                            || !siblings.iter().all(|(sid, _)| target_set.contains(sid))
-                        {
-                            continue;
-                        }
-                        let sibling_ids: Vec<String> =
-                            siblings.iter().map(|(sid, _)| sid.clone()).collect();
-                        let branch = siblings.iter().find_map(|(_, b)| b.clone());
-                        let removal_res = if let Err(err) =
-                            close_worktree_threads(ctx, &sibling_ids)
-                        {
-                            Err(err)
-                        } else if ctx.has_supervisor() {
-                            let project = db
-                                .execute_op("read_project", &json!({ "id": proj_id }))
-                                .ok()
-                                .filter(|v| !v.is_null());
-                            if let Some(proj) = project {
-                                let mut payload = json!({
-                                    "projectLocation": proj["location"],
-                                    "path": wp,
-                                    "force": true,
-                                    "deleteBranch": false,
-                                });
-                                if let Some(ref b) = branch
-                                    && let Some(obj) = payload.as_object_mut()
-                                {
-                                    obj.insert("expectedBranch".to_owned(), json!(b));
-                                }
-                                match ctx.call_supervisor_opt("gitRemoveWorktree", payload) {
-                                    Some(Ok(_)) | None => Ok(()),
-                                    Some(Err(resp)) => Err(resp
-                                        .error_message()
-                                        .unwrap_or_else(|| "Worktree removal failed.".to_owned())),
-                                }
-                            } else {
-                                Ok(())
-                            }
-                        } else {
-                            Ok(())
-                        };
-                        match removal_res {
-                            Ok(()) => {
-                                for sid in sibling_ids {
-                                    if let Err(msg) = db.delete_thread(&sid, ctx.events) {
-                                        return V3Response::error(400, "invalid_thread", &msg);
-                                    }
-                                    deleted_ids.push(sid);
-                                }
-                            }
-                            Err(msg) => {
-                                if first_worktree_error.is_none() {
-                                    first_worktree_error = Some(msg);
-                                }
-                                for sid in sibling_ids {
-                                    skipped_ids.insert(sid);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let deleted_set: HashSet<String> = deleted_ids.iter().cloned().collect();
-                for id in &ids {
-                    if skipped_ids.contains(id) || deleted_set.contains(id) {
-                        continue;
-                    }
-                    let _ = ctx.call_supervisor_opt("closeThread", json!({ "threadId": id }));
-                    if let Err(msg) = db.delete_thread(id, ctx.events) {
-                        return V3Response::error(400, "invalid_thread", &msg);
-                    }
-                    deleted_ids.push(id.clone());
-                }
-                if !deleted_ids.is_empty() {
-                    ctx.events.publish(json!({
-                        "type": "remote-threads-changed",
-                        "threadIds": deleted_ids,
-                        "deleted": true,
-                    }));
-                }
-                if let Some(msg) = first_worktree_error {
-                    return V3Response::error(500, "worktree_remove_failed", &msg);
-                }
-            }
-            V3Response::json(200, json!({ "ok": true }))
+            let request = RemoveThreads {
+                thread_ids: &ids,
+                archive: body["action"] == "archive",
+                worktrees: body["removeOwnedWorktrees"] == true,
+            };
+            run_thread_command(ctx, db, |commands| commands.remove_threads(&request))
         }
         "set-group" | "clear-group" => {
-            let ids: Vec<String> = body
-                .get("threadIds")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .filter(|v: &Vec<String>| !v.is_empty())
-                .unwrap_or_else(|| vec![thread_id.to_owned()]);
-            let (gid, gname) = if kind == "set-group" {
-                (
-                    body.get("groupId").and_then(Value::as_str),
-                    body.get("groupName").and_then(Value::as_str),
-                )
+            let group = if kind == "clear-group" {
+                None
             } else {
-                (None, None)
-            };
-            match db.set_thread_group(&ids, gid, gname) {
-                Ok(()) => {
-                    ctx.events.publish(json!({
-                        "type": "remote-threads-changed",
-                        "threadIds": ids,
-                    }));
-                    V3Response::json(200, json!({ "ok": true }))
+                match body["groupId"].as_str().filter(|id| !id.is_empty()) {
+                    Some(id) => Some((id, body["groupName"].as_str())),
+                    None => {
+                        return V3Response::error(400, "invalid_request", "groupId is required.");
+                    }
                 }
-                Err(msg) => V3Response::error(400, "invalid_thread", &msg),
-            }
+            };
+            run_thread_command(ctx, db, |commands| commands.set_group(thread_id, group))
         }
         "set-worktree" => {
-            let wp = body.get("worktreePath").and_then(Value::as_str);
-            let wb = body.get("worktreeBranch").and_then(Value::as_str);
-            match db.set_thread_worktree(thread_id, wp, wb) {
-                Ok(true) => {
-                    ctx.events.publish(json!({
-                        "type": "remote-threads-changed",
-                        "threadIds": [thread_id],
-                    }));
-                    V3Response::json(200, json!({ "ok": true }))
+            let Some(path) = body["worktreePath"].as_str().filter(|p| !p.is_empty()) else {
+                return V3Response::error(400, "invalid_request", "worktreePath is required.");
+            };
+            let branch = body["worktreeBranch"].as_str().filter(|b| !b.is_empty());
+            let linked = with_thread_commands(ctx, db, |commands| {
+                let linked = commands.set_worktree(thread_id, path, branch)?;
+                Ok((linked, commands.project_id(thread_id)?))
+            });
+            match linked {
+                Err::<_, CommandError>(error) => {
+                    V3Response::error(error.status, &error.code, &error.message)
                 }
-                Ok(false) => V3Response::error(404, "thread_not_found", "Thread not found."),
-                Err(msg) => V3Response::error(400, "invalid_thread", &msg),
+                Ok((true, project_id)) if body["isNewWorktree"] == true => {
+                    let request = json!({ "projectId": project_id, "worktreePath": path });
+                    match prepare_worktree(ctx, &request) {
+                        Ok(()) => V3Response::json(200, json!({ "ok": true })),
+                        Err(response) => response,
+                    }
+                }
+                Ok(_) => V3Response::json(200, json!({ "ok": true })),
             }
         }
         "delete-worktree-group" => {
-            let Some(project_id) = body.get("projectId").and_then(Value::as_str) else {
+            let Some(project_id) = body["projectId"].as_str() else {
                 return V3Response::error(400, "invalid_request", "projectId is required.");
             };
-            let Some(worktree_path) = body.get("worktreePath").and_then(Value::as_str) else {
+            let Some(path) = body["worktreePath"].as_str().filter(|p| !p.is_empty()) else {
                 return V3Response::error(400, "invalid_request", "worktreePath is required.");
             };
-            if !db.project_exists(project_id) {
-                return V3Response::error(404, "project_not_found", "Project not found.");
-            }
-            let ids: Vec<String> = body
-                .get("threadIds")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_else(|| vec![thread_id.to_owned()]);
-            if let Ok(siblings) = db.worktree_group_threads(project_id, worktree_path) {
-                let expected: HashSet<&str> = ids.iter().map(String::as_str).collect();
-                let actual: HashSet<&str> = siblings.iter().map(|(id, _)| id.as_str()).collect();
-                if actual != expected {
-                    return V3Response::error(
-                        409,
-                        "worktree_threads_changed",
-                        "The threads linked to this worktree changed. Refresh and try again.",
-                    );
-                }
-            }
-            if let Err(msg) = close_worktree_threads(ctx, &ids) {
-                return V3Response::error(500, "worktree_remove_failed", &msg);
-            }
-            if ctx.has_supervisor() {
-                let project = db
-                    .execute_op("read_project", &json!({ "id": project_id }))
-                    .ok()
-                    .filter(|v| !v.is_null());
-                if let Some(proj) = project {
-                    let mut payload = json!({
-                        "projectLocation": proj["location"],
-                        "path": worktree_path,
-                        "force": true,
-                        "deleteBranch": false,
-                    });
-                    if let Some(branch) = body.get("worktreeBranch").and_then(Value::as_str)
-                        && let Some(obj) = payload.as_object_mut()
-                    {
-                        obj.insert("expectedBranch".to_owned(), json!(branch));
-                    }
-                    if let Some(Err(resp)) = ctx.call_supervisor_opt("gitRemoveWorktree", payload) {
-                        let msg = resp
-                            .error_message()
-                            .unwrap_or_else(|| "Worktree removal failed.".to_owned());
-                        return V3Response::error(500, "worktree_remove_failed", &msg);
-                    }
-                }
-            }
-            for id in &ids {
-                if let Err(msg) = db.delete_thread(id, ctx.events) {
-                    return V3Response::error(400, "invalid_thread", &msg);
-                }
-            }
-            ctx.events.publish(json!({
-                "type": "remote-threads-changed",
-                "threadIds": ids,
-                "deleted": true,
-            }));
-            V3Response::json(200, json!({ "ok": true }))
+            let ids = command_thread_ids(&body, thread_id);
+            run_thread_command(ctx, db, |commands| {
+                commands.delete_worktree_group(project_id, path, &ids)
+            })
         }
         "create" | "fork" => {
             let receipt = match CommandReceipt::claim(

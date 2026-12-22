@@ -21,11 +21,11 @@ Open follow-ups carried over from completed V2–V6 plans (archived in git histo
 
 ## Server and transport hardening
 
-- **SQLite integrity at startup** — run `quick_check`/`integrity_check` on open with quarantine and restore-from-backup; today it runs only on import (`src/backend/ownership/hostImportDatabase.ts`). Document the accepted unflushed-write loss window of `src/host/db/runtimeWriteQueue.ts` alongside it.
-- **Relay secret at rest** — document the storage and key-rotation posture for `src/server/headlessRelaySecret.ts`.
-- **Port-forward child origins sign-off** — validate wildcard DNS/TLS and proxy behavior for `PORACODE_REMOTE_FORWARD_BASE_URL` / `PORACODE_RELAY_FORWARD_BASE_URL`, add synthetic browser-storage and service-worker isolation probes, and check web/iOS/Android open/copy/reopen against older hosts; current proof is the Node two-host probe (`src/server/relay/forwardOriginTwoHostProbe.test.ts`). See `docs/PORT_FORWARD_ORIGIN_ISOLATION.md`.
+- **SQLite integrity at startup** — run `quick_check`/`integrity_check` on open with quarantine and restore-from-backup; today it runs only on import and upgrade backup (`native/hostd/src/import_database.rs`, `upgrade_backup.rs`). Document the accepted unflushed-write loss window of the host's runtime write queue (`native/hostd/src/db.rs`) alongside it.
+- **Relay secret at rest** — document the storage and key-rotation posture for the `relay-secret` file (`native/hostd/src/managed_secret.rs`).
+- **Port-forward child origins sign-off** — validate wildcard DNS/TLS and proxy behavior for `PORACODE_REMOTE_FORWARD_BASE_URL` / `PORACODE_RELAY_FORWARD_BASE_URL`, add synthetic browser-storage and service-worker isolation probes, and check web/iOS/Android open/copy/reopen against older hosts; the Node two-host probe is gone, so current proof is `native/hostd/tests/forward_browser.rs` and `native/relay-server/tests/relay_loopback.rs`. See `docs/PORT_FORWARD_ORIGIN_ISOLATION.md`.
 - **Desktop-owner attach** — `DESKTOP_OWNER_ATTACH_ADMISSION` in `src/main/backend/standaloneAttach.ts` is `"refuse"`; desktop owners must expose the backend-owned client endpoint before it can flip to `"admit"`.
-- **Live SSH end-to-end** — `src/host/ssh/*.integration.test.ts` run only when `PORACODE_SSH_E2E_TARGET`/`_IDENTITY` are set; no CI job provides them.
+- **Live SSH end-to-end** — the TypeScript integration tests were deleted with the Node host; no test or CI job exercises a real SSH target.
 
 ## Native clients
 

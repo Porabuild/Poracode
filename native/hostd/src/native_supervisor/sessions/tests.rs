@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn user_message_preserves_image_attachments_and_file_mentions() {
+    let path = r"C:\attachments\draft-123\Image 1.png";
+    let segments = json!([
+        {"kind":"attachment","path":path,"mimeType":"image/png"},
+        {"kind":"text","content":"Compare with "},
+        {"kind":"file","path":"reference.png"}
+    ]);
+    assert_eq!(
+        build_user_message_blocks("", Some(&segments)),
+        vec![
+            json!({"kind":"file","path":path,"mimeType":"image/png","source":"attachment"}),
+            json!({"kind":"text","text":"Compare with "}),
+            json!({"kind":"file","path":"reference.png","source":"mention"}),
+        ]
+    );
+}
+
+#[test]
 fn crossagent_grant_is_revoked_when_leaving_wsl_execution() {
     use std::sync::atomic::Ordering;
 
@@ -132,6 +150,34 @@ fn app_controls_grants_are_scoped_to_their_session_lifetime() {
 }
 
 #[test]
+fn nothing_starts_in_a_thread_or_project_being_removed() {
+    let h = Harness::new(vec![]);
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("project");
+    h.db.upsert_thread(
+        &json!({"id":"stored", "projectId":"p", "title":"Thread", "agentKind":"codex", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("thread");
+    let start = |thread: &str| {
+        h.service
+            .dispatch("startThread", &gui_start_payload(thread, "codex", "hello"))
+    };
+    let removing = h.db.removals().remove_threads(&["t".to_owned()]);
+    assert!(start("t").unwrap_err().contains("being removed"));
+    drop(removing);
+    let removing = h.db.removals().remove_project("p");
+    assert!(start("stored").unwrap_err().contains("being removed"));
+    let mut fresh = gui_start_payload("new", "codex", "hello");
+    fresh["projectId"] = json!("p");
+    assert!(h.service.dispatch("startThread", &fresh).is_err());
+    assert!(h.backend.opened_configs().is_empty());
+    drop(removing);
+    start("stored").expect("start once the removal ended");
+}
+
+#[test]
 fn claude_profile_reaches_only_its_own_sidecar_session() {
     let h = Harness::new(vec![]);
     let home = h._dir.path().join("claude account");
@@ -217,6 +263,43 @@ fn saved_secrets_are_opened_before_launch_and_never_passed_on_sealed() {
 }
 
 #[test]
+fn an_sdk_profile_environment_wins_over_the_saved_key() {
+    let h = Harness::new(vec![]);
+    let root = h._dir.path();
+    std::fs::write(
+        root.join("settings.json"),
+        json!({
+            "agentInstances":{"work":{"driver":"cursor",
+                "environment":{"CURSOR_API_KEY":{"value":"profile-key"}}}},
+            "agentSettings":{"cursor":{"sdkApiKey":"saved-key"}},
+        })
+        .to_string(),
+    )
+    .expect("settings");
+    let settings = crate::settings_authority::SettingsAuthority::open(root).expect("settings");
+    let service = ThreadSessionService::with_backend_and_settings(
+        root.to_path_buf(),
+        Arc::clone(&h.db),
+        Some(Arc::new(settings)),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+        Arc::new(HookCoordinator::new()),
+        Arc::clone(&h.backend) as Arc<dyn ProviderBackend>,
+    );
+    for (thread, kind) in [("profile", "cursor:work"), ("base", "cursor")] {
+        service
+            .dispatch("startThread", &gui_start_payload(thread, kind, "hello"))
+            .expect("start");
+    }
+    let opened = h.backend.opened_configs();
+    let key = |index: usize| {
+        opened[index].sidecar_profile_env.as_ref().expect("env")["CURSOR_API_KEY"].clone()
+    };
+    assert_eq!((key(0), key(1)), ("profile-key".into(), "saved-key".into()));
+}
+
+#[test]
 fn managed_profile_home_matches_node_owned_data_root() {
     #[cfg(windows)]
     let (root, namespace) = (r"C:\qa\profile.host-v1", "60834af856e283c1");
@@ -283,7 +366,7 @@ fn codex_missing_profiles_never_fall_back_to_the_default_account() {
     ] {
         assert!(
             h.service
-                .resolve_agent_instance_launch("codex", "old", &settings)
+                .resolve_agent_instance_launch("codex", "old", &settings, None)
                 .is_err()
         );
     }
@@ -292,6 +375,40 @@ fn codex_missing_profiles_never_fall_back_to_the_default_account() {
             &json!({"model":"alias","endpoint":"http://localhost/v1?token=fixture"})
         )
         .is_err()
+    );
+}
+
+#[test]
+fn a_per_environment_agent_launches_the_command_installed_in_the_distribution() {
+    let h = Harness::new(vec![]);
+    let settings = json!({"agentInstances":{"registry":{"driver":"acp-generic", "config":{
+        "binary":r"C:\agents\agent.exe",
+        "args":["--host"],
+        "environmentCommands":{"wsl":{"Ubuntu":{
+            "binary":"/home/me/.poracode/agents/agent",
+            "args":["acp"],
+            "env":{"AGENT_HOME":"/home/me/.agent"}
+        }}}
+    }}}});
+    let launch = |distro| {
+        h.service
+            .resolve_agent_instance_launch("acp-generic", "registry", &settings, distro)
+            .map(|launch| launch.expect("instance"))
+    };
+    let native = launch(None).expect("native");
+    assert_eq!(native.binary.as_deref(), Some(r"C:\agents\agent.exe"));
+    assert_eq!(native.args, ["--host"]);
+    assert!(!native.env.contains_key("AGENT_HOME"));
+    let wsl = launch(Some("Ubuntu")).expect("installed distribution");
+    assert_eq!(
+        wsl.binary.as_deref(),
+        Some("/home/me/.poracode/agents/agent")
+    );
+    assert_eq!(wsl.args, ["acp"]);
+    assert_eq!(wsl.env["AGENT_HOME"], "/home/me/.agent");
+    assert_eq!(
+        launch(Some("Debian")).err().expect("not installed there"),
+        "Agent 'registry' is not installed in WSL distribution Debian."
     );
 }
 
@@ -316,22 +433,15 @@ fn codex_wsl_local_profile_uses_distro_home_and_scoped_credentials() {
     ] {
         assert_eq!(profile.env.get(key).map(String::as_str), Some(""));
     }
-    let launch = super::super::wsl::build_codex_wsl_launch(
-        "Ubuntu",
-        "/home/fixture/repo",
-        "codex",
-        &profile.args,
-        &profile.env,
-    )
-    .expect("WSL command specification");
-    assert!(launch.args.contains(&format!("CODEX_HOME={home}")));
+    let carried = super::super::providers::codex_wsl_env(&profile.env).expect("WSL environment");
+    assert_eq!(carried.get("CODEX_HOME"), Some(&home));
     for key in [
         "OPENAI_API_KEY",
         "CODEX_API_KEY",
         "CODEX_ACCESS_TOKEN",
         "CODEX_OAUTH_TOKEN",
     ] {
-        assert!(launch.args.contains(&format!("{key}=")));
+        assert_eq!(carried.get(key).map(String::as_str), Some(""));
     }
     assert!(codex_wsl_profile_path("~/.codex", None).is_err());
     for path in [
@@ -382,7 +492,6 @@ fn codex_profile_routes_and_overrides_are_isolated() {
     );
 }
 use std::sync::mpsc::Receiver;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use poracode_supervisor::AcpProviderManifest;
@@ -392,6 +501,10 @@ use tempfile::TempDir;
 
 use super::super::execd_client::ExecdClientConfig;
 use crate::events::BusMessage;
+
+mod sidecar_events;
+mod terminal_launch;
+mod turns;
 
 fn fake_manifest(id: &str) -> AcpProviderManifest {
     AcpProviderManifest {
@@ -452,10 +565,12 @@ struct MockSessionState {
     lane: RuntimeLane,
     calls: Vec<RecordedCall>,
     supports_native_steer: bool,
+    stop_retires_session: bool,
     revert_anchor: Option<Value>,
     actions: Vec<Value>,
     voice_answer_sdp: Option<String>,
     fail_start_turn: Option<String>,
+    fail_steer: Option<String>,
     fail_close: bool,
 }
 
@@ -465,6 +580,7 @@ impl Default for MockSessionState {
             calls: Vec::new(),
             lane: RuntimeLane::CodexJsonRpc,
             supports_native_steer: false,
+            stop_retires_session: false,
             revert_anchor: Some(json!({ "turn": 2 })),
             actions: vec![
                 json!({ "id": "summarize" }),
@@ -472,6 +588,7 @@ impl Default for MockSessionState {
             ],
             voice_answer_sdp: Some("v=0\r\ns=mock-answer\r\n".to_owned()),
             fail_start_turn: None,
+            fail_steer: None,
             fail_close: false,
         }
     }
@@ -542,22 +659,37 @@ impl ProviderSessionHandle for MockProviderHandle {
         Ok(())
     }
 
+    fn supports_native_steer(&self) -> bool {
+        lock_unpoisoned(&self.state).supports_native_steer
+    }
+
+    fn stop_retires_session(&self) -> bool {
+        lock_unpoisoned(&self.state).stop_retires_session
+    }
+
     fn steer_turn(
         &self,
         turn_id: &str,
         prompt: &str,
         _config: Option<&Value>,
     ) -> Result<(), String> {
-        let mut st = lock_unpoisoned(&self.state);
-        st.calls.push(RecordedCall::SteerTurn {
-            turn_id: turn_id.to_owned(),
-            prompt: prompt.to_owned(),
-        });
-        if st.supports_native_steer {
-            Ok(())
-        } else {
-            Err("Native mid-turn steer is unsupported.".to_owned())
+        let rejected = {
+            let mut st = lock_unpoisoned(&self.state);
+            st.calls.push(RecordedCall::SteerTurn {
+                turn_id: turn_id.to_owned(),
+                prompt: prompt.to_owned(),
+            });
+            st.fail_steer.clone()
+        };
+        if let Some(error) = rejected {
+            return Err(error);
         }
+        // A provider streams the reply before it acknowledges the steer.
+        self.sink.on_runtime_event(json!({
+            "type": "item.started", "itemId": format!("reply-{prompt}"),
+            "itemType": "assistant_message",
+        }));
+        Ok(())
     }
 
     fn interrupt(&self, turn_id: Option<&str>) -> Result<(), String> {
@@ -609,6 +741,7 @@ impl ProviderSessionHandle for MockProviderHandle {
         config: &Value,
         servers: &[super::super::user_mcp::UserMcpServer],
         builtins: &[McpServer],
+        _segments: Option<&Value>,
     ) -> Result<(), String> {
         lock_unpoisoned(&self.state)
             .calls
@@ -670,6 +803,7 @@ struct MockBackend {
     next_state: Mutex<MockSessionState>,
     opened: Mutex<Vec<(ProviderSessionConfig, Arc<MockProviderHandle>)>>,
     open_error: Mutex<Option<String>>,
+    on_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl MockBackend {
@@ -686,6 +820,7 @@ impl MockBackend {
             next_state: Mutex::new(MockSessionState::default()),
             opened: Mutex::new(Vec::new()),
             open_error: Mutex::new(None),
+            on_open: Mutex::new(None),
         }
     }
 
@@ -723,6 +858,10 @@ impl ProviderBackend for MockBackend {
         config: ProviderSessionConfig,
         sink: Arc<dyn ProviderEventSink>,
     ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+        let on_open = lock_unpoisoned(&self.on_open).take();
+        if let Some(on_open) = on_open {
+            on_open();
+        }
         if let Some(err) = lock_unpoisoned(&self.open_error).clone() {
             return Err(err);
         }
@@ -732,10 +871,12 @@ impl ProviderBackend for MockBackend {
                 calls: Vec::new(),
                 lane: st.lane,
                 supports_native_steer: st.supports_native_steer,
+                stop_retires_session: st.stop_retires_session,
                 revert_anchor: st.revert_anchor.clone(),
                 actions: st.actions.clone(),
                 voice_answer_sdp: st.voice_answer_sdp.clone(),
                 fail_start_turn: st.fail_start_turn.clone(),
+                fail_steer: st.fail_steer.clone(),
                 fail_close: st.fail_close,
             }
         };
@@ -857,7 +998,6 @@ impl Harness {
         out
     }
 
-    #[cfg(unix)]
     fn wait_for_event<F>(&self, timeout: Duration, mut pred: F) -> Option<Value>
     where
         F: FnMut(&Value) -> bool,
@@ -902,6 +1042,58 @@ fn gui_start_payload(thread_id: &str, agent_kind: &str, prompt: &str) -> Value {
         "prompt": prompt,
         "initialSize": { "cols": 100, "rows": 30 }
     })
+}
+
+#[test]
+fn an_invoked_shared_skill_reaches_a_provider_that_cannot_load_it() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    lock_unpoisoned(&h.backend.next_state).supports_native_steer = true;
+    h.service.set_plugins(Arc::new(
+        super::super::skills_plugins::SkillsPluginsService::new(
+            h._dir.path().to_path_buf(),
+            Arc::clone(&h.events),
+        ),
+    ));
+    // Unit tests keep skill folders under the service's data directory.
+    let folder = h._dir.path().join("home/.agents/skills/review");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("SKILL.md");
+    std::fs::write(&file, "Check every line.").unwrap();
+    let segments = json!([{
+        "kind": "skill", "name": "review", "path": file.to_string_lossy(),
+        "invocation": "/review", "provider": "agents", "scope": "global",
+    }]);
+    let mut payload = gui_start_payload("t", "mock-acp", "/review");
+    payload["projectLocation"]["path"] = json!(h._dir.path().to_string_lossy());
+    payload["segments"] = segments.clone();
+    h.service.dispatch("startThread", &payload).expect("start");
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId": "t", "prompt": "/review", "segments": segments, "config": {}}),
+        )
+        .expect("steer");
+
+    let prompts: Vec<String> = h
+        .backend
+        .latest_handle()
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } | RecordedCall::SteerTurn { prompt, .. } => {
+                Some(prompt)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    for prompt in &prompts {
+        assert!(
+            prompt.starts_with("/review\n\nThe user invoked"),
+            "{prompt}"
+        );
+        assert!(prompt.ends_with("Check every line.\n</skill>"), "{prompt}");
+    }
 }
 
 #[test]
@@ -993,6 +1185,8 @@ fn wsl_mcp_resolves_saved_and_remote_plugin_servers_only_on_supported_lanes() {
     assert!(supports_wsl_relay(RuntimeLane::NodeSidecar, "claude"));
     assert!(!supports_wsl_relay(RuntimeLane::NodeSidecar, "cursor"));
     assert!(!supports_wsl_relay(RuntimeLane::ClaudeStreamJson, "claude"));
+    assert!(supports_wsl_relay(RuntimeLane::Acp, "any"));
+    assert!(!supports_wsl_relay(RuntimeLane::OpenCodeHttpSse, "any"));
     let h = Harness::new(Vec::new());
     let plugin = h._dir.path().join("plugins/demo");
     std::fs::create_dir_all(&plugin).unwrap();
@@ -1032,7 +1226,7 @@ fn wsl_mcp_resolves_saved_and_remote_plugin_servers_only_on_supported_lanes() {
     let resolve = |scope, config: &Value| {
         h.service
             .inner
-            .resolve_mcp_servers(&settings, "t", config, scope)
+            .resolve_mcp_servers(&settings, "t", config, scope, &mut Vec::new())
     };
     let servers = resolve(McpScope::WslRelay, &json!({})).unwrap();
     assert_eq!(
@@ -1066,10 +1260,10 @@ fn opencode_refresh_checks_launch_scope_and_current_handle() {
         0, &h.events,
     ).expect("project");
     h.db.upsert_thread(
-        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"mock-acp", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"opencode", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
         0, &h.events,
     ).expect("thread");
-    let mut payload = gui_start_payload("t", "mock-acp", "");
+    let mut payload = gui_start_payload("t", "opencode", "");
     payload["projectLocation"] = json!({"kind":"wsl","linuxPath":"/tmp","distro":"fixture"});
     h.service.dispatch("startThread", &payload).expect("start");
     let old: Arc<dyn ProviderSessionHandle> = h.backend.latest_handle();
@@ -1091,8 +1285,19 @@ fn opencode_refresh_checks_launch_scope_and_current_handle() {
             .inner
             .start_structured_turn(handle, "t", "turn", "hello", config, None)
     };
-    assert!(refresh(&old, &json!({})).unwrap_err().contains("WSL"));
-    let local = gui_start_payload("t", "mock-acp", "");
+    // The chat runs on without the server, and says so once.
+    h.drain_events();
+    refresh(&old, &json!({})).expect("turn without the server");
+    refresh(&old, &json!({})).expect("turn without the server");
+    h.service.flush_runtime_events("t");
+    let warnings = warning_messages(&h.drain_events());
+    assert_eq!(
+        warnings,
+        [json!(
+            "opencode cannot reach MCP servers from inside WSL, so this chat started without them: docs."
+        )]
+    );
+    let local = gui_start_payload("t", "opencode", "");
     h.service.dispatch("startThread", &local).expect("replace");
     assert!(
         refresh(&old, &json!({}))
@@ -1117,6 +1322,106 @@ fn opencode_refresh_checks_launch_scope_and_current_handle() {
         })
         .collect();
     assert_eq!(reloads, [vec![], vec!["docs".to_owned()]]);
+}
+
+/// The messages of the warnings put in a chat.
+fn warning_messages(published: &[Value]) -> Vec<Value> {
+    published
+        .iter()
+        .filter_map(|batch| batch["events"].as_array())
+        .flatten()
+        .filter(|event| event["type"] == "warning")
+        .map(|event| event["message"].clone())
+        .collect()
+}
+
+#[test]
+fn a_wsl_chat_without_the_relay_starts_and_names_the_servers_it_lacks() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("project");
+    h.db.upsert_thread(
+        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"opencode", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("thread");
+    h.db.update_shared_settings(
+        &json!({"mcpServers":[{"id":"docs","name":"docs","enabled":true,
+            "transport":{"type":"stdio","command":"docs-server","args":[]}}]}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    let mut payload = gui_start_payload("t", "opencode", "");
+    payload["projectLocation"] = json!({"kind":"wsl","linuxPath":"/tmp","distro":"fixture"});
+    h.service.dispatch("startThread", &payload).expect("start");
+    h.service.flush_runtime_events("t");
+    let warnings = warning_messages(&h.drain_events());
+    assert_eq!(
+        warnings,
+        [json!(
+            "opencode cannot reach MCP servers from inside WSL, so this chat started without them: docs."
+        )]
+    );
+}
+
+#[test]
+fn a_chat_names_the_mcp_servers_whose_secrets_could_not_be_opened() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    // A lane that reads the servers again before each turn.
+    lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("project");
+    h.db.upsert_thread(
+        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"opencode", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("thread");
+    let server = |name: &str, key: &str| {
+        json!({"id":name,"name":name,"enabled":true,
+            "transport":{"type":"http","url":"https://example.test/mcp","headers":{"X-Key":key}}})
+    };
+    let save = |servers: Vec<Value>| {
+        h.db.update_shared_settings(&json!({"mcpServers":servers}), None, &h.events)
+            .expect("settings");
+    };
+    let sealed = "lc-safe:v1:AAAA:AAAA:AAAA";
+    save(vec![server("docs", "plain"), server("broken", sealed)]);
+    h.drain_events();
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "opencode", ""))
+        .expect("start");
+    h.service.flush_runtime_events("t");
+    let warning = |names: &str| {
+        json!(format!(
+            "A saved secret could not be opened, so this chat runs without these MCP servers: {names}. Enter the secret again in Settings."
+        ))
+    };
+    assert_eq!(warning_messages(&h.drain_events()), [warning("broken")]);
+    assert_eq!(h.backend.opened_configs()[0].user_mcp_servers.len(), 1);
+
+    // Said again only when the set of servers changes.
+    let handle: Arc<dyn ProviderSessionHandle> = h.backend.latest_handle();
+    let turn = || {
+        {
+            let mut state = lock_unpoisoned(&h.service.inner.state);
+            let session = state.sessions.get_mut("t").expect("session");
+            session.update_config(&json!({}));
+            session.active_turn_id = Some("turn".to_owned());
+        }
+        h.service
+            .inner
+            .start_structured_turn(&handle, "t", "turn", "hello", &json!({}), None)
+            .expect("turn");
+        h.service.flush_runtime_events("t");
+        warning_messages(&h.drain_events())
+    };
+    assert!(turn().is_empty());
+    save(vec![server("broken", sealed), server("other", sealed)]);
+    assert_eq!(turn(), [warning("broken, other")]);
 }
 
 #[test]
@@ -1191,6 +1496,9 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
     let prepare = |provider| {
         TerminalMcpLaunch::prepare(
             provider,
+            provider,
+            &Value::Null,
+            None,
             LaunchMcp {
                 builtins: vec![builtin.clone()],
                 ..LaunchMcp::default()
@@ -1214,6 +1522,7 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
         new_generation(),
         "codex-instance".to_owned(),
         codex.files,
+        None,
     );
     (callbacks.on_exit)(Some(0));
     assert!(!codex_path.exists());
@@ -1233,6 +1542,7 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
         new_generation(),
         "old-instance".to_owned(),
         claude.files,
+        None,
     );
     (callbacks.on_exit)(Some(0));
     assert!(!path.exists());
@@ -3352,4 +3662,90 @@ fn retained_terminals_evicts_least_recently_used_beyond_16_entries() {
     assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
     assert!(cache.contains_key("t-0"));
     assert!(cache.contains_key("t-17"));
+}
+
+#[test]
+fn saved_memory_reaches_the_first_prompt_once_and_stays_out_of_the_transcript() {
+    let h = Harness::new(Vec::new());
+    h.db.update_shared_settings(&json!({"memory": {"enabled": true}}), None, &h.events)
+        .expect("settings");
+    for (id, scope, project, summary) in [
+        ("mine", "global", Value::Null, "Prefer small diffs"),
+        ("theirs", "project", json!("other"), "Belongs elsewhere"),
+    ] {
+        h.db.execute_op(
+            "save_user_memory",
+            &json!({
+                "id": id, "scope": scope, "projectId": project, "category": "user",
+                "summary": summary, "body": summary, "polarity": "fact", "pinned": true,
+                "now": "2026-01-01T00:00:00.000Z",
+            }),
+        )
+        .expect("memory");
+    }
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "codex", "hello"))
+        .expect("start");
+    let handle = h.backend.latest_handle();
+    let turn_id = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("turn");
+    handle.sink.on_turn_completed(&turn_id, None);
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId": "t", "prompt": "again", "config": {}}),
+        )
+        .expect("second turn");
+
+    let prompts: Vec<String> = handle
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert!(prompts[0].starts_with("<poracode_memory>"), "{prompts:?}");
+    assert!(prompts[0].ends_with("\n\nhello"), "{prompts:?}");
+    assert!(prompts[0].contains("Prefer small diffs"), "{prompts:?}");
+    assert!(!prompts[0].contains("Belongs elsewhere"), "{prompts:?}");
+    assert_eq!(prompts[1], "again");
+    let transcript = serde_json::to_string(&h.drain_events()).expect("events");
+    assert!(!transcript.contains("poracode_memory"), "{transcript}");
+    let entries =
+        h.db.execute_op("read_memory_entries", &json!({}))
+            .expect("entries");
+    let used: Vec<(&str, u64)> = entries
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().expect("id"),
+                row["usageCount"].as_u64().expect("count"),
+            )
+        })
+        .collect();
+    assert!(
+        used.contains(&("mine", 1)) && used.contains(&("theirs", 0)),
+        "{used:?}"
+    );
+
+    h.db.execute_op(
+        "set_memory_thread_state",
+        &json!({"threadId": "private", "mode": "incognito", "updatedAt": "2026-01-01T00:00:00.000Z"}),
+    )
+    .expect("mode");
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("private", "codex", "hello"),
+        )
+        .expect("start incognito");
+    assert!(matches!(
+        h.backend.latest_handle().calls().as_slice(),
+        [RecordedCall::StartTurn { prompt, .. }] if prompt == "hello"
+    ));
 }

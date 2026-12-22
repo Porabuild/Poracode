@@ -1,5 +1,7 @@
 # Thread startup optimization
 
+> Historical record. Paths named below may no longer exist.
+
 ## Scope and evidence
 
 Compare clean master `a05031b672264c908a41ad0c1d67c6d7d0f5bfbc` with this change using isolated, managed Electron sessions and real Codex turns. The installed Nightly already contains the earlier deferred OAuth and optional MCP changes; those changes do not remove the remaining Poracode preflight.

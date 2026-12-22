@@ -2209,19 +2209,8 @@ mod tests {
 
     #[cfg(unix)]
     fn write_stub_script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        // A concurrent fork in the test process can inherit a writable script
-        // descriptor and make exec fail with ETXTBSY. Open it only in the writer.
-        let status = Command::new("/bin/sh")
-            .args(["-c", r#"printf '%s' "$1" > "$2""#, "write-stub", body])
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let mut perms = fs::metadata(&path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&path, perms).unwrap();
+        crate::test_script::write_executable(&path, body);
         path
     }
 

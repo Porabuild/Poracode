@@ -19,6 +19,86 @@ pub(super) fn test_mcp() -> (tempfile::TempDir, AppControlsMcpServer) {
     (dir, server)
 }
 
+/// A server whose tools reach a real supervisor, rooted entirely in the
+/// temporary directory.
+pub(super) fn test_mcp_with_supervisor() -> (
+    tempfile::TempDir,
+    AppControlsMcpServer,
+    Arc<crate::native_supervisor::NativeSupervisor>,
+) {
+    let (dir, server) = test_mcp();
+    let scrollback = Arc::new(crate::scrollback::TerminalScrollbackPersistence::new(
+        Arc::clone(&server.db),
+        crate::scrollback::TerminalScrollbackOptions::default(),
+    ));
+    let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+        dir.path().to_path_buf(),
+        Arc::clone(&server.db),
+        Arc::clone(&server.events),
+        scrollback,
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    ));
+    native.set_skill_home(dir.path().join("home"));
+    let server = server.with_native_supervisor(Arc::clone(&native));
+    (dir, server, native)
+}
+
+pub(super) type SupervisorRequests = std::sync::mpsc::Receiver<(String, Value)>;
+
+/// A server whose supervisor answers with `reply`, and the requests it got.
+pub(super) fn test_mcp_with_fake_supervisor(
+    mut reply: impl FnMut(&str, &Value) -> Result<Value, &'static str> + Send + 'static,
+) -> (tempfile::TempDir, AppControlsMcpServer, SupervisorRequests) {
+    use std::io::{Read, Write};
+
+    fn read_frame(stream: &mut std::net::TcpStream) -> Option<Value> {
+        // Four length bytes and the frame kind.
+        let mut header = [0; 5];
+        stream.read_exact(&mut header).ok()?;
+        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let mut payload = vec![0; size as usize];
+        stream.read_exact(&mut payload).ok()?;
+        serde_json::from_slice(&payload).ok()
+    }
+
+    fn write_frame(stream: &mut std::net::TcpStream, value: &Value) {
+        let limit = poracode_framing::FrameLimit::new(1_000_000);
+        let frame = poracode_framing::encode_json_frame(limit, value.to_string().as_bytes())
+            .expect("encode frame");
+        stream.write_all(&frame).expect("write frame");
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind supervisor");
+    let address = listener.local_addr().expect("supervisor address");
+    let (send, requests) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept supervisor");
+        let _hello = read_frame(&mut stream);
+        write_frame(
+            &mut stream,
+            &json!({ "kind": "hello", "protocolVersion": 1, "role": "supervisor" }),
+        );
+        while let Some(request) = read_frame(&mut stream) {
+            let method = request["type"].as_str().unwrap_or_default().to_owned();
+            let payload = request["payload"].clone();
+            let answer = match reply(&method, &payload) {
+                Ok(data) => json!({ "replyTo": request["id"], "ok": true, "data": data }),
+                Err(error) => json!({ "replyTo": request["id"], "ok": false, "error": error }),
+            };
+            let _ = send.send((method, payload));
+            write_frame(&mut stream, &answer);
+        }
+    });
+    let (dir, mut server) = test_mcp();
+    let bridge = crate::supervisor_bridge::SupervisorBridgeClient::connect(
+        crate::supervisor_bridge::SupervisorBridgeAddress::Tcp(address),
+        "test",
+    )
+    .expect("connect supervisor");
+    server.supervisor_bridge = Some(Arc::new(bridge));
+    (dir, server, requests)
+}
+
 #[test]
 fn session_grants_bind_identity_restrict_tools_and_revoke() {
     let (_dir, server) = test_mcp();
@@ -593,7 +673,8 @@ fn mcp_rejects_process_launch_overrides() {
     let reply = mcp
         .handle_jsonrpc_message(
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":"create_thread","arguments":{"commandOverride":"sh"}}}),
+                "params":{"name":"create_thread","arguments":{
+                    "projectId":"project","prompt":"go","commandOverride":"sh"}}}),
             &McpThreadIdentity::default(),
         )
         .expect("tool reply");
@@ -602,7 +683,7 @@ fn mcp_rejects_process_launch_overrides() {
         reply["result"]["content"][0]["text"]
             .as_str()
             .expect("error text")
-            .contains("Process launch overrides")
+            .contains("arguments.commandOverride is not a recognized argument")
     );
 }
 
@@ -776,4 +857,76 @@ fn settings_authority_blocks_remote_access_exposure_changes() {
             .expect_err("agent must not change network exposure");
         assert!(matches!(err, SettingsAuthorityError::ProtectedKey(_)));
     }
+}
+
+/// The supervisor requests a fake received, in order.
+pub(super) type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// A server with project `p` whose supervisor answers with `reply`.
+pub(super) fn fake_mcp(
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + Sync + 'static,
+) -> (tempfile::TempDir, AppControlsMcpServer, Calls) {
+    let (dir, mut server) = test_mcp();
+    let calls = Calls::default();
+    let seen = Arc::clone(&calls);
+    server.fake_supervisor = Some(Arc::new(move |method, payload| {
+        let result = reply(method, &payload);
+        seen.lock()
+            .expect("calls")
+            .push((method.to_owned(), payload));
+        result
+    }));
+    let location = json!({"kind": "posix", "path": "/repo"});
+    seed_project(&server, "p", location);
+    (dir, server, calls)
+}
+
+pub(super) fn seed_project(server: &AppControlsMcpServer, id: &str, location: Value) {
+    let project = json!({
+        "id": id, "name": "Project", "location": location,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+    });
+    server
+        .db
+        .execute_op(
+            "upsert_project",
+            &json!({"project": project, "sortOrder": 0}),
+        )
+        .expect("seed project");
+}
+
+/// An idle GUI thread of project `p`, with `extra` fields replacing defaults.
+pub(super) fn seed_thread(server: &AppControlsMcpServer, id: &str, extra: Value) {
+    let mut thread = json!({
+        "id": id, "projectId": "p", "title": id, "agentKind": "sample",
+        "config": {"model": "m"}, "status": "idle", "attention": "none",
+        "canResumeWithConfig": false, "archived": false, "done": false,
+        "starred": false, "presentationMode": "gui",
+        "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+    });
+    if let (Some(thread), Value::Object(extra)) = (thread.as_object_mut(), extra) {
+        thread.extend(extra);
+    }
+    server
+        .db
+        .upsert_thread(&thread, 0, &server.events)
+        .expect("seed thread");
+}
+
+pub(super) fn caller(thread_id: &str) -> McpThreadIdentity {
+    McpThreadIdentity {
+        thread_id: Some(thread_id.to_owned()),
+        verified: true,
+        ..McpThreadIdentity::default()
+    }
+}
+
+/// Every supervisor method a fake received.
+pub(super) fn methods(calls: &Calls) -> Vec<String> {
+    calls
+        .lock()
+        .expect("calls")
+        .iter()
+        .map(|(method, _)| method.clone())
+        .collect()
 }

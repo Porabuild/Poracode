@@ -236,6 +236,7 @@ impl Requests {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::socket::PrivateClone as _;
 
     #[test]
     fn cancellation_closes_registered_socket_and_rejects_late_registration() {
@@ -260,7 +261,7 @@ mod tests {
         let control = Arc::new(Control::default());
         control.cancel();
         let writer = Arc::new(Mutex::new(RelayTransport::Plain(
-            socket.try_clone().expect("clone"),
+            socket.try_clone_private().expect("clone"),
         )));
         let mut sender = Sender {
             id: "r1".into(),
@@ -303,7 +304,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
         let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
         let (_peer, _) = listener.accept().expect("accept");
-        let mut reader = socket.try_clone().expect("reader");
+        let mut reader = socket.try_clone_private().expect("reader");
         reader
             .set_read_timeout(Some(std::time::Duration::from_secs(2)))
             .expect("timeout");

@@ -56,6 +56,7 @@ mod forward;
 mod transport;
 pub(crate) use transport::{Connection, wait_socket};
 
+use crate::socket::PrivateClone as _;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 #[cfg(test)]
@@ -2165,7 +2166,8 @@ fn register_proxy(
     stream: &Connection,
     shutdown: &AtomicBool,
 ) -> Option<(crate::ws::WsRevocation, crate::ws::WsShutdownGuard)> {
-    let wake = crate::ws::WsWakeSender::Disconnect(Arc::new(stream.socket().try_clone().ok()?));
+    let wake =
+        crate::ws::WsWakeSender::Disconnect(Arc::new(stream.socket().try_clone_private().ok()?));
     let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, principal.to_owned());
     revocation.set_wake(wake.clone());
     let guard = crate::ws::WsShutdownGuard::register(Some(&state.ws_wakers), wake);
@@ -2957,7 +2959,6 @@ fn is_legacy_non_v1_api_route(method: &str, route_path: &str) -> bool {
             | ("GET", ["api", "settings"])
             | ("GET", ["api", "schedules"])
             | ("GET", ["api", "pr-watches"])
-            | ("GET", ["api", "search", "conversations"])
             | ("GET", ["api", "threads", _, "items"])
             | ("GET", ["api", "threads", _, "history", "item", _])
             | ("GET", ["api", "threads", _, "history", "turns"])
@@ -3300,13 +3301,6 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 .query_i64("todayIndex")
                 .unwrap_or_else(|| current_day_index(offset));
             db.usage_summary(offset, today_index)
-        }
-        ("GET", ["api", "search", "conversations"]) => {
-            let query = request.query_param("q").unwrap_or("").trim();
-            if query.is_empty() {
-                return Response::error(400, "invalid_search_query");
-            }
-            db.search_conversations(query)
         }
 
         ("GET", ["api", "threads", thread_id, "items"]) => match db.thread_items(thread_id) {

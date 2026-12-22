@@ -6,9 +6,9 @@ Desktop and the standalone CLI server compose the same backend model. There is o
 
 - `src/main/`: Electron shell (`main.ts`), context-isolated preload (`preload.ts`), native OS integrations, and the `poracode-hostd` client (`desktopHostClient.ts`).
 - `native/hostd/`: Rust host daemon (`poracode-hostd`) owning profile custody, embedded `state.sqlite` migrations/persistence via `poracode-hostdb-writer`, remote HTTP/WS server, settings authority, schedules, PR Watch, memory, SSH/WSL/device routing, and app-controls MCP ingress for both desktop and standalone hosts.
-- `native/crates/poracode-supervisor/` & `native/execd/`: Embedded Rust supervisor core (thread/session lifecycle, event buffers, hook ingress, detection, usage, skills, plugins, Git/forges, MCP, cross-agent runs, Class 1 ACP & Class 2 open-protocol providers) plus `execd-v1` process/PTY/pipe custody.
-- `src/supervisor/`: Holds only the on-demand Class 3 Node sidecar (`sidecar/main.ts` -> `sidecarEntry.cjs`), Cursor SDK worker (`cursorSdkWorker`), vendor-loaded static JS plugins (`commandCodeMcpMod`, `piMcpExtension`), and shared leaves/contracts (`backendHost.cjs`, `supervisor.cjs`, `claudeSdkProbeWorker.mjs`, `src/backend/`, `src/host/`, `src/shared/host/computer-use/`, `src/supervisor/wsl/` are retired).
-- `src/server/` & `native/poracode-cli/`: Native `poracode` CLI (`native/poracode-cli`), native relay (`native/relay-server`), and `server.cjs` CLI/admin tooling; standalone server archives (`STANDALONE_RUNTIME_FORMAT_VERSION = 2`) bundle no Node runtime.
+- `native/crates/poracode-supervisor/` & `native/execd/`: Embedded Rust supervisor core (protocol clients, event buffers, hook coordination, the Node sidecar contract). The session layer that drives it (detection, usage, skills, plugins, Git/forges, MCP, cross-agent runs) is `native/hostd/src/native_supervisor/`. Plus `execd-v1` process/PTY/pipe custody.
+- `src/supervisor/`: The JavaScript that remains: the on-demand Class 3 Node sidecar (`sidecar/main.ts` -> `sidecarEntry.cjs`), Claude and Cursor SDK code including the Cursor SDK worker (`cursorSdkWorker`), provider hook plugins, vendor-loaded static JS plugins (`commandCodeMcpMod`, `piMcpExtension`), and shared leaves.
+- `src/server/` & `native/poracode-cli/`: Native `poracode` CLI (`native/poracode-cli`), native relay (`native/relay-server`), and `server.cjs` CLI/admin tooling; standalone server archives (`STANDALONE_RUNTIME_FORMAT_VERSION = 2`) bundle no Node runtime, so CLI commands that run in `server.cjs` need an installed Node.
 - `src/renderer/`: React 19 + HeroUI v3 + xterm.js, shared by Electron, desktop web, and mobile web/PWA. `clientRuntime.ts` declares client capabilities; the Electron transport and browser remote bridge adapt host access. Zustand holds presentation state and client projections.
 - `ios/` and `android/`: Independent SwiftUI and Compose clients with native transports, lifecycle, and storage. Generated remote bindings and shared fixtures enforce contract semantics; the parity ledger tracks feature coverage.
 - `src/shared/`: Zod schemas, TypeScript types, IPC contracts (`ipc.ts`), and pure helpers (ANSI stripping, WSL path utilities, worktree path computation, theme resolution, agent status filtering).
@@ -40,7 +40,7 @@ Check existing consumers before moving code: `node scripts/architecture-imports.
 
 ## Process and transport boundaries
 
-Electron main spawns `poracode-hostd` (`--own-desktop-v2` / `--managed-stdio-v2` / `--shell-listeners-v1`), which embeds `poracode-supervisor` and `poracode-hostdb-writer`; `poracode-cli` starts `poracode-hostd` (`--own-headless-v1` / `--serve`) for standalone servers. Only `poracode-supervisor` (via `poracode-execd`, or on-demand `sidecarEntry.cjs` for Class 3 threads) spawns agent runtimes or owns PTYs. Zero Node processes run at idle (`backendHost.cjs`, `supervisor.cjs`, `relay.cjs`, `wslStagingWorker.cjs`, `sshEnvironmentWorker.cjs`, `sshRuntimeBundle.cjs` are retired).
+Electron main spawns `poracode-hostd` (`--own-desktop-v2` / `--managed-stdio-v2` / `--shell-listeners-v1`), which embeds `poracode-supervisor` and `poracode-hostdb-writer`; `poracode-cli` starts `poracode-hostd` (`--own-headless-v1` / `--serve`) for standalone servers. Only `poracode-supervisor` (via `poracode-execd`, or on-demand `sidecarEntry.cjs` for Class 3 threads) spawns agent runtimes or owns PTYs. Zero Node processes run at idle.
 
 Desktop and standalone hosts acquire a shared owner lease before opening the data root, and desktop can attach to an existing standalone owner through an authenticated loopback control endpoint. See [Host ownership](../../docs/HOST_OWNERSHIP.md).
 
@@ -72,7 +72,7 @@ Companion selector modules (`fileEditorSelectors.ts`, `gitSelectors.ts`, `hooks/
 | Native binaries            | Cargo workspace                    | `native/Cargo.toml`              | `resources/**/<target>/`                                           | Rust static/native executables (`hostd`, `execd`, `cli`, `relay`, helpers) |
 | Distribution               | electron-builder / scripts         | —                                | `release/`                                                         | NSIS (Win), AppImage+deb (Linux), DMG (macOS), zero-Node server tarball    |
 
-`better-sqlite3`, `proper-lockfile`, and runtime `sharp` are removed from production JS dependencies (`backendHost.cjs`, `supervisor.cjs`, `relay.cjs`, `databaseReadWorker.cjs`, `remoteHttpBridge.cjs`, `wslStagingWorker.cjs`, `sshEnvironmentWorker.cjs`, and `sshRuntimeBundle.cjs` are retired). Staging selects valid binaries for every target platform/architecture and preserves the full closure (`scripts/ensure-native-deps.mjs`, `scripts/prepare-server-native.mjs`, `scripts/build-desktop-artifact.mjs`, `scripts/verify-server-tarball-contents.mjs`).
+`better-sqlite3`, `proper-lockfile`, and runtime `sharp` are not production JS dependencies. Staging selects valid binaries for every target platform/architecture and preserves the full closure (`scripts/ensure-native-deps.mjs`, `scripts/prepare-server-native.mjs`, `scripts/build-desktop-artifact.mjs`, `scripts/verify-server-tarball-contents.mjs`).
 
 ## Database
 
@@ -90,7 +90,7 @@ Detailed subsystem references: [client and remote architecture](../../docs/REMOT
 
 ## Git Integration
 
-Local git execution, status, tree listing, search, file watching (`--watch-v3`), and pre-launch checkpoints run natively in `poracode-hostd` (`native/crates/poracode-supervisor`) + `poracode-git-helper` (`--exec-v1`, `--serve-v3`, `--watch-v3`, protocol `6` / `0.8.0`). WSL projects route through the native `poracode-wslexec` / `poracode-wslfs` helpers (`bridge.mjs` is retired). Operations: status, diff (single + batch), stage/unstage/revert, commit, branch listing, fetch, worktree CRUD.
+Local git execution, status, tree listing, search, file watching (`--watch-v3`), and pre-launch checkpoints run natively in `poracode-hostd` (`native/crates/poracode-supervisor`) + `poracode-git-helper` (`--exec-v1`, `--serve-v3`, `--watch-v3`, protocol `6`). WSL projects watch files through the native `poracode-wslexec` helper. Operations: status, diff (single + batch), stage/unstage/revert, commit, branch listing, fetch, worktree CRUD.
 
 Commit message generation runs through `poracode-hostd`'s native generation service (`native/hostd/src/native_supervisor/generation.rs`) using the selected provider adapter.
 

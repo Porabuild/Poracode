@@ -172,6 +172,43 @@ function codeError(code: string): NodeJS.ErrnoException {
 }
 
 describe("win32 process identity", () => {
+  it("reuses only a successful self lookup and rechecks other PIDs", async () => {
+    const run = vi.fn<() => string>().mockReturnValueOnce("").mockReturnValue("638912345678901234");
+    vi.resetModules();
+    vi.doMock("node:child_process", () => ({ execFileSync: run }));
+    vi.doMock("@/shared/native/hostdBinary", () => ({ tryResolveHostdBinary: () => "hostd.exe" }));
+    try {
+      const { readProcessIdentity: read } = await import("./serverUpgradeLock");
+      const deps = { platform: "win32" } as const;
+      expect(read(process.pid, deps)).toBeNull();
+      expect(read(process.pid, deps)).toBe("win32:638912345678901234");
+      expect(read(process.pid, deps)).toBe("win32:638912345678901234");
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(run).toHaveBeenLastCalledWith(
+        "hostd.exe",
+        ["--windows-process-ticks-v1", String(process.pid)],
+        expect.objectContaining({ windowsHide: true, timeout: 5000 }),
+      );
+      expect(read(process.pid, { ...deps, run: () => "" })).toBeNull();
+      expect(read(process.pid + 1, deps)).toBe("win32:638912345678901234");
+      run.mockReturnValue("638912345678901235");
+      expect(read(process.pid + 1, deps)).toBe("win32:638912345678901235");
+      run.mockImplementationOnce(() => {
+        throw new Error("unknown argument from previous hostd");
+      });
+      expect(read(process.pid + 1, deps)).toBe("win32:638912345678901235");
+      expect(run).toHaveBeenLastCalledWith(
+        windowsSystemTool("powershell"),
+        expect.any(Array),
+        expect.objectContaining({ windowsHide: true }),
+      );
+    } finally {
+      vi.doUnmock("@/shared/native/hostdBinary");
+      vi.doUnmock("node:child_process");
+      vi.resetModules();
+    }
+  });
+
   it("reads the process start ticks through PowerShell without wmic", () => {
     const run = vi.fn<() => string>(() => "638912345678901234\r\n");
     expect(readProcessIdentity(4321, { platform: "win32", run })).toBe("win32:638912345678901234");

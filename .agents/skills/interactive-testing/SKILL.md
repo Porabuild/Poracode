@@ -125,7 +125,7 @@ Re-query selectors after navigation, portal opening, or hot reload (HeroUI menus
 and dialogs render in portals). A successful click or type proves only safe
 dispatch — evaluate or screenshot the expected state change before marking a
 gate passed. Smoke drivers share pointer logic through
-`scripts/poracode-cdp-actions.mjs`; import it rather than duplicating dispatch.
+`.agents/skills/interactive-testing/scripts/poracode-cdp-actions.mjs`; import it rather than duplicating dispatch.
 `window.__poracodeDev` (DEV bridge, `src/renderer/devBridge.ts`) exposes the
 renderer stores and navigation helpers for deterministic setup.
 
@@ -214,7 +214,7 @@ skill.
 
 ## Coverage integrity
 
-`scripts/smoke-scenarios.mjs` is the functional source of truth: it maps
+`.agents/skills/interactive-testing/scripts/smoke-scenarios.mjs` is the functional source of truth: it maps
 production paths to automated scenarios and manual gates. Update it in the same
 change when adding a production surface or subsystem, then run
 `scripts/poracode-integration-smoke.mjs audit`, which fails when a tracked

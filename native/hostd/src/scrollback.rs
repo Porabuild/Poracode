@@ -1811,11 +1811,12 @@ mod tests {
 
     #[test]
     fn flush_worker_repeated_immediate_stop_never_deadlocks() {
+        let flush_interval = Duration::from_secs(60);
         let store = Arc::new(RecordingStore::new());
         let persistence = Arc::new(TerminalScrollbackPersistence::new(
             store,
             TerminalScrollbackOptions {
-                flush_interval: Duration::from_secs(60),
+                flush_interval,
                 ..Default::default()
             },
         ));
@@ -1824,7 +1825,8 @@ mod tests {
             let worker = persistence.spawn_flush_worker();
             worker.stop();
         }
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // A stop that missed its wakeup would wait out the interval.
+        assert!(started.elapsed() < flush_interval);
     }
 
     #[test]

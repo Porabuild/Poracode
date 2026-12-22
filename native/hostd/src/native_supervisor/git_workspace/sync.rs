@@ -541,10 +541,8 @@ impl GitWorkspaceService {
                 .unwrap_or(0)
         );
         let temp_path =
-            compute_default_worktree_path(&self.base_dir, &repo_location, &temp_name, None, false);
-        if let Some(parent) = Path::new(&temp_path).parent() {
-            let _ = fs::create_dir_all(parent);
-        }
+            compute_default_worktree_path(&self.base_dir, &repo_location, &temp_name, None, false)?;
+        ensure_worktree_parent_exists(&repo_location, &temp_path)?;
         let outcome = match exec_git(
             &repo_location,
             &["worktree", "add", &temp_path, source_branch],
@@ -717,6 +715,9 @@ impl GitWorkspaceService {
                     "error": format!("Local changes would be overwritten by pulling from {source_branch}."),
                 }));
             }
+            if let Some(failure) = self.fetch_pull_source(&worktree_location, source_branch) {
+                return Ok(failure);
+            }
             let msg = format!("Poracode: before pull from {source_branch}");
             exec_git(&worktree_location, &["stash", "push", "-u", "-m", &msg])?;
             let stash_commit = exec_git(&worktree_location, &["rev-parse", "refs/stash"])?
@@ -758,7 +759,20 @@ impl GitWorkspaceService {
             return Ok(res);
         }
 
+        if let Some(failure) = self.fetch_pull_source(&worktree_location, source_branch) {
+            return Ok(failure);
+        }
         Ok(self.pull_from_source_clean(&worktree_location, source_branch))
+    }
+
+    /// Bring the source branch up to date before anything local is stashed or
+    /// merged. Returns the reply for a failure: merging the last known remote
+    /// branch would look like a successful pull of outdated work.
+    fn fetch_pull_source(&self, location: &ProjectLocation, source_branch: &str) -> Option<Value> {
+        let err = self.fetch_internal(location, "origin", true).err()?;
+        self.resolve_source_ref(location, source_branch)
+            .starts_with("origin/")
+            .then(|| json!({ "merged": false, "fastForward": false, "error": err }))
     }
 
     pub(super) fn pull_from_source_clean(
@@ -766,7 +780,6 @@ impl GitWorkspaceService {
         location: &ProjectLocation,
         source_branch: &str,
     ) -> Value {
-        let _ = self.fetch_internal(location, "origin", true);
         let source_ref = self.resolve_source_ref(location, source_branch);
         let can_ff = exec_git(
             location,

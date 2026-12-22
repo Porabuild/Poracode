@@ -28,17 +28,50 @@ use crate::db::{EmbeddedDb, ProjectNotesSave, find_forbidden_setting_key};
 use crate::events::EventBus;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
+mod agents;
+mod desktop;
+mod git;
+mod git_remote;
+mod git_text;
+mod host;
+mod mcp_servers;
+mod memory;
+mod plugins;
+mod pr_watches;
 mod projects;
+mod provider_auth;
+mod provider_installation;
+mod provider_profiles;
+mod provider_settings;
+mod reviews;
+mod schedules;
+mod search;
+mod skills;
+mod thread_launch;
+mod thread_lifecycle;
+mod thread_runtime;
+mod threads;
+mod workspaces;
+mod worktrees;
 
 mod access;
+mod annotations;
+mod arg_values;
+mod args;
 mod catalog;
+mod catalog_order;
+mod checkout;
 mod dispatch;
+mod experiments;
+mod files;
+mod hooks;
 mod settings;
+mod terminals;
 mod transport;
 
 pub use access::*;
+use arg_values::req_str;
 pub use catalog::*;
-use dispatch::*;
 pub use settings::*;
 pub use transport::*;
 
@@ -60,6 +93,9 @@ pub struct AppControlsMcpServer {
     settings: SettingsAuthority,
     native_supervisor: Option<Weak<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
+    durable: Option<Weak<crate::durable::DurableServices>>,
+    oauth_waits: Arc<mcp_servers::OauthWaits>,
+    desktop: Option<desktop::DesktopLink>,
     tools: Vec<ToolSpec>,
     tools_by_name: HashMap<&'static str, usize>,
     stop: Arc<AtomicBool>,
@@ -68,7 +104,15 @@ pub struct AppControlsMcpServer {
     incoming: Mutex<crate::shutdown::IncomingSockets>,
     scopes: Arc<Mutex<AppControlsScopes>>,
     session_start: Mutex<()>,
+    hook_secret: std::sync::OnceLock<String>,
+    hook_sink: std::sync::OnceLock<hooks::HookSink>,
+    #[cfg(test)]
+    fake_supervisor: Option<FakeSupervisor>,
 }
+
+/// Answers supervisor requests in tests.
+#[cfg(test)]
+type FakeSupervisor = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 
 impl AppControlsMcpServer {
     /// Construct a new `app-controls` MCP router with `allow_privacy_write = false`.
@@ -108,6 +152,9 @@ impl AppControlsMcpServer {
             settings,
             native_supervisor: None,
             supervisor_bridge,
+            durable: None,
+            oauth_waits: Arc::default(),
+            desktop: None,
             tools,
             tools_by_name,
             stop: Arc::new(AtomicBool::new(false)),
@@ -116,7 +163,17 @@ impl AppControlsMcpServer {
             incoming: Mutex::new(crate::shutdown::IncomingSockets::default()),
             scopes,
             session_start: Mutex::new(()),
+            hook_secret: Default::default(),
+            hook_sink: Default::default(),
+            #[cfg(test)]
+            fake_supervisor: None,
         }
+    }
+
+    /// Attach the host schedule service the schedule tools command.
+    pub fn with_durable(mut self, durable: &Arc<crate::durable::DurableServices>) -> Self {
+        self.durable = Some(Arc::downgrade(durable));
+        self
     }
 
     /// Attach the embedded native Rust supervisor (Phase 6a).

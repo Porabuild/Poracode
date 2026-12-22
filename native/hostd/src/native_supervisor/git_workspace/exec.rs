@@ -21,8 +21,21 @@ pub(super) fn read_bounded_stream<R: Read>(
     Ok(out)
 }
 
+#[cfg(windows)]
+pub(super) fn git_creation_flags(class: GitProcessClass) -> u32 {
+    use super::super::binary_exec::CREATE_NO_WINDOW;
+    use windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS;
+
+    // Desktop lowers hostd's priority. Inheriting it can starve a new thread's
+    // checkout for minutes while other worktrees are building or testing.
+    match class {
+        GitProcessClass::Checkout => CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS.0,
+        _ => CREATE_NO_WINDOW,
+    }
+}
+
 pub(super) fn run_command_bounded(
-    program: &str,
+    mut cmd: Command,
     args: &[String],
     cwd: &Path,
     extra_env: &[(&str, &str)],
@@ -30,7 +43,6 @@ pub(super) fn run_command_bounded(
     timeout: Duration,
     max_buffer: usize,
 ) -> Result<(ExitStatus, String, String), GitCommandError> {
-    let mut cmd = super::super::binary_exec::hidden_command(program);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(if stdin_input.is_some() {
@@ -51,7 +63,10 @@ pub(super) fn run_command_bounded(
         cmd.env(k, v);
     }
 
-    let mut child = cmd.spawn().map_err(|err| GitCommandError {
+    let child = cmd.spawn();
+    let program = cmd.get_program().to_string_lossy();
+    let program = program.as_ref();
+    let mut child = child.map_err(|err| GitCommandError {
         command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
         code: None,
         stdout: String::new(),
@@ -145,13 +160,19 @@ pub(super) fn exec_git_detailed(
         full_args.push((*arg).to_owned());
     }
 
-    let mut env_pairs: Vec<(&str, &str)> = Vec::with_capacity(opts.env.len() + 1);
+    let shell_env = shell_env::for_command(location, args);
+    let mut env_pairs: Vec<(&str, &str)> = shell_env
+        .iter()
+        .flat_map(|env| env.iter())
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
     env_pairs.push(("GIT_OPTIONAL_LOCKS", "0"));
     env_pairs.extend_from_slice(opts.env);
 
+    let class = classify_git_process(args);
     let _admission_guard = global_git_admission()
         .admit(
-            classify_git_process(args),
+            class,
             1,
             GitProcessEnvironment::from_kind(location.kind_str()),
             first_git_subcommand_token(args),
@@ -170,20 +191,21 @@ pub(super) fn exec_git_detailed(
         } => {
             #[cfg(windows)]
             {
-                let mut wsl_args = vec![
-                    "-d".to_owned(),
-                    distro.clone(),
-                    "--cd".to_owned(),
-                    linux_path.clone(),
-                    "--exec".to_owned(),
-                    "git".to_owned(),
-                ];
-                wsl_args.extend(full_args);
+                // Windows does not pass variables on to Linux processes.
+                let command = std::iter::once("env".to_owned())
+                    .chain(
+                        env_pairs
+                            .iter()
+                            .map(|(key, value)| format!("{key}={value}")),
+                    )
+                    .chain(["git".to_owned()])
+                    .chain(full_args);
+                let wsl_args = super::super::wsl::exec_args(distro, Some(linux_path), command);
                 run_command_bounded(
-                    "wsl.exe",
+                    super::super::binary_exec::hidden_command("wsl.exe"),
                     &wsl_args,
                     Path::new("."),
-                    &env_pairs,
+                    &[],
                     opts.stdin_input,
                     opts.timeout,
                     opts.max_buffer,
@@ -204,8 +226,17 @@ pub(super) fn exec_git_detailed(
             }
         }
         ProjectLocation::Posix { path, .. } | ProjectLocation::Windows { path, .. } => {
+            #[cfg(not(windows))]
+            let git = Command::new("git");
+            #[cfg(windows)]
+            let git = {
+                use std::os::windows::process::CommandExt;
+                let mut git = Command::new("git");
+                git.creation_flags(git_creation_flags(class));
+                git
+            };
             run_command_bounded(
-                "git",
+                git,
                 &full_args,
                 Path::new(path),
                 &env_pairs,

@@ -9,6 +9,7 @@
 //! [`dispatch_v3_api`] so `http.rs` can delegate Remote-v3 routes with minimal
 //! adapter code.
 
+mod agent_profiles;
 pub mod devices_env;
 mod presentation;
 pub mod session;
@@ -315,6 +316,19 @@ impl V3Response {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
             })
+    }
+}
+
+impl V3Response {
+    /// Turns an error envelope back into the error it carries.
+    pub(crate) fn into_command_error(self) -> crate::command::CommandError {
+        let body: Value = serde_json::from_slice(&self.body).unwrap_or_default();
+        crate::command::CommandError::new(
+            self.status,
+            body["error"]["code"].as_str().unwrap_or("supervisor_error"),
+            self.error_message()
+                .unwrap_or_else(|| "The supervisor could not run this command.".to_owned()),
+        )
     }
 }
 
@@ -2032,6 +2046,27 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
         && let Err(resp) = ctx.require_current_protocol(request)
     {
         return Some(resp);
+    }
+
+    // Recorded before the handler runs: a failed attempt is still an attempt.
+    if let Some(kind) = crate::remote_audit::route_kind(route.id)
+        && let Some(auth) = ctx.auth
+    {
+        let mut detail =
+            json!({ "route": route.id, "method": route.method, "path": route.template });
+        if route.procedure_defined_scopes
+            && let Some(procedure) = request
+                .json_body()
+                .ok()
+                .and_then(|body| body["procedure"].as_str().map(str::to_owned))
+        {
+            detail["procedure"] = json!(procedure);
+        }
+        auth.audit().record(
+            kind,
+            session.as_ref().map(|session| session.session_id.as_str()),
+            detail,
+        );
     }
 
     let response = match route.group {

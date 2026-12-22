@@ -705,12 +705,12 @@ export async function executePlan(root, plan, bunBin) {
             `${plan.format ? "format" : "format check"} (${plan.formatFiles.length} file(s))`,
             async () => {
               const argsBase = plan.format
-                ? ["fmt", "--no-error-on-unmatched-pattern"]
-                : ["fmt", "--check", "--no-error-on-unmatched-pattern"];
+                ? ["fmt", "--no-script", "--no-error-on-unmatched-pattern"]
+                : ["fmt", "--no-script", "--check", "--no-error-on-unmatched-pattern"];
               for (const batch of chunk(plan.formatFiles, FILE_BATCH_SIZE)) {
                 const status = await runCommand(bunBin, [...argsBase, ...batch.map(safePath)], {
                   cwd: root,
-                  env: bunEnvWithPath(bunBin, { ...gateEnv, npm_lifecycle_event: "fmt" }),
+                  env: bunEnvWithPath(bunBin, gateEnv),
                 });
                 if (status !== 0) return status;
               }
@@ -725,10 +725,10 @@ export async function executePlan(root, plan, bunBin) {
             for (const batch of chunk(plan.lintFiles, FILE_BATCH_SIZE)) {
               const status = await runCommand(
                 bunBin,
-                ["lint", "--deny-warnings", ...batch.map(safePath)],
+                ["lint", "--no-script", "--deny-warnings", ...batch.map(safePath)],
                 {
                   cwd: root,
-                  env: bunEnvWithPath(bunBin, { ...gateEnv, npm_lifecycle_event: "lint" }),
+                  env: bunEnvWithPath(bunBin, gateEnv),
                 },
               );
               if (status !== 0) return status;
@@ -738,6 +738,7 @@ export async function executePlan(root, plan, bunBin) {
                 bunBin,
                 [
                   "lint",
+                  "--no-script",
                   "--type-aware",
                   "--deny-warnings",
                   "-c",
@@ -746,7 +747,7 @@ export async function executePlan(root, plan, bunBin) {
                 ],
                 {
                   cwd: root,
-                  env: bunEnvWithPath(bunBin, { ...gateEnv, npm_lifecycle_event: "lint" }),
+                  env: bunEnvWithPath(bunBin, gateEnv),
                 },
               );
               if (status !== 0) return status;

@@ -1174,15 +1174,12 @@ mod tests {
     #[test]
     fn executes_remote_scripts_with_separate_arguments_and_bounded_tail()
     -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt;
-
         let directory = tempfile::tempdir()?;
         let fake_ssh = directory.path().join("ssh");
-        fs::write(
+        crate::test_script::write_executable(
             &fake_ssh,
             "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = sh ]; then exec /bin/sh -c \"$*\"; fi\n  shift\ndone\nexit 90\n",
-        )?;
-        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o700))?;
+        );
         let params = json!({
             "sshCommand": fake_ssh,
             "target": "builder@example.test",
@@ -1227,8 +1224,6 @@ mod tests {
     #[test]
     fn uploads_only_hash_verified_archives_with_matching_scp_argv()
     -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt;
-
         let directory = tempfile::tempdir()?;
         let archive_path = directory.path().join("runtime bundle.tar.gz");
         let archive_bytes = b"verified fixture archive";
@@ -1246,14 +1241,13 @@ mod tests {
             uploaded_copy.to_string_lossy().replace('\'', "'\\''")
         );
         let fake_scp = directory.path().join("scp");
-        fs::write(
+        crate::test_script::write_executable(
             &fake_scp,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprevious=''\nfor arg do local_path=\"$previous\"; previous=\"$arg\"; done\ncp \"$local_path\" {uploaded_copy_shell}\n",
                 log_path.display(),
             ),
-        )?;
-        fs::set_permissions(&fake_scp, fs::Permissions::from_mode(0o700))?;
+        );
         let hash = "a".repeat(64);
         let remote_path =
             format!(".poracode/ssh/uploads/{hash}-1a2f655a-e274-4213-9a2b-029f29062fd7.tar.gz");

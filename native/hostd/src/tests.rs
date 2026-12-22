@@ -1,5 +1,16 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn upgrade_lock_reads_stable_windows_creation_ticks() -> Result<(), String> {
+    let pid = std::process::id();
+    let ticks = process_creation_ticks(pid)?;
+    assert!(ticks > 621_355_968_000_000_000);
+    assert_eq!(process_creation_ticks(pid)?, ticks);
+    assert!(process_creation_ticks(0).is_err());
+    Ok(())
+}
+
 #[test]
 #[allow(clippy::expect_used)]
 fn host_log_appends_and_rotates_regular_files() {

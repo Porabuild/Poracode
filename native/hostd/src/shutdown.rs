@@ -1,5 +1,6 @@
 //! Shared shutdown latch and loopback socket wakeups for `poracode-hostd`.
 
+use crate::socket::PrivateClone as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -127,7 +128,7 @@ impl IncomingSockets {
         if state.closed || state.sockets.len() >= MAX_INCOMING_SOCKETS {
             return Ok(None);
         }
-        let socket = Arc::new(stream.try_clone()?);
+        let socket = Arc::new(stream.try_clone_private()?);
         state.sockets.push(Arc::clone(&socket));
         Ok(Some(IncomingSocket {
             registry: self.clone(),

@@ -4,9 +4,11 @@
 //! the current owner state from [`crate::status`]. It never installs, starts,
 //! or stops a service.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::args::ServiceStatusOptions;
 use crate::status::{self, OwnerStatus, default_host_root};
@@ -88,9 +90,48 @@ pub fn inspect(root: &Path) -> ServiceStatus {
     }
 }
 
+/// The host root of the service registered at an install prefix. Native
+/// services save a profile marker there; the Node CLI, which the installers
+/// still find, saved `service-registration.json`.
+fn root_for_prefix(prefix: &Path) -> Result<PathBuf, String> {
+    const UNUSABLE: &str = "The service registration at this prefix is unusable.";
+    let prefix = crate::standalone::canonical_install_path(prefix)?;
+    if crate::standalone::registration_present(&prefix.join(".native-service-profile-v1.json"))? {
+        return crate::service_native::registered_root(&prefix);
+    }
+    let path = prefix.join("service-registration.json");
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|_| "No service is registered for this prefix.".to_owned())?;
+    if !metadata.is_file() || metadata.len() > 16 * 1024 {
+        return Err(UNUSABLE.to_owned());
+    }
+    let record: Value = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or(UNUSABLE)?;
+    // A newer format may give these fields another meaning.
+    if !matches!(record["formatVersion"].as_u64(), Some(1 | 2)) {
+        return Err(UNUSABLE.to_owned());
+    }
+    record["profileNamespace"]
+        .as_str()
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| UNUSABLE.to_owned())
+}
+
 /// Run `service status` and print its report.
 pub fn run(options: &ServiceStatusOptions) -> i32 {
-    let root = options.root.clone().unwrap_or_else(default_host_root);
+    let root = match &options.prefix {
+        Some(prefix) => match root_for_prefix(prefix) {
+            Ok(root) => root,
+            Err(error) => {
+                eprintln!("poracode-cli: {error}");
+                return 1;
+            }
+        },
+        None => options.root.clone().unwrap_or_else(default_host_root),
+    };
     let report = inspect(&root);
     if options.json {
         match serde_json::to_string_pretty(&report) {
@@ -147,6 +188,25 @@ mod tests {
             "unknown"
         };
         assert_eq!(service_manager_kind(), expected);
+    }
+
+    #[test]
+    fn a_prefix_resolves_to_its_node_service_profile() {
+        let prefix = tempfile::tempdir().expect("prefix");
+        let profile = tempfile::tempdir().expect("profile");
+        assert_eq!(
+            root_for_prefix(prefix.path()).expect_err("unregistered"),
+            "No service is registered for this prefix."
+        );
+        let path = prefix.path().join("service-registration.json");
+        let record = serde_json::json!({ "formatVersion": 1, "profileNamespace": profile.path() });
+        std::fs::write(&path, record.to_string()).expect("registration");
+        assert_eq!(
+            root_for_prefix(prefix.path()).expect("root"),
+            profile.path()
+        );
+        std::fs::write(&path, r#"{"formatVersion":3,"profileNamespace":"/x"}"#).expect("newer");
+        assert!(root_for_prefix(prefix.path()).is_err());
     }
 
     #[test]

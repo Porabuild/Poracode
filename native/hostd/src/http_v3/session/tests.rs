@@ -773,3 +773,97 @@ fn computer_use_available_from_hostd_sibling_resources_layout() {
         "poracode-computer-use"
     ));
 }
+
+#[test]
+fn shell_snapshots_carry_the_host_workspaces_by_id_and_name() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let settings = crate::settings_authority::SettingsAuthority::open(tmp.path()).expect("open");
+    settings
+        .update_subject(
+            crate::settings_authority::SettingsSubject::Field {
+                field: "workspaces".to_owned(),
+            },
+            Some(json!([{ "id": "w1", "name": "Work", "icon": "briefcase" }])),
+            None,
+            false,
+        )
+        .expect("write");
+    let (mut ctx, _) = test_ctx(&db, &auth, &events, "standalone");
+    ctx.settings = Some(&settings);
+    let bounded = [("reads".to_owned(), "bounded-v1".to_owned())];
+    for query in [&[][..], &bounded[..]] {
+        let response = handle_shell_snapshot(
+            &V3Request {
+                method: "GET",
+                path: "/api/snapshot",
+                query,
+                headers: &[],
+                body: b"",
+            },
+            &ctx,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        assert_eq!(body["workspaces"], json!([{ "id": "w1", "name": "Work" }]));
+    }
+}
+
+#[test]
+fn remote_profile_commands_write_the_profile_and_mask_its_secret() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let authority =
+        crate::settings_authority::SettingsAuthority::open(tmp.path()).expect("settings");
+    let events = EventBus::new();
+    let (mut ctx, token) = test_ctx(&db, &auth, &events, "helper");
+    ctx.settings = Some(&authority);
+    ctx.base_dir = Some(tmp.path());
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let call = |method: &str, path: &str, body: &[u8]| {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method,
+                path,
+                query: &[],
+                headers: &headers,
+                body,
+            },
+            &ctx,
+        )
+        .expect("matched profile route");
+        (
+            response.status,
+            String::from_utf8(response.body).expect("utf-8"),
+        )
+    };
+    let create = json!({ "kind": "create", "payload": {
+        "driver": "claude", "id": "work", "displayName": "Work",
+        "config": { "configDir": "~/claude-work" },
+        "environment": { "ANTHROPIC_API_KEY": { "value": "fixture-secret", "sensitive": true } },
+    } });
+    let path = "/api/settings/agent-profiles/command";
+    let (status, reply) = call("POST", path, create.to_string().as_bytes());
+    assert_eq!(status, 200, "{reply}");
+    assert!(!reply.contains("fixture-secret") && !reply.contains("lc-safe"));
+    let reply: Value = serde_json::from_str(&reply).expect("json");
+    assert_eq!(reply["instance"]["id"], "work");
+    assert_eq!(reply["profiles"]["work"]["driver"], "claude");
+
+    let (status, listed) = call("GET", "/api/settings/agent-profiles", &[]);
+    assert_eq!(status, 200);
+    assert!(!listed.contains("fixture-secret") && !listed.contains("lc-safe"));
+
+    let (status, error) = call("POST", path, create.to_string().as_bytes());
+    assert_eq!(status, 409, "{error}");
+    assert!(error.contains("profile_already_exists"));
+}

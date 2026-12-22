@@ -1,10 +1,13 @@
 import type { KeyboardEvent, ReactNode } from "react";
-import { useLingui } from "@lingui/react/macro";
 import { Zap } from "lucide-react";
 import { splitModelLabel } from "@/renderer/components/common/ProviderModelMenu/parts/splitModelLabel";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import type { ProviderVisibilityGroup, VisibilityModelRow } from "./modelVisibilityCatalog";
-import { CheckStateHint, VisibilityCheckIndicator } from "./VisibilityCheckIndicator";
+import {
+  CheckStateHint,
+  VisibilityCheckIndicator,
+  type CheckStateLabels,
+} from "./VisibilityCheckIndicator";
 
 export function ProviderRailButton(props: {
   group: ProviderVisibilityGroup;
@@ -105,6 +108,8 @@ export function ModelOptionRow(props: {
   indent: boolean;
   showSubLabel: boolean;
   showSurfaceBadges: boolean;
+  fastModeLabel: string;
+  checkStateLabels: CheckStateLabels;
   onFocus: () => void;
   onNavigateKey: (event: KeyboardEvent<HTMLElement>) => void;
   onToggle: () => void;
@@ -116,11 +121,12 @@ export function ModelOptionRow(props: {
     indent,
     showSubLabel,
     showSurfaceBadges,
+    fastModeLabel,
+    checkStateLabels,
     onFocus,
     onNavigateKey,
     onToggle,
   } = props;
-  const { t } = useLingui();
   const { name, hint } = splitModelLabel(row.label);
   const mutedHint = [hint, row.contextDescription].filter(Boolean).join(" · ");
 
@@ -154,11 +160,7 @@ export function ModelOptionRow(props: {
           {name}
         </span>
         {row.supportsFast ? (
-          <Zap
-            role="img"
-            aria-label={t`Supports Fast mode`}
-            className="size-3 shrink-0 text-muted/60"
-          />
+          <Zap role="img" aria-label={fastModeLabel} className="size-3 shrink-0 text-muted/60" />
         ) : null}
         {mutedHint ? (
           <span className="min-w-0 truncate text-[10px] leading-none text-muted/60">
@@ -166,7 +168,9 @@ export function ModelOptionRow(props: {
           </span>
         ) : null}
       </span>
-      {showSubLabel && row.subLabel ? (
+      {showSubLabel &&
+      row.subLabel &&
+      row.subLabel.trim().toLowerCase() !== row.label.trim().toLowerCase() ? (
         <span className="shrink-0 truncate text-[10px] text-muted/70">{row.subLabel}</span>
       ) : null}
       {showSurfaceBadges && row.surfaceBadges.length > 0 ? (
@@ -174,7 +178,7 @@ export function ModelOptionRow(props: {
           {row.surfaceBadges.join(" · ")}
         </span>
       ) : null}
-      <CheckStateHint state={state} />
+      <CheckStateHint state={state} labels={checkStateLabels} />
     </div>
   );
 }

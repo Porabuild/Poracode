@@ -25,6 +25,7 @@ impl ThreadSessionService {
     /// environment and reads the key from the distribution instead.
     pub(super) fn saved_sdk_key(
         &self,
+        account: &super::super::providers::SidecarAccount,
         settings: &Value,
         payload: &Value,
         config: &Value,
@@ -39,14 +40,15 @@ impl ThreadSessionService {
         {
             return Ok(None);
         }
-        let saved = ["grok", "grok-sdk", "cursor"]
+        let saved = account
+            .key_settings
             .iter()
             .filter_map(|kind| settings["agentSettings"][kind]["sdkApiKey"].as_str())
             .find(|key| !key.trim().is_empty());
         let Some(saved) = saved else {
             return Ok(None);
         };
-        let mut env = BTreeMap::from([("CURSOR_API_KEY".to_owned(), saved.to_owned())]);
+        let mut env = BTreeMap::from([(account.key_env.to_owned(), saved.to_owned())]);
         self.inner.secrets.open_all(&mut env)?;
         Ok(Some(env))
     }
@@ -56,6 +58,7 @@ impl ThreadSessionService {
         provider: &str,
         instance_id: &str,
         settings: &Value,
+        wsl_distro: Option<&str>,
     ) -> Result<Option<AgentInstanceLaunch>, String> {
         let legacy = if settings.get("agentInstances").is_none()
             && !self
@@ -89,6 +92,28 @@ impl ThreadSessionService {
             return Err(format!("agent instance '{instance_id}' is disabled"));
         }
 
+        // An agent installed per environment keeps one command for each
+        // distribution; its root command is the host's.
+        let distro_command = match (
+            instance
+                .pointer("/config/environmentCommands")
+                .filter(|commands| commands.is_object()),
+            wsl_distro,
+        ) {
+            (Some(commands), Some(distro)) => Some(
+                commands["wsl"]
+                    .get(distro)
+                    .filter(|command| command.is_object())
+                    .ok_or_else(|| {
+                        format!(
+                            "Agent '{instance_id}' is not installed in WSL distribution {distro}."
+                        )
+                    })?,
+            ),
+            _ => None,
+        };
+        let command = distro_command.unwrap_or(&instance["config"]);
+
         let mut env = BTreeMap::new();
         if let Some(vars) = instance.get("environment").and_then(Value::as_object) {
             for (key, entry) in vars {
@@ -104,16 +129,22 @@ impl ThreadSessionService {
                 }
             }
         }
+        if let Some(distro_env) = distro_command.and_then(|command| command["env"].as_object()) {
+            for (key, val) in distro_env {
+                if let Some(value) = val.as_str() {
+                    env.insert(key.clone(), value.to_owned());
+                }
+            }
+        }
         // Launching without the saved key could silently use another account.
         self.inner.secrets.open_all(&mut env)?;
 
-        let binary = instance
-            .pointer("/config/binary")
-            .and_then(Value::as_str)
+        let binary = command["binary"]
+            .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let args = parse_string_array(instance.pointer("/config/args"));
+        let args = parse_string_array(command.get("args"));
 
         let codex_home = instance
             .pointer("/config/homeDir")
@@ -314,7 +345,11 @@ pub(super) fn resolve_codex_profile_home(
                 .env("SystemRoot", root)
                 .env("WINDIR", root)
                 .current_dir(&system);
-            command.args(["-d", distro, "--exec"]).args(args);
+            command.args(super::super::wsl::exec_args(
+                distro,
+                None,
+                args.iter().copied(),
+            ));
             super::super::binary_exec::run_command_with_output_limit(
                 command,
                 std::time::Duration::from_secs(10),

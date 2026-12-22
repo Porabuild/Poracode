@@ -1,5 +1,9 @@
 # Performance and Rust migration plan
 
+> Historical record, except
+> [Stays JavaScript on purpose](#stays-javascript-on-purpose), which is current.
+> Paths named elsewhere may no longer exist.
+
 Proposed 2026-12-10. Follows
 [rust-migration-endgame.md](rust-migration-endgame.md). Phase 0 of this plan
 amends [rust-migration.md](rust-migration.md),

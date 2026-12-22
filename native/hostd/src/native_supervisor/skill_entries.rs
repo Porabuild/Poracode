@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-const DISABLED_DIR: &str = ".disabled";
+pub(super) const DISABLED_DIR: &str = ".disabled";
 
 /// A skill folder, or a link to one, directly inside a skill root.
 pub(super) struct SkillEntry {
@@ -23,7 +23,9 @@ impl SkillEntry {
         let name = path.file_name()?.to_owned();
         let root = root.canonicalize().ok()?;
         let disabled = parent == root.join(DISABLED_DIR);
-        ((disabled || parent == root) && name != DISABLED_DIR).then_some(Self {
+        // `.disabled`, a provider's own `.system` and staging folders are not skills.
+        let hidden = name.as_encoded_bytes().starts_with(b".");
+        ((disabled || parent == root) && !hidden).then_some(Self {
             root,
             name,
             disabled,
@@ -34,7 +36,11 @@ impl SkillEntry {
         self.location(self.disabled)
     }
 
-    fn location(&self, disabled: bool) -> PathBuf {
+    pub(super) fn name(&self) -> &std::ffi::OsStr {
+        &self.name
+    }
+
+    pub(super) fn location(&self, disabled: bool) -> PathBuf {
         if disabled {
             self.root.join(DISABLED_DIR).join(&self.name)
         } else {
@@ -56,7 +62,36 @@ impl SkillEntry {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Failed creating skill folder: {e}"))?;
         }
-        fs::rename(self.path(), target).map_err(|e| format!("Failed moving skill: {e}"))
+        self.relocate(!enabled)
+            .map_err(|e| format!("Failed moving skill: {e}"))
+    }
+
+    /// Moves the entry into or out of `.disabled`. A relative link is written
+    /// anew, because its target counts from the folder the link is in.
+    pub(super) fn relocate(&self, disabled: bool) -> std::io::Result<()> {
+        let (from, to) = (self.location(!disabled), self.location(disabled));
+        let Some(target) = fs::read_link(&from)
+            .ok()
+            .filter(|target| target.is_relative())
+        else {
+            return fs::rename(from, to);
+        };
+        let target = if disabled {
+            Path::new("..").join(target)
+        } else {
+            target
+                .strip_prefix("..")
+                .map_or_else(|_| Path::new(DISABLED_DIR).join(&target), Path::to_path_buf)
+        };
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &to)?;
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(target, &to)?;
+        remove(&from).inspect_err(|_| {
+            if let Err(error) = remove(&to) {
+                eprintln!("[skills] could not remove {}: {error}", to.display());
+            }
+        })
     }
 
     pub(super) fn delete(&self) -> Result<(), String> {

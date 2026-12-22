@@ -518,21 +518,17 @@ mod tests {
                     ][..]
                 )
             );
-            let launch = super::super::providers::codex_wsl_command(
+            let target = super::super::wsl_launch::WslTarget::select(
                 &child.extra["projectLocation"],
                 &child.extra["config"],
                 &child.cwd,
-                "codex",
-                child
-                    .args_override
-                    .as_deref()
-                    .ok_or("missing child arguments")?,
-                &child.env,
+            )?
+            .ok_or("missing WSL target")?;
+            assert_eq!(
+                (target.distro.as_str(), target.cwd.as_str()),
+                ("Ubuntu", expected)
             );
-            #[cfg(windows)]
-            assert!(launch?.is_some());
-            #[cfg(not(windows))]
-            assert!(launch.is_err());
+            assert!(super::super::providers::codex_wsl_env(&child.env)?.is_empty());
         }
         assert!(
             restricted_child_config(&policy, "child", None, r"\\wsl$\Debian\home\user").is_err()

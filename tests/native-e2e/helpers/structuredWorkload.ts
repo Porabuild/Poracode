@@ -1518,10 +1518,10 @@ export async function waitForCanonicalGuiFrames(input: {
   );
 }
 
-/** Reads a fixture marker file; null when the file is absent or unreadable. */
+/** A marker can exist briefly before the fixture writes its turn number or pid. */
 export function readStructuredWorkloadMarker(path: string): string | null {
   try {
-    return readFileSync(path, "utf8").trim();
+    return readFileSync(path, "utf8").trim() || null;
   } catch {
     return null;
   }

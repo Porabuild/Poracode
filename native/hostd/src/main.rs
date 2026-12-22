@@ -10,6 +10,7 @@
 
 mod execd_recovery;
 
+use poracode_hostd::socket::PrivateClone as _;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -1243,7 +1244,7 @@ fn forward_http_request(
     stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     if let Some(control) = control {
-        control.register_socket(stream.try_clone()?)?;
+        control.register_socket(stream.try_clone_private()?)?;
     }
     if let Some(pin) = local_tls {
         let mut secure = poracode_hostd::managed_tls::pinned_local_stream(stream, pin)?;
@@ -1361,7 +1362,7 @@ fn forward_http_stream_request(
     socket.set_nodelay(true)?;
     socket.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     socket.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
-    output.register_socket(socket.try_clone()?)?;
+    output.register_socket(socket.try_clone_private()?)?;
     if let Some(pin) = local_tls {
         let mut secure = poracode_hostd::managed_tls::pinned_local_stream(socket, pin)?;
         write_relay_request(&mut secure, target, &request, hop, true)?;
@@ -2075,23 +2076,28 @@ fn build_app_controls(
     events: &Arc<EventBus>,
     settings: &Arc<SettingsAuthority>,
     app_version: &str,
+    durable: &Arc<DurableServices>,
+    desktop: Option<(&Arc<NativeRequestManager>, &Arc<EmbeddedServiceSupport>)>,
 ) -> Arc<poracode_hostd::app_controls::AppControlsMcpServer> {
     let token = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    Arc::new(
-        poracode_hostd::app_controls::AppControlsMcpServer::new(
-            token,
-            app_version.to_owned(),
-            Arc::clone(db),
-            Arc::clone(events),
-            Arc::clone(settings),
-            None,
-        )
-        .with_native_supervisor(Arc::clone(native)),
+    let server = poracode_hostd::app_controls::AppControlsMcpServer::new(
+        token,
+        app_version.to_owned(),
+        Arc::clone(db),
+        Arc::clone(events),
+        Arc::clone(settings),
+        None,
     )
+    .with_native_supervisor(Arc::clone(native))
+    .with_durable(durable);
+    Arc::new(match desktop {
+        Some((requests, support)) => server.with_desktop(requests, support),
+        None => server,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2453,6 +2459,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("settings authority refused: {error}"));
         }
     };
+    db.use_settings(Arc::clone(&settings));
     let tls = match resolve_serve_tls_config(&root, &settings, &options) {
         Ok(tls) => tls,
         Err(error) => {
@@ -2641,12 +2648,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         build_identity.layout_kind = kind.clone();
     }
 
-    if let Some(native) = &native_supervisor {
-        let app_controls =
-            build_app_controls(native, &db, &events, &settings, &build_identity.version);
-        native.set_app_controls(app_controls);
-    }
-
+    let app_controls_version = build_identity.version.clone();
     let mut durable_builder = DurableServices::new(
         DurableConfig {
             base_dir: root.clone(),
@@ -2683,10 +2685,21 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let durable = Arc::new(durable_builder);
     state = state.with_durable(Arc::clone(&durable));
+    if let Some(native) = &native_supervisor {
+        native.set_app_controls(build_app_controls(
+            native,
+            &db,
+            &events,
+            &settings,
+            &app_controls_version,
+            &durable,
+            None,
+        ));
+    }
     let has_supervisor_bridge = supervisor_attachment.is_some();
     let shutdown_services =
         |supervisor: &mut HelperSupervisor,
-         push: Option<&mut poracode_hostd::web_push::PushCoordinatorHandle>| {
+         push: Option<&mut poracode_hostd::push_coordinator::PushCoordinatorHandle>| {
             request_shutdown();
             if let Some(attachment) = supervisor_attachment.as_mut() {
                 attachment.shutdown();
@@ -2702,6 +2715,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             scrollback_worker.stop();
             let drained = scrollback.drain(None);
             supervisor.shutdown(options.shutdown_drain_ms);
+            auth.flush_audit();
             // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
             db.clean_shutdown();
             drained
@@ -2931,12 +2945,24 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         object.insert("pairingToken".to_owned(), json!(pairing_token));
         object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
     }
-    let standalone_push_id = poracode_hostd::remote_profile::identity(&root, "Poracode")
-        .ok()
+    let identity = poracode_hostd::remote_profile::identity(&root, "Poracode").ok();
+    let mut mdns = poracode_hostd::mdns::MdnsAdvertiser::default();
+    if let (Some((_, fingerprint)), Some(identity)) = (&tls, &identity)
+        && let Some(id) = identity["desktopId"].as_str()
+    {
+        let label = identity["label"].as_str().filter(|label| !label.is_empty());
+        mdns.advertise(
+            (id, label.unwrap_or("Poracode")),
+            poracode_hostd::desktop_remote_access::advertised_lan_ip(&options.host),
+            addr,
+            fingerprint,
+        );
+    }
+    let standalone_push_id = identity
         .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| lease.generation().to_owned());
-    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::new(
         root.clone(),
         Arc::clone(&db),
         Some(Arc::clone(&settings)),
@@ -2944,6 +2970,11 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         standalone_push_id,
     )
     .spawn();
+    let thread_notifications = poracode_hostd::thread_notifications::ThreadNotifications::spawn(
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+    )?;
     // Consumers may tail the log as soon as stdout announces readiness.
     host_log.write(&format!(
         "ready {http_scheme}://{addr} ownerGeneration={} schemaVersion={}",
@@ -2969,6 +3000,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
 
     server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);
+    mdns.stop();
 
     // Upgraded WS handlers poll the shared shutdown flag (1001 Close); wait
     // briefly for them to drain so the WAL checkpoint below cannot race a
@@ -2980,6 +3012,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(attachment) = relay_attachment.as_mut() {
         attachment.shutdown();
     }
+    drop(thread_notifications);
     let drained = shutdown_services(&mut supervisor, Some(&mut push_coordinator));
     fence.release();
     // The owner lease is released last: after the fence, no new owner can
@@ -3226,8 +3259,46 @@ fn run_sqlite_op(args: &[String]) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 mod desktop_crash_ports;
 
+#[cfg(windows)]
+fn process_creation_ticks(pid: u32) -> Result<u64, String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::{FILETIME, HANDLE};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: OpenProcess returns a new non-inheritable handle on success.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .map_err(|e| e.to_string())?;
+    // SAFETY: only this OwnedHandle closes the returned process handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    let [mut created, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the process stays open and all four outputs are distinct and writable.
+    unsafe {
+        GetProcessTimes(
+            HANDLE(process.as_raw_handle()),
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    // Existing upgrade locks store .NET UTC ticks since year 1. FILETIME starts in 1601.
+    Ok(ticks + 504_911_232_000_000_000)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let [mode, pid] = args.as_slice()
+        && mode == "--windows-process-ticks-v1"
+    {
+        let ticks = process_creation_ticks(pid.parse::<u32>().map_err(|e| e.to_string())?)?;
+        println!("{ticks}");
+        return Ok(());
+    }
     #[cfg(windows)]
     if let [mode, distro] = args.as_slice()
         && mode == "--internal-read-wsl-resolv-conf"
@@ -3655,6 +3726,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             return Err(format!("settings authority refused: {error}"));
         }
     };
+    db.use_settings(Arc::clone(&settings));
     let events = Arc::new(EventBus::new());
     if let Err(error) = db.ensure_home_project(&events) {
         eprintln!("poracode-hostd: could not create the Home project: {error}");
@@ -3765,14 +3837,24 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
         None => None,
     };
-    let app_controls =
-        build_app_controls(&native_supervisor, &db, &events, &settings, &app_version);
+    let native_requests = Arc::new(NativeRequestManager::default());
+    let app_controls = build_app_controls(
+        &native_supervisor,
+        &db,
+        &events,
+        &settings,
+        &app_version,
+        &durable,
+        Some((&native_requests, &support)),
+    );
     native_supervisor.set_app_controls(build_app_controls(
         &native_supervisor,
         &db,
         &events,
         &settings,
         &app_version,
+        &durable,
+        Some((&native_requests, &support)),
     ));
     let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
     let (hook_secret, _) = resolve_hook_secret(
@@ -3785,7 +3867,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
     let child_media = Arc::new(Mutex::new(ChildMedia::default()));
-    let native_requests = Arc::new(NativeRequestManager::default());
     let host_capabilities = Arc::new(Mutex::new(None));
     let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
 
@@ -3910,6 +3991,16 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             remote_access_for_init.start_environment_reconnects();
             Ok(())
         }))
+        .with_on_drain({
+            let scrollback = Arc::clone(&scrollback);
+            let auth = Arc::clone(&auth);
+            Arc::new(move || {
+                if let Err(error) = scrollback.drain(None) {
+                    eprintln!("poracode-hostd: terminal output was not saved: {error}");
+                }
+                auth.flush_audit();
+            })
+        })
         .with_on_dispose(Arc::new(request_shutdown)),
     );
 
@@ -3930,7 +4021,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         SHUTDOWN_SIGNAL.wait();
         shutdown_bridge.store(true, Ordering::SeqCst);
     });
-    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::new(
         root.clone(),
         Arc::clone(&db),
         Some(Arc::clone(&settings)),
@@ -3938,6 +4029,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         push_desktop_id,
     )
     .spawn();
+    let thread_notifications = poracode_hostd::thread_notifications::ThreadNotifications::spawn(
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+    )?;
     let result = if options.desktop_fd3 {
         #[cfg(unix)]
         {
@@ -3992,6 +4088,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     };
 
     request_shutdown();
+    drop(thread_notifications);
     remote_access.shutdown();
     let _ = poracode_hostd::desktop_ipc::protocol::DesktopIpcRequestHandler::handle_dispose(
         router.as_ref(),
@@ -4002,6 +4099,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     push_coordinator.shutdown();
     scrollback_worker.stop();
     let drained = scrollback.drain(None);
+    auth.flush_audit();
     db.clean_shutdown();
     custody_holder.release();
     host_log.write("desktop-ipc shutdown");

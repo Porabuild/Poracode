@@ -380,4 +380,42 @@ class ModelFamilySelectionTest {
         assertEquals(1, overlapping.families.size)
         assertEquals("Duo", overlapping.families.single().label)
     }
+
+    @Test
+    fun zeroSelectorFamilyProjectsCollapsesAndTogglesFast() {
+        val projected = ProjectedModelFamilies.project(
+            RemoteJson.parseToJsonElement(
+                """
+                [
+                  {"model":"variant-a-reg","label":"Variant A","selectors":[],
+                   "bindings":{"effort":"config","fast":"model"},
+                   "members":[
+                     {"model":"variant-a-reg","selections":{},"fast":false},
+                     {"model":"variant-a-fast","selections":{},"fast":true}
+                   ]}
+                ]
+                """.trimIndent(),
+            ),
+            listOf("variant-a-reg", "variant-a-fast", "solo"),
+        )
+        assertEquals(1, projected.families.size)
+        val rows = projected.collapsePicker(listOf("variant-a-reg", "variant-a-fast", "solo")) { it }
+        assertEquals(2, rows.size)
+        assertEquals("Variant A", (rows.first() as FamilyPickerRow.FamilyRow).family.label)
+
+        val base = ThreadConfig(model = "variant-a-reg", effort = "high", fast = false)
+        val ref = projected.familyForModel(base.model)!!
+        assertTrue(projected.selectorMenus(ref, base).isEmpty())
+        assertTrue(projected.fastAvailable(ref))
+
+        val fastOn = projected.applyFastEdit(base, true)!!
+        assertEquals("variant-a-fast", fastOn.model)
+        assertEquals("high", fastOn.effort)
+        assertEquals(false, fastOn.fast)
+
+        val fastRef = projected.familyForModel(fastOn.model)!!
+        assertEquals(true, projected.displayFast(fastRef, fastOn))
+        val fastOff = projected.applyFastEdit(fastOn, false)!!
+        assertEquals("variant-a-reg", fastOff.model)
+    }
 }

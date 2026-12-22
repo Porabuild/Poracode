@@ -14,16 +14,28 @@ export function checkAria(state: ModelVisibilityCheckState) {
   };
 }
 
-export function CheckStateHint(props: { state: ModelVisibilityCheckState }) {
+export type CheckStateLabels = Readonly<Record<ModelVisibilityCheckState, string>>;
+
+function LocalizedCheckStateHint(props: { state: ModelVisibilityCheckState }) {
   const { t } = useLingui();
-  const labels = {
+  const labels: CheckStateLabels = {
     all: t`Checked`,
     some: t`Partially checked`,
     none: t`Unchecked`,
-  } as const;
+  };
+  return <span className="sr-only">({labels[props.state]})</span>;
+}
+
+export function CheckStateHint(props: {
+  state: ModelVisibilityCheckState;
+  labels?: CheckStateLabels;
+}) {
   // HeroUI's ListBox strips custom aria-checked, so expose the state to
   // screen readers through the accessible name instead.
-  return <span className="sr-only">({labels[props.state]})</span>;
+  if (props.labels) {
+    return <span className="sr-only">({props.labels[props.state]})</span>;
+  }
+  return <LocalizedCheckStateHint state={props.state} />;
 }
 
 export function VisibilityCheckIndicator(props: {

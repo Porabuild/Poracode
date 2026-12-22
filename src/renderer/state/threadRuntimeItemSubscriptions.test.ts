@@ -21,7 +21,7 @@ describe("thread runtime item subscriptions", () => {
     for (let thread = 0; thread < 5; thread++) {
       // Model 100 visible item selectors per transcript.
       for (let row = 0; row < 100; row++) {
-        cleanup.push(subscribe(String(thread), () => notifications[thread]!()));
+        cleanup.push(subscribe(String(thread), String(row), () => notifications[thread]!()));
       }
     }
     expect(sourceSubscribe).toHaveBeenCalledTimes(1);
@@ -53,13 +53,48 @@ describe("thread runtime item subscriptions", () => {
     for (const unsubscribe of cleanup) unsubscribe();
   });
 
+  it("routes a text delta to just its row but refreshes siblings after replacement", () => {
+    const store = makeStore();
+    const subscribe = createThreadRuntimeItemSubscriptions(store);
+    const row = vi.fn<() => void>();
+    const sibling = vi.fn<() => void>();
+    const cleanup = [subscribe("a", "live", row), subscribe("a", "older", sibling)];
+    store.getState().applyRuntimeEvent("a", {
+      type: "item.started",
+      threadId: "a",
+      itemId: "live",
+      itemType: "assistant_message",
+    });
+    row.mockClear();
+    sibling.mockClear();
+    for (let i = 0; i < 100; i++) {
+      store.getState().applyRuntimeEvent("a", {
+        type: "content.delta",
+        threadId: "a",
+        itemId: "live",
+        stream: "assistant_text",
+        delta: "x",
+      });
+    }
+    expect(row).toHaveBeenCalledTimes(100);
+    expect(sibling).not.toHaveBeenCalled();
+    store.setState({ runtimeItemsByIdByThread: {} });
+    expect(row).toHaveBeenCalledTimes(101);
+    expect(sibling).toHaveBeenCalledTimes(1);
+    for (const unsubscribe of cleanup) unsubscribe();
+  });
+
   it("covers every changed thread in a multi-thread reducer commit", () => {
     const store = makeStore();
     const subscribe = createThreadRuntimeItemSubscriptions(store);
     const a = vi.fn<() => void>();
     const b = vi.fn<() => void>();
     const c = vi.fn<() => void>();
-    const cleanup = [subscribe("a", a), subscribe("b", b), subscribe("c", c)];
+    const cleanup = [
+      subscribe("a", "item", a),
+      subscribe("b", "item", b),
+      subscribe("c", "item", c),
+    ];
     store.getState().applyRuntimeEventBatches(
       ["a", "b"].map((threadId) => ({
         threadId,
@@ -84,7 +119,7 @@ describe("thread runtime item subscriptions", () => {
     const subscribe = createThreadRuntimeItemSubscriptions(store);
     const a = vi.fn<() => void>();
     const b = vi.fn<() => void>();
-    const cleanup = [subscribe("a", a), subscribe("b", b)];
+    const cleanup = [subscribe("a", "item", a), subscribe("b", "item", b)];
     store.getState().applyRuntimeEvent("a", {
       type: "item.started",
       threadId: "a",
@@ -118,7 +153,7 @@ describe("thread runtime item subscriptions", () => {
     });
     const subscribe = createThreadRuntimeItemSubscriptions(store);
     const notify = vi.fn<() => void>();
-    const unsubscribe = subscribe("a", notify);
+    const unsubscribe = subscribe("a", "item", notify);
     store
       .getState()
       .applyRuntimeEvent("a", { type: "turn.started", threadId: "a", turnId: "turn" });
@@ -126,7 +161,7 @@ describe("thread runtime item subscriptions", () => {
     unsubscribe();
     unsubscribe();
     expect(sourceUnsubscribe).toHaveBeenCalledTimes(1);
-    const resubscribe = subscribe("a", notify);
+    const resubscribe = subscribe("a", "item", notify);
     expect(sourceSubscribe).toHaveBeenCalledTimes(2);
     // A retired cleanup cannot remove a newly mounted thread's listener.
     unsubscribe();

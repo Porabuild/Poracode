@@ -230,7 +230,7 @@ pub(super) fn write_deepseek_policy(
     Ok(())
 }
 
-pub(super) fn deepseek_home_location(location: &Value) -> bool {
+pub(in crate::native_supervisor) fn deepseek_home_location(location: &Value) -> bool {
     let path = if location["kind"] == "wsl" {
         &location["linuxPath"]
     } else {
