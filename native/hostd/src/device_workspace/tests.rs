@@ -508,7 +508,6 @@ fn native_device_lifecycle_fold_stripping_and_preview_ticket() {
         uploads: None,
         local_images: None,
         image_store: None,
-        child_media: None,
         uptime_ms: 0,
         requests_total: 0,
         ws_active: 0,

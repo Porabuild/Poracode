@@ -146,7 +146,6 @@ pub struct ServerState {
     uploads: Option<Arc<Mutex<crate::managed_upload::Uploads>>>,
     local_images: Option<Arc<Mutex<crate::local_image::LocalImages>>>,
     image_store: Option<Arc<Mutex<crate::image_store::ImageStore>>>,
-    child_media: Option<Arc<Mutex<crate::child_media::ChildMedia>>>,
     app_controls: Option<Arc<crate::app_controls::AppControlsMcpServer>>,
     computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
     hook_secret: Option<String>,
@@ -200,7 +199,6 @@ impl ServerState {
             uploads: None,
             local_images: None,
             image_store: None,
-            child_media: None,
             app_controls: None,
             computer_use: None,
             hook_secret: None,
@@ -364,7 +362,6 @@ impl ServerState {
             uploads: self.uploads.as_deref(),
             local_images: self.local_images.as_deref(),
             image_store: self.image_store.as_deref(),
-            child_media: self.child_media.as_deref(),
             uptime_ms: self.uptime_ms(),
             requests_total: self.requests_total(),
             ws_active: self.ws_active(),
@@ -542,12 +539,10 @@ impl ServerState {
         uploads: Arc<Mutex<crate::managed_upload::Uploads>>,
         local_images: Arc<Mutex<crate::local_image::LocalImages>>,
         image_store: Arc<Mutex<crate::image_store::ImageStore>>,
-        child_media: Arc<Mutex<crate::child_media::ChildMedia>>,
     ) -> Self {
         self.uploads = Some(uploads);
         self.local_images = Some(local_images);
         self.image_store = Some(image_store);
-        self.child_media = Some(child_media);
         self
     }
 

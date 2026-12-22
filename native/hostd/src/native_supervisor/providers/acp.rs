@@ -1116,7 +1116,6 @@ pub(super) fn open_acp_session(
         }),
         steer_fn,
         rollback_fn: None,
-        create_anchor_fn: None,
         restore_anchor_fn: None,
         goal_fn: None,
         voice: None,

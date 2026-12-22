@@ -33,7 +33,6 @@ fn test_ctx<'a>(
         uploads: None,
         local_images: None,
         image_store: None,
-        child_media: None,
         uptime_ms: 100,
         requests_total: 1,
         ws_active: 0,

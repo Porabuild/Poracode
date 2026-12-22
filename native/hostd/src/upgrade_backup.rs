@@ -96,6 +96,7 @@ pub(crate) fn directory_identity(path: &Path) -> Result<(u64, u64), String> {
 struct CaptureCleanup {
     directories: BTreeMap<PathBuf, (u64, u64)>,
     files: Vec<(PathBuf, FileIdentity)>,
+    links: Vec<(PathBuf, String)>,
     armed: bool,
 }
 
@@ -104,6 +105,7 @@ impl CaptureCleanup {
         Ok(Self {
             directories: BTreeMap::from([(root.to_owned(), directory_identity(root)?)]),
             files: Vec::new(),
+            links: Vec::new(),
             armed: true,
         })
     }
@@ -145,6 +147,13 @@ impl Drop for CaptureCleanup {
             let _ = crate::windows_file::remove_snapshot_file(path, *identity);
             #[cfg(not(windows))]
             if independent_file_identity(path, false).is_ok_and(|current| current == *identity) {
+                let _ = fs::remove_file(path);
+            }
+        }
+        for (path, target) in &self.links {
+            if self.parents_unchanged(path)
+                && fs::read_link(path).is_ok_and(|current| current == Path::new(target))
+            {
                 let _ = fs::remove_file(path);
             }
         }
@@ -246,6 +255,40 @@ struct Entry {
     bytes: u64,
     mode: u32,
     sha256: Option<String>,
+    /// Where a `symlink` points. Absent otherwise, so the digests of existing
+    /// receipts stay the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+}
+
+/// Checkouts under the profile's own worktree folder. Git owns them, no
+/// migration touches them, and installed packages link files between them.
+const WORKTREES: &str = "worktrees";
+
+/// The target of a relative link that stays inside the profile. Any other link
+/// could make the copy refer to something it does not own.
+#[cfg(unix)]
+fn contained_link(path: &Path, relative: &Path) -> Option<String> {
+    use std::path::Component;
+    let target = fs::read_link(path).ok()?;
+    let mut depth = relative.components().count().checked_sub(1)?;
+    for part in target.components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => depth = depth.checked_sub(1)?,
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    target
+        .to_str()
+        .filter(|target| !target.is_empty() && !target.contains('\\'))
+        .map(str::to_owned)
+}
+
+#[cfg(not(unix))]
+fn contained_link(_path: &Path, _relative: &Path) -> Option<String> {
+    None
 }
 
 fn checked_file(path: &Path) -> Result<File, String> {
@@ -311,8 +354,15 @@ fn stream_hash(mut file: File, mut output: Option<&mut File>) -> Result<(u64, St
     ))
 }
 
-fn inventory(root: &Path) -> Result<Vec<Entry>, String> {
-    fn visit(root: &Path, relative: &Path, entries: &mut Vec<Entry>) -> Result<(), String> {
+/// The files a snapshot holds. Reading a live profile skips its worktrees; a
+/// snapshot is read whole, since older ones may contain them.
+fn inventory(root: &Path, live: bool) -> Result<Vec<Entry>, String> {
+    fn visit(
+        root: &Path,
+        relative: &Path,
+        live: bool,
+        entries: &mut Vec<Entry>,
+    ) -> Result<(), String> {
         let directory = root.join(relative);
         regular_directory(&directory)?;
         if fs::canonicalize(&directory).map_err(|e| e.to_string())? != directory {
@@ -331,7 +381,7 @@ fn inventory(root: &Path) -> Result<Vec<Entry>, String> {
             let text = name
                 .to_str()
                 .ok_or("Snapshot source has a non-Unicode name.")?;
-            if relative.as_os_str().is_empty() && excluded(text) {
+            if relative.as_os_str().is_empty() && (excluded(text) || (live && text == WORKTREES)) {
                 continue;
             }
             let rel = relative.join(&name);
@@ -350,8 +400,9 @@ fn inventory(root: &Path) -> Result<Vec<Entry>, String> {
                     bytes: 0,
                     mode: 0o700,
                     sha256: None,
+                    target: None,
                 });
-                visit(root, &rel, entries)?;
+                visit(root, &rel, live, entries)?;
             } else if meta.file_type().is_file() {
                 if fs::canonicalize(&path).map_err(|e| e.to_string())? != path {
                     return Err("Snapshot source file is aliased.".into());
@@ -377,6 +428,18 @@ fn inventory(root: &Path) -> Result<Vec<Entry>, String> {
                     bytes,
                     mode,
                     sha256: Some(hash),
+                    target: None,
+                });
+            } else if meta.file_type().is_symlink()
+                && let Some(target) = contained_link(&path, &rel)
+            {
+                entries.push(Entry {
+                    path: portable,
+                    kind: "symlink",
+                    bytes: 0,
+                    mode: 0o700,
+                    sha256: None,
+                    target: Some(target),
                 });
             } else {
                 return Err("Snapshot source contains a link or special file.".into());
@@ -385,7 +448,7 @@ fn inventory(root: &Path) -> Result<Vec<Entry>, String> {
         Ok(())
     }
     let mut entries = Vec::new();
-    visit(root, Path::new(""), &mut entries)?;
+    visit(root, Path::new(""), live, &mut entries)?;
     Ok(entries)
 }
 
@@ -477,7 +540,7 @@ pub fn verify(destination: &Path) -> Result<(), String> {
             return Err(invalid.into());
         }
     }
-    let mut entries = inventory(&destination)?;
+    let mut entries = inventory(&destination, false)?;
     entries.retain(|entry| entry.path != RECEIPT);
     if record["fileInventorySha256"] != inventory_digest(&entries)? {
         return Err(invalid.into());
@@ -519,7 +582,7 @@ pub fn capture(root: &Path, destination: &Path) -> Result<i64, String> {
             }
         }
     }
-    let entries = inventory(&root)?;
+    let entries = inventory(&root, true)?;
     private_directory(&destination)?;
     let mut cleanup = CaptureCleanup::new(&destination)?;
     let schema = backup_database(&database, &destination.join(DATABASE), false)?;
@@ -534,6 +597,7 @@ pub fn capture(root: &Path, destination: &Path) -> Result<i64, String> {
         "state.sqlite-wal",
         "state.sqlite-journal",
         "host-control.json",
+        WORKTREES,
     ];
     if has_custody {
         excluded.extend([
@@ -550,6 +614,10 @@ pub fn capture(root: &Path, destination: &Path) -> Result<i64, String> {
         if entry.kind == "directory" {
             private_directory(&target)?;
             cleanup.directory(&target)?;
+        } else if let Some(link) = &entry.target {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(link, &target).map_err(|e| e.to_string())?;
+            cleanup.links.push((target, link.clone()));
         } else {
             create_private_destination(&target)?;
             cleanup.file(&target)?;
@@ -578,7 +646,7 @@ pub fn capture(root: &Path, destination: &Path) -> Result<i64, String> {
         }
     }
 
-    if inventory(&root)? != entries
+    if inventory(&root, true)? != entries
         || exists(&custody)? != has_custody
         || independent_file_identity(&database, true)? != database_identity
         || (has_custody && Some(independent_file_identity(&custody, true)?) != custody_identity)
@@ -603,7 +671,7 @@ pub fn capture(root: &Path, destination: &Path) -> Result<i64, String> {
             return Err("Snapshot database failed SQLite integrity verification.".into());
         }
     }
-    if inventory(&destination)? != entries {
+    if inventory(&destination, false)? != entries {
         return Err("Snapshot copy failed verification.".into());
     }
     let source = root.to_str().ok_or("Non-Unicode profile path.")?;
@@ -686,7 +754,7 @@ mod tests {
         assert_eq!(receipt["databaseSchemaVersion"], 84);
         assert_eq!(
             receipt["fileInventorySha256"],
-            inventory_digest(&inventory(&fs::canonicalize(&root).unwrap()).unwrap()).unwrap()
+            inventory_digest(&inventory(&fs::canonicalize(&root).unwrap(), true).unwrap()).unwrap()
         );
         assert!(capture(&root, &dest).is_err());
         assert!(capture(&root, &root.join("snapshot")).is_err());
@@ -750,6 +818,59 @@ mod tests {
         let _owner = crate::ownership::OwnerLease::acquire(&root).unwrap();
         let dest = dir.path().join("snapshot");
         assert!(capture(&root, &dest).is_err());
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn worktrees_stay_out_of_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = profile(dir.path());
+        fs::create_dir(root.join(WORKTREES)).unwrap();
+        fs::write(root.join("worktrees/package"), b"x").unwrap();
+        // Package managers link installed files between checkouts.
+        fs::hard_link(root.join("worktrees/package"), dir.path().join("store")).unwrap();
+        let dest = dir.path().join("snapshot");
+        capture(&root, &dest).unwrap();
+        assert!(!dest.join(WORKTREES).exists());
+        verify(&dest).unwrap();
+        let receipt = fs::read_to_string(dest.join(RECEIPT)).unwrap();
+        assert!(receipt.contains("\"worktrees\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_relative_links_that_stay_inside_the_profile() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = profile(dir.path());
+        fs::create_dir_all(root.join("runtime/bin")).unwrap();
+        fs::write(root.join("runtime/npm.js"), b"npm").unwrap();
+        symlink("../npm.js", root.join("runtime/bin/npm")).unwrap();
+        let dest = dir.path().join("snapshot");
+        capture(&root, &dest).unwrap();
+        let link = dest.join("runtime/bin/npm");
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("../npm.js"));
+        verify(&dest).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink("../../runtime/npm.js", &link).unwrap();
+        assert!(verify(&dest).is_err());
+
+        symlink("../../../outside", root.join("runtime/bin/escape")).unwrap();
+        let refused = dir.path().join("refused");
+        assert!(capture(&root, &refused).is_err());
+        assert!(!refused.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_capture_removes_the_links_it_made() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = profile(dir.path());
+        fs::write(root.join(RECEIPT), b"source receipt").unwrap();
+        symlink("missing", root.join("alias")).unwrap();
+        let dest = dir.path().join("snapshot");
+        capture(&root, &dest).unwrap_err();
         assert!(!dest.exists());
     }
 

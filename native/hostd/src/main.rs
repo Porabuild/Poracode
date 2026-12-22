@@ -25,7 +25,6 @@ use std::time::Duration;
 use poracode_hostd::auth::{
     ACCESS_TTL_MS, AuthStore, OPERATOR_SCOPES, PAIRING_TTL_MS, PairingOptions,
 };
-use poracode_hostd::child_media::ChildMedia;
 use poracode_hostd::db::EmbeddedDb;
 use poracode_hostd::desktop_helpers;
 use poracode_hostd::desktop_ipc::protocol::BackendBrowserEvent;
@@ -2473,7 +2472,6 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
-    let child_media = Arc::new(Mutex::new(ChildMedia::default()));
     let web = match &options.web_root {
         Some(web_root) => match StaticWeb::new(web_root) {
             Ok(web) => Some(Arc::new(web)),
@@ -2645,7 +2643,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .with_events(Arc::clone(&events))
         .with_settings(Arc::clone(&settings))
         .with_computer_use(Arc::clone(&computer_use))
-        .with_media_stores(uploads, local_images, image_store, child_media);
+        .with_media_stores(uploads, local_images, image_store);
     if let Some(native) = &native_supervisor {
         state = state.with_native_supervisor(Arc::clone(native));
     }
@@ -3887,7 +3885,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
-    let child_media = Arc::new(Mutex::new(ChildMedia::default()));
     let host_capabilities = Arc::new(Mutex::new(None));
     let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
 
@@ -3907,7 +3904,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         uploads,
         local_images,
         image_store,
-        child_media,
         web,
         app_controls: Some(app_controls),
         hook_secret: Some(hook_secret),

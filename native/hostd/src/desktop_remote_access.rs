@@ -21,7 +21,6 @@ use url::Url;
 
 use crate::app_controls::AppControlsMcpServer;
 use crate::auth::AuthStore;
-use crate::child_media::ChildMedia;
 use crate::db::EmbeddedDb;
 use crate::desktop_ipc::protocol::NativeRequestManager;
 use crate::desktop_ipc::service_rpc::{EmbeddedServiceSupport, ServiceRpcError};
@@ -59,7 +58,6 @@ pub struct DesktopHttpRuntimeDeps {
     pub uploads: Arc<Mutex<Uploads>>,
     pub local_images: Arc<Mutex<LocalImages>>,
     pub image_store: Arc<Mutex<ImageStore>>,
-    pub child_media: Arc<Mutex<ChildMedia>>,
     pub web: Option<Arc<StaticWeb>>,
     pub app_controls: Option<Arc<AppControlsMcpServer>>,
     pub hook_secret: Option<String>,
@@ -835,7 +833,6 @@ impl DesktopRemoteAccessController {
                 Arc::clone(&self.deps.uploads),
                 Arc::clone(&self.deps.local_images),
                 Arc::clone(&self.deps.image_store),
-                Arc::clone(&self.deps.child_media),
             )
             .with_durable(Arc::clone(&self.deps.durable))
             .with_native_supervisor(Arc::clone(&self.deps.native_supervisor))

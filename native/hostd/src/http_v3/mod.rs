@@ -23,7 +23,6 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use crate::auth::{AuthError, AuthStore, AuthenticatedSession, parse_bearer};
-use crate::child_media::ChildMedia;
 use crate::db::EmbeddedDb;
 use crate::durable::DurableServices;
 use crate::events::EventBus;
@@ -360,7 +359,6 @@ pub struct V3DispatchContext<'a> {
     pub uploads: Option<&'a Mutex<Uploads>>,
     pub local_images: Option<&'a Mutex<LocalImages>>,
     pub image_store: Option<&'a Mutex<ImageStore>>,
-    pub child_media: Option<&'a Mutex<ChildMedia>>,
     pub uptime_ms: u64,
     pub requests_total: u64,
     pub ws_active: u64,

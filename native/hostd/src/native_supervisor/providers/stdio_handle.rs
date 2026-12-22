@@ -15,7 +15,6 @@ pub(super) struct StdioSessionHandle {
     pub(super) cancel_fn: CancelSessionFn,
     pub(super) steer_fn: Option<SteerSessionFn>,
     pub(super) rollback_fn: Option<RollbackSessionFn>,
-    pub(super) create_anchor_fn: Option<CreateAnchorFn>,
     pub(super) restore_anchor_fn: Option<RestoreAnchorFn>,
     pub(super) goal_fn: Option<GoalSessionFn>,
     pub(super) voice: Option<Arc<CodexVoice>>,
@@ -251,16 +250,6 @@ impl ProviderSessionHandle for StdioSessionHandle {
             config,
             segments,
         )
-    }
-
-    fn create_revert_anchor(&self, num_turns: u64) -> Result<Option<Value>, String> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err("provider session is closed".to_owned());
-        }
-        match &self.create_anchor_fn {
-            Some(f) => f(num_turns),
-            None => Ok(None),
-        }
     }
 
     fn restore_revert_anchor(&self, anchor: &Value) -> Result<(), String> {
