@@ -77,6 +77,7 @@ pub mod usage_http;
 #[cfg(windows)]
 mod windows_file;
 pub mod windows_path;
+mod worktree_location;
 pub mod ws;
 pub mod ws_scoping;
 

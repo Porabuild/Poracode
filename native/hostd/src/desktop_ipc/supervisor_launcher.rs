@@ -19,7 +19,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -484,7 +484,6 @@ pub struct SupervisorLauncher {
     native: Mutex<Option<Arc<NativeSupervisor>>>,
     native_started: AtomicBool,
     lifecycle_lock: Mutex<()>,
-    thread_locks: ThreadLocks,
     events: Arc<EventBus>,
     outbound_sender: Arc<Mutex<Option<DesktopIpcSender>>>,
     on_reset: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -509,7 +508,6 @@ impl SupervisorLauncher {
             native: Mutex::new(None),
             native_started: AtomicBool::new(false),
             lifecycle_lock: Mutex::new(()),
-            thread_locks: Mutex::new(HashMap::new()),
             events,
             outbound_sender: sender_slot,
             on_reset: Mutex::new(None),
@@ -805,7 +803,7 @@ impl SupervisorLauncher {
             .get("threadId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())?;
-        Some(ThreadLock::new(&self.thread_locks, thread_id))
+        Some(ThreadLock::new(&THREAD_LOCKS, thread_id))
     }
 
     /// Execute the backend-owned compound checkpoint revert against `db` and
@@ -818,7 +816,7 @@ impl SupervisorLauncher {
         if self.disposed.load(Ordering::SeqCst) {
             return Err(SupervisorLauncherError::Disposed);
         }
-        let thread_lock = ThreadLock::new(&self.thread_locks, &input.thread_id);
+        let thread_lock = ThreadLock::new(&THREAD_LOCKS, &input.thread_id);
         let _thread_guard = thread_lock.guard();
         let native = lock_unpoisoned(&self.native).clone();
         execute_checkpoint_revert_with_bridge(
@@ -850,7 +848,9 @@ impl SupervisorLauncher {
     }
 }
 
-static HTTP_CHECKPOINT_THREAD_LOCKS: OnceLock<ThreadLocks> = OnceLock::new();
+/// Desktop and Remote-v3 callers share one lock per thread, so a revert from
+/// one client cannot overlap a revert or a send from the desktop.
+static THREAD_LOCKS: LazyLock<ThreadLocks> = LazyLock::new(Default::default);
 
 /// Execute a backend-owned compound checkpoint revert from Remote-v3 HTTP
 /// using the native supervisor first and `supervisor_bridge` if present.
@@ -861,8 +861,7 @@ pub(crate) fn execute_checkpoint_revert_http(
     bridge: Option<&SupervisorBridgeClient>,
     input: &RevertCheckpointHostCall,
 ) -> Result<Value, SupervisorLauncherError> {
-    let lock_map = HTTP_CHECKPOINT_THREAD_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let thread_lock = ThreadLock::new(lock_map, &input.thread_id);
+    let thread_lock = ThreadLock::new(&THREAD_LOCKS, &input.thread_id);
     let _thread_guard = thread_lock.guard();
     execute_checkpoint_revert_with_bridge(
         db,
@@ -888,22 +887,19 @@ fn execute_checkpoint_revert_with_bridge<F>(
 where
     F: Fn(&str, Value) -> Result<Value, SupervisorBridgeError>,
 {
-    let context = db
-        .execute_op(
-            "read_checkpoint_context",
-            &json!({
-                "id": input.thread_id,
-                "threadId": input.thread_id,
-                "itemId": input.checkpoint_item_id,
-            }),
-        )
-        .map_err(|e| SupervisorLauncherError::Database(e.message))?;
-
-    let project_location = context
-        .get("project")
-        .and_then(|p| p.get("location"))
-        .filter(|v| !v.is_null())
-        .cloned();
+    let context = read_checkpoint_context(db, input)?;
+    // Refuse before the provider rollback and the file restore: finishing
+    // would refuse too, but only after both had already happened.
+    if context["inherited"] == true {
+        return Err(inherited_history_refusal());
+    }
+    if matches!(
+        context["thread"]["status"].as_str(),
+        Some("working" | "launching")
+    ) {
+        return Err(active_turn_refusal(input));
+    }
+    let project_location = checkpoint_files_location(&context);
     let thread_config = context
         .get("thread")
         .and_then(|t| t.get("config"))
@@ -946,7 +942,13 @@ where
         if step == "replay" || step == "failed" {
             return Ok(revert_result_from_row(&row, step == "replay"));
         }
-        let event = run_checkpoint_effect(native, &call_bridge, &step, &row)?;
+        // The thread, its project or its worktree may have changed since the
+        // claim. Never restore over a directory that is no longer the target.
+        let event = if step == "files" && !checkpoint_files_intact(db, input, &row)? {
+            json!({ "kind": "filesSkipped" })
+        } else {
+            run_checkpoint_effect(native, &call_bridge, &step, &row)?
+        };
         let advanced = db
             .execute_op(
                 "advance_checkpoint_revert",
@@ -978,20 +980,10 @@ where
         .map_err(|e| SupervisorLauncherError::Database(e.message))?;
 
     if receipt.get("inherited").and_then(Value::as_bool) == Some(true) {
-        return Err(SupervisorLauncherError::CheckpointRefused {
-            reason: "INHERITED_FORK_HISTORY".to_owned(),
-            message: "Cannot revert inherited fork history before this thread's fork point."
-                .to_owned(),
-        });
+        return Err(inherited_history_refusal());
     }
     if receipt.get("activeStatus").is_some() {
-        return Err(SupervisorLauncherError::CheckpointRefused {
-            reason: "THREAD_TURN_ACTIVE".to_owned(),
-            message: format!(
-                "Thread \"{}\" cannot be reverted while a turn is active.",
-                input.thread_id
-            ),
-        });
+        return Err(active_turn_refusal(input));
     }
 
     let finished_row = receipt.get("row").cloned().unwrap_or(row);
@@ -1018,6 +1010,57 @@ where
 impl Drop for SupervisorLauncher {
     fn drop(&mut self) {
         self.clean_shutdown();
+    }
+}
+
+fn read_checkpoint_context(
+    db: &EmbeddedDb,
+    input: &RevertCheckpointHostCall,
+) -> Result<Value, SupervisorLauncherError> {
+    db.execute_op(
+        "read_checkpoint_context",
+        &json!({
+            "id": input.thread_id,
+            "threadId": input.thread_id,
+            "itemId": input.checkpoint_item_id,
+        }),
+    )
+    .map_err(|e| SupervisorLauncherError::Database(e.message))
+}
+
+/// The directory the thread's checkpoints were taken in.
+fn checkpoint_files_location(context: &Value) -> Option<Value> {
+    let project = &context["project"]["location"];
+    (!project.is_null())
+        .then(|| crate::worktree_location::thread_location(project, &context["thread"]))
+}
+
+fn checkpoint_files_intact(
+    db: &EmbeddedDb,
+    input: &RevertCheckpointHostCall,
+    row: &Value,
+) -> Result<bool, SupervisorLauncherError> {
+    let frozen = row["projectLocationJson"]
+        .as_str()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let current = checkpoint_files_location(&read_checkpoint_context(db, input)?);
+    Ok(current.is_some() && current == frozen)
+}
+
+fn inherited_history_refusal() -> SupervisorLauncherError {
+    SupervisorLauncherError::CheckpointRefused {
+        reason: "INHERITED_FORK_HISTORY".to_owned(),
+        message: "Cannot revert inherited fork history before this thread's fork point.".to_owned(),
+    }
+}
+
+fn active_turn_refusal(input: &RevertCheckpointHostCall) -> SupervisorLauncherError {
+    SupervisorLauncherError::CheckpointRefused {
+        reason: "THREAD_TURN_ACTIVE".to_owned(),
+        message: format!(
+            "Thread \"{}\" cannot be reverted while a turn is active.",
+            input.thread_id
+        ),
     }
 }
 
@@ -2011,6 +2054,107 @@ mod tests {
         fn handle_dispose(&self) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    fn seed_revert(db: &EmbeddedDb, status: &str) {
+        for (op, params) in [
+            (
+                "upsert_project",
+                json!({"project":{"id":"p","name":"P","location":{"kind":"posix","path":"/repo"},
+                    "createdAt":"2026-01-01T00:00:00.000Z"},"sortOrder":0}),
+            ),
+            (
+                "upsert_thread",
+                json!({"thread":{"id":"t","projectId":"p","title":"T","agentKind":"sample",
+                    "config":{},"status":status,"attention":"none","presentationMode":"gui",
+                    "worktreePath":"/trees/a","createdAt":"2026-01-01T00:00:00.000Z",
+                    "updatedAt":"2026-01-01T00:00:00.000Z"},"sortOrder":0}),
+            ),
+            (
+                "replace_thread_runtime_items",
+                json!({"threadId":"t","items":[
+                    {"id":"cp","type":"user_message","state":"completed","payload":{},"streams":{}},
+                    {"id":"a","type":"assistant_message","state":"completed","payload":{},"streams":{}}]}),
+            ),
+        ] {
+            db.execute_op(op, &params).expect(op);
+        }
+    }
+
+    fn revert_with(
+        db: &EmbeddedDb,
+    ) -> (Result<Value, SupervisorLauncherError>, Vec<(String, Value)>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let result = execute_checkpoint_revert_with_bridge(
+            db,
+            &EventBus::new(),
+            None,
+            |method, payload| {
+                calls.borrow_mut().push((method.to_owned(), payload));
+                Ok(json!({}))
+            },
+            &RevertCheckpointHostCall {
+                thread_id: "t".into(),
+                checkpoint_item_id: "cp".into(),
+                operation_key: "op".into(),
+            },
+        );
+        (result, calls.into_inner())
+    }
+
+    #[test]
+    fn revert_restores_files_in_the_thread_worktree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        seed_revert(&db, "idle");
+        let (result, calls) = revert_with(&db);
+        assert_eq!(result.expect("revert")["filesPhase"], "completed");
+        let restores: Vec<_> = calls
+            .iter()
+            .filter(|(method, _)| method == "restoreFileCheckpoint")
+            .collect();
+        assert_eq!(restores.len(), 1);
+        assert_eq!(
+            restores[0].1["projectLocation"],
+            json!({"kind":"posix","path":"/trees/a"})
+        );
+    }
+
+    #[test]
+    fn revert_refuses_an_active_thread_before_any_effect() {
+        for status in ["working", "launching"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+            seed_revert(&db, status);
+            let (result, calls) = revert_with(&db);
+            assert!(matches!(
+                result,
+                Err(SupervisorLauncherError::CheckpointRefused { reason, .. })
+                    if reason == "THREAD_TURN_ACTIVE"
+            ));
+            assert!(calls.is_empty(), "{calls:?}");
+        }
+    }
+
+    #[test]
+    fn revert_skips_files_when_a_resumed_journal_names_another_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        seed_revert(&db, "idle");
+        // An earlier host froze the project root for a thread in a worktree.
+        db.execute_op(
+            "begin_checkpoint_revert",
+            &json!({"operationKey":"op","threadId":"t","checkpointItemId":"cp",
+                "projectLocationJson":"{\"kind\":\"posix\",\"path\":\"/repo\"}","configJson":null}),
+        )
+        .expect("claim");
+        let (result, calls) = revert_with(&db);
+        assert_ne!(result.expect("revert")["filesPhase"], "completed");
+        assert!(
+            calls
+                .iter()
+                .all(|(method, _)| method != "restoreFileCheckpoint")
+        );
     }
 
     #[test]
