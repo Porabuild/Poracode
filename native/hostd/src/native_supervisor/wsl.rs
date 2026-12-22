@@ -96,8 +96,29 @@ pub fn to_wsl_unc_path(distro: &str, linux_path: &str) -> Result<String, String>
     if linux_path.contains('\0') {
         return Err("Linux path must not contain NUL bytes".to_owned());
     }
+    Ok(location_unc_path(distro, linux_path))
+}
+
+/// [`to_wsl_unc_path`] for the distro and path of an accepted project location.
+pub(super) fn location_unc_path(distro: &str, linux_path: &str) -> String {
     let normalized = linux_path.trim_start_matches('/').replace('/', "\\");
-    Ok(format!(r"\\wsl.localhost\{distro}\{normalized}"))
+    format!(r"\\wsl.localhost\{distro}\{normalized}")
+}
+
+/// The `wsl.exe` arguments that run `command` inside `distro`, without a shell
+/// in between, starting in `cwd` when one is given.
+pub(super) fn exec_args(
+    distro: &str,
+    cwd: Option<&str>,
+    command: impl IntoIterator<Item = impl Into<String>>,
+) -> Vec<String> {
+    let mut args = vec!["-d".to_owned(), distro.to_owned()];
+    if let Some(cwd) = cwd {
+        args.extend(["--cd".to_owned(), cwd.to_owned()]);
+    }
+    args.push("--exec".to_owned());
+    args.extend(command.into_iter().map(Into::into));
+    args
 }
 
 /// Parse a `\\wsl.localhost\<distro>\<rest>` or `\\wsl$\<distro>\<rest>` UNC path.

@@ -110,15 +110,8 @@ impl UpdateTarget<'_> {
 
 fn wsl_command(distro: &str, binary: &str, args: &[String], env: &[(&str, &str)]) -> Command {
     let mut command = super::super::binary_exec::hidden_command("wsl.exe");
-    command.args([
-        "-d",
-        distro,
-        "--exec",
-        "sh",
-        "-lc",
-        r#"exec env "$@""#,
-        "sh",
-    ]);
+    let shell = ["sh", "-lc", r#"exec env "$@""#, "sh"];
+    command.args(super::super::wsl::exec_args(distro, None, shell));
     // Version managers such as nvm set PATH only in the user's own shell.
     #[cfg(windows)]
     command.args(

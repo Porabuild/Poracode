@@ -314,7 +314,9 @@ impl ProjectLocation {
                 linux_path,
                 unc_path,
                 ..
-            } => wsl_drvf_to_windows_path(linux_path).unwrap_or_else(|| unc_path.clone()),
+            } => {
+                super::wsl::wsl_drvf_to_windows_path(linux_path).unwrap_or_else(|| unc_path.clone())
+            }
         }
     }
 
@@ -326,36 +328,13 @@ impl ProjectLocation {
             Self::Windows { .. } => Self::Windows {
                 path: worktree_path.to_owned(),
             },
-            Self::Wsl { distro, .. } => {
-                let trimmed = worktree_path.trim_start_matches('/').replace('/', "\\");
-                Self::Wsl {
-                    distro: distro.clone(),
-                    linux_path: worktree_path.to_owned(),
-                    unc_path: format!("\\\\wsl.localhost\\{distro}\\{trimmed}"),
-                }
-            }
+            Self::Wsl { distro, .. } => Self::Wsl {
+                distro: distro.clone(),
+                linux_path: worktree_path.to_owned(),
+                unc_path: super::wsl::location_unc_path(distro, worktree_path),
+            },
         }
     }
-}
-
-fn wsl_drvf_to_windows_path(linux_path: &str) -> Option<String> {
-    let rest = linux_path.strip_prefix("/mnt/")?;
-    let mut chars = rest.chars();
-    let drive = chars.next()?;
-    if !drive.is_ascii_lowercase() {
-        return None;
-    }
-    let tail = match chars.next() {
-        None => "",
-        Some('/') => &rest[2..],
-        Some(_) => return None,
-    };
-    let joined = tail
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\\");
-    Some(format!("{}:\\{joined}", drive.to_ascii_uppercase()))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2034,12 +2013,7 @@ fn run_git_raw(location: &ProjectLocation, args: &[&str]) -> Result<std::process
         ProjectLocation::Wsl {
             distro, linux_path, ..
         } if cfg!(windows) => super::binary_exec::hidden_command("wsl.exe")
-            .arg("-d")
-            .arg(distro)
-            .arg("--cd")
-            .arg(linux_path)
-            .arg("--exec")
-            .arg("git")
+            .args(super::wsl::exec_args(distro, Some(linux_path), ["git"]))
             .args(args)
             .output()
             .map_err(|e| format!("Failed to invoke git in WSL: {e}")),

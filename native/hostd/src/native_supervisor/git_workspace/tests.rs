@@ -2842,7 +2842,7 @@ fn wsl_checkpoints_leave_the_staged_changes_alone() {
         "kind": "wsl",
         "distro": distro,
         "linuxPath": linux_path,
-        "uncPath": to_wsl_unc_path(&distro, &linux_path),
+        "uncPath": location_unc_path(&distro, &linux_path),
     });
     let tmp = TempDir::new().unwrap();
     let (svc, _) = make_service(tmp.path());

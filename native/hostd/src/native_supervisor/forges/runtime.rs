@@ -300,15 +300,14 @@ fn wsl_launch(
     login: &BTreeMap<String, String>,
     inherited_wslenv: &str,
 ) -> (Vec<String>, Vec<(String, String)>) {
-    let mut args: Vec<String> = ["-d", distro, "--cd", cwd, "--exec"]
-        .map(str::to_owned)
-        .to_vec();
+    let mut command = Vec::new();
     if let Some(path) = login.get("PATH") {
-        args.push("env".to_owned());
-        args.push(format!("PATH={path}"));
+        command.push("env".to_owned());
+        command.push(format!("PATH={path}"));
     }
-    args.push(invocation.program.clone());
-    args.extend(invocation.args.iter().cloned());
+    command.push(invocation.program.clone());
+    command.extend(invocation.args.iter().cloned());
+    let args = wsl::exec_args(distro, Some(cwd), command);
 
     let mut vars = login.clone();
     vars.extend(invocation.env.iter().cloned());

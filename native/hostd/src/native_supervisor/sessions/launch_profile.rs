@@ -345,7 +345,11 @@ pub(super) fn resolve_codex_profile_home(
                 .env("SystemRoot", root)
                 .env("WINDIR", root)
                 .current_dir(&system);
-            command.args(["-d", distro, "--exec"]).args(args);
+            command.args(super::super::wsl::exec_args(
+                distro,
+                None,
+                args.iter().copied(),
+            ));
             super::super::binary_exec::run_command_with_output_limit(
                 command,
                 std::time::Duration::from_secs(10),

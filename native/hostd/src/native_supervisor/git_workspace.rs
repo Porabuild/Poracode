@@ -406,6 +406,7 @@ mod watcher;
 pub(crate) use watcher::strip_windows_verbatim;
 mod worktrees;
 
+use super::wsl::{location_unc_path, wsl_drvf_to_windows_path};
 use exec::*;
 pub(crate) use files::*;
 use location::*;
@@ -821,15 +822,7 @@ impl GitWorkspaceService {
                 {
                     return run_command_bounded(
                         "wsl.exe",
-                        &[
-                            "-d".to_owned(),
-                            distro.clone(),
-                            "--cd".to_owned(),
-                            linux_path.clone(),
-                            "--exec".to_owned(),
-                            "gh".to_owned(),
-                            "--version".to_owned(),
-                        ],
+                        &super::wsl::exec_args(distro, Some(linux_path), ["gh", "--version"]),
                         Path::new("."),
                         &[],
                         None,

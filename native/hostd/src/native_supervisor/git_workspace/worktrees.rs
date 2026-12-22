@@ -1143,14 +1143,7 @@ pub(super) fn ensure_worktree_parent_exists(
             if let ProjectLocation::Wsl { distro, .. } = location {
                 let _ = run_command_bounded(
                     "wsl.exe",
-                    &[
-                        "-d".to_owned(),
-                        distro.clone(),
-                        "--exec".to_owned(),
-                        "mkdir".to_owned(),
-                        "-p".to_owned(),
-                        parent_str,
-                    ],
+                    &super::super::wsl::exec_args(distro, None, ["mkdir", "-p", &parent_str]),
                     Path::new("."),
                     &[],
                     None,
