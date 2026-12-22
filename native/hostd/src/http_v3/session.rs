@@ -640,6 +640,19 @@ pub(crate) fn handle_shell_snapshot_response(
     handle_shell_snapshot(req, ctx)
 }
 
+/// The host's workspaces by id and name, which clients use to place its
+/// projects. Settings that cannot be read must not fail the snapshot.
+fn host_workspaces(ctx: &V3DispatchContext<'_>) -> Option<Value> {
+    let (settings, _) =
+        crate::settings_authority::read_compat_shared_object(ctx.settings, ctx.db).ok()?;
+    let named = |workspace: &Value| {
+        let field = |key: &str| workspace[key].as_str().filter(|value| !value.is_empty());
+        Some(json!({ "id": field("id")?, "name": field("name")? }))
+    };
+    let workspaces = settings["workspaces"].as_array();
+    Some(workspaces.map_or_else(|| json!([]), |list| list.iter().filter_map(named).collect()))
+}
+
 fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -668,10 +681,13 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         });
         let seq = i64::try_from(ctx.events.remote_seq()).unwrap_or(i64::MAX);
         let epoch = ctx.events.remote_epoch();
-        let projection = json!({
+        let mut projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
         });
+        if let Some(workspaces) = host_workspaces(ctx) {
+            projection["workspaces"] = workspaces;
+        }
         return match db.catalog_shell_with_git(
             &json!({
                 "projection": projection,
@@ -756,6 +772,9 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         },
     );
     out.insert("threads".to_owned(), Value::Array(threads));
+    if let Some(workspaces) = host_workspaces(ctx) {
+        out.insert("workspaces".to_owned(), workspaces);
+    }
     out.insert("updatedAt".to_owned(), json!(now_iso()));
     V3Response::json(200, Value::Object(out))
 }

@@ -2941,8 +2941,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         object.insert("pairingToken".to_owned(), json!(pairing_token));
         object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
     }
-    let standalone_push_id = poracode_hostd::remote_profile::identity(&root, "Poracode")
-        .ok()
+    let identity = poracode_hostd::remote_profile::identity(&root, "Poracode").ok();
+    let mut mdns = poracode_hostd::mdns::MdnsAdvertiser::default();
+    if let (Some((_, fingerprint)), Some(identity)) = (&tls, &identity)
+        && let Some(id) = identity["desktopId"].as_str()
+    {
+        let label = identity["label"].as_str().filter(|label| !label.is_empty());
+        mdns.advertise(
+            (id, label.unwrap_or("Poracode")),
+            poracode_hostd::desktop_remote_access::advertised_lan_ip(&options.host),
+            addr,
+            fingerprint,
+        );
+    }
+    let standalone_push_id = identity
         .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| lease.generation().to_owned());
@@ -2984,6 +2996,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
 
     server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);
+    mdns.stop();
 
     // Upgraded WS handlers poll the shared shutdown flag (1001 Close); wait
     // briefly for them to drain so the WAL checkpoint below cannot race a

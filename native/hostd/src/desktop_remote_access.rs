@@ -743,20 +743,13 @@ impl DesktopRemoteAccessController {
                 drop(guard);
             }
             self.update_listener_advertised_url();
-            if !addr.ip().is_loopback()
-                && let Some(fp) = tls_fingerprint
-            {
+            if let Some(fingerprint) = tls_fingerprint {
                 let (desktop_id, label) = desktop_identity(&self.deps.base_dir);
-                let host = advertised_lan_ip(&bind_host).unwrap_or_else(|| "127.0.0.1".to_owned());
-                let _ = lock_unpoisoned(&self.mdns).dispatch(
-                    "host.mdns.start",
-                    &json!({
-                        "desktopId": desktop_id,
-                        "label": label,
-                        "host": host,
-                        "port": addr.port(),
-                        "tlsFingerprint": fp,
-                    }),
+                lock_unpoisoned(&self.mdns).advertise(
+                    (&desktop_id, &label),
+                    advertised_lan_ip(&bind_host),
+                    addr,
+                    &fingerprint,
                 );
             }
         } else if let Some(url) = advertised_url {
@@ -1300,7 +1293,8 @@ fn is_wildcard_host(host: &str) -> bool {
     matches!(host.trim(), "0.0.0.0" | "::" | "[::]")
 }
 
-fn advertised_lan_ip(bind_host: &str) -> Option<String> {
+/// The address other devices reach a listener bound to `bind_host` at.
+pub fn advertised_lan_ip(bind_host: &str) -> Option<String> {
     if let Some(explicit) = env_trimmed("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST") {
         return Some(explicit);
     }

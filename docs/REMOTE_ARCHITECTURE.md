@@ -346,11 +346,11 @@ When the remote access listener runs with TLS material configured in a `lan`
 or `tailnet` bind, the host advertises one DNS-SD service record set,
 `_poracode._tcp.local`, over multicast UDP 5353 so native pairing screens can
 list nearby hosts instead of typing an endpoint. The advertiser
-(`src/main/remote/mdnsAdvertiser.ts`) is a dependency-free minimal responder:
+(`native/hostd/src/mdns.rs`) is a minimal responder:
 one record set (PTR + SRV + TXT + A), a bounded announcement/refresh cadence,
 and a bounded query responder. It is wired into both composition roots
-(`headlessRemoteComposition.ts` and `DesktopRemoteAccessController.ts`) and is
-governed by `shouldAdvertiseMdns`, the single advertise decision:
+(`run_serve` in `main.rs` and `desktop_remote_access.rs`) and is governed by
+`MdnsAdvertiser::advertise`, the single advertise decision:
 
 - default: advertise only when TLS material is configured AND the bind mode is
   `lan` or `tailnet`; `loopback` never advertises (a loopback endpoint is

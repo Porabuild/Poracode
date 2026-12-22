@@ -773,3 +773,40 @@ fn computer_use_available_from_hostd_sibling_resources_layout() {
         "poracode-computer-use"
     ));
 }
+
+#[test]
+fn shell_snapshots_carry_the_host_workspaces_by_id_and_name() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let settings = crate::settings_authority::SettingsAuthority::open(tmp.path()).expect("open");
+    settings
+        .update_subject(
+            crate::settings_authority::SettingsSubject::Field {
+                field: "workspaces".to_owned(),
+            },
+            Some(json!([{ "id": "w1", "name": "Work", "icon": "briefcase" }])),
+            None,
+            false,
+        )
+        .expect("write");
+    let (mut ctx, _) = test_ctx(&db, &auth, &events, "standalone");
+    ctx.settings = Some(&settings);
+    let bounded = [("reads".to_owned(), "bounded-v1".to_owned())];
+    for query in [&[][..], &bounded[..]] {
+        let response = handle_shell_snapshot(
+            &V3Request {
+                method: "GET",
+                path: "/api/snapshot",
+                query,
+                headers: &[],
+                body: b"",
+            },
+            &ctx,
+        );
+        assert_eq!(response.status, 200);
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        assert_eq!(body["workspaces"], json!([{ "id": "w1", "name": "Work" }]));
+    }
+}
