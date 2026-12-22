@@ -46,6 +46,7 @@ mod terminal_mcp;
 pub mod usage;
 pub(crate) mod user_mcp;
 pub mod wsl;
+mod wsl_launch;
 mod wsl_mcp;
 
 use std::path::PathBuf;

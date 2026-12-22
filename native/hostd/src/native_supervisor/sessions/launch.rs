@@ -281,7 +281,10 @@ impl ThreadSessionService {
                     "The selected provider profile could not be resolved.".into(),
                 ));
             }
-            let mut selected = self.resolve_agent_instance_launch(driver, id, &settings)?;
+            let distro =
+                super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config);
+            let mut selected =
+                self.resolve_agent_instance_launch(driver, id, &settings, distro.as_deref())?;
             if let Some(instance) = &mut selected
                 && matches!(driver, "codex" | "claude")
                 && instance.codex_local.is_some()
@@ -661,6 +664,17 @@ impl ThreadSessionService {
                 .flatten(),
             wsl_launch: payload["projectLocation"]["kind"] == "wsl"
                 || config["executionEnvironment"]["kind"] == "wsl",
+            // The sidecar reads turn files on the host.
+            agent_wsl: (launch_plan.lane != RuntimeLane::NodeSidecar)
+                .then(|| {
+                    super::super::wsl_launch::WslTarget::select(
+                        &payload["projectLocation"],
+                        &config,
+                        &cwd,
+                    )
+                })
+                .transpose()?
+                .flatten(),
             thread_id: thread_id.clone(),
             session_id: session_id.clone(),
             agent_kind: agent_kind.clone(),
@@ -737,6 +751,7 @@ impl ThreadSessionService {
             session_id,
             launch_plan: Some(launch_plan),
             cwd,
+            wsl: None,
             model,
             resume_session_id,
             command_override,
@@ -958,28 +973,31 @@ impl ThreadSessionService {
             files,
             hooked,
         } = terminal_mcp;
-        if provider_id == "codex"
-            && (payload["projectLocation"]["kind"] == "wsl"
-                || config["executionEnvironment"]["kind"] == "wsl")
-            && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty())
-        {
+        let wsl = super::super::wsl_launch::WslTarget::select(
+            &payload["projectLocation"],
+            &config,
+            &cwd,
+        )?;
+        let wsl_env = wsl.as_ref().and_then(|_| {
+            super::super::providers::terminal_provider(&provider_id)
+                .and_then(|terminal| terminal.wsl_env)
+        });
+        if wsl_env.is_some() && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty()) {
             return Err("MCP descriptors are not supported in WSL".into());
         }
         let (disabled_servers, disabled_tools) = policies;
-        let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
-        if provider_id == "codex"
-            && (payload["projectLocation"]["kind"] == "wsl"
-                || config["executionEnvironment"]["kind"] == "wsl")
-        {
-            env.retain(|key, _| !key.eq_ignore_ascii_case("CODEX_HOME"));
-        }
+        // A distribution gets only what the launch adds, not the host environment.
+        let mut env = if wsl.is_some() {
+            BTreeMap::new()
+        } else {
+            super::super::binary_exec::collect_sanitized_env_with_merged_path()
+        };
         env.extend(self.inner.collect_mcp_env());
         env.extend(instance_env);
         env.extend(parse_env_map(payload.get("env")));
         env.extend(mcp_env);
 
-        let wsl_launch = payload["projectLocation"]["kind"] == "wsl"
-            || config["executionEnvironment"]["kind"] == "wsl";
+        let wsl_launch = wsl.is_some();
         let terminal = if payload
             .get("commandOverride")
             .and_then(Value::as_str)
@@ -1041,18 +1059,25 @@ impl ThreadSessionService {
             override_args
         });
         profile_args.extend(provider_launch.trailing);
-        if let Some(substitute) = terminal.and_then(|terminal| terminal.executable) {
+        // Substitutes and shell shims are host executables.
+        if let Some(substitute) = terminal
+            .filter(|_| !wsl_launch)
+            .and_then(|terminal| terminal.executable)
+        {
             let resolved = super::super::binary_exec::resolve_binary(&command)
                 .unwrap_or_else(|| command.clone().into());
             command = substitute(resolved).to_string_lossy().into_owned();
         }
-        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        let mut formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        if let Some(target) = &wsl {
+            formatted = super::wsl_input::localize(target, &formatted, segments.as_ref())?.0;
+        }
         // A setup command has to run first, and a shell shim would re-parse
         // the text.
         let prompt_args = terminal
             .filter(|_| !formatted.is_empty())
             .filter(|terminal| terminal.composer.setup.and_then(|f| f(&config)).is_none())
-            .filter(|_| !super::super::binary_exec::launches_through_shell(&command))
+            .filter(|_| wsl_launch || !super::super::binary_exec::launches_through_shell(&command))
             .and_then(|terminal| terminal.launch_prompt.arguments(&formatted));
         let prompt_on_command_line = prompt_args.is_some();
         profile_args.extend(prompt_args.into_iter().flatten());
@@ -1070,24 +1095,19 @@ impl ThreadSessionService {
             .or_insert_with(|| "xterm-256color".to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
-        let wsl_command = if provider_id == "codex" {
-            super::super::providers::codex_wsl_command(
-                &payload["projectLocation"],
-                &config,
-                &cwd,
-                &command,
-                &profile_args,
-                &env,
-            )?
-        } else {
-            None
-        };
-        let (resolved_cmd, resolved_args, cwd, env) = if let Some(wsl) = wsl_command {
-            (wsl.program, wsl.args, wsl.host_cwd, wsl.host_env)
-        } else {
-            let (program, args) =
-                super::super::binary_exec::resolve_launch_command(&command, &profile_args);
-            (program, args, cwd, env)
+        let (resolved_cmd, resolved_args, launch_cwd, env) = match &wsl {
+            Some(target) => {
+                if let Some(restrict) = wsl_env {
+                    env = restrict(&env)?;
+                }
+                let launch = target.process(&command, &profile_args, &env)?;
+                (launch.program, launch.args, launch.cwd, launch.env)
+            }
+            None => {
+                let (program, args) =
+                    super::super::binary_exec::resolve_launch_command(&command, &profile_args);
+                (program, args, cwd.clone(), env)
+            }
         };
 
         let registration = SupervisorSessionRegistration {
@@ -1164,6 +1184,7 @@ impl ThreadSessionService {
             skill_location: super::skill_prompts::skill_location(payload, &cwd),
             wsl_distro: None,
             wsl_launch,
+            agent_wsl: wsl.clone(),
             thread_id: thread_id.clone(),
             session_id,
             agent_kind,
@@ -1226,7 +1247,7 @@ impl ThreadSessionService {
             }
         }
 
-        let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, cwd);
+        let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, launch_cwd);
         params.args = resolved_args;
         params.env = env;
         params.cols = cols;

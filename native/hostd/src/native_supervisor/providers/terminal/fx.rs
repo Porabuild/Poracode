@@ -11,6 +11,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["savedsessionnotfound"],
     attach: None,
     executable: None,
+    wsl_env: None,
     status: TerminalStatus::NONE,
     takes_hooks: false,
     launch_prompt: LaunchPrompt::Typed,

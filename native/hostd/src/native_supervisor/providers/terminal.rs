@@ -113,6 +113,9 @@ impl TerminalArgv {
     }
 }
 
+pub(crate) type WslEnvFn =
+    fn(&BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String>;
+
 pub(crate) struct TerminalProvider {
     pub(crate) argv: fn(&TerminalLaunchRequest<'_>) -> TerminalArgv,
     pub(crate) session_ids: SessionIds,
@@ -124,6 +127,9 @@ pub(crate) struct TerminalProvider {
     pub(crate) attach: Option<TerminalAttachFn>,
     /// Replaces the resolved executable, for shims that damage arguments.
     pub(crate) executable: Option<fn(PathBuf) -> PathBuf>,
+    /// Narrows what the CLI may receive inside a WSL distribution; `None`
+    /// passes everything the launch adds.
+    pub(crate) wsl_env: Option<WslEnvFn>,
     pub(crate) status: TerminalStatus,
     /// The CLI accepts status hooks for one launch.
     pub(crate) takes_hooks: bool,

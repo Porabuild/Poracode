@@ -17,6 +17,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["failedtoresumesession:", "sessionnotfound:"],
     attach: Some(attach),
     executable: None,
+    wsl_env: None,
     status: TerminalStatus {
         rules: STATUS,
         osc: Some(osc_status),

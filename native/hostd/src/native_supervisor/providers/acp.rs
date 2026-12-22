@@ -9,6 +9,18 @@ pub(super) struct HostAcpHandler {
     pub(super) auto_approve: bool,
 }
 
+impl HostAcpHandler {
+    /// The file the agent names, as the host opens it.
+    fn host_path(&self, path: &str) -> Result<String, RpcError> {
+        match &self.terminals.wsl {
+            Some(target) => target
+                .host_path(path)
+                .map_err(|err| RpcError::new(-32602, err)),
+            None => Ok(path.to_owned()),
+        }
+    }
+}
+
 impl AcpClientHandler for HostAcpHandler {
     fn request_permission(&mut self, params: Value) -> Result<Value, RpcError> {
         if self.auto_approve
@@ -82,7 +94,7 @@ impl AcpClientHandler for HostAcpHandler {
             .and_then(Value::as_str)
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| RpcError::new(-32602, "fs/read_text_file requires path"))?;
-        let text = std::fs::read_to_string(path_str)
+        let text = std::fs::read_to_string(self.host_path(path_str)?)
             .map_err(|err| RpcError::new(-32000, format!("failed to read {path_str}: {err}")))?;
         let line_start = params
             .get("line")
@@ -117,7 +129,8 @@ impl AcpClientHandler for HostAcpHandler {
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(-32602, "fs/write_text_file requires content"))?;
-        let path = Path::new(path_str);
+        let host = self.host_path(path_str)?;
+        let path = Path::new(&host);
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -712,7 +725,7 @@ pub(super) fn open_acp_session(
     };
 
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
-    let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd);
+    let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
     let mut handler = HostAcpHandler {
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
@@ -790,6 +803,7 @@ pub(super) fn open_acp_session(
 
     let prompt_capabilities = init.agent_capabilities.prompt_capabilities.clone();
     let prompt_cwd = config.cwd.clone();
+    let prompt_wsl = config.wsl.clone();
     let acp_oob_waiters = backend.oob_waiters();
     let supports_steering = manifest.is_some_and(|m| m.supports_steering);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
@@ -997,6 +1011,7 @@ pub(super) fn open_acp_session(
                             &prompt,
                             segments.as_ref(),
                             &prompt_cwd,
+                            prompt_wsl.as_ref(),
                             &prompt_capabilities,
                         );
                         let result = backend.send_prompt_with_handler(

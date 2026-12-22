@@ -283,7 +283,7 @@ fn codex_missing_profiles_never_fall_back_to_the_default_account() {
     ] {
         assert!(
             h.service
-                .resolve_agent_instance_launch("codex", "old", &settings)
+                .resolve_agent_instance_launch("codex", "old", &settings, None)
                 .is_err()
         );
     }
@@ -292,6 +292,40 @@ fn codex_missing_profiles_never_fall_back_to_the_default_account() {
             &json!({"model":"alias","endpoint":"http://localhost/v1?token=fixture"})
         )
         .is_err()
+    );
+}
+
+#[test]
+fn a_per_environment_agent_launches_the_command_installed_in_the_distribution() {
+    let h = Harness::new(vec![]);
+    let settings = json!({"agentInstances":{"registry":{"driver":"acp-generic", "config":{
+        "binary":r"C:\agents\agent.exe",
+        "args":["--host"],
+        "environmentCommands":{"wsl":{"Ubuntu":{
+            "binary":"/home/me/.poracode/agents/agent",
+            "args":["acp"],
+            "env":{"AGENT_HOME":"/home/me/.agent"}
+        }}}
+    }}}});
+    let launch = |distro| {
+        h.service
+            .resolve_agent_instance_launch("acp-generic", "registry", &settings, distro)
+            .map(|launch| launch.expect("instance"))
+    };
+    let native = launch(None).expect("native");
+    assert_eq!(native.binary.as_deref(), Some(r"C:\agents\agent.exe"));
+    assert_eq!(native.args, ["--host"]);
+    assert!(!native.env.contains_key("AGENT_HOME"));
+    let wsl = launch(Some("Ubuntu")).expect("installed distribution");
+    assert_eq!(
+        wsl.binary.as_deref(),
+        Some("/home/me/.poracode/agents/agent")
+    );
+    assert_eq!(wsl.args, ["acp"]);
+    assert_eq!(wsl.env["AGENT_HOME"], "/home/me/.agent");
+    assert_eq!(
+        launch(Some("Debian")).err().expect("not installed there"),
+        "Agent 'registry' is not installed in WSL distribution Debian."
     );
 }
 
@@ -316,22 +350,15 @@ fn codex_wsl_local_profile_uses_distro_home_and_scoped_credentials() {
     ] {
         assert_eq!(profile.env.get(key).map(String::as_str), Some(""));
     }
-    let launch = super::super::wsl::build_codex_wsl_launch(
-        "Ubuntu",
-        "/home/fixture/repo",
-        "codex",
-        &profile.args,
-        &profile.env,
-    )
-    .expect("WSL command specification");
-    assert!(launch.args.contains(&format!("CODEX_HOME={home}")));
+    let carried = super::super::providers::codex_wsl_env(&profile.env).expect("WSL environment");
+    assert_eq!(carried.get("CODEX_HOME"), Some(&home));
     for key in [
         "OPENAI_API_KEY",
         "CODEX_API_KEY",
         "CODEX_ACCESS_TOKEN",
         "CODEX_OAUTH_TOKEN",
     ] {
-        assert!(launch.args.contains(&format!("{key}=")));
+        assert_eq!(carried.get(key).map(String::as_str), Some(""));
     }
     assert!(codex_wsl_profile_path("~/.codex", None).is_err());
     for path in [

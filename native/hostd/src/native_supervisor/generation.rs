@@ -298,10 +298,12 @@ enum ProjectLocation {
 }
 
 impl ProjectLocation {
+    /// The directory a one-shot runs in. A WSL project keeps its UNC form,
+    /// which carries the distribution the agent has to run in.
     fn execution_cwd(&self) -> &str {
         match self {
             Self::Posix { path } | Self::Windows { path } => path,
-            Self::Wsl { linux_path, .. } => linux_path,
+            Self::Wsl { unc_path, .. } => unc_path,
         }
     }
 

@@ -9,6 +9,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["invalidsessionidentifier", "errorresumingsession"],
     attach: Some(attach),
     executable: None,
+    wsl_env: None,
     status: TerminalStatus::NONE,
     takes_hooks: true,
     launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),

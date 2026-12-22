@@ -13,6 +13,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["errorresumingsession:invalidsessionidentifier"],
     attach: Some(attach),
     executable: None,
+    wsl_env: None,
     status: TerminalStatus {
         osc: Some(osc_status),
         announce_iterm2: true,

@@ -16,6 +16,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &[],
     attach: Some(attach),
     executable: None,
+    wsl_env: Some(crate::native_supervisor::providers::codex_wsl_env),
     status: TerminalStatus {
         osc: Some(osc_status),
         auto_response: Some(AutoResponse {

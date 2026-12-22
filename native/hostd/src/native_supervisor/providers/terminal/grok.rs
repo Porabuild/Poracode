@@ -12,6 +12,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &[],
     attach: None,
     executable: None,
+    wsl_env: None,
     status: TerminalStatus {
         osc: Some(progress_or_spinner),
         ..TerminalStatus::NONE

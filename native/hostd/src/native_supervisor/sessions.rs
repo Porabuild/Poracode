@@ -74,6 +74,7 @@ mod terminal_status;
 mod turn_prep;
 mod user_message;
 mod voice;
+mod wsl_input;
 
 use follow_ups::*;
 pub(crate) use input::*;
@@ -288,6 +289,9 @@ struct LiveThreadSession {
     disabled_built_in_mcp_tools: HashMap<String, Vec<String>>,
     wsl_launch: bool,
     wsl_distro: Option<String>,
+    /// Set when the structured agent process runs in a distribution, so the
+    /// files a turn refers to are named as it sees them.
+    agent_wsl: Option<super::wsl_launch::WslTarget>,
     cwd: String,
     /// The project folder the agent runs in, for its skills.
     skill_location: Value,

@@ -137,7 +137,11 @@ impl ThreadSessionInner {
         let input = turn_prep::prepare(prompt, segments, client_context);
         let (prompt, segments) =
             self.with_inline_skills(thread_id, &input.prompt, input.segments.as_ref());
-        match handle.steer_segmented_turn(turn_id, &prompt, Some(config), segments.as_ref()) {
+        match self
+            .agent_input(thread_id, &prompt, segments.as_ref())
+            .and_then(|(prompt, segments)| {
+                handle.steer_segmented_turn(turn_id, &prompt, Some(config), segments.as_ref())
+            }) {
             Ok(()) => true,
             Err(error) => {
                 eprintln!("poracode-hostd: steer for {thread_id} was not accepted: {error}");

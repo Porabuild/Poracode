@@ -1104,48 +1104,49 @@ fn codex_resume_falls_back_only_for_a_missing_thread() {
 }
 
 #[test]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
-fn codex_wsl_command_checks_distribution_before_launch() {
-    let wsl = json!({"kind":"wsl","distro":"Ubuntu"});
+#[allow(clippy::unwrap_used)]
+fn codex_wsl_environment_keeps_host_credentials_out() {
     let env = BTreeMap::from([
+        ("OPENAI_API_KEY".into(), "private-key".into()),
         ("WSLENV".into(), "TOKEN".into()),
         ("TOKEN".into(), "private".into()),
+        ("LANG".into(), "en_US.UTF-8".into()),
     ]);
-    let launch = |location: &Value, config: &Value, cwd: &str| {
-        codex_wsl_command(location, config, cwd, "codex", &[], &env)
-    };
-    assert!(
-        launch(&Value::Null, &Value::Null, "/tmp")
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        codex_wsl_env(&env).unwrap(),
+        BTreeMap::from([("LANG".into(), "en_US.UTF-8".into())])
     );
-    assert!(
-        launch(
-            &wsl,
-            &json!({"executionEnvironment":{"kind":"wsl","distro":"Debian"}}),
-            "/tmp"
-        )
-        .is_err()
-    );
-    assert!(launch(&wsl, &Value::Null, r"\\wsl.localhost\Debian\work").is_err());
-    let result = launch(
-        &Value::Null,
-        &json!({"executionEnvironment":wsl}),
-        r"C:\my project",
-    );
-    #[cfg(not(windows))]
-    assert!(result.is_err());
-    #[cfg(windows)]
-    if super::super::binary_exec::wsl_system_directory().is_ok() {
-        let cmd = result.unwrap().unwrap();
-        assert_eq!(cmd.distro, "Ubuntu");
-        assert_eq!(cmd.linux_cwd, "/mnt/c/my project");
-        assert!(cmd.args.contains(&cmd.linux_cwd));
-        assert_eq!(cmd.host_env.len(), 2);
-        assert!(!cmd.args.iter().any(|arg| arg.contains("private")));
-    } else {
-        assert!(result.is_err());
+    let profile = BTreeMap::from([
+        ("CODEX_HOME".into(), "/home/me/.codex work".into()),
+        ("OPENAI_API_KEY".into(), "private-key".into()),
+        ("CODEX_OAUTH_TOKEN".into(), "private-token".into()),
+    ]);
+    let carried = codex_wsl_env(&profile).unwrap();
+    assert_eq!(carried["CODEX_HOME"], "/home/me/.codex work");
+    for key in [
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "CODEX_OAUTH_TOKEN",
+    ] {
+        assert_eq!(carried[key], "", "{key}");
     }
+    for home in [
+        "",
+        "~/profile",
+        "C:\\Users\\me\\profile",
+        "/mnt/c/profile",
+        "/mnt/C/profile",
+        "/mnt//c/profile",
+        "//server/share",
+        "/home/../profile",
+        "/home/me/\0profile",
+    ] {
+        let env = BTreeMap::from([("CODEX_HOME".into(), home.to_owned())]);
+        assert!(codex_wsl_env(&env).is_err(), "{home:?}");
+    }
+    let locale = BTreeMap::from([("LANG".into(), "en_US;echo bad".into())]);
+    assert!(codex_wsl_env(&locale).is_err());
 }
 
 #[test]
@@ -2097,6 +2098,9 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
 
 #[cfg(unix)]
 mod turns;
+
+#[cfg(windows)]
+mod wsl_live;
 
 #[cfg(unix)]
 struct CollectingSink {

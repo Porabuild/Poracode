@@ -79,6 +79,9 @@ impl ThreadSessionService {
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?;
             let composer = super::super::providers::terminal_provider(&provider_id)
                 .map_or(&Composer::DEFAULT, |terminal| &terminal.composer);
+            let (formatted, _) =
+                self.inner
+                    .agent_input(thread_id, &formatted, segments.as_ref())?;
             return pty
                 .submit(composer, &formatted, attachment_count(segments.as_ref()))
                 .map_err(Into::into);
@@ -340,6 +343,9 @@ impl ThreadSessionService {
 
         let segments = self.inner.skill_segments(thread_id, segments.cloned());
         let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let (formatted, _) = self
+            .inner
+            .agent_input(thread_id, &formatted, segments.as_ref())?;
         let single_line = collapse_to_single_line(&formatted);
         if single_line.is_empty() {
             return Ok(());
@@ -589,6 +595,7 @@ impl ThreadSessionInner {
         segments: Option<&Value>,
     ) -> Result<(), String> {
         let (prompt, segments) = self.with_inline_skills(thread_id, prompt, segments);
+        let (prompt, segments) = self.agent_input(thread_id, &prompt, segments.as_ref())?;
         let (prompt, segments) = (prompt.as_str(), segments.as_ref());
         if matches!(
             handle.lane(),

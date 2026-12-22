@@ -8,6 +8,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use poracode_supervisor::{ContentBlock, PromptCapabilities, ResourceContents};
 use serde_json::Value;
 
+use super::super::wsl_launch::WslTarget;
+
 /// Most file bytes one prompt carries inline. Anything past it is linked.
 const INLINE_MAX_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -16,6 +18,7 @@ pub(super) fn prompt_blocks(
     prompt: &str,
     segments: Option<&Value>,
     cwd: &str,
+    wsl: Option<&WslTarget>,
     capabilities: &PromptCapabilities,
 ) -> Vec<ContentBlock> {
     let mut budget = INLINE_MAX_BYTES;
@@ -23,7 +26,7 @@ pub(super) fn prompt_blocks(
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|segment| file_block(segment, cwd, capabilities, &mut budget))
+        .filter_map(|segment| file_block(segment, cwd, wsl, capabilities, &mut budget))
         .collect();
     blocks.push(ContentBlock::text(prompt));
     blocks
@@ -32,6 +35,7 @@ pub(super) fn prompt_blocks(
 fn file_block(
     segment: &Value,
     cwd: &str,
+    wsl: Option<&WslTarget>,
     capabilities: &PromptCapabilities,
     budget: &mut u64,
 ) -> Option<ContentBlock> {
@@ -60,11 +64,17 @@ fn file_block(
     } else {
         capabilities.embedded_context
     };
+    // A WSL agent's paths are read on the host under another name.
+    let on_host = |path: &str| {
+        wsl.and_then(|target| target.host_path(path).ok())
+            .unwrap_or_else(|| path.to_owned())
+    };
+    let host = on_host(&absolute);
     // The user picked attachments; a file mention stays inside the project.
-    let readable = kind == "attachment" || is_within(cwd, &absolute);
+    let readable = kind == "attachment" || is_within(&on_host(cwd), &host);
     if inline
         && readable
-        && let Some(bytes) = read_within_budget(Path::new(&absolute), budget)
+        && let Some(bytes) = read_within_budget(Path::new(&host), budget)
     {
         let mime_type = mime.to_owned();
         return Some(if image {
@@ -206,6 +216,7 @@ mod tests {
             "look",
             Some(&segments),
             cwd,
+            None,
             &capabilities(true),
         ));
         assert_eq!(
@@ -220,6 +231,7 @@ mod tests {
             "look",
             Some(&segments),
             cwd,
+            None,
             &capabilities(false),
         ));
         assert_eq!(linked[0]["type"], "resource_link");
@@ -239,10 +251,39 @@ mod tests {
             "read",
             Some(&segments),
             project.path().to_str().unwrap(),
+            None,
             &capabilities(true),
         ));
         assert_eq!(sent[0]["type"], "resource_link");
         assert!(!sent.to_string().contains("private"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wsl_agent_gets_linux_uris_for_files_the_host_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.md"), "hello").unwrap();
+        let target = WslTarget {
+            distro: "Ubuntu".to_owned(),
+            cwd: String::new(),
+        };
+        let cwd = target.linux_path(dir.path().to_str().unwrap()).unwrap();
+        let target = WslTarget {
+            cwd: cwd.clone(),
+            ..target
+        };
+        let segments = json!([{"kind":"file", "path":"notes.md"}]);
+
+        let sent = wire(&prompt_blocks(
+            "read",
+            Some(&segments),
+            &cwd,
+            Some(&target),
+            &capabilities(true),
+        ));
+        assert_eq!(sent[0]["resource"]["text"], "hello");
+        let uri = sent[0]["resource"]["uri"].as_str().unwrap();
+        assert!(uri.starts_with("file:///mnt/"), "{uri}");
     }
 
     #[test]

@@ -115,15 +115,17 @@ mod wsl {
     }
 
     pub(super) fn capture(distro: &str) -> Option<ShellEnv> {
-        let run_login_shell = "shell=$(getent passwd \"$(id -u)\" | cut -d: -f7); \
-             [ -x \"$shell\" ] || shell=/bin/bash; exec \"$shell\" -l -i -c \"$1\"";
+        let run_login_shell = format!(
+            "{}; exec \"$shell\" -l -i -c \"$1\"",
+            crate::native_supervisor::wsl::WSL_LOGIN_SHELL
+        );
         let args = [
             "-d",
             distro,
             "--exec",
             "/bin/sh",
             "-c",
-            run_login_shell,
+            &run_login_shell,
             "sh",
             &login_env_script(),
         ]

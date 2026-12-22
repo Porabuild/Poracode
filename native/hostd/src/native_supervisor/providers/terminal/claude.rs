@@ -16,6 +16,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &["noconversationfoundwithsessionid"],
     attach: Some(attach),
     executable: None,
+    wsl_env: None,
     status: TerminalStatus {
         osc: Some(progress_or_spinner),
         announce_iterm2: true,

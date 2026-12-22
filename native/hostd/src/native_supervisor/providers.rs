@@ -280,6 +280,9 @@ pub struct ProviderSessionConfig {
     pub launch_plan: Option<RuntimeLaunchPlan>,
     /// Working directory for the provider session.
     pub cwd: String,
+    /// Set by [`ProviderExecutor::open_session`] when the agent process runs
+    /// inside a WSL distribution; `cwd` is then its Linux path.
+    pub(crate) wsl: Option<super::wsl_launch::WslTarget>,
     /// Optional model identifier.
     pub model: Option<String>,
     /// Optional vendor session/thread id to resume.
@@ -323,6 +326,7 @@ impl ProviderSessionConfig {
             session_id: Uuid::new_v4().to_string(),
             launch_plan: None,
             cwd: cwd.into(),
+            wsl: None,
             model: None,
             resume_session_id: None,
             command_override: None,
@@ -601,7 +605,7 @@ impl ProviderExecutor {
     /// Open a live structured provider session routed through the dispatcher.
     pub fn open_session(
         &self,
-        config: ProviderSessionConfig,
+        mut config: ProviderSessionConfig,
         sink: Arc<dyn ProviderEventSink>,
     ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
         if self.disposed.load(Ordering::Acquire) {
@@ -618,6 +622,19 @@ impl ProviderExecutor {
             .dispatcher
             .resolve(&config.provider_id)
             .map_err(|err| err.to_string())?;
+
+        let host_cwd = config.cwd.clone();
+        // The sidecar places its own agent processes.
+        if plan.lane != RuntimeLane::NodeSidecar {
+            config.wsl = super::wsl_launch::WslTarget::select(
+                &config.extra["projectLocation"],
+                &config.extra["config"],
+                &config.cwd,
+            )?;
+            if let Some(target) = &config.wsl {
+                config.cwd.clone_from(&target.cwd);
+            }
+        }
 
         let handle: Arc<dyn ProviderSessionHandle> = match plan.lane {
             RuntimeLane::Acp => {
@@ -643,7 +660,7 @@ impl ProviderExecutor {
 
         let mut sessions = lock_unpoisoned(&self.active_sessions);
         sessions.retain(|(_, weak)| weak.strong_count() > 0);
-        sessions.push((config.cwd, Arc::downgrade(&handle)));
+        sessions.push((host_cwd, Arc::downgrade(&handle)));
         Ok(handle)
     }
 

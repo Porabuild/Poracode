@@ -26,6 +26,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     invalid_resume: &[],
     attach: Some(attach),
     executable: Some(executable),
+    wsl_env: None,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE

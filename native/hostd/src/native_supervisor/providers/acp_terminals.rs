@@ -52,6 +52,8 @@ pub(super) struct AcpManagedTerminal {
 pub(super) struct AcpTerminalRegistry {
     pub(super) execd: Arc<ExecdClient>,
     pub(super) default_cwd: String,
+    /// Set when the agent, and so the commands it asks for, run in WSL.
+    pub(super) wsl: Option<super::super::wsl_launch::WslTarget>,
     pub(super) state: Mutex<AcpTerminalRegistryState>,
 }
 
@@ -105,10 +107,15 @@ impl Drop for AcpTerminalCreation<'_> {
 }
 
 impl AcpTerminalRegistry {
-    pub(super) fn new(execd: Arc<ExecdClient>, default_cwd: impl Into<String>) -> Arc<Self> {
+    pub(super) fn new(
+        execd: Arc<ExecdClient>,
+        default_cwd: impl Into<String>,
+        wsl: Option<super::super::wsl_launch::WslTarget>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             execd,
             default_cwd: default_cwd.into(),
+            wsl,
             state: Mutex::new(AcpTerminalRegistryState::default()),
         })
     }
@@ -148,7 +155,10 @@ impl AcpTerminalRegistry {
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT);
 
-        let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
+        let mut env = match &self.wsl {
+            Some(_) => BTreeMap::new(),
+            None => super::super::binary_exec::collect_sanitized_env_with_merged_path(),
+        };
         if let Some(arr) = params.get("env").and_then(Value::as_array) {
             for item in arr {
                 if let (Some(k), Some(v)) = (
@@ -189,8 +199,23 @@ impl AcpTerminalRegistry {
             },
         );
 
-        let (resolved_cmd, resolved_args) =
-            super::super::binary_exec::resolve_launch_command(command, &args);
+        let (resolved_cmd, resolved_args, cwd, env) = match &self.wsl {
+            Some(target) => {
+                let mut target = target.clone();
+                target.cwd = target
+                    .linux_path(cwd)
+                    .map_err(|err| RpcError::new(-32602, err))?;
+                let launch = target
+                    .process(command, &args, &env)
+                    .map_err(|err| RpcError::new(-32000, err))?;
+                (launch.program, launch.args, launch.cwd, launch.env)
+            }
+            None => {
+                let (program, args) =
+                    super::super::binary_exec::resolve_launch_command(command, &args);
+                (program, args, cwd.to_owned(), env)
+            }
+        };
         let mut start_params =
             ExecdStartParams::new(format!("acp:{terminal_id}"), resolved_cmd, cwd);
         start_params.mode = StartMode::Pipe;
