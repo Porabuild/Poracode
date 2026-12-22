@@ -24,12 +24,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::events::{BusMessage, EventBus, ReplayPlan, V3LiveSink};
 use crate::supervisor_bridge::{SupervisorBridgeClient, SupervisorBridgeError};
 
+mod terminal_delivery;
+mod terminal_watch;
 mod views;
+pub(crate) use terminal_delivery::TerminalDeliveries;
+use terminal_watch::*;
 pub(crate) use views::{BrowserWatches, NativeRequest};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -61,9 +65,6 @@ const FLUSH_POLL_MS: u64 = 1;
 const CLOSE_DRAIN_MS: u64 = 50;
 const MAX_RETAINED_OUTBOUND_CAPACITY: usize = 256 * 1024;
 const MIN_DEFLATE_BYTES: usize = 128;
-const DEFAULT_V2_MAX_CHUNK_BYTES: u64 = 8 * 1024;
-const MIN_V2_MAX_CHUNK_BYTES: u64 = 1024;
-const MAX_V2_MAX_CHUNK_BYTES: u64 = 64 * 1024;
 /// RSV1..RSV3 bits in the first frame byte, and RSV1 (permessage-deflate).
 const RSV_MASK: u8 = 0x70;
 const RSV1_BIT: u8 = 0x40;
@@ -592,40 +593,6 @@ fn lock_outbound(outbound: &Mutex<WsOutbound>) -> MutexGuard<'_, WsOutbound> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[derive(Clone, Debug)]
-enum TerminalWatchMode {
-    Legacy,
-    Reliable {
-        watch_id: String,
-        generation: Option<String>,
-        sent_through_cursor: u64,
-    },
-}
-
-#[derive(Clone, Debug)]
-struct BaselineChunkSpec {
-    chunk_index: usize,
-    from_cursor: u64,
-    to_cursor: u64,
-    data: String,
-    utf8_bytes: usize,
-}
-
-struct PendingV2Baseline {
-    terminal_id: String,
-    watch_id: String,
-    generation: Option<String>,
-    process_state: String,
-    terminal_size: Value,
-    resume_served: bool,
-    chunks: Vec<BaselineChunkSpec>,
-    max_window_bytes: usize,
-    next_chunk_index: usize,
-    acked_cursor: u64,
-    buffered_live: Vec<Value>,
-    buffered_live_bytes: usize,
-}
-
 #[cfg(all(test, unix))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_connection(
@@ -707,7 +674,7 @@ pub(crate) fn serve_connection_v3(
     let has_shutdown_wake = options.shutdown_wakers.is_some() && wake.is_some();
 
     let closed_flag = Arc::new(AtomicBool::new(false));
-    let watched_threads = Arc::new(Mutex::new(HashSet::new()));
+    let watched_threads = Arc::new(Mutex::new(HashMap::new()));
     let outbound = Arc::new(Mutex::new(WsOutbound {
         vision: Default::default(),
         stream: outbound_stream,
@@ -736,6 +703,7 @@ pub(crate) fn serve_connection_v3(
         terminal_watches: HashMap::new(),
         pending_v2_baselines: HashMap::new(),
         watched_threads: Arc::clone(&watched_threads),
+        deliveries: Arc::clone(&bus.terminals),
     }));
     let Ok(outbound_stream_for_sink) = stream.try_clone() else {
         return;
@@ -751,6 +719,7 @@ pub(crate) fn serve_connection_v3(
         let mut out = lock_outbound(&outbound);
         let closed_for_sink = Arc::clone(&closed_flag);
         let watched_for_sink = Arc::clone(&watched_threads);
+        let deliveries_for_sink = Arc::clone(&bus.terminals);
         let queued_for_sink = Arc::clone(&delivery_bytes);
         let stream_for_sink = outbound_stream_for_sink;
         let sink: V3LiveSink = Arc::new(move |msg: &BusMessage, measured| {
@@ -761,8 +730,10 @@ pub(crate) fn serve_connection_v3(
                 let Some(tid) = ev.get("threadId").and_then(Value::as_str) else {
                     return;
                 };
-                if !lock_watched(&watched_for_sink).contains(tid) {
-                    return;
+                match lock_watched(&watched_for_sink).get(tid) {
+                    None => return,
+                    Some(true) => deliveries_for_sink.streamed(ev),
+                    Some(false) => {}
                 }
             }
             let bytes = delivery_message_bytes(msg, measured);
@@ -1247,15 +1218,19 @@ struct WsOutbound {
     git_interests: Option<Vec<crate::ws_scoping::GitStateInterest>>,
     terminal_watches: HashMap<String, TerminalWatchMode>,
     pending_v2_baselines: HashMap<String, PendingV2Baseline>,
-    watched_threads: Arc<Mutex<HashSet<String>>>,
+    /// Watched terminals; `true` once their output is parsed live.
+    watched_threads: Arc<Mutex<HashMap<String, bool>>>,
+    deliveries: Arc<TerminalDeliveries>,
 }
 
 impl WsOutbound {
     fn sync_watched_threads(&self) {
         let mut watched = lock_watched(&self.watched_threads);
         watched.clear();
-        watched.extend(self.terminal_watches.keys().cloned());
-        watched.extend(self.pending_v2_baselines.keys().cloned());
+        watched.extend(self.terminal_watches.iter().map(|(id, mode)| {
+            let live = !matches!(mode, TerminalWatchMode::Installing(_));
+            (id.clone(), live)
+        }));
     }
 
     fn pending_outbound_bytes(&self) -> usize {
@@ -1511,464 +1486,6 @@ impl WsOutbound {
             BusMessage::TerminalOutput(event) => self.send_terminal_output_event(event),
         }
     }
-
-    fn handle_v2_baseline_ack(
-        &mut self,
-        terminal_id: &str,
-        watch_id: &str,
-        through_cursor: u64,
-    ) -> bool {
-        let Some(pending) = self.pending_v2_baselines.get_mut(terminal_id) else {
-            return true;
-        };
-        if pending.watch_id != watch_id {
-            return true;
-        }
-        pending.acked_cursor = pending.acked_cursor.max(through_cursor);
-        self.flush_v2_baseline(terminal_id)
-    }
-
-    fn flush_v2_baseline(&mut self, terminal_id: &str) -> bool {
-        let (frames, completed_live) = {
-            let Some(pending) = self.pending_v2_baselines.get_mut(terminal_id) else {
-                return true;
-            };
-            let mut in_flight_bytes: usize = pending.chunks[..pending.next_chunk_index]
-                .iter()
-                .filter(|c| c.to_cursor > pending.acked_cursor)
-                .map(|c| c.utf8_bytes)
-                .sum();
-            let chunk_count = pending.chunks.len();
-            let mut frames = Vec::new();
-            while pending.next_chunk_index < chunk_count {
-                let chunk = &mut pending.chunks[pending.next_chunk_index];
-                if in_flight_bytes > 0
-                    && in_flight_bytes.saturating_add(chunk.utf8_bytes) > pending.max_window_bytes
-                {
-                    break;
-                }
-                let msg = json!({
-                    "type": "terminal-watch-baseline-chunk",
-                    "id": pending.terminal_id,
-                    "cursorSync": {
-                        "version": 2,
-                        "watchId": pending.watch_id,
-                        "generation": pending.generation,
-                        "chunkIndex": chunk.chunk_index,
-                        "chunkCount": chunk_count,
-                        "fromCursor": chunk.from_cursor,
-                        "toCursor": chunk.to_cursor,
-                        "data": chunk.data,
-                        "processState": pending.process_state,
-                        "terminalSize": pending.terminal_size,
-                        "resumeServed": pending.resume_served,
-                    }
-                });
-                frames.push(msg.to_string());
-                in_flight_bytes = in_flight_bytes.saturating_add(chunk.utf8_bytes);
-                // Sent data is never retransmitted. Keep cursor and byte metadata
-                // for acknowledgements without retaining the baseline text.
-                chunk.data = String::new();
-                pending.next_chunk_index += 1;
-            }
-            let finished = pending.next_chunk_index >= chunk_count;
-            let live = if finished {
-                let removed = self.pending_v2_baselines.remove(terminal_id);
-                removed.map(|p| p.buffered_live)
-            } else {
-                None
-            };
-            (frames, live)
-        };
-        if completed_live.is_some() {
-            self.sync_watched_threads();
-        }
-        for frame in frames {
-            if !self.enqueue_text(&frame) {
-                return false;
-            }
-        }
-        if let Some(live_events) = completed_live {
-            for ev in live_events {
-                if !self.send_terminal_output_event(&ev) {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    fn send_terminal_output_event(&mut self, event: &Value) -> bool {
-        let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
-            return true;
-        };
-        if let Some(pending) = self.pending_v2_baselines.get_mut(thread_id) {
-            let next_bytes = event
-                .get("data")
-                .and_then(Value::as_str)
-                .map_or(0, str::len);
-            // Bound metadata and allocation overhead even for empty output events.
-            if pending.buffered_live.len() >= 4096
-                || pending.buffered_live_bytes.saturating_add(next_bytes) > self.max_outbound_bytes
-            {
-                self.close_abort();
-                return false;
-            }
-            pending.buffered_live_bytes += next_bytes;
-            pending.buffered_live.push(event.clone());
-            return true;
-        }
-        let Some(mode) = self.terminal_watches.get_mut(thread_id) else {
-            return true;
-        };
-        let raw_data = event.get("data").and_then(Value::as_str).unwrap_or("");
-        let out = match mode {
-            TerminalWatchMode::Legacy => json!({
-                "type": "terminal-output",
-                "id": thread_id,
-                "data": raw_data,
-            }),
-            TerminalWatchMode::Reliable {
-                watch_id,
-                generation,
-                sent_through_cursor,
-            } => {
-                if let Some(ev_gen) = event.get("terminalInstanceId").and_then(Value::as_str)
-                    && generation.as_deref() != Some(ev_gen)
-                {
-                    *generation = Some(ev_gen.to_owned());
-                    *sent_through_cursor = 0;
-                }
-                let to_cursor = event
-                    .get("outputLength")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if to_cursor <= *sent_through_cursor {
-                    return true;
-                }
-                let utf16_len = u64::try_from(raw_data.encode_utf16().count()).unwrap_or(0);
-                let raw_from = event
-                    .get("fromCursor")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(|| to_cursor.saturating_sub(utf16_len));
-                let (from_cursor, slice_data): (u64, String) = if raw_from < *sent_through_cursor {
-                    let skip_units = usize::try_from(*sent_through_cursor - raw_from).unwrap_or(0);
-                    let utf16: Vec<u16> = raw_data.encode_utf16().collect();
-                    let trimmed = String::from_utf16_lossy(utf16.get(skip_units..).unwrap_or(&[]));
-                    (*sent_through_cursor, trimmed)
-                } else {
-                    (raw_from, raw_data.to_owned())
-                };
-                *sent_through_cursor = to_cursor;
-                let gen_str = event
-                    .get("terminalInstanceId")
-                    .and_then(Value::as_str)
-                    .or(generation.as_deref())
-                    .unwrap_or("");
-                let mut cs = Map::new();
-                cs.insert("version".to_owned(), json!(1));
-                cs.insert("watchId".to_owned(), json!(watch_id));
-                cs.insert("generation".to_owned(), json!(gen_str));
-                cs.insert("fromCursor".to_owned(), json!(from_cursor));
-                cs.insert("toCursor".to_owned(), json!(to_cursor));
-                if let Some(cols) = event.get("terminalColumns")
-                    && !cols.is_null()
-                {
-                    cs.insert("terminalColumns".to_owned(), cols.clone());
-                }
-                json!({
-                    "type": "terminal-output",
-                    "id": thread_id,
-                    "data": slice_data,
-                    "cursorSync": Value::Object(cs),
-                })
-            }
-        };
-        self.enqueue_text(&out.to_string())
-    }
-}
-
-fn send_watch_error(
-    outbound: &Mutex<WsOutbound>,
-    terminal_id: &str,
-    watch_id: &str,
-    code: &str,
-    retryable: bool,
-    reason: Option<&str>,
-) -> bool {
-    let mut res = Map::new();
-    res.insert("status".to_owned(), json!("error"));
-    res.insert("code".to_owned(), json!(code));
-    res.insert("retryable".to_owned(), json!(retryable));
-    if let Some(r) = reason {
-        res.insert("reason".to_owned(), json!(r));
-    }
-    let msg = json!({
-        "type": "terminal-watch-result",
-        "id": terminal_id,
-        "cursorSync": {
-            "version": 1,
-            "watchId": watch_id,
-            "result": Value::Object(res),
-        },
-    });
-    lock_outbound(outbound).enqueue_text(&msg.to_string())
-}
-
-fn split_utf8_chunks_with_utf16_offsets(
-    slice_from: u64,
-    data: &str,
-    max_chunk_bytes: usize,
-) -> Vec<BaselineChunkSpec> {
-    if data.is_empty() {
-        return vec![BaselineChunkSpec {
-            chunk_index: 0,
-            from_cursor: slice_from,
-            to_cursor: slice_from,
-            data: String::new(),
-            utf8_bytes: 0,
-        }];
-    }
-    let limit = max_chunk_bytes.max(4);
-    let mut chunks = Vec::new();
-    let mut start = 0usize;
-    let mut cursor = slice_from;
-    while start < data.len() {
-        let mut end = start;
-        for (idx, ch) in data[start..].char_indices() {
-            let next_end = start + idx + ch.len_utf8();
-            if next_end - start > limit && end > start {
-                break;
-            }
-            end = next_end;
-        }
-        if end == start {
-            if let Some(ch) = data[start..].chars().next() {
-                end = start + ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-        let part = &data[start..end];
-        let units = u64::try_from(part.encode_utf16().count()).unwrap_or(0);
-        chunks.push(BaselineChunkSpec {
-            chunk_index: chunks.len(),
-            from_cursor: cursor,
-            to_cursor: cursor.saturating_add(units),
-            data: part.to_owned(),
-            utf8_bytes: part.len(),
-        });
-        cursor = cursor.saturating_add(units);
-        start = end;
-    }
-    chunks
-}
-
-fn handle_terminal_watch_msg(
-    outbound: &Mutex<WsOutbound>,
-    terminal_id: &str,
-    cursor_sync: Option<crate::ws_scoping::TerminalCursorSyncRequest>,
-    options: &WsConnectionOptions,
-) -> bool {
-    {
-        let mut out = lock_outbound(outbound);
-        if let Some(sync) = cursor_sync.as_ref()
-            && sync.version != 1
-            && sync.version != 2
-        {
-            out.pending_v2_baselines.remove(terminal_id);
-            out.terminal_watches.remove(terminal_id);
-            out.sync_watched_threads();
-            drop(out);
-            return send_watch_error(
-                outbound,
-                terminal_id,
-                &sync.watch_id,
-                "unavailable",
-                false,
-                Some("unsupported-version"),
-            );
-        }
-        if !out.terminal_watches.contains_key(terminal_id)
-            && out.terminal_watches.len() >= crate::ws_scoping::MAX_TERMINAL_WATCHES_PER_CLIENT
-        {
-            drop(out);
-            return match cursor_sync {
-                Some(sync) => send_watch_error(
-                    outbound,
-                    terminal_id,
-                    &sync.watch_id,
-                    "unavailable",
-                    true,
-                    Some("client-watch-capacity"),
-                ),
-                None => true,
-            };
-        }
-        out.pending_v2_baselines.remove(terminal_id);
-        let Some(sync) = cursor_sync else {
-            out.terminal_watches
-                .insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
-            out.sync_watched_threads();
-            return true;
-        };
-        if options.native_supervisor.is_none() && options.supervisor_bridge.is_none() {
-            out.terminal_watches.remove(terminal_id);
-            out.sync_watched_threads();
-            drop(out);
-            return send_watch_error(
-                outbound,
-                terminal_id,
-                &sync.watch_id,
-                "unavailable",
-                true,
-                None,
-            );
-        }
-        drop(out);
-        finish_reliable_terminal_watch(outbound, terminal_id, sync, options)
-    }
-}
-
-fn finish_reliable_terminal_watch(
-    outbound: &Mutex<WsOutbound>,
-    terminal_id: &str,
-    sync: crate::ws_scoping::TerminalCursorSyncRequest,
-    options: &WsConnectionOptions,
-) -> bool {
-    let snap = match crate::native_supervisor::dispatch_native_or_bridge(
-        options.native_supervisor.as_deref(),
-        options.supervisor_bridge.as_deref(),
-        "readTerminalSnapshot",
-        json!({ "threadId": terminal_id }),
-    ) {
-        Ok(val) => val,
-        Err(SupervisorBridgeError::Reply(msg))
-            if msg.to_ascii_lowercase().contains("not-found")
-                || msg.to_ascii_lowercase().contains("not found") =>
-        {
-            let mut out = lock_outbound(outbound);
-            out.terminal_watches.remove(terminal_id);
-            out.sync_watched_threads();
-            drop(out);
-            return send_watch_error(
-                outbound,
-                terminal_id,
-                &sync.watch_id,
-                "not-found",
-                false,
-                None,
-            );
-        }
-        Err(_) => {
-            let mut out = lock_outbound(outbound);
-            out.terminal_watches.remove(terminal_id);
-            out.sync_watched_threads();
-            drop(out);
-            return send_watch_error(
-                outbound,
-                terminal_id,
-                &sync.watch_id,
-                "unavailable",
-                true,
-                None,
-            );
-        }
-    };
-    let generation = snap
-        .get("generation")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let from_cursor = snap.get("fromCursor").and_then(Value::as_u64).unwrap_or(0);
-    let to_cursor = snap.get("toCursor").and_then(Value::as_u64).unwrap_or(0);
-    let data = snap.get("data").and_then(Value::as_str).unwrap_or("");
-    let process_state = snap
-        .get("processState")
-        .and_then(Value::as_str)
-        .unwrap_or("exited");
-    let terminal_size = snap
-        .get("terminalSize")
-        .cloned()
-        .unwrap_or_else(|| json!({ "cols": 80, "rows": 24 }));
-
-    let mut out = lock_outbound(outbound);
-    out.terminal_watches.insert(
-        terminal_id.to_owned(),
-        TerminalWatchMode::Reliable {
-            watch_id: sync.watch_id.clone(),
-            generation: generation.clone(),
-            sent_through_cursor: to_cursor,
-        },
-    );
-    out.sync_watched_threads();
-
-    if sync.version == 2 {
-        let resume_served = sync.resume.as_ref().is_some_and(|resume| {
-            generation.as_deref() == Some(resume.generation.as_str())
-                && resume.cursor >= from_cursor
-                && resume.cursor <= to_cursor
-        });
-        let (slice_from, slice_data): (u64, String) =
-            if resume_served && let Some(resume) = &sync.resume {
-                let skip_units = usize::try_from(resume.cursor - from_cursor).unwrap_or(0);
-                let utf16: Vec<u16> = data.encode_utf16().collect();
-                let tail = String::from_utf16_lossy(utf16.get(skip_units..).unwrap_or(&[]));
-                (resume.cursor, tail)
-            } else {
-                (from_cursor, data.to_owned())
-            };
-        let max_chunk_bytes = usize::try_from(
-            sync.max_chunk_bytes
-                .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES)
-                .clamp(MIN_V2_MAX_CHUNK_BYTES, MAX_V2_MAX_CHUNK_BYTES),
-        )
-        .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES as usize);
-        let max_window_bytes = usize::try_from(
-            sync.max_window_bytes
-                .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES)
-                .clamp(MIN_V2_MAX_CHUNK_BYTES, 1024 * 1024),
-        )
-        .unwrap_or(max_chunk_bytes);
-        let chunks = split_utf8_chunks_with_utf16_offsets(slice_from, &slice_data, max_chunk_bytes);
-        out.pending_v2_baselines.insert(
-            terminal_id.to_owned(),
-            PendingV2Baseline {
-                terminal_id: terminal_id.to_owned(),
-                watch_id: sync.watch_id,
-                generation,
-                process_state: process_state.to_owned(),
-                terminal_size,
-                resume_served,
-                chunks,
-                max_window_bytes,
-                next_chunk_index: 0,
-                acked_cursor: slice_from,
-                buffered_live: Vec::new(),
-                buffered_live_bytes: 0,
-            },
-        );
-        out.sync_watched_threads();
-        return out.flush_v2_baseline(terminal_id);
-    }
-
-    let result_msg = json!({
-        "type": "terminal-watch-result",
-        "id": terminal_id,
-        "cursorSync": {
-            "version": 1,
-            "watchId": sync.watch_id,
-            "result": {
-                "status": "ready",
-                "generation": generation,
-                "fromCursor": from_cursor,
-                "toCursor": to_cursor,
-                "data": data,
-                "processState": process_state,
-                "terminalSize": terminal_size,
-            }
-        }
-    });
-    out.enqueue_text(&result_msg.to_string())
 }
 
 fn handle_text(
@@ -2136,7 +1653,7 @@ impl Heartbeat {
 const MAX_COALESCED_OUTPUT_DATA_BYTES: usize = 64 * 1024;
 const MAX_DELIVERY_DRAIN_BATCH: usize = 64;
 
-fn lock_watched(watched: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+fn lock_watched(watched: &Mutex<HashMap<String, bool>>) -> MutexGuard<'_, HashMap<String, bool>> {
     watched
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

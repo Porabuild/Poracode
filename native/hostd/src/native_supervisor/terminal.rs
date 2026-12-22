@@ -1324,7 +1324,7 @@ impl TerminalAndCoreService {
                 .get("toCursor")
                 .and_then(Value::as_u64)
                 .unwrap_or(utf16_len(&data) as u64);
-            return json!({
+            let mut snapshot = json!({
                 "generation": Value::Null,
                 "fromCursor": from_cursor,
                 "toCursor": to_cursor,
@@ -1332,6 +1332,12 @@ impl TerminalAndCoreService {
                 "processState": "exited",
                 "terminalSize": Value::Null,
             });
+            for key in ["columnChanges", "generationBoundaries"] {
+                if let Some(value) = baseline.get(key) {
+                    snapshot[key] = value.clone();
+                }
+            }
+            return snapshot;
         }
         Value::Null
     }
