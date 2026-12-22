@@ -79,7 +79,7 @@ impl Default for PluginCatalogStore {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PluginAccountRecord {
     id: String,
     plugin_name: String,
@@ -90,6 +90,7 @@ struct PluginAccountRecord {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PluginAccountStore {
     version: u32,
     accounts: Vec<PluginAccountRecord>,
@@ -967,9 +968,10 @@ impl SkillsPluginsService {
                     .as_str()
                     .ok_or_else(|| "pluginName is required".to_owned())?;
                 let target = self.owned_catalog_plugin(plugin_name)?;
+                // First, so unreadable accounts leave the package in place.
+                self.remove_plugin_accounts(plugin_name)?;
                 fs::remove_dir_all(&target)
                     .map_err(|e| format!("Failed removing plugin package: {e}"))?;
-                self.remove_plugin_accounts(plugin_name);
                 Ok(self.catalog_result(&store.catalogs))
             }
             other => Err(format!("Unsupported pluginCatalog action: {other}")),
@@ -1343,7 +1345,7 @@ impl SkillsPluginsService {
             .as_str()
             .ok_or_else(|| "pluginName is required".to_owned())?;
         let _lock = self.accounts_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_account_store();
+        let mut store = self.read_account_store()?;
         let plugins = self.collect_loaded_plugins(None);
         let plugin = plugins
             .iter()
@@ -1446,31 +1448,43 @@ impl SkillsPluginsService {
         }
     }
 
-    fn remove_plugin_accounts(&self, plugin_name: &str) {
+    fn remove_plugin_accounts(&self, plugin_name: &str) -> Result<(), String> {
         let _lock = self.accounts_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_account_store();
+        let mut store = self.read_account_store()?;
+        let saved = store.accounts.len();
         store.accounts.retain(|a| a.plugin_name != plugin_name);
-        let _ = self.write_account_store(&store);
+        if store.accounts.len() == saved {
+            return Ok(());
+        }
+        self.write_account_store(&store)
     }
 
-    fn read_account_store(&self) -> PluginAccountStore {
-        let path = self.base_dir.join("plugin-accounts.json");
-        let Ok(text) = fs::read_to_string(&path) else {
-            return PluginAccountStore::default();
+    /// Only a missing file is an empty store: anything this build cannot read
+    /// must not be replaced.
+    fn read_account_store(&self) -> Result<PluginAccountStore, String> {
+        let text = match fs::read_to_string(self.base_dir.join("plugin-accounts.json")) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(PluginAccountStore::default());
+            }
+            Err(error) => return Err(format!("Cannot read saved plugin accounts: {error}")),
         };
         serde_json::from_str::<PluginAccountStore>(&text)
             .ok()
-            .filter(|s| s.version == PLUGIN_ACCOUNT_STORE_VERSION)
-            .unwrap_or_default()
+            .filter(|store| store.version == PLUGIN_ACCOUNT_STORE_VERSION)
+            .ok_or_else(|| {
+                "Saved plugin accounts are damaged or from a newer version; they were not changed."
+                    .to_owned()
+            })
     }
 
     fn write_account_store(&self, store: &PluginAccountStore) -> Result<(), String> {
-        let path = self.base_dir.join("plugin-accounts.json");
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let encoded = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-        fs::write(&path, encoded).map_err(|e| format!("Failed writing plugin-accounts.json: {e}"))
+        crate::private_file::replace(
+            &self.base_dir.join("plugin-accounts.json"),
+            &format!("{encoded}\n"),
+        )
+        .map_err(|e| format!("Failed writing plugin-accounts.json: {e}"))
     }
 }
 

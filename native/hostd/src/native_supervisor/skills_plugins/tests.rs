@@ -956,3 +956,36 @@ fn a_scan_for_one_agent_lists_the_folders_that_agent_reads() {
     let all = svc.dispatch("scanSkills", &json!({})).unwrap();
     assert!(named(&all, "from-codex").is_some() && named(&all, "from-claude").is_some());
 }
+
+#[test]
+fn unreadable_plugin_accounts_are_reported_and_left_untouched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let svc = SkillsPluginsService::new(dir.path().to_path_buf(), Arc::new(EventBus::new()));
+    let path = dir.path().join("plugin-accounts.json");
+    let account = r#"{"id":"a","pluginName":"demo","serverName":"docs","label":"Work","selected":true,"url":"https://example.test/mcp"}"#;
+    for saved in [
+        format!(r#"{{"version":2,"accounts":[{account}]}}"#),
+        format!(r#"{{"version":1,"accounts":[{account}"#),
+    ] {
+        fs::write(&path, &saved).expect("store");
+        for params in [
+            json!({"action": "list", "pluginName": "demo"}),
+            json!({"action": "begin", "pluginName": "demo", "serverName": "docs", "label": "New"}),
+            json!({"action": "logout", "pluginName": "demo", "accountId": "a"}),
+        ] {
+            let error = svc
+                .dispatch("pluginAccounts", &params)
+                .expect_err("refused");
+            assert!(error.contains("not changed"), "{error}");
+        }
+        assert!(svc.remove_plugin_accounts("demo").is_err());
+        assert_eq!(fs::read_to_string(&path).expect("store"), saved);
+    }
+    fs::write(&path, format!(r#"{{"version":1,"accounts":[{account}]}}"#)).expect("store");
+    svc.remove_plugin_accounts("demo").expect("remove");
+    assert!(
+        !fs::read_to_string(&path)
+            .expect("store")
+            .contains("example.test")
+    );
+}
