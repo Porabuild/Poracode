@@ -13,59 +13,24 @@ on:
       - native/**/.cargo/config.toml
       - native/**/rust-toolchain.toml
       - .github/workflows/warm-ci-caches.yml
-      - android/settings.gradle.kts
-      - android/build.gradle.kts
-      - android/app/build.gradle.kts
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: warm-ci-caches-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   BUN_INSTALL_GLOBAL_STORE: "0"
 
 jobs:
   warm_gradle:
-    name: Warm Android Gradle cache
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-        with:
-          packages: ""
-
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
-
-      - name: Install Android 17 SDK
-        run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
-
-      - name: Warm Gradle dependency and transform caches
-        working-directory: android
-        run: >-
-          ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest
-          --no-daemon --stacktrace --max-workers=3
-          -Pkotlin.compiler.execution.strategy=in-process
-          "-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8"
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/warm-gradle.yml
 
   warm_bun_and_fast_rust:
     name: Warm Bun and fast-CI Rust caches (${{ matrix.os }})
+    concurrency:
+      group: warm-ci-caches-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
