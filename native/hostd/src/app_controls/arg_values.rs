@@ -1,6 +1,6 @@
-//! Argument checks shared by the tool groups.
+//! Reads single argument values for the tool groups.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Refuses arguments a tool does not take.
 pub(super) fn only(args: &Value, allowed: &[&str]) -> Result<(), String> {
@@ -55,4 +55,26 @@ pub(super) fn opt_int(args: &Value, key: &str, min: u64, max: u64) -> Result<Opt
             .map(Some)
             .ok_or_else(|| format!("{key} must be an integer between {min} and {max}.")),
     }
+}
+
+/// One page of `rows` under `key`, chosen by the `offset` and `limit` arguments.
+pub(super) fn page(
+    args: &Value,
+    key: &str,
+    rows: Vec<Value>,
+    default_limit: u64,
+) -> Result<Value, String> {
+    let offset = opt_int(args, "offset", 0, u64::from(u32::MAX))?.unwrap_or(0);
+    let limit = opt_int(args, "limit", 1, 200)?.unwrap_or(default_limit);
+    let count = rows.len();
+    let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let end = offset.saturating_add(limit);
+    let rows: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+    let mut reply = json!({ "count": count });
+    reply[key] = json!(rows);
+    if end < count {
+        reply["nextOffset"] = json!(end);
+    }
+    Ok(reply)
 }

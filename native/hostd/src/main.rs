@@ -2077,24 +2077,27 @@ fn build_app_controls(
     settings: &Arc<SettingsAuthority>,
     app_version: &str,
     durable: &Arc<DurableServices>,
+    desktop: Option<(&Arc<NativeRequestManager>, &Arc<EmbeddedServiceSupport>)>,
 ) -> Arc<poracode_hostd::app_controls::AppControlsMcpServer> {
     let token = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    Arc::new(
-        poracode_hostd::app_controls::AppControlsMcpServer::new(
-            token,
-            app_version.to_owned(),
-            Arc::clone(db),
-            Arc::clone(events),
-            Arc::clone(settings),
-            None,
-        )
-        .with_native_supervisor(Arc::clone(native))
-        .with_durable(durable),
+    let server = poracode_hostd::app_controls::AppControlsMcpServer::new(
+        token,
+        app_version.to_owned(),
+        Arc::clone(db),
+        Arc::clone(events),
+        Arc::clone(settings),
+        None,
     )
+    .with_native_supervisor(Arc::clone(native))
+    .with_durable(durable);
+    Arc::new(match desktop {
+        Some((requests, support)) => server.with_desktop(requests, support),
+        None => server,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2690,6 +2693,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             &settings,
             &app_controls_version,
             &durable,
+            None,
         ));
     }
     let has_supervisor_bridge = supervisor_attachment.is_some();
@@ -3795,6 +3799,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
         None => None,
     };
+    let native_requests = Arc::new(NativeRequestManager::default());
     let app_controls = build_app_controls(
         &native_supervisor,
         &db,
@@ -3802,6 +3807,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &settings,
         &app_version,
         &durable,
+        Some((&native_requests, &support)),
     );
     native_supervisor.set_app_controls(build_app_controls(
         &native_supervisor,
@@ -3810,6 +3816,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &settings,
         &app_version,
         &durable,
+        Some((&native_requests, &support)),
     ));
     let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
     let (hook_secret, _) = resolve_hook_secret(
@@ -3822,7 +3829,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
     let child_media = Arc::new(Mutex::new(ChildMedia::default()));
-    let native_requests = Arc::new(NativeRequestManager::default());
     let host_capabilities = Arc::new(Mutex::new(None));
     let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
 

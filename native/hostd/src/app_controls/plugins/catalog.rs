@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::{MAX_QUERY, Plugin, plugin_name};
-use crate::app_controls::args::{choice, only, opt_int, opt_str};
+use crate::app_controls::arg_values::{choice, only, opt_int, opt_str};
 use crate::app_controls::{AppControlsMcpServer, ToolSpec, req_str, tool};
 
 const DEFAULT_LIMIT: u64 = 40;

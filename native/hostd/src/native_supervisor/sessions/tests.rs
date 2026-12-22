@@ -937,6 +937,7 @@ fn gui_start_payload(thread_id: &str, agent_kind: &str, prompt: &str) -> Value {
 #[test]
 fn an_invoked_shared_skill_reaches_a_provider_that_cannot_load_it() {
     let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    lock_unpoisoned(&h.backend.next_state).supports_native_steer = true;
     h.service.set_plugins(Arc::new(
         super::super::skills_plugins::SkillsPluginsService::new(
             h._dir.path().to_path_buf(),

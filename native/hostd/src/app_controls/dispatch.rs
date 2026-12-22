@@ -200,6 +200,15 @@ impl AppControlsMcpServer {
         if let Some(result) = self.skill_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.agent_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.provider_installation_tool(name, args, identity) {
+            return result;
+        }
+        if let Some(result) = self.desktop_tool(name, args) {
+            return result;
+        }
         if let Some(result) = self.schedule_tool(name, args, identity) {
             return result;
         }

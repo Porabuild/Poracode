@@ -28,25 +28,28 @@ use crate::db::{EmbeddedDb, ProjectNotesSave, find_forbidden_setting_key};
 use crate::events::EventBus;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
+mod agents;
+mod desktop;
 mod git;
 mod git_remote;
 mod git_text;
 mod host;
 mod mcp_servers;
 mod memory;
-mod pr_watches;
 mod plugins;
+mod pr_watches;
 mod projects;
+mod provider_installation;
 mod reviews;
 mod schedules;
 mod search;
+mod skills;
 mod thread_launch;
 mod thread_lifecycle;
 mod thread_runtime;
 mod threads;
 mod workspaces;
 mod worktrees;
-mod skills;
 
 mod access;
 mod annotations;
@@ -89,6 +92,7 @@ pub struct AppControlsMcpServer {
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     durable: Option<Weak<crate::durable::DurableServices>>,
     oauth_waits: Arc<mcp_servers::OauthWaits>,
+    desktop: Option<desktop::DesktopLink>,
     tools: Vec<ToolSpec>,
     tools_by_name: HashMap<&'static str, usize>,
     stop: Arc<AtomicBool>,
@@ -147,6 +151,7 @@ impl AppControlsMcpServer {
             supervisor_bridge,
             durable: None,
             oauth_waits: Arc::default(),
+            desktop: None,
             tools,
             tools_by_name,
             stop: Arc::new(AtomicBool::new(false)),

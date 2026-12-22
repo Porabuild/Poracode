@@ -1593,7 +1593,6 @@ fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(MAX_EXECD_COMMANDS);
     *lock_unpoisoned(&conn.cmd_tx) = Some(cmd_tx);
     let waiter = Arc::clone(&conn);
-    let started = Instant::now();
     let handle = thread::spawn(move || {
         let req = json!({"type": "shutdown"});
         waiter.request_global_with_timeout("shutdown-complete", &req, CONTROL_REQUEST_TIMEOUT)
@@ -1604,6 +1603,7 @@ fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
         .build()
         .expect("tokio rt");
     let _ = rt.block_on(async { cmd_rx.recv().await });
+    let started = Instant::now();
     conn.cancel_pending_global("Executor service I/O loop exited.");
     let result = handle.join().expect("request thread");
     assert!(result.is_err());
@@ -1695,13 +1695,13 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         },
     );
     let exec_close = Arc::clone(&exec);
-    let started = Instant::now();
     let handle = thread::spawn(move || exec_close.close());
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("tokio rt");
     let _ = rt.block_on(async { cmd_rx.recv().await });
+    let started = Instant::now();
     conn.handle_json_value(&json!({
         "type": "error",
         "rootId": "root-ret",

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use self::state::Plugin;
 pub(super) use self::state::merged_overrides;
-use super::args::{choice, only, opt_bool, opt_str};
+use super::arg_values::{choice, only, opt_bool, opt_str};
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
 use crate::native_supervisor::skills_plugins::is_valid_plugin_name;
@@ -23,7 +23,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "list_plugins",
             "plugins",
             "List Agent Plugin packages already present on this host, including bundled, user and project packages, activation state, platform support, skills and MCP server names. Defaults to the calling thread's project. Pass projectId to inspect a different project, or a query to filter. Use list_plugin_catalogs for packages available from the marketplace.",
-            true,
+            false,
             false,
             json!({
                 "type": "object",

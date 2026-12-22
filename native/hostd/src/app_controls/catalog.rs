@@ -166,6 +166,9 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(mcp_servers::specs());
     tools.extend(plugins::specs());
     tools.extend(skills::specs());
+    tools.extend(agents::specs());
+    tools.extend(provider_installation::specs());
+    tools.extend(desktop::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());
     tools.extend(reviews::specs());
