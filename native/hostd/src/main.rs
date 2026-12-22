@@ -2693,7 +2693,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let has_supervisor_bridge = supervisor_attachment.is_some();
     let shutdown_services =
         |supervisor: &mut HelperSupervisor,
-         push: Option<&mut poracode_hostd::web_push::PushCoordinatorHandle>| {
+         push: Option<&mut poracode_hostd::push_coordinator::PushCoordinatorHandle>| {
             request_shutdown();
             if let Some(attachment) = supervisor_attachment.as_mut() {
                 attachment.shutdown();
@@ -2943,7 +2943,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| lease.generation().to_owned());
-    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::new(
         root.clone(),
         Arc::clone(&db),
         Some(Arc::clone(&settings)),
@@ -3950,7 +3950,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         SHUTDOWN_SIGNAL.wait();
         shutdown_bridge.store(true, Ordering::SeqCst);
     });
-    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::new(
         root.clone(),
         Arc::clone(&db),
         Some(Arc::clone(&settings)),

@@ -62,6 +62,7 @@ pub mod project_commands;
 pub mod promotion;
 pub mod provider_registry;
 pub mod provider_store;
+pub mod push_coordinator;
 pub mod push_gateway;
 pub mod queue_spill;
 pub mod relay_binding;
