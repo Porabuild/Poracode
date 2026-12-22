@@ -1783,7 +1783,7 @@ pub fn pkce_s256_challenge(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
 }
 
-fn mcp_relay_target_triple() -> &'static str {
+pub(super) fn mcp_relay_target_triple() -> &'static str {
     if cfg!(target_os = "macos") {
         "darwin-universal"
     } else if cfg!(target_os = "windows") {

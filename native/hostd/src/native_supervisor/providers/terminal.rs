@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 mod antigravity;
+mod attach;
 mod claude;
 mod codex;
 mod commandcode;
@@ -17,7 +18,6 @@ mod fx;
 mod gemini;
 mod grok;
 mod kimi;
-mod mcp;
 mod muse;
 mod opencode;
 mod pi;
@@ -26,7 +26,7 @@ mod qwen;
 mod session;
 mod status;
 
-pub(crate) use mcp::{TerminalMcp, TerminalMcpFn};
+pub(crate) use attach::{HookCommand, TerminalAttach, TerminalAttachFn};
 pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
 
 pub(crate) use status::{OscStatusFn, TerminalState, TerminalStatus};
@@ -45,6 +45,8 @@ pub(crate) struct TerminalLaunchRequest<'a> {
     pub(crate) model_pinned: bool,
     /// The project is the user's home directory.
     pub(crate) home_scope: bool,
+    /// Status hooks are attached, so their settings carry the session flags.
+    pub(crate) hooked: bool,
     pub(crate) session: TerminalSession<'a>,
     pub(crate) scope: &'a SessionScope,
 }
@@ -115,12 +117,14 @@ pub(crate) struct TerminalProvider {
     /// What the CLI prints when it cannot resume an id, lowercase without
     /// whitespace.
     pub(crate) invalid_resume: &'static [&'static str],
-    /// How MCP servers reach the CLI; `None` when it only reads its own
-    /// configuration.
-    pub(crate) mcp: Option<TerminalMcpFn>,
+    /// How MCP servers and status hooks reach the CLI; `None` when it only
+    /// reads its own configuration.
+    pub(crate) attach: Option<TerminalAttachFn>,
     /// Replaces the resolved executable, for shims that damage arguments.
     pub(crate) executable: Option<fn(PathBuf) -> PathBuf>,
     pub(crate) status: TerminalStatus,
+    /// The CLI accepts status hooks for one launch.
+    pub(crate) takes_hooks: bool,
 }
 
 impl TerminalProvider {

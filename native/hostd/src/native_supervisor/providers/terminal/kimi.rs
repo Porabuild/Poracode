@@ -9,12 +9,13 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Stored(SessionStore { list, claim }),
     invalid_resume: &[],
-    mcp: None,
+    attach: None,
     executable: None,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

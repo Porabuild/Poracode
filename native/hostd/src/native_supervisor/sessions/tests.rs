@@ -1192,6 +1192,8 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
         TerminalMcpLaunch::prepare(
             provider,
             provider,
+            &Value::Null,
+            None,
             LaunchMcp {
                 builtins: vec![builtin.clone()],
                 ..LaunchMcp::default()

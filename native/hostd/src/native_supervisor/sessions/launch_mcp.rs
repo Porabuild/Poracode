@@ -1,6 +1,6 @@
 //! MCP servers for one launch.
 
-use super::super::providers::{TerminalMcp, terminal_provider};
+use super::super::providers::{HookCommand, TerminalAttach, terminal_provider};
 use super::*;
 
 pub(super) fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
@@ -29,6 +29,8 @@ pub(super) struct TerminalMcpLaunch {
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
     pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
+    /// Status hooks are part of this launch.
+    pub(super) hooked: bool,
 }
 
 impl TerminalMcpLaunch {
@@ -36,6 +38,8 @@ impl TerminalMcpLaunch {
     pub(super) fn prepare(
         provider: &str,
         command: &str,
+        config: &Value,
+        hooks: Option<(HookCommand, BTreeMap<String, String>)>,
         mut mcp: LaunchMcp,
     ) -> Result<Self, String> {
         let mut launch = Self {
@@ -45,13 +49,19 @@ impl TerminalMcpLaunch {
             browser_access: mcp.browser_access,
             ..Self::default()
         };
-        if let Some(connect) = terminal_provider(provider).and_then(|terminal| terminal.mcp) {
-            (launch.args, launch.env) = connect(TerminalMcp {
+        if let Some(connect) = terminal_provider(provider).and_then(|terminal| terminal.attach) {
+            (launch.args, launch.env) = connect(TerminalAttach {
                 builtins: &mcp.builtins,
                 users: &mut mcp.users,
                 files: &mut launch.files,
                 command,
+                config,
+                hooks: hooks.as_ref().map(|(command, _)| command),
             })?;
+        }
+        if let Some((_, env)) = hooks {
+            launch.env.extend(env);
+            launch.hooked = true;
         }
         Ok(launch)
     }

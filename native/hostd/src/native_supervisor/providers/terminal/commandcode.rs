@@ -2,9 +2,10 @@ use super::session::{entries, is_uuid, name};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalMcp, TerminalProvider, TerminalSession, TerminalStatus, mcp::TerminalMcpArgs,
-    status::StatusRule, status::approval, status::idle, status::reply, status::working,
+    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
+    attach::TerminalAttachment, status::StatusRule, status::approval, status::idle, status::reply,
+    status::working,
 };
 use crate::native_supervisor::pi_mcp::helper_path;
 
@@ -22,12 +23,13 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         "linescouldnotbeparsed",
         "linecouldnotbeparsed",
     ],
-    mcp: Some(mcp),
+    attach: Some(attach),
     executable: None,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -90,7 +92,7 @@ fn claim(_scope: &SessionScope, session: &StoredSession) -> Option<String> {
 }
 
 /// A packaged extension connects the servers listed in the environment.
-fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     let servers: Vec<_> = launch
         .servers()?
         .iter()

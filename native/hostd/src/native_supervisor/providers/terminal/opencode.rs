@@ -10,13 +10,14 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::External,
     invalid_resume: &[],
-    mcp: None,
+    attach: None,
     executable: None,
     status: TerminalStatus {
         rules: STATUS,
         osc: Some(osc_status),
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 /// The TUI takes no model, agent or permission flags.

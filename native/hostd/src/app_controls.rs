@@ -36,6 +36,7 @@ mod search;
 mod access;
 mod catalog;
 mod dispatch;
+mod hooks;
 mod settings;
 mod transport;
 
@@ -72,6 +73,8 @@ pub struct AppControlsMcpServer {
     incoming: Mutex<crate::shutdown::IncomingSockets>,
     scopes: Arc<Mutex<AppControlsScopes>>,
     session_start: Mutex<()>,
+    hook_secret: std::sync::OnceLock<String>,
+    hook_sink: std::sync::OnceLock<hooks::HookSink>,
 }
 
 impl AppControlsMcpServer {
@@ -121,6 +124,8 @@ impl AppControlsMcpServer {
             incoming: Mutex::new(crate::shutdown::IncomingSockets::default()),
             scopes,
             session_start: Mutex::new(()),
+            hook_secret: Default::default(),
+            hook_sink: Default::default(),
         }
     }
 

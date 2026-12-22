@@ -1,15 +1,16 @@
 use super::{
-    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider, TerminalStatus,
-    mcp::TerminalMcpArgs,
+    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalStatus, attach::TerminalAttachment,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Assigned,
     invalid_resume: &["invalidsessionidentifier", "errorresumingsession"],
-    mcp: Some(mcp),
+    attach: Some(attach),
     executable: None,
     status: TerminalStatus::NONE,
+    takes_hooks: true,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -33,16 +34,42 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     launch
 }
 
-fn mcp(mut launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+const HOOK_EVENTS: [&str; 9] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PermissionRequest",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "ElicitationResult",
+    "Notification",
+    "Stop",
+    "StopFailure",
+];
+
+fn attach(mut launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
+    let mut args = Vec::new();
+    if let Some(hooks) = launch.hooks {
+        let events: serde_json::Map<_, _> = HOOK_EVENTS
+            .iter()
+            .map(|event| {
+                let entry = serde_json::json!(
+                    [{"hooks":[{"type":"command", "command":hooks.run(event)}]}]
+                );
+                ((*event).to_owned(), entry)
+            })
+            .collect();
+        let path = launch.stage(&serde_json::json!({ "hooks": events }).to_string())?;
+        args.extend(["--settings".to_owned(), path]);
+    }
     let mut servers = serde_json::Map::new();
     for server in launch.servers()? {
         let mut entry = serde_json::to_value(&server.transport).map_err(|e| e.to_string())?;
         entry["timeout"] = server.timeout_ms.into();
         servers.insert(server.name, entry);
     }
-    if servers.is_empty() {
-        return Ok(Default::default());
+    if !servers.is_empty() {
+        let path = launch.stage(&serde_json::json!({ "mcpServers": servers }).to_string())?;
+        args.extend(["--mcp-config".to_owned(), path]);
     }
-    let path = launch.stage(&serde_json::json!({ "mcpServers": servers }).to_string())?;
-    Ok((vec!["--mcp-config".to_owned(), path], Default::default()))
+    Ok((args, Default::default()))
 }

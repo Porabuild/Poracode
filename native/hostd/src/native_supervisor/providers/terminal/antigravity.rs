@@ -13,12 +13,13 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         "invalidconversation",
         "nosuchconversation",
     ],
-    mcp: None,
+    attach: None,
     executable: None,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 /// Display names saved by older builds, with the slug `--model` expects.

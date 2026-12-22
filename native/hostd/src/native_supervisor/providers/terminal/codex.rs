@@ -2,9 +2,9 @@ use super::session::{entries_at_depth, name, read_text_prefix};
 use serde_json::Value;
 
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalMcp, TerminalProvider, TerminalSession, TerminalState, TerminalStatus,
-    mcp::TerminalMcpArgs, status::AutoResponse, status::IDLE, status::NEEDS_APPROVAL,
+    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState, TerminalStatus,
+    attach::TerminalAttachment, status::AutoResponse, status::IDLE, status::NEEDS_APPROVAL,
     status::spinner_title,
 };
 use crate::native_supervisor::providers::codex_context_tokens;
@@ -14,7 +14,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Stored(SessionStore { list, claim }),
     invalid_resume: &[],
-    mcp: Some(mcp),
+    attach: Some(attach),
     executable: None,
     status: TerminalStatus {
         osc: Some(osc_status),
@@ -25,6 +25,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         }),
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 const DEFAULT_CONTEXT_WINDOW: u32 = 400_000;
@@ -97,7 +98,7 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     terminal_mcp::prepare(launch.users, launch.builtins, launch.files)
 }
 

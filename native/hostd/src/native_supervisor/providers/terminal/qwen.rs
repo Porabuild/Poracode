@@ -1,22 +1,22 @@
 use serde_json::json;
 
 use super::{
-    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider, TerminalStatus,
-    mcp::TerminalMcpArgs, status::iterm2_progress,
+    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalStatus, attach::TerminalAttachment, attach::gemini_servers, status::iterm2_progress,
 };
-use crate::native_supervisor::user_mcp::UserMcpTransport;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Assigned,
     invalid_resume: &["nosessionfoundwithid", "failedtoresumesession"],
-    mcp: Some(mcp),
+    attach: Some(attach),
     executable: None,
     status: TerminalStatus {
         osc: Some(iterm2_progress),
         announce_iterm2: true,
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 const DEFAULT_MODEL: &str = "qwen3.8-max";
@@ -39,31 +39,9 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     launch
 }
 
-/// Qwen reads the Gemini shape, which names the streamable HTTP URL `httpUrl`.
-fn mcp(mut launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
-    let mut servers = serde_json::Map::new();
-    for server in launch.servers()? {
-        let mut entry = match &server.transport {
-            UserMcpTransport::Stdio {
-                command,
-                args,
-                env,
-                cwd,
-            } => {
-                let mut entry = json!({ "command": command, "args": args, "env": env });
-                if let Some(cwd) = cwd {
-                    entry["cwd"] = json!(cwd);
-                }
-                entry
-            }
-            UserMcpTransport::Http { url, headers } => {
-                json!({ "httpUrl": url, "headers": headers })
-            }
-            UserMcpTransport::Sse { url, headers } => json!({ "url": url, "headers": headers }),
-        };
-        entry["timeout"] = server.timeout_ms.into();
-        servers.insert(server.name, entry);
-    }
+/// Qwen reads the Gemini server shape.
+fn attach(mut launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
+    let servers = gemini_servers(launch.servers()?);
     if servers.is_empty() {
         return Ok(Default::default());
     }

@@ -268,3 +268,103 @@ fn status_reports_move_a_running_terminal_thread() {
         .dispatch("closeThread", &json!({"threadId":"live"}))
         .expect("stop");
 }
+
+#[test]
+fn a_hooked_cli_reports_its_state_to_the_host() {
+    let (h, cli) = scripted_provider(
+        "qoder",
+        "echo %PORACODE_HOOK_URL% %PORACODE_HOOK_SECRET%>\"%~f0.env\"\r\necho hooked\r\nset /p WAIT=",
+        "echo \"$PORACODE_HOOK_URL $PORACODE_HOOK_SECRET\" > \"$0.env\"; echo hooked; read WAIT",
+    );
+    let resources = TempDir::new().expect("resources");
+    let helpers = resources.path().join("wsl-helpers");
+    let target = super::super::super::mcp::mcp_relay_target_triple();
+    let binary = helpers.join("hook").join(target).join(if cfg!(windows) {
+        "poracode-hook.exe"
+    } else {
+        "poracode-hook"
+    });
+    let spec = resources.path().join("agent-plugins/qoder/hook-spec.json");
+    for file in [&binary, &spec] {
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("layout");
+        std::fs::write(file, "").expect("packaged file");
+    }
+    *lock_unpoisoned(&h.service.inner.helpers_dir) = Some(helpers);
+    let server = Arc::new(AppControlsMcpServer::new(
+        "fixture".into(),
+        "test".into(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::new(
+            crate::settings_authority::SettingsAuthority::open(h._dir.path()).expect("settings"),
+        ),
+        None,
+    ));
+    h.service.set_app_controls(Arc::clone(&server));
+    create_thread(&h, "hooked", "qoder");
+    h.service
+        .dispatch("startThread", &start_payload("hooked", "qoder", json!({})))
+        .expect("start terminal thread");
+    h.wait_for_event(Duration::from_secs(20), |event| {
+        event["type"] == "thread-output"
+            && event["data"].as_str().is_some_and(|d| d.contains("hooked"))
+    })
+    .expect("CLI output");
+
+    let args = cli.args();
+    let settings = args
+        .split_whitespace()
+        .skip_while(|arg| *arg != "--settings")
+        .nth(1)
+        .expect("settings file")
+        .trim_matches('"');
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(settings).expect("settings")).expect("JSON");
+    let stop = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
+        .as_str()
+        .expect("Stop hook");
+    assert!(
+        stop.contains("poracode-hook") && stop.contains("hook-spec.json"),
+        "{stop}"
+    );
+    assert!(stop.ends_with(" Stop"), "{stop}");
+
+    let mut env_file = cli.path.clone().into_os_string();
+    env_file.push(".env");
+    let env = std::fs::read_to_string(env_file).expect("recorded env");
+    let (url, secret) = env.trim().split_once(' ').expect("URL and secret");
+    let (address, path) = url
+        .trim_start_matches("http://")
+        .split_once('/')
+        .expect("URL");
+    let post = |secret: &str| {
+        let body = json!({"protocolVersion":1, "agentKind":"qoder", "pluginVersion":"1.0.0",
+            "ts":1, "threadId":"hooked", "intent":"session.needs_approval", "extra":{}})
+        .to_string();
+        let mut stream = std::net::TcpStream::connect(address).expect("ingress");
+        std::io::Write::write_all(
+            &mut stream,
+            format!(
+                "POST /{path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {secret}\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .expect("request");
+        // Like the forwarder, stop at the status line.
+        let mut reply = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(stream), &mut reply)
+            .expect("reply");
+        reply.split_whitespace().nth(1).map(str::to_owned)
+    };
+    let status = || h.registry.get("hooked").expect("registered").status();
+    assert_eq!(post("wrong").as_deref(), Some("401"));
+    assert_eq!(status(), ThreadStatus::Idle);
+    assert_eq!(post(secret).as_deref(), Some("202"));
+    assert_eq!(status(), ThreadStatus::NeedsApproval);
+    h.service
+        .dispatch("closeThread", &json!({"threadId":"hooked"}))
+        .expect("stop");
+    server.stop();
+}

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use poracode_supervisor::acp_client::{HttpHeader, McpServer};
@@ -7,8 +8,8 @@ use poracode_supervisor::ThreadStatus;
 use tempfile::TempDir;
 
 use super::{
-    SessionIds, SessionScope, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalSession,
-    composer_ready, is_session_id, terminal_provider,
+    HookCommand, SessionIds, SessionScope, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
+    TerminalSession, composer_ready, is_session_id, terminal_provider,
 };
 
 fn scope_at(home: &Path) -> SessionScope {
@@ -41,6 +42,7 @@ fn launch_session(
         agent_settings: &Value::Null,
         model_pinned: false,
         home_scope: false,
+        hooked: false,
         session,
         scope,
     })
@@ -72,6 +74,7 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
         agent_settings: &agent_settings,
         model_pinned: pinned,
         home_scope: false,
+        hooked: false,
         session: TerminalSession::Fresh,
         scope: &SessionScope {
             cwd: String::new(),
@@ -512,14 +515,16 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
     ] {
         let connect = terminal_provider(provider)
             .expect("provider")
-            .mcp
+            .attach
             .expect("MCP");
         let mut files = Vec::new();
-        let (args, env) = connect(TerminalMcp {
+        let (args, env) = connect(TerminalAttach {
             builtins: std::slice::from_ref(&builtin),
             users: &mut Vec::new(),
             files: &mut files,
             command: provider,
+            config: &Value::Null,
+            hooks: None,
         })
         .expect("MCP launch");
         assert_eq!(args[0], flag, "{provider}");
@@ -616,4 +621,81 @@ fn terminal_notifications_are_read_per_provider() {
     ] {
         assert_eq!(read(provider, &event), expected, "{provider}: {event}");
     }
+}
+
+#[test]
+fn claude_hooks_and_session_flags_share_one_settings_file() {
+    let config = json!({"model":"opus", "fast":true});
+    let request = |hooked| {
+        let scope = SessionScope {
+            cwd: ".".to_owned(),
+            env: BTreeMap::new(),
+            wsl: false,
+        };
+        let argv = terminal_provider("claude").expect("claude").argv;
+        argv(&TerminalLaunchRequest {
+            config: &config,
+            agent_settings: &Value::Null,
+            model_pinned: false,
+            home_scope: false,
+            hooked,
+            session: TerminalSession::Fresh,
+            scope: &scope,
+        })
+        .options
+    };
+    assert!(has(
+        &request(false),
+        &["--settings", r#"{"fastMode":true}"#]
+    ));
+    assert!(!request(true).iter().any(|arg| arg == "--settings"));
+
+    let hooks = HookCommand::new("/opt/poracode-hook", "/opt/hook-spec.json");
+    let mut files = Vec::new();
+    let connect = terminal_provider("claude").expect("claude").attach;
+    let (args, _) = connect.expect("attach")(TerminalAttach {
+        builtins: &[],
+        users: &mut Vec::new(),
+        files: &mut files,
+        command: "claude",
+        config: &config,
+        hooks: Some(&hooks),
+    })
+    .expect("attach");
+    assert_eq!(args[0], "--settings");
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(&args[1]).expect("settings")).expect("JSON");
+    assert_eq!(settings["fastMode"], true);
+    assert_eq!(settings["preferredNotifChannel"], "iterm2");
+    assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "*");
+}
+
+#[test]
+fn gemini_reads_hooks_and_servers_from_a_private_settings_file() {
+    let hooks = HookCommand::new("/opt/poracode-hook", "/opt/hook-spec.json");
+    let builtin = McpServer::Http {
+        name: "poracode".to_owned(),
+        url: "http://127.0.0.1/mcp".to_owned(),
+        headers: Vec::new(),
+    };
+    let mut files = Vec::new();
+    let connect = terminal_provider("gemini").expect("gemini").attach;
+    let (args, env) = connect.expect("attach")(TerminalAttach {
+        builtins: std::slice::from_ref(&builtin),
+        users: &mut Vec::new(),
+        files: &mut files,
+        command: "gemini",
+        config: &Value::Null,
+        hooks: Some(&hooks),
+    })
+    .expect("attach");
+    assert!(args.is_empty());
+    let path = &env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"];
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(path).expect("settings")).expect("JSON");
+    assert!(settings["hooks"]["AfterAgent"][0]["hooks"][0]["command"].is_string());
+    assert_eq!(
+        settings["mcpServers"]["poracode"]["httpUrl"],
+        "http://127.0.0.1/mcp"
+    );
 }

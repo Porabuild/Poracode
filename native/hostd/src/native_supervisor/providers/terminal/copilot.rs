@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::mcp::env_references;
+use super::attach::env_references;
 use super::{
-    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider,
-    TerminalSession, TerminalState, TerminalStatus, mcp::TerminalMcpArgs, status::IDLE,
+    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalSession, TerminalState, TerminalStatus, attach::TerminalAttachment, status::IDLE,
     status::StatusRule, status::WORKING, status::approval, status::idle, status::iterm2_progress,
     status::reply, status::working,
 };
@@ -15,7 +15,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Assigned,
     invalid_resume: &["failedtoresumesession:", "sessionnotfound:"],
-    mcp: Some(mcp),
+    attach: Some(attach),
     executable: None,
     status: TerminalStatus {
         rules: STATUS,
@@ -23,6 +23,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         announce_iterm2: true,
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -60,7 +61,7 @@ fn is_model_name(model: &str) -> bool {
 }
 
 /// Secrets stay in the environment; the file only names them.
-fn mcp(mut launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+fn attach(mut launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     let mut env = BTreeMap::new();
     let mut servers = serde_json::Map::new();
     for server in launch.servers()? {

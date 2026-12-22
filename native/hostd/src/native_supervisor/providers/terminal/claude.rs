@@ -1,8 +1,8 @@
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use super::{
-    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider, TerminalStatus,
-    mcp::TerminalMcpArgs, status::progress_or_spinner,
+    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalStatus, attach::TerminalAttachment, status::progress_or_spinner,
 };
 use crate::native_supervisor::claude_mcp::ClaudeMcpConfig;
 use crate::native_supervisor::detection::providers::claude::{
@@ -14,13 +14,14 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Assigned,
     invalid_resume: &["noconversationfoundwithsessionid"],
-    mcp: Some(mcp),
+    attach: Some(attach),
     executable: None,
     status: TerminalStatus {
         osc: Some(progress_or_spinner),
         announce_iterm2: true,
         ..TerminalStatus::NONE
     },
+    takes_hooks: true,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -31,37 +32,44 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         launch.push(&["--model", &with_context_suffix(model, context)]);
     }
     // Older builds saved ultracode as an effort tier that runs at xhigh.
-    let legacy_ultracode = request.effort() == Some("ultracode");
     let effort = request.effort().and_then(|effort| match effort {
         "xHigh" | "xhigh" | "ultracode" => Some("xhigh"),
         "low" | "medium" | "high" | "max" => Some(effort),
         _ => None,
     });
-    // A local profile's endpoint takes neither effort nor fast mode.
     if !request.model_pinned {
         launch.flag("--effort", effort);
     }
     launch.push(&["--allow-dangerously-skip-permissions"]);
     launch.push(&["--permission-mode", permission_mode(request)]);
 
-    // The CLI keeps only the first `--settings`, so session flags share one.
-    let mut flags = serde_json::Map::new();
-    if request.config["workflows"]
-        .as_bool()
-        .unwrap_or(legacy_ultracode)
-    {
-        flags.insert("ultracode".to_owned(), json!(true));
+    let mut flags = session_flags(request.config);
+    // A local profile's endpoint takes neither effort nor fast mode.
+    if request.model_pinned {
+        flags.remove("fastMode");
     }
-    if request.config["fast"] == true && !request.model_pinned {
-        flags.insert("fastMode".to_owned(), json!(true));
-    }
-    if !flags.is_empty() {
-        launch.push(&["--settings", &serde_json::Value::Object(flags).to_string()]);
+    if !flags.is_empty() && !request.hooked {
+        launch.push(&["--settings", &Value::Object(flags).to_string()]);
     }
     if let Some(tokens) = context.filter(|_| !request.model_pinned) {
         launch.set_env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", tokens.to_string());
     }
     launch
+}
+
+/// Settings the thread's config turns on.
+fn session_flags(config: &Value) -> Map<String, Value> {
+    let mut flags = Map::new();
+    // Older builds saved ultracode as an effort tier.
+    let legacy_ultracode =
+        config["effort"] == "ultracode" || config["reasoningEffort"] == "ultracode";
+    if config["workflows"].as_bool().unwrap_or(legacy_ultracode) {
+        flags.insert("ultracode".to_owned(), json!(true));
+    }
+    if config["fast"] == true {
+        flags.insert("fastMode".to_owned(), json!(true));
+    }
+    flags
 }
 
 fn context_window(size: &str) -> Option<u32> {
@@ -120,8 +128,41 @@ pub(super) fn ready(output: &str) -> bool {
         || (output.contains("/effort") && composer.contains("───"))
 }
 
-fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+/// Events the status hooks listen to, with the matcher tool events need.
+const HOOK_EVENTS: [(&str, Option<&str>); 12] = [
+    ("SessionStart", None),
+    ("UserPromptSubmit", None),
+    ("PermissionRequest", None),
+    ("PermissionDenied", Some("*")),
+    ("PostToolUse", Some("*")),
+    ("PostToolUseFailure", Some("*")),
+    ("ElicitationResult", Some("*")),
+    ("Notification", None),
+    ("TaskCreated", None),
+    ("TaskCompleted", None),
+    ("Stop", None),
+    ("StopFailure", None),
+];
+
+fn attach(mut launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     let mut args = Vec::new();
+    if let Some(hooks) = launch.hooks {
+        let events: Map<String, Value> = HOOK_EVENTS
+            .iter()
+            .map(|(event, matcher)| {
+                let mut entry = json!({"hooks":[{"type":"command", "command":hooks.run(event)}]});
+                if let Some(matcher) = matcher {
+                    entry["matcher"] = json!(matcher);
+                }
+                ((*event).to_owned(), json!([entry]))
+            })
+            .collect();
+        let mut settings = session_flags(launch.config);
+        settings.insert("hooks".to_owned(), Value::Object(events));
+        settings.insert("preferredNotifChannel".to_owned(), json!("iterm2"));
+        let path = launch.stage(&Value::Object(settings).to_string())?;
+        args.extend(["--settings".to_owned(), path]);
+    }
     if let Some(config) = ClaudeMcpConfig::stage(launch.builtins, launch.users)? {
         args.extend([
             "--mcp-config".to_owned(),

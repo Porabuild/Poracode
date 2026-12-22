@@ -1,8 +1,8 @@
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalMcp, TerminalProvider, TerminalSession, TerminalStatus, mcp::TerminalMcpArgs,
-    status::StatusRule, status::idle, status::working,
+    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
+    attach::TerminalAttachment, status::StatusRule, status::idle, status::working,
 };
 use crate::native_supervisor::pi_mcp::pi_mcp_launch;
 
@@ -10,12 +10,13 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Stored(SessionStore { list, claim }),
     invalid_resume: &[],
-    mcp: Some(mcp),
+    attach: Some(attach),
     executable: None,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -57,7 +58,7 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
     header["id"].as_str().filter(|_| ours).map(str::to_owned)
 }
 
-fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     pi_mcp_launch(launch.builtins, launch.users, launch.files)
 }
 

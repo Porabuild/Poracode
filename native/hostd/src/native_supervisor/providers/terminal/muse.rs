@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::mcp::env_references;
+use super::attach::env_references;
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalMcp, TerminalProvider, TerminalSession, TerminalStatus, mcp::TerminalMcpArgs,
-    status::StatusRule, status::approval, status::idle, status::reply, status::working,
+    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
+    attach::TerminalAttachment, status::StatusRule, status::approval, status::idle, status::reply,
+    status::working,
 };
 use crate::native_supervisor::binary_exec::{
     command_for_binary, resolve_binary, run_command_with_timeout,
@@ -21,12 +22,13 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Stored(SessionStore { list, claim }),
     invalid_resume: &[],
-    mcp: Some(mcp),
+    attach: Some(attach),
     executable: Some(executable),
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
+    takes_hooks: false,
 };
 
 /// Models with a verified contributor (training-data) variant. The TUI cannot
@@ -95,7 +97,7 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
 
 /// Muse takes one `-c mcpServers.<name>=<json>` per server and refuses literal
 /// secrets there. It has no SSE transport.
-fn mcp_flags(servers: &[UserMcpServer]) -> TerminalMcpArgs {
+fn mcp_flags(servers: &[UserMcpServer]) -> TerminalAttachment {
     let mut args = Vec::new();
     let mut env = BTreeMap::new();
     for server in servers {
@@ -129,7 +131,7 @@ fn mcp_flags(servers: &[UserMcpServer]) -> TerminalMcpArgs {
     (args, env)
 }
 
-fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     let servers = launch.servers()?;
     if servers.is_empty() {
         return Ok(Default::default());
@@ -208,6 +210,8 @@ const STATUS: &[StatusRule] = &[
 mod tests {
     use poracode_supervisor::acp_client::McpServer;
 
+    use serde_json::Value;
+
     use super::*;
 
     #[test]
@@ -274,11 +278,13 @@ mod tests {
                 url: "http://127.0.0.1/mcp".to_owned(),
                 headers: Vec::new(),
             };
-            let (args, _) = mcp(TerminalMcp {
+            let (args, _) = attach(TerminalAttach {
                 builtins: std::slice::from_ref(&builtin),
                 users: &mut Vec::new(),
                 files: &mut Vec::new(),
                 command: cli.to_str().expect("path"),
+                config: &Value::Null,
+                hooks: None,
             })
             .expect("MCP launch");
             assert_eq!(args.len(), expected, "{help}: {args:?}");

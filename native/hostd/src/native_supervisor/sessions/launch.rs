@@ -326,7 +326,7 @@ impl ThreadSessionService {
         if let Ok(plan) = &launch_plan
             && (presentation_mode == PresentationMode::Gui
                 || super::super::providers::terminal_provider(&plan.provider_id)
-                    .is_some_and(|terminal| terminal.mcp.is_some()))
+                    .is_some_and(|terminal| terminal.attach.is_some()))
         {
             let wsl = payload["projectLocation"]["kind"] == "wsl"
                 || config["executionEnvironment"]["kind"] == "wsl";
@@ -436,7 +436,14 @@ impl ThreadSessionService {
                     .as_ref()
                     .map_or("", |plan| plan.provider_id.as_str());
                 let command = terminal_command(resolved_plan.as_ref(), provider, payload);
-                let terminal_mcp = TerminalMcpLaunch::prepare(provider, &command, mcp)?;
+                let wsl = payload["projectLocation"]["kind"] == "wsl"
+                    || config["executionEnvironment"]["kind"] == "wsl";
+                let hooks = super::super::providers::terminal_provider(provider)
+                    .filter(|terminal| terminal.takes_hooks && !wsl)
+                    .filter(|_| payload["commandOverride"].as_str().is_none())
+                    .and_then(|_| self.inner.hook_launch(provider, &thread_id));
+                let terminal_mcp =
+                    TerminalMcpLaunch::prepare(provider, &command, &config, hooks, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
                     return Err("Previous thread execution retirement was not confirmed."
                         .to_owned()
@@ -892,6 +899,7 @@ impl ThreadSessionService {
             mut args,
             env: mcp_env,
             files,
+            hooked,
         } = terminal_mcp;
         if provider_id == "codex"
             && (payload["projectLocation"]["kind"] == "wsl"
@@ -963,6 +971,7 @@ impl ThreadSessionService {
                         (None, None) => TerminalSession::Fresh,
                     },
                     scope: &scope,
+                    hooked,
                 })
             })
             .unwrap_or_default();

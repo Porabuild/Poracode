@@ -7,9 +7,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::External,
     invalid_resume: &["savedsessionnotfound"],
-    mcp: None,
+    attach: None,
     executable: None,
     status: TerminalStatus::NONE,
+    takes_hooks: false,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
