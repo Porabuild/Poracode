@@ -465,6 +465,11 @@ pub trait ProviderSessionHandle: Send + Sync {
         false
     }
 
+    /// Whether an explicit Stop ends the provider process, not only the turn.
+    fn stop_retires_session(&self) -> bool {
+        false
+    }
+
     /// Deliver a native mid-turn steer when the provider runtime supports it.
     fn steer_turn(
         &self,

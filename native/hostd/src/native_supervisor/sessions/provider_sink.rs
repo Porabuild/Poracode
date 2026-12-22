@@ -57,12 +57,13 @@ impl ProviderEventSink for SessionProviderSink {
                 .or_insert_with(|| json!(self.thread_id));
         }
 
-        let _routing = lock_unpoisoned(&inner.runtime_routing);
+        let routing = lock_unpoisoned(&inner.runtime_routing);
         if inner.disposed.load(Ordering::Acquire) {
             return;
         }
         let mut thread_state_event: Option<Value> = None;
         let mut queue_event = None;
+        let mut confirmed_stop = false;
         let decision = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
@@ -120,11 +121,17 @@ impl ProviderEventSink for SessionProviderSink {
                     }
                 }
                 "turn.completed" => {
+                    confirmed_stop = session.interrupting.take().is_some();
                     if event
                         .get("turnId")
                         .and_then(Value::as_str)
                         .is_some_and(|id| session.active_turn_id.as_deref() != Some(id))
                     {
+                        if confirmed_stop {
+                            drop(guard);
+                            drop(routing);
+                            inner.maybe_drain_pending_steer(&self.thread_id);
+                        }
                         return;
                     }
                     session.pending_requests.clear();
@@ -190,6 +197,10 @@ impl ProviderEventSink for SessionProviderSink {
         if let Some(ev) = queue_event {
             inner.events.publish(ev);
         }
+        if confirmed_stop {
+            drop(routing);
+            inner.maybe_drain_pending_steer(&self.thread_id);
+        }
     }
 
     fn on_session_ref(&self, session_ref: &str) {
@@ -252,6 +263,12 @@ impl ProviderEventSink for SessionProviderSink {
             }
             session.status = status;
             session.attention = attention;
+            if matches!(
+                status,
+                ThreadStatus::Idle | ThreadStatus::Finished | ThreadStatus::Error
+            ) {
+                session.interrupting = None;
+            }
             if status != ThreadStatus::Error {
                 session.error_message = None;
             }
@@ -284,11 +301,16 @@ impl ProviderEventSink for SessionProviderSink {
             if session.generation != self.generation || session.persistence_failed {
                 return;
             }
+            let confirmed_stop = session.interrupting.take().is_some();
             if session.last_completed_event_turn_id.as_deref() == Some(turn_id) {
                 session.last_completed_event_turn_id = None;
                 None
             } else {
                 if session.active_turn_id.as_deref() != Some(turn_id) {
+                    if confirmed_stop {
+                        drop(guard);
+                        inner.maybe_drain_pending_steer(&self.thread_id);
+                    }
                     return;
                 }
                 session.active_turn_id = None;

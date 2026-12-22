@@ -454,6 +454,7 @@ struct MockSessionState {
     lane: RuntimeLane,
     calls: Vec<RecordedCall>,
     supports_native_steer: bool,
+    stop_retires_session: bool,
     revert_anchor: Option<Value>,
     actions: Vec<Value>,
     voice_answer_sdp: Option<String>,
@@ -468,6 +469,7 @@ impl Default for MockSessionState {
             calls: Vec::new(),
             lane: RuntimeLane::CodexJsonRpc,
             supports_native_steer: false,
+            stop_retires_session: false,
             revert_anchor: Some(json!({ "turn": 2 })),
             actions: vec![
                 json!({ "id": "summarize" }),
@@ -548,6 +550,10 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn supports_native_steer(&self) -> bool {
         lock_unpoisoned(&self.state).supports_native_steer
+    }
+
+    fn stop_retires_session(&self) -> bool {
+        lock_unpoisoned(&self.state).stop_retires_session
     }
 
     fn steer_turn(
@@ -685,6 +691,7 @@ struct MockBackend {
     next_state: Mutex<MockSessionState>,
     opened: Mutex<Vec<(ProviderSessionConfig, Arc<MockProviderHandle>)>>,
     open_error: Mutex<Option<String>>,
+    on_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl MockBackend {
@@ -701,6 +708,7 @@ impl MockBackend {
             next_state: Mutex::new(MockSessionState::default()),
             opened: Mutex::new(Vec::new()),
             open_error: Mutex::new(None),
+            on_open: Mutex::new(None),
         }
     }
 
@@ -738,6 +746,10 @@ impl ProviderBackend for MockBackend {
         config: ProviderSessionConfig,
         sink: Arc<dyn ProviderEventSink>,
     ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+        let on_open = lock_unpoisoned(&self.on_open).take();
+        if let Some(on_open) = on_open {
+            on_open();
+        }
         if let Some(err) = lock_unpoisoned(&self.open_error).clone() {
             return Err(err);
         }
@@ -747,6 +759,7 @@ impl ProviderBackend for MockBackend {
                 calls: Vec::new(),
                 lane: st.lane,
                 supports_native_steer: st.supports_native_steer,
+                stop_retires_session: st.stop_retires_session,
                 revert_anchor: st.revert_anchor.clone(),
                 actions: st.actions.clone(),
                 voice_answer_sdp: st.voice_answer_sdp.clone(),

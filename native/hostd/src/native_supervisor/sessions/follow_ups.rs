@@ -6,6 +6,20 @@ use super::*;
 // Follow-up queue, pending steer, requests, controlled execution, subagents
 // ---------------------------------------------------------------------------
 
+impl PendingSteerSlot {
+    pub(super) fn into_queued(self) -> QueuedFollowUpItem {
+        QueuedFollowUpItem {
+            id: format!("follow-up-{}", Uuid::new_v4()),
+            prompt: self.prompt,
+            segments: self.segments,
+            config: self.config,
+            client_context: self.client_context,
+            staged_at: self.staged_at,
+            user_message_item_id: self.user_message_item_id,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct QueuedFollowUpItem {
     pub(super) id: String,
@@ -228,7 +242,8 @@ impl ThreadSessionService {
         )?;
 
         if status == ThreadStatus::Working {
-            let _ = handle.interrupt(active_turn_id.as_deref());
+            self.inner
+                .interrupt_for_steer(thread_id, &handle, active_turn_id.as_deref());
         } else if is_steer_drainable_status(status) {
             self.inner.maybe_drain_pending_steer(thread_id);
         }
@@ -456,6 +471,7 @@ impl ThreadSessionService {
                 .cloned()
                 .ok_or_else(|| format!("Follow-up item {id} not found."))?
         };
+        self.reopen_retired_session(thread_id)?;
 
         let mut steer_payload = Map::new();
         steer_payload.insert("threadId".to_owned(), json!(thread_id));
@@ -524,6 +540,13 @@ impl ThreadSessionService {
     pub(super) fn resume_thread_follow_ups(&self, payload: &Value) -> Result<(), String> {
         let thread_id = req_str(payload, "threadId")?;
         self.assert_unowned(thread_id)?;
+        if !lock_unpoisoned(&self.inner.state)
+            .follow_up_queues
+            .contains_key(thread_id)
+        {
+            return Ok(());
+        }
+        self.reopen_retired_session(thread_id)?;
         let queue_event = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let Some(queue) = guard.follow_up_queues.get_mut(thread_id) else {
@@ -538,6 +561,17 @@ impl ThreadSessionService {
         };
         self.inner.events.publish(queue_event);
         self.inner.maybe_drain_follow_up_queue(thread_id);
+        Ok(())
+    }
+
+    /// A Stop can end the provider session while messages still wait.
+    fn reopen_retired_session(&self, thread_id: &str) -> Result<(), String> {
+        let live = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .contains_key(thread_id);
+        if !live {
+            self.ensure_thread_running(&json!({ "threadId": thread_id }))?;
+        }
         Ok(())
     }
 
@@ -560,6 +594,7 @@ impl ThreadSessionInner {
             };
             if session.presentation_mode != PresentationMode::Gui
                 || !is_steer_drainable_status(session.status)
+                || session.interrupting.is_some()
             {
                 return;
             }
@@ -650,18 +685,7 @@ impl ThreadSessionInner {
             &slot.config,
             input.segments.as_ref(),
         ) {
-            self.requeue_follow_up(
-                thread_id,
-                QueuedFollowUpItem {
-                    id: format!("follow-up-{}", Uuid::new_v4()),
-                    prompt: slot.prompt,
-                    segments: slot.segments,
-                    config: slot.config,
-                    client_context: slot.client_context,
-                    staged_at: slot.staged_at,
-                    user_message_item_id: slot.user_message_item_id,
-                },
-            );
+            self.requeue_follow_up(thread_id, slot.into_queued());
             self.mark_turn_dispatch_failed(thread_id, generation, &turn_id, &err);
         }
     }
@@ -677,6 +701,7 @@ impl ThreadSessionInner {
                     )
                     && s.pending_steer.is_none()
                     && s.active_turn_id.is_none()
+                    && s.interrupting.is_none()
                     && s.structured_handle.is_some()
             });
             if !can_drain {
@@ -810,7 +835,7 @@ impl ThreadSessionInner {
 
     /// Returns a message that never reached the provider to the head of the
     /// queue and holds it there. A closed thread gets nothing back.
-    fn requeue_follow_up(&self, thread_id: &str, item: QueuedFollowUpItem) {
+    pub(super) fn requeue_follow_up(&self, thread_id: &str, item: QueuedFollowUpItem) {
         let event = {
             let mut guard = lock_unpoisoned(&self.state);
             if !guard.sessions.contains_key(thread_id)

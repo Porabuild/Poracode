@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use poracode_custody::ExecutionGeneration;
@@ -63,6 +64,7 @@ mod launch_mcp;
 mod launch_profile;
 mod provider_sink;
 mod retire;
+mod stop;
 mod subagent_routing;
 mod terminal_io;
 mod terminal_session_ref;
@@ -287,6 +289,7 @@ struct LiveThreadSession {
     active_turn_id: Option<String>,
     last_completed_event_turn_id: Option<String>,
     pending_steer: Option<PendingSteerSlot>,
+    interrupting: Option<stop::PendingInterrupt>,
     structured_handle: Option<Arc<dyn ProviderSessionHandle>>,
     terminal: Option<TerminalRuntimeState>,
     pending_requests: BTreeMap<String, PendingServerRequest>,
@@ -440,6 +443,10 @@ struct SessionsState {
     subagents: SubagentSubscriptionState,
     /// Threads whose running turn has a newly painted user message.
     message_boundaries: HashSet<String>,
+    /// Threads stopped while their session was still opening.
+    stopped_starts: HashSet<String>,
+    /// Replaces the default wait for an interrupt to be confirmed.
+    interrupt_deadline: Option<Duration>,
 }
 
 impl SessionsState {
@@ -498,9 +505,11 @@ struct AgentStartGuard<'a>(&'a ThreadSessionInner, String);
 
 impl Drop for AgentStartGuard<'_> {
     fn drop(&mut self) {
-        lock_unpoisoned(&self.0.state)
-            .pending_starts
-            .remove(&self.1);
+        {
+            let mut state = lock_unpoisoned(&self.0.state);
+            state.pending_starts.remove(&self.1);
+            state.stopped_starts.remove(&self.1);
+        }
         self.0.agent_started.notify_all();
     }
 }

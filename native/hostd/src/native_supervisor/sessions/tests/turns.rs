@@ -255,3 +255,151 @@ fn a_queued_turn_carries_the_context_it_was_sent_with() {
     assert!(delivered.contains("- tab_id: 7"));
     assert_eq!(user_rows(&h, "t"), ["first", "look"]);
 }
+
+fn interrupt(h: &Harness, id: &str) {
+    h.service
+        .dispatch("interruptThread", &json!({"threadId":id}))
+        .expect("interrupt");
+}
+
+fn closed(handle: &MockProviderHandle) -> bool {
+    handle
+        .calls()
+        .iter()
+        .any(|call| matches!(call, RecordedCall::Close))
+}
+
+fn set_deadline(h: &Harness, deadline: std::time::Duration) {
+    lock_unpoisoned(&h.service.inner.state).interrupt_deadline = Some(deadline);
+}
+
+fn live(h: &Harness, id: &str) -> bool {
+    lock_unpoisoned(&h.service.inner.state)
+        .sessions
+        .contains_key(id)
+}
+
+/// Blocks until the host publishes a matching event.
+fn wait_for(h: &Harness, matches: impl Fn(&Value) -> bool) {
+    loop {
+        let message =
+            h.rx.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("event");
+        if let BusMessage::Shared(_, event) | BusMessage::Desktop(_, event) = message
+            && matches(&event)
+        {
+            return;
+        }
+    }
+}
+
+#[test]
+fn an_unconfirmed_stop_closes_the_session() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    set_deadline(&h, std::time::Duration::ZERO);
+    h.drain_events();
+    interrupt(&h, "t");
+    wait_for(&h, |event| {
+        event["type"] == "thread-state" && event["status"] == "inactive"
+    });
+    assert!(!live(&h, "t"));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !closed(&handle) {
+        assert!(std::time::Instant::now() < until, "not closed");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_message_waiting_on_an_unconfirmed_stop_is_queued() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    set_deadline(&h, std::time::Duration::from_secs(3600));
+    interrupt(&h, "t");
+    send(&h, "sendThreadInput", "t", "next");
+    set_deadline(&h, std::time::Duration::ZERO);
+    h.drain_events();
+    h.service.inner.watch_interrupt("t");
+    wait_for(&h, |event| event["type"] == "thread-follow-up-queue");
+
+    assert!(!live(&h, "t"));
+    assert_eq!(queued_prompts(&h, "t"), ["next"]);
+    assert_eq!(queue(&h, "t")["paused"], true);
+    assert_eq!(started(&handle), ["first"]);
+}
+
+#[test]
+fn a_confirmed_stop_keeps_the_session() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    set_deadline(&h, std::time::Duration::from_secs(3600));
+    interrupt(&h, "t");
+    send(&h, "sendThreadInput", "t", "next");
+    assert_eq!(started(&handle), ["first"], "held until the stop lands");
+
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "state":"cancelled"}));
+    assert_eq!(started(&handle), ["first", "next"]);
+    assert!(
+        lock_unpoisoned(&h.service.inner.state).sessions["t"]
+            .interrupting
+            .is_none()
+    );
+    assert!(!closed(&handle));
+}
+
+#[test]
+fn a_stop_that_retires_the_provider_keeps_the_queue_usable() {
+    let h = harness();
+    lock_unpoisoned(&h.backend.next_state).stop_retires_session = true;
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"P", "location":{"kind":"posix", "path":"/tmp/p"},
+            "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0,
+        &h.events,
+    )
+    .expect("project");
+    let handle = chat(&h, "t");
+    h.db.upsert_thread(
+        &json!({"id":"t", "projectId":"p", "title":"T", "agentKind":"mock-acp",
+            "config":{}, "status":"idle", "attention":"none", "canResumeWithConfig":true,
+            "archived":false, "done":false, "starred":false, "presentationMode":"gui",
+            "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0,
+        &h.events,
+    )
+    .expect("thread");
+    send(&h, "queueThreadFollowUp", "t", "later");
+
+    interrupt(&h, "t");
+    assert!(closed(&handle));
+    assert!(!live(&h, "t"));
+    assert_eq!(queued_prompts(&h, "t"), ["later"]);
+
+    h.service
+        .dispatch("resumeThreadFollowUps", &json!({"threadId":"t"}))
+        .expect("resume");
+    assert_eq!(started(&h.backend.latest_handle()), ["later"]);
+}
+
+#[test]
+fn stop_while_the_session_opens_withholds_the_first_prompt() {
+    let h = harness();
+    let service = ThreadSessionService {
+        inner: Arc::clone(&h.service.inner),
+        owns_sessions: false,
+    };
+    *lock_unpoisoned(&h.backend.on_open) = Some(Box::new(move || {
+        service
+            .dispatch("interruptThread", &json!({"threadId":"t"}))
+            .expect("interrupt");
+    }));
+    let error = h
+        .service
+        .dispatch("startThread", &gui_start_payload("t", "mock-acp", "first"))
+        .expect_err("stopped");
+    assert!(error.contains("stopped before the prompt"), "{error}");
+    assert!(started(&h.backend.latest_handle()).is_empty());
+}

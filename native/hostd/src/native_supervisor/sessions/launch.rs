@@ -404,7 +404,7 @@ impl ThreadSessionService {
         match presentation_mode {
             PresentationMode::Gui => {
                 let replacing = self.has_session(&thread_id) || has_provider_switch;
-                if !self.retire_thread_runtime(&thread_id)? {
+                if !self.retire_for_replacement(&thread_id, has_provider_switch)? {
                     return Err("Previous thread execution retirement was not confirmed."
                         .to_owned()
                         .into());
@@ -681,6 +681,7 @@ impl ThreadSessionService {
             active_turn_id: None,
             last_completed_event_turn_id: None,
             pending_steer: None,
+            interrupting: None,
             structured_handle: None,
             terminal: None,
             pending_requests: BTreeMap::new(),
@@ -789,6 +790,14 @@ impl ThreadSessionService {
         let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
         let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
         if has_sendable {
+            if lock_unpoisoned(&self.inner.state)
+                .stopped_starts
+                .remove(&thread_id)
+            {
+                return Err("Thread was stopped before the prompt was delivered."
+                    .to_owned()
+                    .into());
+            }
             let user_item_id = payload
                 .get("userMessageItemId")
                 .and_then(Value::as_str)
@@ -1139,6 +1148,7 @@ impl ThreadSessionService {
             active_turn_id: None,
             last_completed_event_turn_id: None,
             pending_steer: None,
+            interrupting: None,
             structured_handle: None,
             terminal: Some(TerminalRuntimeState {
                 initial_submission,

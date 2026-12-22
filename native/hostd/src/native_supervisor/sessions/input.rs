@@ -32,6 +32,7 @@ impl ThreadSessionService {
             pty_handle,
             structured_handle,
             provider_id,
+            interrupting,
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let starting = guard.pending_starts.contains_key(thread_id);
@@ -65,6 +66,7 @@ impl ThreadSessionService {
                     .and_then(TerminalRuntimeState::input),
                 session.structured_handle.clone(),
                 session.provider_id.clone(),
+                session.interrupting.is_some(),
             )
         };
 
@@ -134,11 +136,12 @@ impl ThreadSessionService {
                 client_context.cloned(),
                 user_item_id,
             )?;
-            let _ = handle.interrupt(active_turn_id.as_deref());
+            self.inner
+                .interrupt_for_steer(thread_id, &handle, active_turn_id.as_deref());
             return Ok(());
         }
 
-        if has_pending_steer {
+        if has_pending_steer || interrupting {
             let user_item_id = payload
                 .get("userMessageItemId")
                 .and_then(Value::as_str)
@@ -348,6 +351,19 @@ impl ThreadSessionService {
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let queue_ev = guard.pause_follow_ups(thread_id);
+            if guard.pending_starts.contains_key(thread_id)
+                && guard.sessions.get(thread_id).is_none_or(|session| {
+                    session.presentation_mode == PresentationMode::Gui
+                        && session.active_turn_id.is_none()
+                })
+            {
+                guard.stopped_starts.insert(thread_id.to_owned());
+                drop(guard);
+                if let Some(qev) = queue_ev {
+                    self.inner.events.publish(qev);
+                }
+                return Ok(());
+            }
 
             let Some(session) = guard.sessions.get_mut(thread_id) else {
                 drop(guard);
@@ -382,6 +398,9 @@ impl ThreadSessionService {
                 session.status,
                 ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
             ) {
+                if structured.is_some() {
+                    session.interrupting = Some(stop::PendingInterrupt::new(active_turn.clone()));
+                }
                 session.status = ThreadStatus::Idle;
                 session.attention = ThreadAttention::None;
                 let _ = self.inner.sessions_registry.update_state(
@@ -418,9 +437,16 @@ impl ThreadSessionService {
             self.inner.publish_thread_state(&ev);
         }
 
-        let _ = generation;
         if let Some(handle) = structured_handle {
-            handle.interrupt(active_turn_id.as_deref())?;
+            if handle.stop_retires_session() {
+                self.inner.close_stopped_session(thread_id, generation);
+                return Ok(());
+            }
+            self.inner.watch_interrupt(thread_id);
+            if let Err(error) = handle.interrupt(active_turn_id.as_deref()) {
+                self.inner.forget_interrupt(thread_id);
+                return Err(error);
+            }
         } else if let Some(pty) = pty_handle {
             pty.write_input(b"\x03")?;
         }

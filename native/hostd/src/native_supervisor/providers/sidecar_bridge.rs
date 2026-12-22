@@ -338,6 +338,12 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         true
     }
 
+    /// Claude's CLI process can keep background work running after an
+    /// interrupt, so Stop retires it and the next message resumes.
+    fn stop_retires_session(&self) -> bool {
+        self.provider_id == "claude"
+    }
+
     fn steer_turn(
         &self,
         turn_id: &str,
