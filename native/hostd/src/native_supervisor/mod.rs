@@ -255,10 +255,21 @@ impl NativeSupervisor {
             mcp = mcp.with_settings(Arc::clone(auth));
         }
         let mcp = Arc::new(mcp);
-        let skills_plugins = Arc::new(SkillsPluginsService::new(
-            base_dir.clone(),
-            Arc::clone(&events),
-        ));
+        let skills_plugins = Arc::new(
+            SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events))
+                .with_installed_plugins({
+                    let (settings, db) = (settings.clone(), Arc::clone(&db));
+                    move || {
+                        crate::settings_authority::read_compat_shared_object(
+                            settings.as_deref(),
+                            Some(&db),
+                        )
+                        .map_or(serde_json::Value::Null, |(mut settings, _)| {
+                            settings["installedPlugins"].take()
+                        })
+                    }
+                }),
+        );
         let mut detection_usage =
             DetectionUsageService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {

@@ -8,6 +8,9 @@ use serde_json::Value;
 
 use super::super::providers::skill_support::{SKILL_SUPPORT, SkillRoot, skill_support};
 use super::super::wsl::{to_wsl_unc_path, validate_distro_name};
+use crate::native_supervisor::git_workspace::strip_windows_verbatim;
+
+const BUILT_IN_SUFFIX: &str = "-built-in";
 
 type HostVariable = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// A distro's home as this process reaches it and as the distro names it.
@@ -194,6 +197,33 @@ pub(super) struct Environment {
     poracode_global: Folder,
 }
 
+/// Who owns the skills of a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Origin {
+    Managed,
+    External,
+    /// Installed by a provider for itself.
+    BuiltIn,
+    /// Shipped with this app.
+    Bundled,
+    Plugin,
+}
+
+impl Origin {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::External => "external",
+            Self::BuiltIn | Self::Bundled => "built-in",
+            Self::Plugin => "plugin",
+        }
+    }
+}
+
+/// Id and label of the section a client shows a skill in.
+type Group = (&'static str, &'static str);
+const PORACODE_GROUP: Group = ("poracode", "Poracode");
+
 /// One folder to scan for skills.
 #[derive(Debug)]
 pub(super) struct LocatedRoot {
@@ -202,7 +232,60 @@ pub(super) struct LocatedRoot {
     pub(super) provider_label: &'static str,
     pub(super) scope: &'static str,
     pub(super) availability: Option<&'static str>,
-    pub(super) managed: bool,
+    pub(super) origin: Origin,
+    pub(super) group: Group,
+}
+
+impl LocatedRoot {
+    fn read_only(
+        folder: Folder,
+        provider_id: &'static str,
+        provider_label: &'static str,
+        origin: Origin,
+        group: Group,
+    ) -> Self {
+        Self {
+            folder,
+            provider_id,
+            provider_label,
+            scope: "global",
+            availability: None,
+            origin,
+            group,
+        }
+    }
+
+    pub(super) fn bundled(path: PathBuf) -> Self {
+        Self::read_only(
+            Folder::host(strip_windows_verbatim(&path)),
+            "poracode-built-in",
+            "Poracode built-ins",
+            Origin::Bundled,
+            PORACODE_GROUP,
+        )
+    }
+
+    pub(super) fn plugin(folder: Folder) -> Self {
+        Self::read_only(
+            folder,
+            "plugin",
+            "Plugin",
+            Origin::Plugin,
+            ("plugin", "Plugin"),
+        )
+    }
+
+    /// Whether the user may switch, or delete, a skill of this folder.
+    pub(super) fn changeable(&self) -> bool {
+        matches!(self.origin, Origin::Managed | Origin::External)
+    }
+
+    /// The id of the provider folder this one is, or is inside of.
+    pub(super) fn root_id(&self) -> &str {
+        self.provider_id
+            .strip_suffix(BUILT_IN_SUFFIX)
+            .unwrap_or(self.provider_id)
+    }
 }
 
 impl Environment {
@@ -293,26 +376,9 @@ impl Environment {
             if self.scope_base(scope).is_none() {
                 continue;
             }
-            let project = scope == "project";
             for (availability, provider_id, provider_label) in [
-                (
-                    "shared",
-                    "poracode-shared",
-                    if project {
-                        "Shared (.agents/skills)"
-                    } else {
-                        "Shared (~/.agents/skills)"
-                    },
-                ),
-                (
-                    "poracode",
-                    "poracode",
-                    if project {
-                        "Poracode (.poracode/skills)"
-                    } else {
-                        "Poracode (~/.poracode/skills)"
-                    },
-                ),
+                ("shared", "agents", "Shared agents"),
+                ("poracode", "poracode", "Poracode only"),
             ] {
                 if let Ok(folder) = self.managed_root(scope, availability) {
                     push(LocatedRoot {
@@ -321,21 +387,36 @@ impl Environment {
                         provider_label,
                         scope,
                         availability: Some(availability),
-                        managed: true,
+                        origin: Origin::Managed,
+                        group: PORACODE_GROUP,
                     });
                 }
             }
-            for root in supports.iter().flat_map(|support| support.roots) {
-                if let Some(folder) = self.provider_root(root, scope, &variable) {
-                    push(LocatedRoot {
-                        folder,
-                        provider_id: root.id,
-                        provider_label: root.label,
-                        scope,
-                        availability: None,
-                        managed: false,
-                    });
+            for (support, root) in supports
+                .iter()
+                .flat_map(|support| support.roots.iter().map(move |root| (support, root)))
+            {
+                let Some(folder) = self.provider_root(root, scope, &variable) else {
+                    continue;
+                };
+                let located = |folder, provider_id, provider_label, origin| LocatedRoot {
+                    folder,
+                    provider_id,
+                    provider_label,
+                    scope,
+                    availability: None,
+                    origin,
+                    group: (support.kind, support.label()),
+                };
+                if let Some(built_in) = &root.built_in {
+                    push(located(
+                        folder.join(built_in.path),
+                        built_in.id,
+                        built_in.label,
+                        Origin::BuiltIn,
+                    ));
                 }
+                push(located(folder, root.id, root.label, Origin::External));
             }
         }
         out

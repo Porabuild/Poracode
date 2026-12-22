@@ -462,8 +462,10 @@ impl ThreadSessionService {
         let skill_location = super::skill_prompts::skill_location(payload, &cwd);
         self.prepare_skills(&agent_kind, &skill_location, payload, instance.as_ref());
         let segments = self.launch_skill_segments(
+            &thread_id,
             &agent_kind,
             &skill_location,
+            &config,
             presentation_mode == PresentationMode::Terminal,
             segments,
         );

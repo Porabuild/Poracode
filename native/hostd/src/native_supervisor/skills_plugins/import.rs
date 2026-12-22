@@ -11,6 +11,7 @@ use poracode_supervisor::skills_scanner::SKILL_FILE_NAME;
 use serde_json::{Value, json};
 
 use super::super::skill_entries::{DISABLED_DIR, SkillEntry, install};
+use super::roots::Origin;
 use super::{
     Environment, SkillsPluginsService, copy_dir_safely, plugin_link_or_reparse,
     read_skill_frontmatter, validate_skill_file,
@@ -69,7 +70,7 @@ impl SkillsPluginsService {
             .roots(None, self.hosts.variable.as_ref())
             .iter()
             .find(|root| SkillEntry::find(&source, &root.folder.path).is_some())
-            .is_some_and(|root| !root.managed);
+            .is_some_and(|root| root.origin == Origin::External);
         if !external {
             return Err(
                 "Only skills discovered in an external provider folder can be imported.".to_owned(),
@@ -133,14 +134,14 @@ impl SkillsPluginsService {
 }
 
 #[cfg(unix)]
-fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+pub(super) fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
 /// Most Windows accounts may not create symlinks, but anyone can create a
 /// junction, which only `cmd` offers.
 #[cfg(windows)]
-fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+pub(super) fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // `cmd` reads a forward slash as the start of a switch.
@@ -164,7 +165,7 @@ fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 }
 
 /// `canonicalize` for a path that may not exist yet.
-fn resolve_existing(path: &Path) -> PathBuf {
+pub(super) fn resolve_existing(path: &Path) -> PathBuf {
     path.ancestors()
         .find_map(|ancestor| {
             let resolved = fs::canonicalize(ancestor).ok()?;

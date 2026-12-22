@@ -514,7 +514,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     fs::create_dir_all(&staged_plugins).unwrap();
     fs::create_dir_all(staged_exe.parent().unwrap()).unwrap();
     assert_eq!(
-        trusted_bundled_plugins_dir(Some(&staged_exe), None),
+        trusted_bundled_dir(Some(&staged_exe), None, "plugins"),
         Some(staged_plugins.canonicalize().expect("plugins"))
     );
     let bundle = tmp.path().join("Poracode.app/Contents/Resources");
@@ -522,15 +522,15 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     let bundle_exe = bundle.join("hostd/darwin-universal/poracode-hostd");
     fs::create_dir_all(&bundle_plugins).unwrap();
     assert_eq!(
-        trusted_bundled_plugins_dir(Some(&bundle_exe), None),
+        trusted_bundled_dir(Some(&bundle_exe), None, "plugins"),
         cfg!(target_os = "macos").then(|| bundle_plugins.canonicalize().unwrap())
     );
 
     let bin_exe = staged_root.join("bin/poracode-hostd");
     fs::create_dir_all(bin_exe.parent().unwrap()).unwrap();
-    assert_eq!(trusted_bundled_plugins_dir(Some(&bin_exe), None), None);
+    assert_eq!(trusted_bundled_dir(Some(&bin_exe), None, "plugins"), None);
     assert_eq!(
-        trusted_bundled_plugins_dir(None, Some(&staged_plugins)),
+        trusted_bundled_dir(None, Some(&staged_plugins), "plugins"),
         Some(staged_plugins.canonicalize().expect("plugins"))
     );
 
@@ -538,11 +538,11 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     let cwd_plugins = cwd_root.join("resources/plugins");
     fs::create_dir_all(&cwd_plugins).unwrap();
     assert_eq!(
-        trusted_bundled_plugins_dir(Some(&cwd_root.join("bin/poracode-hostd")), None),
+        trusted_bundled_dir(Some(&cwd_root.join("bin/poracode-hostd")), None, "plugins"),
         None
     );
     assert_eq!(
-        trusted_bundled_plugins_dir(None, Some(Path::new("resources/plugins"))),
+        trusted_bundled_dir(None, Some(Path::new("resources/plugins")), "plugins"),
         None
     );
 
@@ -739,35 +739,37 @@ fn skills_manager_smoke_sequence_round_trips() {
     assert_eq!(imported_external["enabled"], true);
     assert_eq!(imported_external["importState"], "already-imported");
 
-    // A provider reads its own folder, so its skills cannot be switched here.
-    let refused = svc
-        .dispatch(
+    // Switching it off takes it out of the folder its provider reads.
+    let toggle = |path: &Value, enabled: bool| {
+        svc.dispatch(
             "setSkillEnabled",
-            &json!({
-                "absolutePath": imported_external["absolutePath"],
-                "enabled": false,
-                "projectLocation": project_loc,
-            }),
+            &json!({ "absolutePath": path, "enabled": enabled, "projectLocation": project_loc }),
         )
-        .expect_err("external skill toggle");
-    assert!(refused.contains("managed by its provider"), "{refused}");
+        .expect("external skill toggle");
+    };
+    assert_eq!(imported_external["mutable"], true);
+    toggle(&imported_external["absolutePath"], false);
+    assert!(!external_skill_dir.exists());
+    let off = svc
+        .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
+        .expect("scan with an external skill off")["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "smoke-external" && s["origin"] == "external")
+        .cloned()
+        .expect("disabled external skill listed");
+    assert_eq!(off["enabled"], false);
+    toggle(&off["absolutePath"], true);
     assert!(external_skill_dir.join("SKILL.md").is_file());
 
-    // A state an earlier version saved for it can still be cleared.
+    // A state an earlier version saved instead of moving the skill is cleared.
     let saved = BTreeSet::from([imported_external["absolutePath"]
         .as_str()
         .unwrap()
         .to_owned()]);
     svc.write_disabled_skill_paths(&saved).expect("saved state");
-    svc.dispatch(
-        "setSkillEnabled",
-        &json!({
-            "absolutePath": imported_external["absolutePath"],
-            "enabled": true,
-            "projectLocation": project_loc,
-        }),
-    )
-    .expect("clear saved state");
+    toggle(&imported_external["absolutePath"], true);
     assert!(svc.read_disabled_skill_paths().is_empty());
 
     // Modify managed copy to verify conflict detection

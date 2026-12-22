@@ -40,6 +40,15 @@ pub(crate) struct SkillRoot {
     pub(crate) project: Option<&'static str>,
     /// Environment variable that moves the global folder, and the path below it.
     pub(crate) global_env: Option<(&'static str, &'static str)>,
+    /// Where the provider installs skills of its own inside this folder.
+    pub(crate) built_in: Option<BuiltInSkills>,
+}
+
+pub(crate) struct BuiltInSkills {
+    pub(crate) path: &'static str,
+    /// The folder's id followed by `-built-in`.
+    pub(crate) id: &'static str,
+    pub(crate) label: &'static str,
 }
 
 pub(crate) struct SkillSupport {
@@ -47,11 +56,23 @@ pub(crate) struct SkillSupport {
     pub(crate) invocation: Invocation,
     /// Frontmatter key that, set to `false`, makes a skill a plain request.
     pub(crate) plain_request_key: Option<&'static str>,
+    /// The provider prefers a user's skill to a project's of the same name.
+    pub(crate) user_skills_first: bool,
     /// Folders the provider reads itself, in precedence order.
     pub(crate) roots: &'static [SkillRoot],
     /// Folders Poracode copies its shared skills into, because the provider does
     /// not read `.agents/skills`.
     pub(crate) projection_roots: &'static [SkillRoot],
+}
+
+impl SkillSupport {
+    /// The provider's name, taken from the first folder that is its own.
+    pub(crate) fn label(&self) -> &'static str {
+        self.roots
+            .iter()
+            .find(|root| root.id != AGENTS.id)
+            .map_or(self.kind, |root| root.label)
+    }
 }
 
 /// The support of a provider or provider profile (`name:profile`).
@@ -75,6 +96,7 @@ const fn root(
         global,
         project,
         global_env,
+        built_in: None,
     }
 }
 
@@ -87,6 +109,7 @@ const fn support(
         kind,
         invocation,
         plain_request_key: None,
+        user_skills_first: false,
         roots,
         projection_roots: &[],
     }
@@ -106,13 +129,20 @@ const CLAUDE: SkillRoot = root(
     Some(".claude/skills"),
     Some(("CLAUDE_CONFIG_DIR", "skills")),
 );
-const CODEX: SkillRoot = root(
-    "codex",
-    "Codex",
-    Some(".codex/skills"),
-    None,
-    Some(("CODEX_HOME", "skills")),
-);
+const CODEX: SkillRoot = SkillRoot {
+    built_in: Some(BuiltInSkills {
+        path: ".system",
+        id: "codex-built-in",
+        label: "Codex built-ins",
+    }),
+    ..root(
+        "codex",
+        "Codex",
+        Some(".codex/skills"),
+        None,
+        Some(("CODEX_HOME", "skills")),
+    )
+};
 const ANTIGRAVITY_GLOBAL: SkillRoot = root(
     "antigravity",
     "Antigravity",
@@ -137,23 +167,25 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
             "antigravity",
             Prompt,
             &[
+                ANTIGRAVITY_GLOBAL,
+                AGENTS,
                 root(
                     "antigravity",
                     "Antigravity",
-                    Some(".gemini/config/skills"),
+                    None,
                     Some(".agent/skills"),
                     None,
                 ),
-                AGENTS,
             ],
         )
     },
     SkillSupport {
         plain_request_key: Some("user-invocable"),
+        user_skills_first: true,
         projection_roots: &[CLAUDE],
         ..support("claude", Slash, &[CLAUDE])
     },
-    support("codex", Dollar, &[CODEX, AGENTS]),
+    support("codex", Dollar, &[AGENTS, CODEX]),
     support(
         "commandcode",
         Slash,
@@ -179,8 +211,8 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
                 Some(".github/skills"),
                 Some(("COPILOT_HOME", "skills")),
             ),
-            root("claude", "Claude", None, Some(".claude/skills"), None),
             AGENTS,
+            root("claude", "Claude", None, Some(".claude/skills"), None),
         ],
     ),
     support(
@@ -259,6 +291,7 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
         "gemini",
         Prompt,
         &[
+            AGENTS,
             root(
                 "gemini",
                 "Gemini",
@@ -266,7 +299,6 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
                 Some(".gemini/skills"),
                 Some(("GEMINI_CLI_HOME", ".gemini/skills")),
             ),
-            AGENTS,
         ],
     ),
     support(
@@ -280,8 +312,8 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
                 Some(".grok/skills"),
                 Some(("GROK_HOME", "skills")),
             ),
-            CLAUDE,
             AGENTS,
+            CLAUDE,
         ],
     ),
     support(
@@ -331,8 +363,8 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
                 Some(".opencode/skill"),
                 Some(("OPENCODE_CONFIG_DIR", "skill")),
             ),
-            CLAUDE,
             AGENTS,
+            CLAUDE,
         ],
     ),
     support(
