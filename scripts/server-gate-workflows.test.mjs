@@ -189,25 +189,59 @@ void test("setup caches the pinned Bun binary and only the requested npm downloa
   assert.equal(action.inputs["registry-cache"].default, "npm");
   const caches = action.runs.steps.filter((step) => step.uses?.startsWith("actions/cache"));
   assert.equal(caches.length, 4);
-  for (const [prefix, path, key, when] of [
-    ["bun", "${{ runner.temp }}/poracode-bun", "${{ steps.bun-version.outputs.version }}", ""],
+  for (const [prefix, path, key] of [
+    ["bun", "${{ runner.temp }}/poracode-bun", "${{ steps.bun-version.outputs.version }}"],
     [
       "registry-npm",
       "${{ steps.registry-cache.outputs.npm }}",
       "${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}",
-      "inputs.registry-cache == 'npm' && ",
     ],
   ]) {
     const pair = caches.filter((step) => step.with.key.startsWith(`${prefix}-`));
     const save = pair.find((step) => step.uses.startsWith("actions/cache@"));
     const restore = pair.find((step) => step.uses.startsWith("actions/cache/restore@"));
-    assert.equal(save.if, `${when}github.ref == 'refs/heads/master'`);
-    assert.equal(restore.if, `${when}github.ref != 'refs/heads/master'`);
+    const npm = prefix === "registry-npm";
+    assert.equal(
+      save.if,
+      npm
+        ? "inputs.registry-cache == 'npm' && github.ref == 'refs/heads/master' && steps.registry-cache.outputs.arch == runner.arch"
+        : "github.ref == 'refs/heads/master'",
+    );
+    assert.equal(
+      restore.if,
+      npm
+        ? "inputs.registry-cache == 'npm' && (github.ref != 'refs/heads/master' || steps.registry-cache.outputs.arch != runner.arch)"
+        : "github.ref != 'refs/heads/master'",
+    );
     assert.deepEqual(restore.with, save.with);
+    const arch = npm ? "${{ steps.registry-cache.outputs.arch }}" : "${{ runner.arch }}";
     assert.deepEqual(save.with, {
       path,
-      key: `${prefix}-\${{ runner.os }}-\${{ runner.arch }}-${key}`,
+      key: `${prefix}-\${{ runner.os }}-${arch}-${key}`,
     });
+  }
+  const locate = action.runs.steps.find((step) => step.id === "registry-cache");
+  assert.equal(locate.if, "inputs.registry-cache == 'npm'");
+  for (const [os, arch, expected] of [
+    ["macOS", "X64", "ARM64"],
+    ["macOS", "ARM64", "ARM64"],
+    ["Linux", "X64", "X64"],
+    ["Linux", "ARM64", "ARM64"],
+    ["Windows", "X64", "X64"],
+  ]) {
+    const output = execFileSync(
+      "bash",
+      [
+        "-ec",
+        `npm() { echo downloads; }
+        GITHUB_OUTPUT=$(mktemp)
+        trap 'rm -f "$GITHUB_OUTPUT"' EXIT
+        ${locate.run}
+        cat "$GITHUB_OUTPUT"`,
+      ],
+      { encoding: "utf8", env: { ...process.env, RUNNER_OS: os, RUNNER_ARCH: arch } },
+    );
+    assert.equal(output.trim(), `npm=downloads\narch=${expected}`);
   }
   for (const [workflowName, mode] of [
     ["_build.yml", "${{ runner.os == 'Linux' && runner.arch == 'X64' && 'npm' || 'none' }}"],
@@ -791,6 +825,17 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   );
   assert.match(launcher.run, /poracode-cli-qualification\.mjs/u);
   assert.match(launcher.run, /--runtime-tarball/u);
+
+  const provisioning = steps.find((step) => step.name === "Verify CLI provisioning on Windows");
+  assert.match(provisioning.run, /set -euo pipefail/u);
+  const commands = provisioning.run.split("\n").filter((line) => line.includes("vitest run"));
+  assert.equal(commands.length, 2);
+  assert.match(
+    commands[0],
+    /vitest run --retry=0 src\/server\/cliInstallMigration\.windows\.test\.ts$/u,
+  );
+  assert.match(commands[1], /cliServiceInstall\.test\.ts/u);
+  assert.doesNotMatch(commands[1], /cliInstallMigration/u);
 
   // The real-artifact upgrade gate must run in required mode: a missing or
   // non-D4-capable tarball has to fail the leg, never skip to green.

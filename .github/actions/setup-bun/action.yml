@@ -67,14 +67,20 @@ runs:
       if: inputs.registry-cache == 'npm'
       id: registry-cache
       shell: bash
-      run: echo "npm=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+      run: |
+        echo "npm=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+        # Both Mac runners use the same npm download store. Keep the existing
+        # ARM64 writer. Intel installs fetch any missing x64 packages normally.
+        arch="$RUNNER_ARCH"
+        if [[ "$RUNNER_OS" == macOS ]]; then arch=ARM64; fi
+        echo "arch=$arch" >> "$GITHUB_OUTPUT"
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.registry-cache == 'npm' && github.ref == 'refs/heads/master'
+      if: inputs.registry-cache == 'npm' && github.ref == 'refs/heads/master' && steps.registry-cache.outputs.arch == runner.arch
       with:
         path: ${{ steps.registry-cache.outputs.npm }}
-        key: registry-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}
+        key: registry-npm-${{ runner.os }}-${{ steps.registry-cache.outputs.arch }}-${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.registry-cache == 'npm' && github.ref != 'refs/heads/master'
+      if: inputs.registry-cache == 'npm' && (github.ref != 'refs/heads/master' || steps.registry-cache.outputs.arch != runner.arch)
       with:
         path: ${{ steps.registry-cache.outputs.npm }}
-        key: registry-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}
+        key: registry-npm-${{ runner.os }}-${{ steps.registry-cache.outputs.arch }}-${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}
