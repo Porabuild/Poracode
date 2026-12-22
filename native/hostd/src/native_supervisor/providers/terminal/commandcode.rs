@@ -1,8 +1,11 @@
 use super::session::{entries, is_uuid, name};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession,
+    TerminalMcp, TerminalProvider, TerminalSession, mcp::TerminalMcpArgs,
 };
+use crate::native_supervisor::pi_mcp::helper_path;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -18,6 +21,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         "linescouldnotbeparsed",
         "linecouldnotbeparsed",
     ],
+    mcp: Some(mcp),
+    executable: None,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -77,4 +82,35 @@ fn transcript_id(session: &StoredSession) -> Option<&str> {
 
 fn claim(_scope: &SessionScope, session: &StoredSession) -> Option<String> {
     transcript_id(session).map(str::to_owned)
+}
+
+/// A packaged extension connects the servers listed in the environment.
+fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+    let servers: Vec<_> = launch
+        .servers()?
+        .iter()
+        .map(|server| {
+            serde_json::json!({
+                "id": server.id,
+                "name": server.name,
+                "timeoutMs": server.timeout_ms,
+                "disabledTools": server.disabled_tools,
+                "transport": server.transport,
+            })
+        })
+        .collect();
+    if servers.is_empty() {
+        return Ok(Default::default());
+    }
+    let payload = serde_json::json!({ "version": 1, "servers": servers });
+    let encoded = URL_SAFE_NO_PAD.encode(payload.to_string());
+    // Windows caps one environment variable at 32767 characters.
+    if encoded.len() > 32_000 {
+        return Err("Command Code MCP configuration is too large.".to_owned());
+    }
+    let helper = helper_path("commandcode-mcp-mod.mjs")?;
+    Ok((
+        vec!["--mod".to_owned(), helper],
+        [("PORACODE_COMMANDCODE_MCP".to_owned(), encoded)].into(),
+    ))
 }

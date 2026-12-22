@@ -213,3 +213,16 @@ fn a_session_stored_just_before_exit_is_still_learned() {
     let (h, _cli, _home, payload) = storing_provider("", "");
     learns_the_stored_id(&h, &payload);
 }
+
+#[test]
+fn saved_mcp_servers_reach_a_terminal_cli() {
+    let (h, cli) = fake_provider("qoder");
+    create_thread(&h, "with-mcp", "qoder");
+    let server = json!({"id":"docs", "name":"docs", "enabled":true,
+        "transport":{"type":"stdio", "command":"docs-server", "args":[]}});
+    h.db.update_shared_settings(&json!({ "mcpServers": [server] }), None, &h.events)
+        .expect("settings");
+    h.run_terminal(&start_payload("with-mcp", "qoder", json!({})));
+    let args = cli.args();
+    assert!(args.contains("--mcp-config"), "{args}");
+}

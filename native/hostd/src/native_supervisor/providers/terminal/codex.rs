@@ -1,14 +1,17 @@
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession,
+    TerminalMcp, TerminalProvider, TerminalSession, mcp::TerminalMcpArgs,
 };
 use crate::native_supervisor::providers::codex_context_tokens;
+use crate::native_supervisor::terminal_mcp;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Stored(SessionStore { list, claim }),
     invalid_resume: &[],
+    mcp: Some(mcp),
+    executable: None,
 };
 
 const DEFAULT_CONTEXT_WINDOW: u32 = 400_000;
@@ -76,4 +79,8 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
         .as_str()
         .filter(|_| interactive)
         .map(str::to_owned)
+}
+
+fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+    terminal_mcp::prepare(launch.users, launch.builtins, launch.files)
 }

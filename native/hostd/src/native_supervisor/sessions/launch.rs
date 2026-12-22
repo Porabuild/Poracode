@@ -325,7 +325,8 @@ impl ThreadSessionService {
         let mut mcp = LaunchMcp::default();
         if let Ok(plan) = &launch_plan
             && (presentation_mode == PresentationMode::Gui
-                || matches!(plan.provider_id.as_str(), "codex" | "claude" | "pi"))
+                || super::super::providers::terminal_provider(&plan.provider_id)
+                    .is_some_and(|terminal| terminal.mcp.is_some()))
         {
             let wsl = payload["projectLocation"]["kind"] == "wsl"
                 || config["executionEnvironment"]["kind"] == "wsl";
@@ -434,7 +435,8 @@ impl ThreadSessionService {
                 let provider = resolved_plan
                     .as_ref()
                     .map_or("", |plan| plan.provider_id.as_str());
-                let terminal_mcp = TerminalMcpLaunch::prepare(provider, mcp)?;
+                let command = terminal_command(resolved_plan.as_ref(), provider, payload);
+                let terminal_mcp = TerminalMcpLaunch::prepare(provider, &command, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
                     return Err("Previous thread execution retirement was not confirmed."
                         .to_owned()
@@ -839,24 +841,7 @@ impl ThreadSessionService {
             .map(|p| p.lane)
             .unwrap_or(RuntimeLane::Acp);
 
-        let mut command = payload
-            .get("commandOverride")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                resolved_plan
-                    .as_ref()
-                    .and_then(|p| p.manifest.as_ref())
-                    .map(|m| m.binary.clone())
-                    .filter(|b| !b.is_empty())
-            })
-            .or_else(|| {
-                super::super::detection_usage::find_detection_spec(&provider_id)
-                    .and_then(|spec| spec.binaries.first().copied())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| provider_id.clone());
+        let mut command = terminal_command(resolved_plan.as_ref(), &provider_id, payload);
         let mut profile_env = BTreeMap::new();
         let mut profile_args = Vec::new();
         let mut instance_args = Vec::new();
@@ -1000,6 +985,11 @@ impl ThreadSessionService {
             .or_insert_with(|| "xterm-256color".to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
+        if let Some(substitute) = terminal.and_then(|terminal| terminal.executable) {
+            let resolved = super::super::binary_exec::resolve_binary(&command)
+                .unwrap_or_else(|| command.clone().into());
+            command = substitute(resolved).to_string_lossy().into_owned();
+        }
         let wsl_command = if provider_id == "codex" {
             super::super::providers::codex_wsl_command(
                 &payload["projectLocation"],
@@ -1593,4 +1583,28 @@ impl ThreadSessionService {
             on_error: None,
         }
     }
+}
+
+/// The CLI a terminal runs, unless a provider profile names another.
+fn terminal_command(
+    plan: Option<&RuntimeLaunchPlan>,
+    provider_id: &str,
+    payload: &Value,
+) -> String {
+    payload
+        .get("commandOverride")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            plan.and_then(|p| p.manifest.as_ref())
+                .map(|m| m.binary.clone())
+                .filter(|b| !b.is_empty())
+        })
+        .or_else(|| {
+            super::super::detection_usage::find_detection_spec(provider_id)
+                .and_then(|spec| spec.binaries.first().copied())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| provider_id.to_owned())
 }

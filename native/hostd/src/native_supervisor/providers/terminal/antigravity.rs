@@ -12,6 +12,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         "invalidconversation",
         "nosuchconversation",
     ],
+    mcp: None,
+    executable: None,
 };
 
 /// Display names saved by older builds, with the slug `--model` expects.

@@ -1,5 +1,6 @@
 //! MCP servers for one launch.
 
+use super::super::providers::{TerminalMcp, terminal_provider};
 use super::*;
 
 pub(super) fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
@@ -31,7 +32,12 @@ pub(super) struct TerminalMcpLaunch {
 }
 
 impl TerminalMcpLaunch {
-    pub(super) fn prepare(provider: &str, mut mcp: LaunchMcp) -> Result<Self, String> {
+    /// `command` is the CLI about to be launched.
+    pub(super) fn prepare(
+        provider: &str,
+        command: &str,
+        mut mcp: LaunchMcp,
+    ) -> Result<Self, String> {
         let mut launch = Self {
             access: mcp.access,
             app_controls_access: mcp.app_controls_access,
@@ -39,33 +45,13 @@ impl TerminalMcpLaunch {
             browser_access: mcp.browser_access,
             ..Self::default()
         };
-        match provider {
-            "codex" => {
-                (launch.args, launch.env) = super::super::terminal_mcp::prepare(
-                    &mut mcp.users,
-                    &mcp.builtins,
-                    &mut launch.files,
-                )?
-            }
-            "pi" => {
-                (launch.args, launch.env) = super::super::pi_mcp::pi_mcp_launch(
-                    &mcp.builtins,
-                    &mcp.users,
-                    &mut launch.files,
-                )?
-            }
-            "claude" => {
-                if let Some(config) =
-                    super::super::claude_mcp::ClaudeMcpConfig::stage(&mcp.builtins, &mcp.users)?
-                {
-                    launch.args.extend([
-                        "--mcp-config".to_owned(),
-                        config.path().to_string_lossy().into_owned(),
-                    ]);
-                    launch.files.push(config);
-                }
-            }
-            _ => {}
+        if let Some(connect) = terminal_provider(provider).and_then(|terminal| terminal.mcp) {
+            (launch.args, launch.env) = connect(TerminalMcp {
+                builtins: &mcp.builtins,
+                users: &mut mcp.users,
+                files: &mut launch.files,
+                command,
+            })?;
         }
         Ok(launch)
     }

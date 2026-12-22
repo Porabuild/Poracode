@@ -1191,6 +1191,7 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
     let prepare = |provider| {
         TerminalMcpLaunch::prepare(
             provider,
+            provider,
             LaunchMcp {
                 builtins: vec![builtin.clone()],
                 ..LaunchMcp::default()

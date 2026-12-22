@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
+use poracode_supervisor::acp_client::{HttpHeader, McpServer};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{
-    SessionIds, SessionScope, TerminalArgv, TerminalLaunchRequest, TerminalSession, composer_ready,
-    is_session_id, terminal_provider,
+    SessionIds, SessionScope, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalSession,
+    composer_ready, is_session_id, terminal_provider,
 };
 
 fn scope_at(home: &Path) -> SessionScope {
@@ -485,5 +486,50 @@ fn only_plain_ids_reach_a_command_line() {
     }
     for id in ["--yolo", "a b", "a&calc", "%PATH%", "a\"b"] {
         assert!(!is_session_id(id), "{id}");
+    }
+}
+
+#[test]
+fn file_configured_clis_get_the_servers_in_their_own_shape() {
+    let builtin = McpServer::Http {
+        name: "poracode".to_owned(),
+        url: "http://127.0.0.1/mcp".to_owned(),
+        headers: vec![HttpHeader {
+            name: "Authorization".to_owned(),
+            value: "Bearer private".to_owned(),
+        }],
+    };
+    for (provider, flag, url_key) in [
+        ("copilot", "--additional-mcp-config", "url"),
+        ("qoder", "--mcp-config", "url"),
+        ("qwen", "--mcp-config", "httpUrl"),
+    ] {
+        let connect = terminal_provider(provider)
+            .expect("provider")
+            .mcp
+            .expect("MCP");
+        let mut files = Vec::new();
+        let (args, env) = connect(TerminalMcp {
+            builtins: std::slice::from_ref(&builtin),
+            users: &mut Vec::new(),
+            files: &mut files,
+            command: provider,
+        })
+        .expect("MCP launch");
+        assert_eq!(args[0], flag, "{provider}");
+        assert!(!args.join(" ").contains("private"), "{provider}: {args:?}");
+        let path = args[1].trim_start_matches('@');
+        let config: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("config")).expect("JSON");
+        let server = &config["mcpServers"]["poracode"];
+        assert_eq!(server[url_key], "http://127.0.0.1/mcp", "{provider}");
+        // Copilot's file only names the secret.
+        let header = server["headers"]["Authorization"].as_str().expect("header");
+        if provider == "copilot" {
+            let variable = header.trim_start_matches("${").trim_end_matches('}');
+            assert_eq!(env[variable], "Bearer private");
+        } else {
+            assert_eq!(header, "Bearer private", "{provider}");
+        }
     }
 }

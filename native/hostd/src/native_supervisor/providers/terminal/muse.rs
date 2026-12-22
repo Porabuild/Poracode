@@ -1,13 +1,27 @@
 use super::session::{entries_at_depth, is_uuid, name, read_text_prefix};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::mcp::env_references;
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession,
+    TerminalMcp, TerminalProvider, TerminalSession, mcp::TerminalMcpArgs,
 };
+use crate::native_supervisor::binary_exec::{
+    command_for_binary, resolve_binary, run_command_with_timeout,
+};
+use crate::native_supervisor::detection::capabilities::strip_ansi;
+use crate::native_supervisor::user_mcp::{UserMcpServer, UserMcpTransport};
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Stored(SessionStore { list, claim }),
     invalid_resume: &[],
+    mcp: Some(mcp),
+    executable: Some(executable),
 };
 
 /// Models with a verified contributor (training-data) variant. The TUI cannot
@@ -72,4 +86,179 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
                 .is_some_and(|root| scope.is_cwd(root))
         })
         .map(|_| name(&session.path).to_owned())
+}
+
+/// Muse takes one `-c mcpServers.<name>=<json>` per server and refuses literal
+/// secrets there. It has no SSE transport.
+fn mcp_flags(servers: &[UserMcpServer]) -> TerminalMcpArgs {
+    let mut args = Vec::new();
+    let mut env = BTreeMap::new();
+    for server in servers {
+        let mut entry = match &server.transport {
+            UserMcpTransport::Stdio {
+                command,
+                args,
+                env: values,
+                ..
+            } => json!({
+                "transport": "stdio",
+                "command": command,
+                "args": args,
+                "env": env_references(&mut env, values),
+            }),
+            UserMcpTransport::Http { url, headers } => json!({
+                "transport": "streamable_http",
+                "url": url,
+                "headers": env_references(&mut env, headers),
+            }),
+            UserMcpTransport::Sse { .. } => continue,
+        };
+        entry["enabled"] = json!(true);
+        entry["mode"] = json!("optional");
+        // The name is one segment of the settings path.
+        let name = server
+            .settings_name()
+            .replace(|c: char| !(c.is_ascii_alphanumeric() || c == '-'), "_");
+        args.extend(["-c".to_owned(), format!("mcpServers.{name}={entry}")]);
+    }
+    (args, env)
+}
+
+fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+    let servers = launch.servers()?;
+    if servers.is_empty() {
+        return Ok(Default::default());
+    }
+    let binary =
+        executable(resolve_binary(launch.command).unwrap_or_else(|| PathBuf::from(launch.command)));
+    let help = run_command_with_timeout(
+        command_for_binary(&binary, &["--help".to_owned()]),
+        Duration::from_secs(8),
+    )?;
+    let help = strip_ansi(&String::from_utf8_lossy(
+        &[help.stdout, help.stderr].concat(),
+    ));
+    if !help.contains("--config <KEY=VALUE>") {
+        eprintln!("This Muse version takes no MCP servers at launch.");
+        return Ok(Default::default());
+    }
+    Ok(mcp_flags(&servers))
+}
+
+/// The Windows shim forwards through PowerShell 5.1, which strips JSON quotes,
+/// so run the versioned executable its marker file names.
+fn executable(binary: PathBuf) -> PathBuf {
+    let is_shim = binary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("muse.cmd"));
+    if !is_shim {
+        return binary;
+    }
+    let installed = std::fs::read_to_string(binary.with_file_name(".muse-version"))
+        .ok()
+        .map(|version| version.trim().to_owned())
+        .filter(|version| {
+            !version.is_empty()
+                && version
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        })
+        .map(|version| binary.with_file_name(format!("muse-bin-{version}.exe")))
+        .filter(|versioned| versioned.is_file());
+    installed.unwrap_or(binary)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use poracode_supervisor::acp_client::McpServer;
+
+    use super::*;
+
+    #[test]
+    fn servers_become_config_flags_with_secrets_in_the_environment() {
+        let server = |name: &str, transport| UserMcpServer {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            timeout_ms: 1,
+            disabled_tools: Vec::new(),
+            approval_mode: None,
+            transport,
+        };
+        let secrets = || BTreeMap::from([("Authorization".to_owned(), "secret".to_owned())]);
+        let url = "http://127.0.0.1/mcp".to_owned();
+        let (args, env) = mcp_flags(&[
+            server(
+                "my docs",
+                UserMcpTransport::Http {
+                    url: url.clone(),
+                    headers: secrets(),
+                },
+            ),
+            server(
+                "old",
+                UserMcpTransport::Sse {
+                    url,
+                    headers: secrets(),
+                },
+            ),
+        ]);
+        assert_eq!(args.len(), 2, "{args:?}");
+        assert_eq!(args[0], "-c");
+        assert!(args[1].starts_with("mcpServers.my_docs="), "{}", args[1]);
+        assert!(!args[1].contains("secret"), "{}", args[1]);
+        let (variable, value) = env.iter().next().expect("secret variable");
+        assert_eq!(value, "secret");
+        assert!(args[1].contains(&format!("${{{variable}}}")), "{}", args[1]);
+    }
+
+    #[test]
+    fn servers_are_only_passed_to_a_cli_that_advertises_the_config_flag() {
+        let dir = tempfile::TempDir::new().expect("install");
+        for (help, expected) in [("--config <KEY=VALUE>", 2), ("--model <MODEL>", 0)] {
+            #[cfg(windows)]
+            let (name, body) = (
+                "fake.cmd",
+                format!(
+                    "@echo off\r\necho   {}\r\n",
+                    help.replace('<', "^<").replace('>', "^>")
+                ),
+            );
+            #[cfg(unix)]
+            let (name, body) = ("fake.sh", format!("#!/bin/sh\necho '  {help}'\n"));
+            let cli = dir.path().join(name);
+            std::fs::write(&cli, body).expect("fake CLI");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
+                    .expect("executable");
+            }
+            let builtin = McpServer::Http {
+                name: "poracode".to_owned(),
+                url: "http://127.0.0.1/mcp".to_owned(),
+                headers: Vec::new(),
+            };
+            let (args, _) = mcp(TerminalMcp {
+                builtins: std::slice::from_ref(&builtin),
+                users: &mut Vec::new(),
+                files: &mut Vec::new(),
+                command: cli.to_str().expect("path"),
+            })
+            .expect("MCP launch");
+            assert_eq!(args.len(), expected, "{help}: {args:?}");
+        }
+    }
+
+    #[test]
+    fn the_windows_shim_is_replaced_by_the_installed_executable() {
+        let dir = tempfile::TempDir::new().expect("install");
+        let shim = dir.path().join("muse.cmd");
+        assert_eq!(executable(shim.clone()), shim);
+        std::fs::write(dir.path().join(".muse-version"), "1.5.1-R2\n").expect("marker");
+        let versioned = dir.path().join("muse-bin-1.5.1-R2.exe");
+        std::fs::write(&versioned, "").expect("executable");
+        assert_eq!(executable(shim), versioned);
+    }
 }

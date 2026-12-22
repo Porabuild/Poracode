@@ -7,6 +7,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Stored(SessionStore { list, claim }),
     invalid_resume: &["nosessionfoundmatching"],
+    mcp: None,
+    executable: None,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

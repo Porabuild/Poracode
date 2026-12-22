@@ -1,13 +1,16 @@
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
     SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession,
+    TerminalMcp, TerminalProvider, TerminalSession, mcp::TerminalMcpArgs,
 };
+use crate::native_supervisor::pi_mcp::pi_mcp_launch;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Stored(SessionStore { list, claim }),
     invalid_resume: &[],
+    mcp: Some(mcp),
+    executable: None,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -47,4 +50,8 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
     let ours =
         header["type"] == "session" && header["cwd"].as_str().is_some_and(|cwd| scope.is_cwd(cwd));
     header["id"].as_str().filter(|_| ours).map(str::to_owned)
+}
+
+fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+    pi_mcp_launch(launch.builtins, launch.users, launch.files)
 }

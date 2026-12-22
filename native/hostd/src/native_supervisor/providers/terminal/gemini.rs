@@ -4,6 +4,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Assigned,
     invalid_resume: &["errorresumingsession:invalidsessionidentifier"],
+    mcp: None,
+    executable: None,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

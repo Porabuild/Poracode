@@ -4,6 +4,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::External,
     invalid_resume: &["savedsessionnotfound"],
+    mcp: None,
+    executable: None,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

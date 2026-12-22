@@ -4,6 +4,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::External,
     invalid_resume: &[],
+    mcp: None,
+    executable: None,
 };
 
 /// The TUI takes no model, agent or permission flags.

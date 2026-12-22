@@ -118,7 +118,7 @@ use request_broker::*;
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
 pub(super) use terminal::{
-    SessionIds, SessionScope, SessionStore, TerminalLaunchRequest, TerminalProvider,
+    SessionIds, SessionScope, SessionStore, TerminalLaunchRequest, TerminalMcp, TerminalProvider,
     TerminalSession, composer_ready as terminal_composer_ready, is_session_id, terminal_provider,
     waits_for_composer as terminal_waits_for_composer,
 };

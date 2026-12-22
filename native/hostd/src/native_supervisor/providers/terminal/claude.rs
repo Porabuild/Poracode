@@ -1,6 +1,10 @@
 use serde_json::json;
 
-use super::{SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::{
+    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider,
+    mcp::TerminalMcpArgs,
+};
+use crate::native_supervisor::claude_mcp::ClaudeMcpConfig;
 use crate::native_supervisor::detection::providers::claude::{
     ClaudeFamily, claude_context_managed_model_id, parse_claude_model,
 };
@@ -10,6 +14,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Assigned,
     invalid_resume: &["noconversationfoundwithsessionid"],
+    mcp: Some(mcp),
+    executable: None,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -107,4 +113,16 @@ pub(super) fn ready(output: &str) -> bool {
     composer.contains("shortcuts")
         || (composer.contains("shift+tab") && composer.contains("cycle"))
         || (output.contains("/effort") && composer.contains("───"))
+}
+
+fn mcp(launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+    let mut args = Vec::new();
+    if let Some(config) = ClaudeMcpConfig::stage(launch.builtins, launch.users)? {
+        args.extend([
+            "--mcp-config".to_owned(),
+            config.path().to_string_lossy().into_owned(),
+        ]);
+        launch.files.push(config);
+    }
+    Ok((args, Default::default()))
 }

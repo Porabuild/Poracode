@@ -3,6 +3,7 @@
 //! per-provider modules.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -16,6 +17,7 @@ mod fx;
 mod gemini;
 mod grok;
 mod kimi;
+mod mcp;
 mod muse;
 mod opencode;
 mod pi;
@@ -23,6 +25,7 @@ mod qoder;
 mod qwen;
 mod session;
 
+pub(crate) use mcp::{TerminalMcp, TerminalMcpFn};
 pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
 
 #[cfg(test)]
@@ -109,6 +112,11 @@ pub(crate) struct TerminalProvider {
     /// What the CLI prints when it cannot resume an id, lowercase without
     /// whitespace.
     pub(crate) invalid_resume: &'static [&'static str],
+    /// How MCP servers reach the CLI; `None` when it only reads its own
+    /// configuration.
+    pub(crate) mcp: Option<TerminalMcpFn>,
+    /// Replaces the resolved executable, for shims that damage arguments.
+    pub(crate) executable: Option<fn(PathBuf) -> PathBuf>,
 }
 
 impl TerminalProvider {

@@ -1,9 +1,14 @@
-use super::{SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::{
+    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalMcp, TerminalProvider,
+    mcp::TerminalMcpArgs,
+};
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Assigned,
     invalid_resume: &["invalidsessionidentifier", "errorresumingsession"],
+    mcp: Some(mcp),
+    executable: None,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -25,4 +30,18 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     launch.push(&["--permission-mode", permission]);
     launch.flag("--reasoning-effort", request.effort());
     launch
+}
+
+fn mcp(mut launch: TerminalMcp<'_>) -> Result<TerminalMcpArgs, String> {
+    let mut servers = serde_json::Map::new();
+    for server in launch.servers()? {
+        let mut entry = serde_json::to_value(&server.transport).map_err(|e| e.to_string())?;
+        entry["timeout"] = server.timeout_ms.into();
+        servers.insert(server.name, entry);
+    }
+    if servers.is_empty() {
+        return Ok(Default::default());
+    }
+    let path = launch.stage(&serde_json::json!({ "mcpServers": servers }).to_string())?;
+    Ok((vec!["--mcp-config".to_owned(), path], Default::default()))
 }
