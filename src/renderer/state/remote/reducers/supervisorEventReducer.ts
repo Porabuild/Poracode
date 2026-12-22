@@ -22,6 +22,10 @@ import {
   forgetThreadRuntimeWindow,
 } from "@/renderer/state/chatRuntimePersister";
 import { clearRuntimeItemStoreSelectorCacheForThread } from "@/renderer/components/thread/ChatPane/chatPaneSelectors";
+import {
+  inspectWindowedAppend,
+  type PlainStreamInspection,
+} from "@/renderer/components/thread/ChatPane/parts/items/longPlainText";
 import { useThreadFollowUpQueueStore } from "@/renderer/state/threadFollowUpQueueStore";
 import { RuntimeEventQueue, type RuntimeEventQueueBatch } from "@/renderer/state/runtimeEventQueue";
 import { invalidateRuntimeHistoryRead } from "@/renderer/state/runtimeHistoryBoundary";
@@ -355,13 +359,23 @@ export function createSupervisorEventReducer(
     else runFlush();
   };
 
+  let lastInspection: { threadId: string; itemId: string; value: PlainStreamInspection } | null =
+    null;
   const canBatchText = (threadId: string): boolean => {
     const event = queue.singlePendingEvent(threadId);
     if (event?.type !== "content.delta" || event.stream !== "assistant_text" || event.replace) {
       return false;
     }
     const item = useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[event.itemId];
-    return item?.type === "assistant_message" && (item.streams.assistant_text?.length ?? 0) >= 8192;
+    if (item?.type !== "assistant_message") return false;
+    const text = item.streams.assistant_text ?? "";
+    const previous =
+      lastInspection?.threadId === threadId && lastInspection.itemId === event.itemId
+        ? lastInspection.value
+        : null;
+    const { batch, inspection } = inspectWindowedAppend(text, event.delta, previous);
+    lastInspection = inspection ? { threadId, itemId: event.itemId, value: inspection } : null;
+    return batch;
   };
 
   const schedulePendingRuntimeEvents = (textDeadline = false): void => {
@@ -377,7 +391,7 @@ export function createSupervisorEventReducer(
       if (hasForeground && hasBackground && !waitForText) break;
     }
 
-    // A long reply reflows its entire text window. Let one more append share
+    // A raw reply reflows its entire text window. Let one more append share
     // that layout, but never postpone completion, replacement or another row.
     if (textBatchTimer !== null && (!hasForeground || !waitForText)) {
       clearTimeout(textBatchTimer);
@@ -561,8 +575,15 @@ export function createSupervisorEventReducer(
       }
     }
     if (batches.length === 0) return;
-    for (const batch of batches)
+    for (const batch of batches) {
+      if (
+        lastInspection?.threadId === batch.threadId &&
+        batch.events.some((event) => event.type !== "content.delta" || event.replace)
+      ) {
+        lastInspection = null;
+      }
       notePendingThreadInputCanonicalEvents(batch.threadId, batch.events);
+    }
     // A batch intake's sequences arbitrate recovery exactly like a dispatched frame's.
     if (options?.rendererSequence !== undefined && config.onSequencedEvent)
       for (const batch of batches)
@@ -825,6 +846,7 @@ export function createSupervisorEventReducer(
     removeSchedulingListeners?.();
     removeSchedulingListeners = null;
     queue.clear();
+    lastInspection = null;
     runtimeRecoveryInFlight.clear();
     runtimeRecoveryInvalidated.clear();
     recoveryRetries.clear();
