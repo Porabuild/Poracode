@@ -343,7 +343,10 @@ struct LiveConnectionController {
         // snapshot is in flight is replayed into the committed state, not dropped.
         let captured = host.beginReplayInstall(apiEndpoint: endpoint)
         do {
-            async let statuses = try? AgentStatusHydration.fetch(api: api)
+            let fetchStatuses: @MainActor @Sendable () async -> SessionAgentStatuses? = {
+                try? await AgentStatusHydration.fetch(api: api)
+            }
+            async let statuses = fetchStatuses()
             let boundedPage = try await host.catalog.fetchFirstPage()
             // The shell snapshot carries no agent statuses and the host's
             // bounded replay window may have already evicted the per-agent
