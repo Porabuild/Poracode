@@ -7,6 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -639,6 +640,36 @@ struct MuseMspProbeResult {
     has_read_only: bool,
 }
 
+/// The reply to request `target`. Muse answers requests in any order, so replies
+/// to other requests are kept in `early` for their own turn.
+fn wait_for_reply(
+    rx: &Receiver<Value>,
+    early: &mut BTreeMap<u64, Value>,
+    target: u64,
+    deadline: Instant,
+) -> Option<Value> {
+    if let Some(reply) = early.remove(&target) {
+        return Some(reply);
+    }
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let message = rx.recv_timeout(left).ok()?;
+        if message.get("method").is_some() {
+            continue;
+        }
+        match message["id"].as_u64() {
+            Some(id) if id == target => return Some(message),
+            Some(id) => {
+                early.insert(id, message);
+            }
+            None => {}
+        }
+    }
+}
+
 fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspProbeResult> {
     let mut cmd = build_probe_command(
         bin,
@@ -655,18 +686,8 @@ fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspP
     let rx = &probe.rx;
 
     let deadline = Instant::now() + Duration::from_secs(8);
-    let wait_id = |target: u64| -> Option<Value> {
-        loop {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                return None;
-            }
-            let msg = rx.recv_timeout(rem).ok()?;
-            if msg.get("method").is_none() && msg["id"].as_u64() == Some(target) {
-                return Some(msg);
-            }
-        }
-    };
+    let mut early = BTreeMap::new();
+    let mut wait_id = |target: u64| wait_for_reply(rx, &mut early, target, deadline);
 
     let init = serde_json::to_string(&json!({
         "jsonrpc": "2.0",
@@ -2346,5 +2367,22 @@ mod tests {
                 "high".to_owned()
             ])
         );
+    }
+
+    /// Losing the early reply made read-only permissions come and go, and held
+    /// detection up until its deadline.
+    #[test]
+    fn muse_replies_are_kept_in_any_order() {
+        let (send, replies) = std::sync::mpsc::channel();
+        send.send(json!({"id": 3, "result": "profiles"})).unwrap();
+        send.send(json!({"id": 2, "method": "host/ask"})).unwrap();
+        send.send(json!({"id": 2, "result": "models"})).unwrap();
+        drop(send);
+        let mut early = BTreeMap::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut wait = |id| wait_for_reply(&replies, &mut early, id, deadline);
+        assert_eq!(wait(2).unwrap()["result"], "models");
+        assert_eq!(wait(3).unwrap()["result"], "profiles");
+        assert!(wait(4).is_none());
     }
 }
