@@ -371,6 +371,13 @@ impl DurableServices {
         }
     }
 
+    /// Point administered pairing links at the desktop's HTTP listener.
+    pub fn set_pairing_endpoints(&self, advertised: String, local: String) {
+        if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
+            admin.set_pairing_endpoints(advertised, local);
+        }
+    }
+
     /// Start the local `HostControlServer` and write `host-control.json`.
     pub fn start_host_control(
         &self,

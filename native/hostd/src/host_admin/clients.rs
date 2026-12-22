@@ -89,6 +89,13 @@ impl HostAdminService {
             return Err("Pairing ttlMs is out of range.".to_owned());
         }
 
+        let advertised = lock_mutex(&self.runtime_endpoint).clone().ok_or_else(|| {
+            "This server has no reachable address yet. No pairing was created.".to_owned()
+        })?;
+        let local = lock_mutex(&self.local_endpoint)
+            .clone()
+            .unwrap_or_else(|| loopback_endpoint(&advertised));
+
         let options = PairingOptions {
             scopes: scopes.clone(),
             label: label.clone(),
@@ -104,17 +111,19 @@ impl HostAdminService {
             cache.insert(id.clone(), credential.clone());
         }
 
-        let base_url = lock_mutex(&self.runtime_endpoint)
-            .clone()
-            .unwrap_or_else(|| "http://127.0.0.1".to_owned());
-        let pairing_url = format!(
-            "{}/#token={}",
-            base_url.trim_end_matches('/'),
-            url_encode_component(&credential)
-        );
+        let link = |base: &str| {
+            format!(
+                "{}/#token={}",
+                base.trim_end_matches('/'),
+                url_encode_component(&credential)
+            )
+        };
+        // A wildcard bind is not an address another device can open.
+        let pairing_url = link(&reachable_endpoint(&advertised));
         let mut obj = Map::new();
         obj.insert("id".to_owned(), json!(id));
         obj.insert("pairingUrl".to_owned(), json!(pairing_url));
+        obj.insert("localPairingUrl".to_owned(), json!(link(&local)));
         obj.insert("expiresAt".to_owned(), json!(expires_at));
         obj.insert("scopes".to_owned(), json!(scopes));
         if let Some(l) = label {
@@ -141,6 +150,22 @@ impl HostAdminService {
             }
             Err(err) => Err(format!("Failed to revoke pairing: {err}")),
         }
+    }
+}
+
+/// The address of the same listener for a client on this machine.
+fn loopback_endpoint(endpoint: &str) -> String {
+    endpoint
+        .replacen("//0.0.0.0:", "//127.0.0.1:", 1)
+        .replacen("//[::]:", "//[::1]:", 1)
+}
+
+fn reachable_endpoint(endpoint: &str) -> String {
+    match crate::desktop_remote_access::advertised_lan_ip("0.0.0.0") {
+        Some(host) => endpoint
+            .replacen("//0.0.0.0:", &format!("//{host}:"), 1)
+            .replacen("//[::]:", &format!("//{host}:"), 1),
+        None => loopback_endpoint(endpoint),
     }
 }
 
@@ -178,4 +203,22 @@ pub(super) fn read_pairings_from_auth_file(path: &Path) -> Result<Vec<Value>, St
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{loopback_endpoint, reachable_endpoint};
+
+    #[test]
+    fn only_wildcard_binds_are_rewritten() {
+        for endpoint in ["http://127.0.0.1:4100", "https://host.example"] {
+            assert_eq!(loopback_endpoint(endpoint), endpoint);
+            assert_eq!(reachable_endpoint(endpoint), endpoint);
+        }
+        assert_eq!(
+            loopback_endpoint("http://0.0.0.0:4100"),
+            "http://127.0.0.1:4100"
+        );
+        assert!(!reachable_endpoint("http://0.0.0.0:4100").contains("0.0.0.0"));
+    }
 }

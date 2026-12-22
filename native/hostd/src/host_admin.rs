@@ -109,6 +109,8 @@ pub struct HostAdminService {
     runs: Runs,
     auth_sessions: Arc<Mutex<HashMap<String, AuthSessionState>>>,
     runtime_endpoint: Mutex<Option<String>>,
+    /// The owner's own listener, when the advertised endpoint differs from it.
+    local_endpoint: Mutex<Option<String>>,
 }
 
 impl HostAdminService {
@@ -143,6 +145,7 @@ impl HostAdminService {
             runs: Runs::default(),
             auth_sessions: Arc::default(),
             runtime_endpoint: Mutex::new(runtime_endpoint),
+            local_endpoint: Mutex::new(None),
         }
     }
 
@@ -159,6 +162,13 @@ impl HostAdminService {
             let mut guard = lock_mutex(&self.runtime_endpoint);
             *guard = Some(ep);
         }
+    }
+
+    /// Where pairing links point once the desktop opened its listener, whose
+    /// endpoint host control deliberately does not publish.
+    pub fn set_pairing_endpoints(&self, advertised: String, local: String) {
+        *lock_mutex(&self.runtime_endpoint) = Some(advertised);
+        *lock_mutex(&self.local_endpoint) = Some(local);
     }
 
     /// Returns true if the parsed admin request payload has a valid outer

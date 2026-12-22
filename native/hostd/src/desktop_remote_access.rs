@@ -591,6 +591,9 @@ impl DesktopRemoteAccessController {
                 lan_http.as_deref(),
                 &local_http,
             );
+            self.deps
+                .durable
+                .set_pairing_endpoints(primary.clone(), local_http);
             listener
                 .server_state
                 .set_advertised_http_base_url(Some(primary));
@@ -715,6 +718,10 @@ impl DesktopRemoteAccessController {
             })
             .map_err(|e| ServiceRpcError::Failed(format!("desktop http thread failed: {e}")))?;
 
+        let local_http = local_http_url_for(addr, tls_enabled);
+        self.deps
+            .durable
+            .set_pairing_endpoints(local_http.clone(), local_http.clone());
         {
             let mut guard = lock_unpoisoned(&self.state);
             guard.active_listener = Some(ActiveDesktopListener {
@@ -753,6 +760,9 @@ impl DesktopRemoteAccessController {
                 );
             }
         } else if let Some(url) = advertised_url {
+            self.deps
+                .durable
+                .set_pairing_endpoints(url.clone(), local_http);
             server_state.set_advertised_http_base_url(Some(url));
         }
 
