@@ -108,6 +108,30 @@ impl AppControlsMcpServer {
         self.supervisor_bridge.is_some()
     }
 
+    pub(super) fn app_info(&self) -> Result<Value, String> {
+        let settings = self.settings.read_redacted().map_err(|e| e.to_string())?;
+        let count = |rows: &Value| rows.as_array().map_or(0, Vec::len);
+        let projects = self.read_op("read_projects", json!({}))?;
+        let threads = self.read_op("read_threads", json!({}))?;
+        let open = threads
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|thread| thread["archived"] != true && thread["done"] != true)
+            .count();
+        Ok(json!({
+            "version": self.app_version,
+            "helperVersion": crate::HELPER_VERSION,
+            "platform": crate::platform_name(),
+            "arch": crate::arch_name(),
+            "locale": settings["locale"],
+            "projectCount": count(&projects),
+            "threadCount": count(&threads),
+            "openThreadCount": open,
+            "mcpServer": { "name": "poracode", "version": self.app_version },
+        }))
+    }
+
     /// One catalog edit that the writer applies with its own checks.
     pub(super) fn catalog_intent(&self, intent: Value) -> Result<Value, String> {
         self.read_op("catalog_intent_v2", intent)

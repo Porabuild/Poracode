@@ -202,7 +202,7 @@ impl AppControlsMcpServer {
                     let value = redacted
                         .get(section)
                         .cloned()
-                        .ok_or_else(|| format!("Unknown settings section: {section}"))?;
+                        .ok_or_else(|| unknown_section(section, &redacted))?;
                     Ok(json!({ "section": section, "value": value }))
                 } else {
                     Ok(json!({ "settings": redacted }))
@@ -233,12 +233,7 @@ impl AppControlsMcpServer {
                 Ok(json!({ "updated": true, "appliedKeys": keys }))
             }
             // App info & usage & search
-            "get_app_info" => Ok(json!({
-                "appVersion": self.app_version,
-                "helperVersion": crate::HELPER_VERSION,
-                "platform": crate::platform_name(),
-                "arch": crate::arch_name(),
-            })),
+            "get_app_info" => self.app_info(),
             "get_usage" => {
                 let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(0);
                 let today_index = args.get("todayIndex").and_then(Value::as_i64).unwrap_or(0);
@@ -331,4 +326,18 @@ pub(super) fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String>
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("{key} is required"))
+}
+
+fn unknown_section(section: &str, settings: &Value) -> String {
+    let mut valid: Vec<&str> = settings
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.as_str())
+        .collect();
+    valid.sort_unstable();
+    format!(
+        "Unknown settings section: {section}. Valid sections: {}.",
+        valid.join(", ")
+    )
 }

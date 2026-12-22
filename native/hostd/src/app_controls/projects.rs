@@ -84,6 +84,15 @@ impl AppControlsMcpServer {
         let threads = array(self.db.threads(Some(id))?)?;
         let mut view = project_view(&project, &threads);
         view["createdAt"] = project["createdAt"].clone();
+        // What `set_project_draft_config` replaces; `importedFrom` stays private.
+        let mut draft = project["lastDraftConfig"].clone();
+        if let Some(draft) = draft.as_object_mut() {
+            draft.remove("importedFrom");
+        }
+        view["lastDraftConfig"] = draft;
+        if truthy(&project["disabled"]) {
+            view["disabled"] = json!(true);
+        }
         view["settings"] = PREFERENCES
             .iter()
             .filter(|key| !project[**key].is_null())

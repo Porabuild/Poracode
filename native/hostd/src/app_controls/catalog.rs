@@ -135,7 +135,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         tool(
             "get_app_info",
             "settings",
-            "Read host version and platform metadata.",
+            "Read-only overview of the running Poracode app: version, platform, UI locale setting, project and thread counts, and this MCP server's name and version.",
             true,
             false,
             json!({"type":"object"}),
