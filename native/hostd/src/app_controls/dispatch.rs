@@ -208,17 +208,7 @@ impl AppControlsMcpServer {
                 let today_index = args.get("todayIndex").and_then(Value::as_i64).unwrap_or(0);
                 self.db.usage_summary(offset, today_index)
             }
-            "search" => {
-                let query = args
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if query.is_empty() {
-                    return Err("query must be non-empty".to_owned());
-                }
-                self.db.search_conversations(query)
-            }
+            "search" => self.search_tool(args),
             // Projects & notes
             "get_project_notes" => {
                 let id = req_str(args, "projectId")?;

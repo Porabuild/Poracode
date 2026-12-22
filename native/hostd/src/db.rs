@@ -21,9 +21,6 @@ use poracode_hostdb_writer::writer::{OpError, RuntimeEpoch, execute_op};
 
 use crate::events::EventBus;
 
-/// Default row cap applied to each conversation-search query. Bounded so a
-/// broad term cannot materialize the whole database per request.
-pub const SEARCH_LIMIT: usize = 50;
 /// Estimated read payload threshold (256 KiB) above which SQLite page cache
 /// and OS heap pages are trimmed after a read completes.
 const LARGE_READ_SHRINK_THRESHOLD_BYTES: usize = 256 * 1024;
@@ -3031,109 +3028,6 @@ impl EmbeddedDb {
         ]))))
     }
 
-    /// Conversation search: thread titles, runtime item payloads, and the
-    /// FTS-backed conversation documents when that schema is present. An empty
-    /// query is refused (it would match every row); each source is capped at
-    /// [`SEARCH_LIMIT`] with deterministic ordering.
-    pub fn search_conversations(&self, query: &str) -> Result<Value, String> {
-        let query = query.trim();
-        if query.is_empty() {
-            return Err("conversation search requires a non-empty query".to_owned());
-        }
-        let conn = self.lock();
-        let pattern = format!("%{query}%");
-        let mut results: Vec<Value> = Vec::new();
-        let mut total_bytes = 0usize;
-        {
-            let (rows, bytes) = query_rows_opt_with_bytes(
-                &conn,
-                &format!(
-                    "SELECT id, title, project_id FROM threads WHERE title LIKE ? \
-                     ORDER BY id ASC LIMIT {SEARCH_LIMIT}"
-                ),
-                &[pattern.as_str()],
-            );
-            total_bytes = total_bytes.saturating_add(bytes);
-            for mut row in rows {
-                let map = row.as_object_mut();
-                let (thread_id_val, title_val, project_id_val) = match map {
-                    Some(m) => (
-                        m.remove("id").unwrap_or(Value::Null),
-                        m.remove("title").unwrap_or(Value::Null),
-                        m.remove("project_id").unwrap_or(Value::Null),
-                    ),
-                    None => (Value::Null, Value::Null, Value::Null),
-                };
-                results.push(json!({
-                    "type": "thread",
-                    "threadId": thread_id_val,
-                    "title": title_val.clone(),
-                    "projectId": project_id_val,
-                    "text": title_val,
-                }));
-            }
-        }
-        {
-            let (rows, bytes) = query_rows_opt_with_bytes(
-                &conn,
-                &format!(
-                    "SELECT thread_id, item_id, type, payload FROM thread_runtime_items \
-                     WHERE payload LIKE ? ORDER BY thread_id ASC, position ASC, item_id ASC \
-                     LIMIT {SEARCH_LIMIT}"
-                ),
-                &[pattern.as_str()],
-            );
-            total_bytes = total_bytes.saturating_add(bytes);
-            for mut row in rows {
-                let (thread_id_val, item_id_val, payload_val) = match row.as_object_mut() {
-                    Some(m) => (
-                        m.remove("thread_id").unwrap_or(Value::Null),
-                        m.remove("item_id").unwrap_or(Value::Null),
-                        m.remove("payload").unwrap_or(Value::Null),
-                    ),
-                    None => (Value::Null, Value::Null, Value::Null),
-                };
-                results.push(json!({
-                    "type": "runtime_item",
-                    "threadId": thread_id_val,
-                    "itemId": item_id_val,
-                    "text": payload_val,
-                }));
-            }
-        }
-        {
-            let (rows, bytes) = query_rows_opt_with_bytes(
-                &conn,
-                &format!(
-                    "SELECT thread_id, item_id, text FROM conversation_search_documents \
-                     WHERE text LIKE ? ORDER BY thread_id ASC, item_id ASC LIMIT {SEARCH_LIMIT}"
-                ),
-                &[pattern.as_str()],
-            );
-            total_bytes = total_bytes.saturating_add(bytes);
-            for mut row in rows {
-                let (thread_id_val, item_id_val, text_val) = match row.as_object_mut() {
-                    Some(m) => (
-                        m.remove("thread_id").unwrap_or(Value::Null),
-                        m.remove("item_id").unwrap_or(Value::Null),
-                        m.remove("text").unwrap_or(Value::Null),
-                    ),
-                    None => (Value::Null, Value::Null, Value::Null),
-                };
-                results.push(json!({
-                    "type": "conversation",
-                    "threadId": thread_id_val,
-                    "itemId": item_id_val,
-                    "text": text_val,
-                }));
-            }
-        }
-        drop(conn);
-        trim_allocator_after_large_read(total_bytes);
-        let count = results.len();
-        Ok(json!({ "query": query, "results": results, "count": count }))
-    }
-
     /// Core usage aggregates from `usage_events`.
     pub fn core_stats(&self) -> Result<Value, String> {
         let conn = self.lock();
@@ -3418,16 +3312,6 @@ fn query_rows(conn: &Connection, sql: &str, params: &[&str]) -> Result<Vec<Value
 /// empty instead of failing the whole request.
 fn query_rows_opt(conn: &Connection, sql: &str, params: &[&str]) -> Vec<Value> {
     query_rows(conn, sql, params).unwrap_or_default()
-}
-
-fn query_rows_opt_with_bytes(conn: &Connection, sql: &str, params: &[&str]) -> (Vec<Value>, usize) {
-    match query_rows_with_bytes(conn, sql, params) {
-        Ok((rows, estimated_bytes)) => {
-            shrink_sqlite_memory_locked(conn, estimated_bytes);
-            (rows, estimated_bytes)
-        }
-        Err(_) => (Vec::new(), 0),
-    }
 }
 
 /// `app_state` settings-version read on the caller's locked connection.

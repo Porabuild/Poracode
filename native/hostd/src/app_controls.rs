@@ -31,6 +31,7 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 mod memory;
 mod projects;
 mod schedules;
+mod search;
 
 mod access;
 mod catalog;

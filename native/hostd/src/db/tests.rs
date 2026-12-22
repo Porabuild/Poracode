@@ -225,8 +225,6 @@ fn embedded_round_trip_through_writer_ops() {
     assert_eq!(snapshot["projects"][0]["name"], "P");
     assert_eq!(snapshot["threads"][0]["title"], "Needle thread");
     assert_eq!(snapshot["threads"][0]["projectId"], "p1");
-    let found = db.search_conversations("Needle").expect("search");
-    assert_eq!(found["count"], 1);
     assert!(db.thread_exists("t1"));
     let history = db
         .thread_history("t1")
@@ -238,52 +236,6 @@ fn embedded_round_trip_through_writer_ops() {
             .expect("missing history")
             .is_none()
     );
-    db.clean_shutdown();
-}
-
-#[test]
-fn search_requires_a_query_and_applies_a_bounded_limit() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
-    db.execute_op(
-        "upsert_project",
-        &json!({ "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0 }),
-    )
-    .expect("upsert project");
-    for index in 0..55 {
-        db.execute_op(
-            "upsert_thread",
-            &json!({
-                "thread": {
-                    "id": format!("t{index:03}"),
-                    "projectId": "p1",
-                    "title": format!("Needle {index}"),
-                    "agentKind": "claude",
-                    "config": {"model": "m"},
-                    "status": "inactive",
-                    "attention": "none",
-                    "createdAt": "2026-01-01T00:00:00.000Z",
-                    "updatedAt": "2026-01-01T00:00:00.000Z",
-                },
-                "sortOrder": index,
-            }),
-        )
-        .expect("upsert thread");
-    }
-    // Empty and whitespace-only queries never dump the database.
-    assert!(db.search_conversations("").is_err());
-    assert!(db.search_conversations("   ").is_err());
-    let found = db.search_conversations("Needle").expect("search");
-    let results = found["results"].as_array().expect("results");
-    assert_eq!(results.len(), SEARCH_LIMIT);
-    assert_eq!(found["count"], SEARCH_LIMIT);
-    let ids: Vec<&str> = results
-        .iter()
-        .map(|hit| hit["threadId"].as_str().expect("thread id"))
-        .collect();
-    assert_eq!(ids.first().copied(), Some("t000"));
-    assert_eq!(ids.last().copied(), Some("t049"));
-    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
     db.clean_shutdown();
 }
 
