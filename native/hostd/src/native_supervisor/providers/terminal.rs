@@ -45,8 +45,6 @@ pub(crate) struct TerminalLaunchRequest<'a> {
     pub(crate) agent_settings: &'a Value,
     /// A profile already fixed the model (a local endpoint).
     pub(crate) model_pinned: bool,
-    /// The project is the user's home directory.
-    pub(crate) home_scope: bool,
     /// Status hooks are attached, so their settings carry the session flags.
     pub(crate) hooked: bool,
     pub(crate) session: TerminalSession<'a>,

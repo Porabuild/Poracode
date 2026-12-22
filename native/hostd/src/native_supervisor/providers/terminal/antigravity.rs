@@ -39,9 +39,6 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
     if let TerminalSession::Resume(id) = request.session {
         launch.push(&["--conversation", id]);
-    } else if !request.home_scope {
-        // Keeps the file tools inside the selected project.
-        launch.push(&["--new-project"]);
     }
     model_args(&mut launch, request);
     let mode = if request.plan_mode() {

@@ -41,7 +41,6 @@ fn launch_session(
         config: &json!({}),
         agent_settings: &Value::Null,
         model_pinned: false,
-        home_scope: false,
         hooked: false,
         session,
         scope,
@@ -73,7 +72,6 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
         config: &config,
         agent_settings: &agent_settings,
         model_pinned: pinned,
-        home_scope: false,
         hooked: false,
         session: TerminalSession::Fresh,
         scope: &SessionScope {
@@ -358,6 +356,11 @@ fn every_provider_resumes_the_saved_session() {
     let id = "0b9f3f0e-3c39-4a57-9d55-000000000001";
     let commandcode = launch_session("commandcode", TerminalSession::Resume(id), &scope);
     assert!(has(&commandcode.options, &["--resume", id]));
+    let antigravity_fresh = launch_session("antigravity", TerminalSession::Fresh, &scope).options;
+    assert!(
+        !has(&antigravity_fresh, &["--new-project"]),
+        "{antigravity_fresh:?}"
+    );
     let antigravity = launch_session("antigravity", resume, &scope).options;
     assert!(!has(&antigravity, &["--new-project"]), "{antigravity:?}");
 }
@@ -644,7 +647,6 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
             config: &config,
             agent_settings: &Value::Null,
             model_pinned: false,
-            home_scope: false,
             hooked,
             session: TerminalSession::Fresh,
             scope: &scope,
