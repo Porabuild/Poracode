@@ -1004,14 +1004,13 @@ impl HostAdminService {
                 "Persisted session not found in this profile. Run sessions list.".to_owned(),
             );
         }
-        let _ = self.retire_thread_runtime(thread_id);
-        let updated = json!({
-            "status": "idle",
-            "updatedAt": current_iso_timestamp(),
-        });
-        let _ = self
-            .db
-            .update_thread_metadata(thread_id, &updated, &self.events);
+        // The runtime publishes and stores its own final thread state.
+        if !self.retire_thread_runtime(thread_id)? {
+            return Err(
+                "Session runtime retirement was not confirmed. Its persisted history was preserved; inspect the host diagnostics before retrying."
+                    .to_owned(),
+            );
+        }
         Ok(json!({
             "formatVersion": HOST_ADMIN_SESSION_FORMAT_VERSION,
             "scope": "persisted-profile",
@@ -1070,11 +1069,13 @@ impl HostAdminService {
         };
 
         let runtime_status = if retire_runtime {
-            if self.retire_thread_runtime(thread_id) {
-                "retired"
-            } else {
-                "unchanged"
+            if !self.retire_thread_runtime(thread_id)? {
+                return Err(
+                    "Session runtime retirement was not confirmed. Metadata was not changed."
+                        .to_owned(),
+                );
             }
+            "retired"
         } else {
             "unchanged"
         };
@@ -1118,9 +1119,10 @@ impl HostAdminService {
         }))
     }
 
-    fn retire_thread_runtime(&self, thread_id: &str) -> bool {
-        self.call_bridge("closeThread", json!({ "threadId": thread_id }))
-            .is_ok()
+    /// Returns whether the runtime proved that the session is gone.
+    fn retire_thread_runtime(&self, thread_id: &str) -> Result<bool, String> {
+        let result = self.call_bridge("closeThreadConfirmed", json!({ "threadId": thread_id }))?;
+        Ok(result["confirmed"] == true)
     }
 
     fn handle_sessions_export_start(
@@ -5493,6 +5495,85 @@ mod tests {
         assert!(stopped.load(Ordering::Acquire));
     }
 
+    #[test]
+    fn stopping_a_session_requires_confirmed_retirement() {
+        use crate::supervisor_bridge::SupervisorBridgeAddress;
+        use poracode_framing::{FrameLimit, encode_json_frame};
+        use std::io::{Read, Write};
+
+        fn read_frame(stream: &mut std::net::TcpStream) -> Value {
+            let mut header = [0; 5];
+            stream.read_exact(&mut header).expect("frame header");
+            let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+            let mut payload = vec![0; size as usize];
+            stream.read_exact(&mut payload).expect("frame payload");
+            serde_json::from_slice(&payload).expect("frame JSON")
+        }
+        fn write_frame(stream: &mut std::net::TcpStream, value: &Value) {
+            let frame = encode_json_frame(FrameLimit::new(1_000_000), value.to_string().as_bytes())
+                .expect("encode frame");
+            stream.write_all(&frame).expect("write frame");
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind supervisor");
+        let address = listener.local_addr().expect("supervisor address");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept supervisor");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("read timeout");
+            let _hello = read_frame(&mut stream);
+            write_frame(
+                &mut stream,
+                &json!({"kind": "hello", "protocolVersion": 1, "role": "supervisor"}),
+            );
+            for confirmed in [false, false, true] {
+                let request = read_frame(&mut stream);
+                assert_eq!(request["type"], "closeThreadConfirmed");
+                write_frame(
+                    &mut stream,
+                    &json!({"replyTo": request["id"], "ok": true, "data": {"confirmed": confirmed}}),
+                );
+            }
+        });
+        let mut fix = make_fixture();
+        fix.service.supervisor_bridge = Some(Arc::new(
+            SupervisorBridgeClient::connect(SupervisorBridgeAddress::Tcp(address), "test")
+                .expect("connect supervisor"),
+        ));
+        let events = EventBus::new();
+        fix.db
+            .upsert_project(
+                &json!({"id":"p","name":"P","location":{"kind":"posix","path":"/p"},
+                    "createdAt":"2026-01-01T00:00:00.000Z"}),
+                0,
+                &events,
+            )
+            .expect("project");
+        fix.db
+            .upsert_thread(
+                &json!({"id":"t","projectId":"p","title":"T","agentKind":"sample","config":{},
+                    "status":"working","attention":"none","canResumeWithConfig":false,
+                    "archived":false,"done":false,"starred":false,"presentationMode":"gui",
+                    "createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}),
+                0,
+                &events,
+            )
+            .expect("thread");
+        let stop = json!({"action": "sessions-stop", "threadId": "t"});
+        let archive =
+            json!({"action": "sessions-update", "threadId": "t", "change": {"kind": "archive"}});
+        assert!(exec_err(&fix.service, 8, stop.clone()).contains("not confirmed"));
+        assert!(exec_err(&fix.service, 18, archive).contains("Metadata was not changed"));
+        let thread = fix
+            .db
+            .execute_op("read_thread", &json!({"id": "t"}))
+            .expect("read thread");
+        assert_ne!(thread["archived"], json!(true));
+        assert_eq!(exec_ok(&fix.service, 8, stop)["retired"], json!(true));
+        server.join().expect("supervisor");
+    }
+
     struct TestFixture {
         _dir: TempDir,
         service: HostAdminService,
@@ -5713,12 +5794,15 @@ mod tests {
         );
         assert_eq!(s_upd["session"]["title"], json!("Renamed Title"));
 
-        let s_stop = exec_ok(
+        let refused = exec_err(
             &fix.service,
             8,
             json!({ "action": "sessions-stop", "threadId": thread_id }),
         );
-        assert_eq!(s_stop["retired"], json!(true));
+        assert!(
+            refused.contains("Supervisor runtime is unavailable"),
+            "{refused}"
+        );
 
         // Streaming export roundtrip
         let exp = exec_ok(
@@ -6096,7 +6180,10 @@ mod tests {
         );
         assert_eq!(logout["loggedOut"], json!(true));
 
-        // retire_thread_runtime invokes closeThread cleanly against NativeSupervisor.
-        assert!(service.retire_thread_runtime("nonexistent-thread"));
+        // A thread without a live session is already retired.
+        assert_eq!(
+            service.retire_thread_runtime("nonexistent-thread"),
+            Ok(true)
+        );
     }
 }

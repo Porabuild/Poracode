@@ -3655,7 +3655,9 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         }
     };
     let events = Arc::new(EventBus::new());
-    let _ = db.ensure_home_project(&events);
+    if let Err(error) = db.ensure_home_project(&events) {
+        eprintln!("poracode-hostd: could not create the Home project: {error}");
+    }
     let execd = build_execd_client(
         &root,
         options.execd.clone(),

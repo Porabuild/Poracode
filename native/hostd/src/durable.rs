@@ -70,6 +70,7 @@ const MAX_CONTROL_RECEIPTS: usize = 64;
 const CONTROL_RECEIPT_WINDOW_MS: u64 = 60_000;
 
 const SCHEDULE_RETRY_MS: u64 = 15_000;
+const MAX_UNSAVED_SCHEDULE_RUNS: usize = 256;
 const PR_WATCH_TICK_INTERVAL: Duration = Duration::from_secs(30);
 const MEMORY_TICK_INTERVAL: Duration = Duration::from_secs(20);
 const DEFAULT_MEMORY_SETTLE_MS: i64 = 60_000;
@@ -282,6 +283,20 @@ struct ActiveScheduleRun {
 #[derive(Default)]
 struct ScheduleLoopState {
     in_flight: HashMap<String, ActiveScheduleRun>,
+    /// Outcomes the database refused, oldest first. The timer retries them.
+    unsaved: Vec<ScheduleSettlement>,
+}
+
+/// The final state of one scheduled run and what its schedule shows for it.
+#[derive(Clone, Debug)]
+struct ScheduleSettlement {
+    schedule_id: String,
+    run: ActiveScheduleRun,
+    status: &'static str,
+    /// `update_schedule_run` parameters.
+    run_update: Value,
+    /// `patch_schedule_runtime` parameters; dropped once a newer run starts.
+    schedule_update: Option<Value>,
 }
 
 /// Callback interface for graceful shutdown requested over `HostControlServer`.
@@ -558,6 +573,7 @@ impl DurableServices {
         for handle in handles {
             let _ = handle.join();
         }
+        self.retry_unsaved_schedule_runs();
         if let Some(mut control) = lock_unpoisoned(&self.control).take() {
             control.stop();
         }
@@ -587,12 +603,10 @@ impl DurableServices {
         if trimmed.is_empty() {
             return Err("Schedule run id is required.".to_owned());
         }
-        let Ok(run) = self
+        let run = self
             .db
             .execute_op("read_schedule_run", &json!({ "id": trimmed }))
-        else {
-            return Ok(false);
-        };
+            .map_err(|e| e.message)?;
         if run.is_null() {
             return Ok(false);
         }
@@ -601,17 +615,15 @@ impl DurableServices {
             return Ok(false);
         }
         let now_iso = format_iso_ms(now_ms());
+        let cancelled = json!({
+            "id": trimmed,
+            "patch": {
+                "status": "cancelled",
+                "completedAt": now_iso,
+            }
+        });
         self.db
-            .execute_op(
-                "update_schedule_run",
-                &json!({
-                    "id": trimmed,
-                    "patch": {
-                        "status": "cancelled",
-                        "completedAt": now_iso,
-                    }
-                }),
-            )
+            .execute_op("update_schedule_run", &cancelled)
             .map_err(|e| e.message)?;
 
         let schedule_id = run
@@ -636,17 +648,6 @@ impl DurableServices {
                     st.in_flight.remove(&schedule_id);
                 }
             }
-            let _ = self.db.execute_op(
-                "patch_schedule_runtime",
-                &json!({
-                    "id": schedule_id,
-                    "patch": {
-                        "lastStatus": "cancelled",
-                        "lastCompletedAt": now_iso,
-                        "updatedAt": now_iso,
-                    }
-                }),
-            );
         }
 
         if !thread_id.is_empty()
@@ -660,14 +661,25 @@ impl DurableServices {
             );
         }
 
-        self.events.publish(json!({
-            "type": "schedule-run-updated",
-            "kind": "schedule-run-updated",
-            "scheduleId": schedule_id,
-            "runId": trimmed,
-            "threadId": thread_id,
-            "status": "cancelled",
-        }));
+        self.settle_schedule_run(ScheduleSettlement {
+            schedule_update: (!schedule_id.is_empty()).then(|| {
+                json!({
+                    "id": schedule_id,
+                    "patch": {
+                        "lastStatus": "cancelled",
+                        "lastCompletedAt": now_iso,
+                        "updatedAt": now_iso,
+                    }
+                })
+            }),
+            schedule_id,
+            run: ActiveScheduleRun {
+                run_id: trimmed.to_owned(),
+                thread_id,
+            },
+            status: "cancelled",
+            run_update: cancelled,
+        });
         Ok(true)
     }
 
@@ -703,9 +715,8 @@ impl DurableServices {
         };
         let finished_at = format_iso_ms(now_ms());
         let final_status = if outcome { "succeeded" } else { "failed" };
-        let _ = self.db.execute_op(
-            "update_schedule_run",
-            &json!({
+        self.settle_schedule_run(ScheduleSettlement {
+            run_update: json!({
                 "id": active.run_id,
                 "patch": {
                     "status": final_status,
@@ -713,10 +724,7 @@ impl DurableServices {
                     "error": error_msg,
                 }
             }),
-        );
-        let _ = self.db.execute_op(
-            "patch_schedule_runtime",
-            &json!({
+            schedule_update: Some(json!({
                 "id": schedule_id,
                 "patch": {
                     "lastStatus": final_status,
@@ -724,16 +732,72 @@ impl DurableServices {
                     "lastError": error_msg,
                     "updatedAt": finished_at,
                 }
-            }),
-        );
+            })),
+            schedule_id,
+            run: active,
+            status: final_status,
+        });
+    }
+
+    /// Save a run's outcome and announce it. A refused write keeps the outcome
+    /// for the timer to retry, so a finished run cannot stay "running".
+    fn settle_schedule_run(&self, settlement: ScheduleSettlement) {
+        if let Err(error) = self.save_schedule_settlement(&settlement) {
+            eprintln!(
+                "poracode-hostd: could not save scheduled run {}; will retry: {error}",
+                settlement.run.run_id
+            );
+            {
+                let mut state = lock_unpoisoned(&self.schedule_state);
+                if state.unsaved.len() >= MAX_UNSAVED_SCHEDULE_RUNS {
+                    state.unsaved.remove(0);
+                }
+                state.unsaved.push(settlement);
+            }
+            self.db.wake_schedules();
+        }
+    }
+
+    fn save_schedule_settlement(&self, settlement: &ScheduleSettlement) -> Result<(), String> {
+        self.db
+            .execute_op("update_schedule_run", &settlement.run_update)
+            .map_err(|e| e.message)?;
+        if let Some(update) = &settlement.schedule_update {
+            self.db
+                .execute_op("patch_schedule_runtime", update)
+                .map_err(|e| e.message)?;
+        }
         self.events.publish(json!({
             "type": "schedule-run-updated",
             "kind": "schedule-run-updated",
-            "scheduleId": schedule_id,
-            "runId": active.run_id,
-            "threadId": active.thread_id,
-            "status": final_status,
+            "scheduleId": settlement.schedule_id,
+            "runId": settlement.run.run_id,
+            "threadId": settlement.run.thread_id,
+            "status": settlement.status,
         }));
+        Ok(())
+    }
+
+    fn has_unsaved_schedule_runs(&self) -> bool {
+        !lock_unpoisoned(&self.schedule_state).unsaved.is_empty()
+    }
+
+    /// Retry refused outcomes in order.
+    fn retry_unsaved_schedule_runs(&self) {
+        // Do not wait for a launch in progress when there is nothing to save.
+        if !self.has_unsaved_schedule_runs() {
+            return;
+        }
+        // A run started meanwhile must not be overwritten by an older outcome.
+        let _tick = lock_unpoisoned(&self.schedule_tick);
+        let unsaved = std::mem::take(&mut lock_unpoisoned(&self.schedule_state).unsaved);
+        let mut refused: Vec<_> = unsaved
+            .into_iter()
+            .filter(|settlement| self.save_schedule_settlement(settlement).is_err())
+            .collect();
+        let mut state = lock_unpoisoned(&self.schedule_state);
+        refused.append(&mut state.unsaved);
+        state.unsaved = refused;
     }
 
     /// Evaluate due schedules once: creates a durable `scheduled_task_runs`
@@ -883,13 +947,21 @@ impl DurableServices {
             };
         }
 
-        lock_unpoisoned(&self.schedule_state).in_flight.insert(
-            schedule_id.to_owned(),
-            ActiveScheduleRun {
-                run_id: run_id.clone(),
-                thread_id: thread_id.clone(),
-            },
-        );
+        {
+            let mut state = lock_unpoisoned(&self.schedule_state);
+            for older in &mut state.unsaved {
+                if older.schedule_id == schedule_id {
+                    older.schedule_update = None;
+                }
+            }
+            state.in_flight.insert(
+                schedule_id.to_owned(),
+                ActiveScheduleRun {
+                    run_id: run_id.clone(),
+                    thread_id: thread_id.clone(),
+                },
+            );
+        }
 
         self.events.publish(json!({
             "type": "schedule-run-updated",
@@ -952,9 +1024,14 @@ impl DurableServices {
             };
             if active {
                 let finished_at = format_iso_ms(now_ms());
-                let _ = self.db.execute_op(
-                    "update_schedule_run",
-                    &json!({
+                self.settle_schedule_run(ScheduleSettlement {
+                    schedule_id: schedule_id.to_owned(),
+                    run: ActiveScheduleRun {
+                        run_id: run_id.clone(),
+                        thread_id,
+                    },
+                    status: "failed",
+                    run_update: json!({
                         "id": run_id,
                         "patch": {
                             "status": "failed",
@@ -962,10 +1039,7 @@ impl DurableServices {
                             "error": err,
                         }
                     }),
-                );
-                let _ = self.db.execute_op(
-                    "patch_schedule_runtime",
-                    &json!({
+                    schedule_update: Some(json!({
                         "id": schedule_id,
                         "expected": {
                             "nextRunAt": next_run_at,
@@ -977,16 +1051,8 @@ impl DurableServices {
                             "lastError": err,
                             "updatedAt": finished_at,
                         }
-                    }),
-                );
-                self.events.publish(json!({
-                    "type": "schedule-run-updated",
-                    "kind": "schedule-run-updated",
-                    "scheduleId": schedule_id,
-                    "runId": run_id,
-                    "threadId": thread_id,
-                    "status": "failed",
-                }));
+                    })),
+                });
             }
         }
         match launch_result {
@@ -1217,9 +1283,9 @@ impl DurableServices {
                         stats.spooled += 1;
                     }
                 } else {
-                    let _ = self
-                        .db
-                        .execute_op("delete_memory_spool", &json!({ "id": spool_id }));
+                    self.db
+                        .execute_op("delete_memory_spool", &json!({ "id": spool_id }))
+                        .map_err(|e| e.message)?;
                 }
             }
         }
@@ -1280,15 +1346,17 @@ impl DurableServices {
                 if text.is_empty() && rows > 0 {
                     stats.skipped_historical += 1;
                 }
-                let _ = self.db.execute_op(
-                    "set_memory_thread_state",
-                    &json!({
-                        "threadId": thread_id,
-                        "cursor": cursor,
-                        "expectedCursor": expected_cursor,
-                        "updatedAt": updated_at,
-                    }),
-                );
+                self.db
+                    .execute_op(
+                        "set_memory_thread_state",
+                        &json!({
+                            "threadId": thread_id,
+                            "cursor": cursor,
+                            "expectedCursor": expected_cursor,
+                            "updatedAt": updated_at,
+                        }),
+                    )
+                    .map_err(|e| e.message)?;
                 continue;
             }
             let analyzed = self
@@ -1320,15 +1388,17 @@ impl DurableServices {
                 }
                 Ok(_) => {}
                 Err(_) => {
-                    let _ = self.db.execute_op(
-                        "set_memory_thread_state",
-                        &json!({
-                            "threadId": thread_id,
-                            "expectedCursor": expected_cursor,
-                            "updatedAt": updated_at,
-                            "nextAttemptAt": format_iso_ms(now_ms_val.saturating_add(MEMORY_RETRY_BACKOFF_MS)),
-                        }),
-                    );
+                    self.db
+                        .execute_op(
+                            "set_memory_thread_state",
+                            &json!({
+                                "threadId": thread_id,
+                                "expectedCursor": expected_cursor,
+                                "updatedAt": updated_at,
+                                "nextAttemptAt": format_iso_ms(now_ms_val.saturating_add(MEMORY_RETRY_BACKOFF_MS)),
+                            }),
+                        )
+                        .map_err(|e| e.message)?;
                 }
             }
         }
@@ -2336,6 +2406,7 @@ fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, Str
             while !svc.shutdown.is_triggered() {
                 // Capture before the read so a commit racing the read cannot be lost.
                 let mut revision = svc.db.schedule_revision();
+                svc.retry_unsaved_schedule_runs();
                 let read_deadline = |retry| {
                     svc.db
                         .schedule_deadlines()
@@ -2345,7 +2416,9 @@ fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, Str
                 let deadline = match read_deadline(None) {
                     Some(Some(due)) if due <= now_ms() => {
                         let tick_at = now_ms();
-                        let _ = svc.tick_schedules_once(tick_at);
+                        if let Err(error) = svc.tick_schedules_once(tick_at) {
+                            eprintln!("poracode-hostd: could not check schedules: {error}");
+                        }
                         // Consume our own runtime writes before reading the next deadline.
                         revision = svc.db.schedule_revision();
                         let retry_at = now_ms().saturating_add(SCHEDULE_RETRY_MS);
@@ -2356,6 +2429,12 @@ fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, Str
                     }
                     Some(next) => next,
                     None => Some(now_ms().saturating_add(SCHEDULE_RETRY_MS)),
+                };
+                let deadline = if svc.has_unsaved_schedule_runs() {
+                    let retry_at = now_ms().saturating_add(SCHEDULE_RETRY_MS);
+                    Some(deadline.map_or(retry_at, |due| due.min(retry_at)))
+                } else {
+                    deadline
                 };
                 svc.db
                     .wait_for_schedules(revision, deadline, svc.shutdown.flag());
@@ -2387,7 +2466,9 @@ fn spawn_memory_capture_loop(svc: Arc<DurableServices>) -> Result<JoinHandle<()>
                 let legacy = settings.is_none();
                 let enabled = settings.as_ref().is_some_and(memory_capture_enabled);
                 if legacy || enabled {
-                    let _ = svc.run_memory_capture_pass(now_ms());
+                    if let Err(error) = svc.run_memory_capture_pass(now_ms()) {
+                        eprintln!("poracode-hostd: memory capture stopped early: {error}");
+                    }
                 } else {
                     // Re-enabling must start a fresh admission boundary.
                     lock_unpoisoned(&svc.memory_state).was_enabled = Some(false);
@@ -3263,6 +3344,75 @@ mod tests {
             .execute_op("read_schedule_inbox", &json!({"filter": "all"}))
             .expect("read runs");
         assert_eq!(runs[0]["status"], "succeeded");
+        lease.release();
+    }
+
+    #[test]
+    fn a_refused_schedule_outcome_is_retried_before_it_is_announced() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, mut lease) = test_services(tmp.path());
+        let due = "2020-01-01T00:00:00.000Z";
+        svc.db
+            .upsert_schedule(
+                &json!({
+                    "id": "s", "name": "S", "prompt": "Run", "agentKind": "codex",
+                    "config": {}, "recurrence": {"kind": "interval", "everyMinutes": 60},
+                    "enabled": true, "nextRunAt": due, "createdAt": due, "updatedAt": due
+                }),
+                &svc.events,
+            )
+            .expect("save schedule");
+        let sql = |text: &str| {
+            let path = tmp.path().join("state.sqlite");
+            assert!(path.is_file(), "{}", path.display());
+            rusqlite::Connection::open(path)
+                .expect("second connection")
+                .execute_batch(text)
+                .expect("sql");
+        };
+        let (_, announced) = svc.events.subscribe_v3(true);
+        let statuses = || {
+            announced
+                .try_iter()
+                .filter_map(|message| match message {
+                    crate::events::BusMessage::Shared(_, event)
+                    | crate::events::BusMessage::Desktop(_, event) => Some(event),
+                    crate::events::BusMessage::TerminalOutput(_) => None,
+                })
+                .filter(|event| event["type"] == "schedule-run-updated")
+                .map(|event| event["status"].as_str().unwrap_or("").to_owned())
+                .collect::<Vec<_>>()
+        };
+        let stored = || {
+            let runs = svc
+                .db
+                .execute_op("read_schedule_inbox", &json!({"filter": "all"}))
+                .expect("runs");
+            let schedules = svc.db.schedules().expect("schedules");
+            (
+                runs[0]["status"].clone(),
+                schedules["schedules"][0]["lastStatus"].clone(),
+            )
+        };
+
+        // No supervisor is attached, so the launch fails after the run is stored.
+        sql(
+            "CREATE TRIGGER refuse_run BEFORE UPDATE ON scheduled_task_runs \
+             BEGIN SELECT RAISE(ABORT, 'disk refused'); END;",
+        );
+        assert_eq!(svc.tick_schedules_once(now_ms()).expect("tick").failed, 1);
+        assert_eq!(statuses(), ["running"]);
+        assert_eq!(stored(), (json!("running"), json!("running")));
+
+        svc.retry_unsaved_schedule_runs();
+        assert!(svc.has_unsaved_schedule_runs(), "kept while refused");
+        assert!(statuses().is_empty());
+
+        sql("DROP TRIGGER refuse_run;");
+        svc.retry_unsaved_schedule_runs();
+        assert!(!svc.has_unsaved_schedule_runs());
+        assert_eq!(statuses(), ["failed"]);
+        assert_eq!(stored(), (json!("failed"), json!("failed")));
         lease.release();
     }
 

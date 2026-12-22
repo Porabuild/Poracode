@@ -9,6 +9,7 @@ pub mod app_controls;
 pub mod attachments;
 pub mod auth;
 pub mod child_media;
+mod command_receipts;
 pub mod computer_use;
 mod cross_host;
 pub mod db;

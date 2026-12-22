@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::auth::AuthenticatedSession;
+use crate::command_receipts::CommandReceipt;
 
 use super::{V3DispatchContext, V3Request, V3Response};
 
@@ -137,7 +138,7 @@ pub fn handle(
             forward_env_body(route_id, req, ctx, Some(params), "environmentAdoptLegacy")
         }
         "experiment-state" => handle_experiment_state(ctx),
-        "experiment-command" => handle_experiment_command(req, ctx, params),
+        "experiment-command" => handle_experiment_command(req, ctx, params, session),
         _ => V3Response::error(404, "not_found", "Remote endpoint not found."),
     }
 }
@@ -544,6 +545,7 @@ fn handle_experiment_command(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
+    session: Option<&AuthenticatedSession>,
 ) -> V3Response {
     if !ctx.has_supervisor() {
         return V3Response::error(
@@ -580,62 +582,10 @@ fn handle_experiment_command(
     let Some(db) = ctx.db else {
         return V3Response::error(500, "database_not_configured", "Database not configured.");
     };
-    let digest: String = {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(body.to_string().as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+    let receipt = match CommandReceipt::claim(Some((db, &cmd_id)), req.path, session, &body) {
+        Ok(receipt) => receipt,
+        Err(resp) => return resp,
     };
-    if let Ok(claim) = db.execute_op(
-        "claim_remote_command",
-        &json!({
-            "commandId": cmd_id,
-            "route": req.path,
-            "requestDigest": digest,
-        }),
-    ) {
-        match claim.get("state").and_then(Value::as_str) {
-            Some("completed") => {
-                return V3Response::json(
-                    200,
-                    claim
-                        .get("response")
-                        .cloned()
-                        .unwrap_or_else(|| json!({ "ok": true })),
-                );
-            }
-            Some("in_progress") => {
-                return V3Response::error(
-                    409,
-                    "command_in_progress",
-                    "This command is already running.",
-                );
-            }
-            Some("conflict") => {
-                return V3Response::error(
-                    409,
-                    "command_id_conflict",
-                    "Command ID already used for a different request.",
-                );
-            }
-            Some("uncertain") => {
-                return V3Response::error(
-                    409,
-                    "command_outcome_uncertain",
-                    "Previous attempt outcome is uncertain.",
-                );
-            }
-            Some("failed") => {
-                return V3Response::error(
-                    409,
-                    "command_failed",
-                    "Previous command execution failed.",
-                );
-            }
-            _ => {}
-        }
-    }
     let baseline = match db.execute_op("experiment_snapshot", &json!({})) {
         Ok(val) => val
             .get("revision")
@@ -643,10 +593,7 @@ fn handle_experiment_command(
             .unwrap_or("")
             .to_owned(),
         Err(err) => {
-            let _ = db.execute_op(
-                "fail_remote_command",
-                &json!({ "commandId": cmd_id, "response": json!({ "error": err.message }) }),
-            );
+            receipt.fail();
             return V3Response::error(503, "experiment_state_unavailable", &err.message);
         }
     };
@@ -662,10 +609,7 @@ fn handle_experiment_command(
     ) {
         Ok(val) => val,
         Err(err) => {
-            let _ = db.execute_op(
-                "fail_remote_command",
-                &json!({ "commandId": cmd_id, "response": json!({ "error": err.message }) }),
-            );
+            receipt.fail();
             return V3Response::error(400, "invalid_request", &err.message);
         }
     };
@@ -674,10 +618,7 @@ fn handle_experiment_command(
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or("experiment_conflict");
-        let _ = db.execute_op(
-            "fail_remote_command",
-            &json!({ "commandId": cmd_id, "response": json!({ "status": status }) }),
-        );
+        receipt.fail();
         return map_experiment_refusal(status);
     }
     let proof = plan
@@ -699,10 +640,7 @@ fn handle_experiment_command(
         for tid in &retiring {
             if let Some(Err(_)) = ctx.call_supervisor_opt("closeThread", json!({ "threadId": tid }))
             {
-                let _ = db.execute_op(
-                    "mark_remote_command_uncertain",
-                    &json!({ "commandId": cmd_id }),
-                );
+                receipt.uncertain();
                 return V3Response::error(
                     409,
                     "candidate_retirement_unconfirmed",
@@ -723,10 +661,7 @@ fn handle_experiment_command(
     ) {
         Ok(val) => val,
         Err(err) => {
-            let _ = db.execute_op(
-                "fail_remote_command",
-                &json!({ "commandId": cmd_id, "response": json!({ "error": err.message }) }),
-            );
+            receipt.fail();
             return V3Response::error(400, "invalid_request", &err.message);
         }
     };
@@ -744,20 +679,14 @@ fn handle_experiment_command(
             ctx.events.publish(json!({ "type": "catalog-changed" }));
         }
         let out = json!({ "ok": true, "revision": revision });
-        let _ = db.execute_op(
-            "complete_remote_command",
-            &json!({ "commandId": cmd_id, "response": out }),
-        );
+        receipt.complete(&out);
         return V3Response::json(200, out);
     }
     let status = res
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("experiment_conflict");
-    let _ = db.execute_op(
-        "fail_remote_command",
-        &json!({ "commandId": cmd_id, "response": json!({ "status": status }) }),
-    );
+    receipt.fail();
     map_experiment_refusal(status)
 }
 

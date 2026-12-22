@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
+use crate::command_receipts::CommandReceipt;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
 
 use super::session::sanitize_remote_project;
@@ -175,7 +176,7 @@ pub fn handle(
         "procedure-call" | "thread-runtime-procedure" => {
             handle_procedure_call(req, ctx, session, route_id == "thread-runtime-procedure")
         }
-        "project-command" => handle_project_command(req, ctx),
+        "project-command" => handle_project_command(req, ctx, session),
         "project-settings" => handle_project_settings(ctx, params),
         "push-config" => handle_push_config(ctx),
         "push-register" => handle_push_register(req, ctx),
@@ -2633,78 +2634,20 @@ fn handle_procedure_call(
         Ok(id) => id.filter(|_| procedure != "ensureThreadRunning"),
         Err(resp) => return resp,
     };
-    if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
-        let digest: String = Sha256::digest(payload.to_string().as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
-        match db.execute_op(
-            "claim_remote_command",
-            &json!({
-                "commandId": cid,
-                "route": format!("procedure:{procedure}"),
-                "principalId": principal_id,
-                "requestDigest": digest,
-            }),
-        ) {
-            Ok(val) => match val.get("state").and_then(Value::as_str) {
-                Some("claimed") => {}
-                Some("completed") => {
-                    return V3Response::json(
-                        200,
-                        val.get("response").cloned().unwrap_or_else(|| {
-                            if is_void_remote_procedure(procedure) {
-                                json!({})
-                            } else {
-                                json!({ "result": Value::Null })
-                            }
-                        }),
-                    );
-                }
-                Some("in_progress") => {
-                    return V3Response::error(
-                        409,
-                        "command_in_progress",
-                        "This command is already running.",
-                    );
-                }
-                Some("conflict") => {
-                    return V3Response::error(
-                        409,
-                        "command_id_conflict",
-                        "Command ID already used for a different request.",
-                    );
-                }
-                Some("uncertain") => {
-                    return V3Response::error(
-                        409,
-                        "command_outcome_uncertain",
-                        "Previous attempt outcome is uncertain.",
-                    );
-                }
-                Some("failed") => {
-                    return V3Response::error(
-                        409,
-                        "command_failed",
-                        "Previous command execution failed.",
-                    );
-                }
-                _ => {}
-            },
-            Err(err) => return V3Response::error(500, "database_error", &err.message),
-        }
-    }
+    let receipt = match CommandReceipt::claim(
+        ctx.db.zip(cmd_id.as_deref()),
+        &format!("procedure:{procedure}"),
+        session,
+        &payload,
+    ) {
+        Ok(receipt) => receipt,
+        Err(resp) => return resp,
+    };
     if procedure == "readProjectFile"
         && let Some(local) = try_read_local_project_file(&payload)
     {
         let out = json!({ "result": local });
-        if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
-            let _ = db.execute_op(
-                "complete_remote_command",
-                &json!({ "commandId": cid, "response": out }),
-            );
-        }
+        receipt.complete(&out);
         return V3Response::json(200, out);
     }
     match ctx.call_supervisor(procedure, payload) {
@@ -2714,27 +2657,14 @@ fn handle_procedure_call(
             } else {
                 json!({ "result": result })
             };
-            if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
-                let _ = db.execute_op(
-                    "complete_remote_command",
-                    &json!({ "commandId": cid, "response": out }),
-                );
-            }
+            receipt.complete(&out);
             V3Response::json(200, out)
         }
         Err(resp) => {
-            if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
-                if procedure == "startThread" && resp.status >= 500 {
-                    let _ = db.execute_op(
-                        "mark_remote_command_uncertain",
-                        &json!({ "commandId": cid }),
-                    );
-                } else {
-                    let _ = db.execute_op(
-                        "fail_remote_command",
-                        &json!({ "commandId": cid, "response": json!({ "status": resp.status }) }),
-                    );
-                }
+            if procedure == "startThread" && resp.status >= 500 {
+                receipt.uncertain();
+            } else {
+                receipt.fail();
             }
             resp
         }
@@ -3487,7 +3417,11 @@ fn execute_project_command(
     }
 }
 
-fn handle_project_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+fn handle_project_command(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
         Err(resp) => return resp,
@@ -3512,69 +3446,26 @@ fn handle_project_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         Ok(None) => None,
         Err(resp) => return resp,
     };
-    if let Some(ref cid) = cmd_id {
-        let digest: String = Sha256::digest(body.to_string().as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        match db.execute_op(
-            "claim_remote_command",
-            &json!({
-                "commandId": cid,
-                "route": req.path,
-                "requestDigest": digest,
-            }),
-        ) {
-            Ok(claim) => match claim.get("state").and_then(Value::as_str) {
-                Some("claimed") => {}
-                Some("completed") => {
-                    return V3Response::json(
-                        200,
-                        claim
-                            .get("response")
-                            .cloned()
-                            .unwrap_or_else(|| json!({ "ok": true })),
-                    );
-                }
-                Some("in_progress") => {
-                    return V3Response::error(
-                        409,
-                        "command_in_progress",
-                        "This command is already running.",
-                    );
-                }
-                Some("conflict") => {
-                    return V3Response::error(
-                        409,
-                        "command_id_conflict",
-                        "Command ID already used for a different request.",
-                    );
-                }
-                Some("uncertain") => {
-                    return V3Response::error(
-                        409,
-                        "command_outcome_uncertain",
-                        "Previous attempt outcome is uncertain.",
-                    );
-                }
-                Some("failed") => {
-                    return V3Response::error(
-                        409,
-                        "command_failed",
-                        "Previous command execution failed.",
-                    );
-                }
-                _ => {}
-            },
-            Err(err) => return V3Response::error(500, "database_error", &err.message),
-        }
-    }
+    let receipt = match CommandReceipt::claim(
+        cmd_id.as_deref().map(|id| (db, id)),
+        req.path,
+        session,
+        &body,
+    ) {
+        Ok(receipt) => receipt,
+        Err(resp) => return resp,
+    };
 
     let op_res = execute_project_command(db, ctx, kind, &body);
 
     match op_res {
         Ok((project, created)) => {
-            let all_projects = read_sanitized_projects(db).unwrap_or_default();
+            // The command already applied. Never announce an unreadable catalog
+            // as an empty one: clients would drop every project.
+            let all_projects = match read_sanitized_projects(db) {
+                Ok(projects) => projects,
+                Err(message) => return V3Response::error(500, "database_error", &message),
+            };
             let mut out = Map::new();
             if bounded {
                 out.insert("ok".to_owned(), json!(true));
@@ -3588,12 +3479,7 @@ fn handle_project_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
                 out.insert("created".to_owned(), json!(flag));
             }
             let response = Value::Object(out);
-            if let Some(ref cid) = cmd_id {
-                let _ = db.execute_op(
-                    "complete_remote_command",
-                    &json!({ "commandId": cid, "response": response }),
-                );
-            }
+            receipt.complete(&response);
             ctx.events.publish(json!({
                 "type": "remote-projects-changed",
                 "projects": all_projects,
@@ -3601,15 +3487,7 @@ fn handle_project_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
             V3Response::json(200, response)
         }
         Err((status, code, msg)) => {
-            if let Some(ref cid) = cmd_id {
-                let _ = db.execute_op(
-                    "fail_remote_command",
-                    &json!({
-                        "commandId": cid,
-                        "response": json!({ "error": { "code": code, "message": msg } }),
-                    }),
-                );
-            }
+            receipt.fail();
             V3Response::error(status, code, &msg)
         }
     }
@@ -3683,7 +3561,7 @@ fn handle_push_register(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
             return V3Response::error(400, "invalid_push_registration", &err);
         }
     } else {
-        let _ = db.execute_op(
+        if let Err(err) = db.execute_op(
             "set_state",
             &json!({
                 "key": format!(
@@ -3692,7 +3570,9 @@ fn handle_push_register(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
                 ),
                 "value": body.to_string(),
             }),
-        );
+        ) {
+            return V3Response::error(500, "database_error", &err.message);
+        }
     }
     if let Some(ver) = body.pointer("/routing/version").cloned() {
         V3Response::json(200, json!({ "ok": true, "routing": { "version": ver } }))
@@ -3737,10 +3617,12 @@ fn handle_push_unregister(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
             return V3Response::error(400, "invalid_push_unregister", &err);
         }
     } else {
-        let _ = db.execute_op(
+        if let Err(err) = db.execute_op(
             "set_state",
             &json!({ "key": format!("push-reg:{device_id}"), "value": Value::Null }),
-        );
+        ) {
+            return V3Response::error(500, "database_error", &err.message);
+        }
     }
     V3Response::json(200, json!({ "ok": true }))
 }

@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::auth::AuthenticatedSession;
+use crate::command_receipts::CommandReceipt;
 use poracode_hostdb_writer::writer::now_iso;
 
 use super::session::{map_catalog_read_result, resolve_catalog_caps, strip_null_keys};
@@ -2267,11 +2268,15 @@ fn handle_thread_command(
     };
     match kind.as_str() {
         "prepare-worktree" | "import-session" => {
-            if let Some(cid) = cmd_id.as_deref()
-                && let Err(resp) = claim_thread_command(db, cid, req.path, session, &body)
-            {
-                return resp;
-            }
+            let receipt = match CommandReceipt::claim(
+                cmd_id.as_deref().map(|id| (db, id)),
+                req.path,
+                session,
+                &body,
+            ) {
+                Ok(receipt) => receipt,
+                Err(resp) => return resp,
+            };
             let result = if kind == "prepare-worktree" {
                 prepare_worktree(ctx, &body)
             } else {
@@ -2284,7 +2289,7 @@ fn handle_thread_command(
                 Ok(()) => V3Response::json(200, json!({"ok":true})),
                 Err(resp) => resp,
             };
-            finish_thread_ack(db, cmd_id.as_deref(), response)
+            finish_thread_ack(&receipt, response)
         }
         "start" => {
             if super::has_untrusted_launch_overrides("startThread", &body) {
@@ -2301,11 +2306,15 @@ fn handle_thread_command(
                     "Provider switches must use the existing-thread start endpoint.",
                 );
             }
-            if let Some(cid) = cmd_id.as_deref()
-                && let Err(resp) = claim_thread_command(db, cid, req.path, session, &body)
-            {
-                return resp;
-            }
+            let receipt = match CommandReceipt::claim(
+                cmd_id.as_deref().map(|id| (db, id)),
+                req.path,
+                session,
+                &body,
+            ) {
+                Ok(receipt) => receipt,
+                Err(resp) => return resp,
+            };
             let preparing = body["isNewWorktree"] == true && body["worktreePath"].is_string();
             let preflight = if preparing {
                 prepare_worktree(ctx, &body)
@@ -2317,15 +2326,10 @@ fn handle_thread_command(
             {
                 Ok(l) => l,
                 Err(resp) => {
-                    if let Some(ref cid) = cmd_id {
-                        let _ = db.execute_op(
-                            if preparing && resp.status != 404 {
-                                "mark_remote_command_uncertain"
-                            } else {
-                                "fail_remote_command"
-                            },
-                            &json!({ "commandId": cid, "response": json!({ "status": resp.status }) }),
-                        );
+                    if preparing && resp.status != 404 {
+                        receipt.uncertain();
+                    } else {
+                        receipt.fail();
                     }
                     return resp;
                 }
@@ -2337,21 +2341,11 @@ fn handle_thread_command(
             match ctx.call_supervisor("startThread", launch) {
                 Ok(_) => {
                     let result = json!({ "ok": true });
-                    if let Some(ref cid) = cmd_id {
-                        let _ = db.execute_op(
-                            "complete_remote_command",
-                            &json!({ "commandId": cid, "response": result }),
-                        );
-                    }
+                    receipt.complete(&result);
                     V3Response::json(200, result)
                 }
                 Err(_) => {
-                    if let Some(ref cid) = cmd_id {
-                        let _ = db.execute_op(
-                            "mark_remote_command_uncertain",
-                            &json!({ "commandId": cid }),
-                        );
-                    }
+                    receipt.uncertain();
                     V3Response::error(
                         409,
                         "command_outcome_uncertain",
@@ -2478,9 +2472,10 @@ fn handle_thread_command(
                     "scope": scope,
                 })
             };
-            if let Err(resp) = claim_thread_command(db, cid, req.path, session, &body) {
-                return resp;
-            }
+            let receipt = match CommandReceipt::claim(Some((db, cid)), req.path, session, &body) {
+                Ok(receipt) => receipt,
+                Err(resp) => return resp,
+            };
             let response = match db.execute_op("catalog_intent_v2", &intent) {
                 Ok(Value::Bool(false)) => {
                     V3Response::error(404, "thread_not_found", "Thread not found.")
@@ -2522,7 +2517,7 @@ fn handle_thread_command(
                 },
                 Err(err) => V3Response::error(400, &err.code, &err.message),
             };
-            finish_thread_ack(db, Some(cid), response)
+            finish_thread_ack(&receipt, response)
         }
         "remove-threads" => {
             let ids: Vec<String> = body
@@ -2782,30 +2777,26 @@ fn handle_thread_command(
             V3Response::json(200, json!({ "ok": true }))
         }
         "create" | "fork" => {
-            if let Some(cid) = cmd_id.as_deref()
-                && let Err(resp) = claim_thread_command(db, cid, req.path, session, &body)
-            {
-                return resp;
-            }
-            let fail_cmd = |status: u16| {
-                if let Some(ref cid) = cmd_id {
-                    let _ = db.execute_op(
-                        "fail_remote_command",
-                        &json!({ "commandId": cid, "response": json!({ "status": status }) }),
-                    );
-                }
+            let receipt = match CommandReceipt::claim(
+                cmd_id.as_deref().map(|id| (db, id)),
+                req.path,
+                session,
+                &body,
+            ) {
+                Ok(receipt) => receipt,
+                Err(resp) => return resp,
             };
             if kind == "create" {
                 let Some(project_id) = body.get("projectId").and_then(Value::as_str) else {
-                    fail_cmd(400);
+                    receipt.fail();
                     return V3Response::error(400, "invalid_request", "projectId is required.");
                 };
                 if !db.project_exists(project_id) {
-                    fail_cmd(404);
+                    receipt.fail();
                     return V3Response::error(404, "project_not_found", "Project not found.");
                 }
                 if db.thread_exists(thread_id) {
-                    fail_cmd(409);
+                    receipt.fail();
                     return V3Response::error(
                         409,
                         "thread_already_exists",
@@ -2816,12 +2807,12 @@ fn handle_thread_command(
                 let (source_thread_id, _, _) = match parse_fork_command_params(&body) {
                     Ok(parsed) => parsed,
                     Err((code, msg)) => {
-                        fail_cmd(400);
+                        receipt.fail();
                         return V3Response::error(400, code, msg);
                     }
                 };
                 if db.thread_exists(thread_id) {
-                    fail_cmd(409);
+                    receipt.fail();
                     return V3Response::error(
                         409,
                         "thread_already_exists",
@@ -2829,7 +2820,7 @@ fn handle_thread_command(
                     );
                 }
                 if !db.thread_exists(source_thread_id) {
-                    fail_cmd(404);
+                    receipt.fail();
                     return V3Response::error(404, "thread_not_found", "Source thread not found.");
                 }
             }
@@ -2861,14 +2852,9 @@ fn handle_thread_command(
                 match dispatch_res {
                     Ok(val) => {
                         if kind == "create" {
-                            let _ = db.sync_created_thread_fields(thread_id, &body);
+                            sync_created_thread(db, thread_id, &body);
                         }
-                        if let Some(ref cid) = cmd_id {
-                            let _ = db.execute_op(
-                                "complete_remote_command",
-                                &json!({ "commandId": cid, "response": val }),
-                            );
-                        }
+                        receipt.complete(&val);
                         ctx.events.publish(json!({
                             "type": "remote-threads-changed",
                             "threadIds": [thread_id],
@@ -2878,26 +2864,16 @@ fn handle_thread_command(
                     Err(err_resp) => {
                         if kind == "create" && cmd_id.is_some() {
                             if db.thread_exists(thread_id) {
-                                let _ = db.sync_created_thread_fields(thread_id, &body);
+                                sync_created_thread(db, thread_id, &body);
                             }
-                            if let Some(ref cid) = cmd_id {
-                                let _ = db.execute_op(
-                                    "mark_remote_command_uncertain",
-                                    &json!({ "commandId": cid }),
-                                );
-                            }
+                            receipt.uncertain();
                             return V3Response::error(
                                 409,
                                 "command_outcome_uncertain",
                                 "Thread creation outcome is uncertain.",
                             );
                         }
-                        if let Some(ref cid) = cmd_id {
-                            let _ = db.execute_op(
-                                "fail_remote_command",
-                                &json!({ "commandId": cid, "response": json!({ "status": err_resp.status }) }),
-                            );
-                        }
+                        receipt.fail();
                         return err_resp;
                     }
                 }
@@ -2951,12 +2927,7 @@ fn handle_thread_command(
                 match db.upsert_thread(&thread_obj, -now_ms, ctx.events) {
                     Ok(_) => {
                         let out = json!({ "ok": true });
-                        if let Some(ref cid) = cmd_id {
-                            let _ = db.execute_op(
-                                "complete_remote_command",
-                                &json!({ "commandId": cid, "response": out }),
-                            );
-                        }
+                        receipt.complete(&out);
                         ctx.events.publish(json!({
                             "type": "remote-threads-changed",
                             "threadIds": [thread_id],
@@ -2964,7 +2935,7 @@ fn handle_thread_command(
                         V3Response::json(200, out)
                     }
                     Err(msg) => {
-                        fail_cmd(400);
+                        receipt.fail();
                         V3Response::error(400, "invalid_thread", &msg)
                     }
                 }
@@ -2973,7 +2944,7 @@ fn handle_thread_command(
                     match parse_fork_command_params(&body) {
                         Ok(parsed) => parsed,
                         Err((code, msg)) => {
-                            fail_cmd(400);
+                            receipt.fail();
                             return V3Response::error(400, code, msg);
                         }
                     };
@@ -2991,12 +2962,7 @@ fn handle_thread_command(
                 ) {
                     Ok(stored) => {
                         let out = json!({ "ok": true, "thread": stored });
-                        if let Some(ref cid) = cmd_id {
-                            let _ = db.execute_op(
-                                "complete_remote_command",
-                                &json!({ "commandId": cid, "response": out }),
-                            );
-                        }
+                        receipt.complete(&out);
                         ctx.events.publish(json!({
                             "type": "remote-threads-changed",
                             "threadIds": [thread_id],
@@ -3004,7 +2970,7 @@ fn handle_thread_command(
                         V3Response::json(200, out)
                     }
                     Err(crate::db::ForkThreadError::AlreadyExists) => {
-                        fail_cmd(409);
+                        receipt.fail();
                         V3Response::error(
                             409,
                             "thread_already_exists",
@@ -3012,11 +2978,11 @@ fn handle_thread_command(
                         )
                     }
                     Err(crate::db::ForkThreadError::SourceNotFound) => {
-                        fail_cmd(404);
+                        receipt.fail();
                         V3Response::error(404, "thread_not_found", "Source thread not found.")
                     }
                     Err(crate::db::ForkThreadError::ItemNotFound) => {
-                        fail_cmd(404);
+                        receipt.fail();
                         V3Response::error(
                             404,
                             "item_not_found",
@@ -3024,11 +2990,11 @@ fn handle_thread_command(
                         )
                     }
                     Err(crate::db::ForkThreadError::Invalid(msg)) => {
-                        fail_cmd(400);
+                        receipt.fail();
                         V3Response::error(400, "invalid_thread", &msg)
                     }
                     Err(crate::db::ForkThreadError::Db(msg)) => {
-                        fail_cmd(500);
+                        receipt.fail();
                         V3Response::error(500, "database_error", &msg)
                     }
                 }
@@ -3180,68 +3146,17 @@ fn handle_runtime_gap_ack(
     else {
         return V3Response::error(400, "invalid_request", "episodeToken is required.");
     };
-    let digest: String = Sha256::digest(body.to_string().as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
-    let claim = match db.execute_op(
-        "claim_remote_command",
-        &json!({
-            "commandId": cmd_id,
-            "route": req.path,
-            "principalId": principal_id,
-            "requestDigest": digest,
-        }),
-    ) {
-        Ok(claim) => claim,
-        Err(_) => {
-            return V3Response::error(
-                503,
-                "persistence_unavailable",
-                "Command receipt is unavailable.",
-            );
-        }
+    let receipt = match CommandReceipt::claim(Some((db, &cmd_id)), req.path, session, &body) {
+        Ok(receipt) => receipt,
+        Err(resp) => return resp,
     };
-    match claim.get("state").and_then(Value::as_str) {
-        Some("claimed") => {}
-        Some("completed") => {
-            return V3Response::json(
-                200,
-                claim
-                    .get("response")
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "ok": true })),
-            );
-        }
-        Some("conflict") => {
-            return V3Response::error(
-                409,
-                "command_id_conflict",
-                "Command ID already used for a different request.",
-            );
-        }
-        _ => {
-            return V3Response::error(
-                409,
-                "command_outcome_uncertain",
-                "Previous attempt outcome is uncertain.",
-            );
-        }
-    }
-    let complete = |response: Value| match db.execute_op(
-        "complete_remote_command",
-        &json!({ "commandId": cmd_id, "response": response }),
-    ) {
-        Ok(_) => V3Response::json(200, response),
-        Err(_) => V3Response::error(
-            503,
-            "persistence_unavailable",
-            "Command receipt could not be saved.",
-        ),
+    let complete = |response: Value| {
+        receipt.complete(&response);
+        V3Response::json(200, response)
     };
     let history_unavailable = || {
-        let _ = db.execute_op("reset_remote_command", &json!({ "commandId": cmd_id }));
+        // Acknowledging again is safe: an applied token answers "already".
+        receipt.reset();
         V3Response::error(
             503,
             "persistence_unavailable",
@@ -3327,13 +3242,7 @@ fn handle_runtime_gap_ack(
         Ok(_) => {
             let (_, notice) = match db.read_runtime_gap_and_notice(thread_id) {
                 Ok(pair) => pair,
-                Err(_) => {
-                    return V3Response::error(
-                        503,
-                        "persistence_unavailable",
-                        "Runtime history is unavailable.",
-                    );
-                }
+                Err(_) => return history_unavailable(),
             };
             let res = json!({
                 "outcome": "applied",
@@ -3344,10 +3253,7 @@ fn handle_runtime_gap_ack(
             complete(res)
         }
         Err(err) => {
-            let _ = db.execute_op(
-                "fail_remote_command",
-                &json!({ "commandId": cmd_id, "response": json!({ "error": err.message }) }),
-            );
+            receipt.fail();
             V3Response::error(400, &err.code, &err.message)
         }
     }
@@ -3365,84 +3271,21 @@ fn handle_transfer_upload(
     crate::thread_transfer::handle_upload(req, ctx, params)
 }
 
-fn claim_thread_command(
-    db: &crate::db::EmbeddedDb,
-    cmd_id: &str,
-    route: &str,
-    session: Option<&AuthenticatedSession>,
-    payload: &Value,
-) -> Result<(), V3Response> {
-    let digest: String = Sha256::digest(payload.to_string().as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let claim = db
-        .execute_op(
-            "claim_remote_command",
-            &json!({
-                "commandId": cmd_id,
-                "route": route,
-                "principalId": session.map(|s| &s.session_id),
-                "requestDigest": digest,
-            }),
-        )
-        .map_err(|err| V3Response::error(500, "database_error", &err.message))?;
-    Err(match claim["state"].as_str() {
-        Some("claimed") => return Ok(()),
-        Some("completed") => V3Response::json(
-            200,
-            claim
-                .get("response")
-                .filter(|_| !route.ends_with("/send"))
-                .cloned()
-                .unwrap_or_else(|| json!({"ok":true})),
-        ),
-        Some("in_progress") => V3Response::error(
-            409,
-            "command_in_progress",
-            "This command is already running.",
-        ),
-        Some("conflict") => V3Response::error(
-            409,
-            "command_id_conflict",
-            "Command ID already used for a different request.",
-        ),
-        Some("failed") => {
-            V3Response::error(409, "command_failed", "Previous command execution failed.")
-        }
-        _ => V3Response::error(
-            409,
-            "command_outcome_uncertain",
-            "Previous attempt outcome is uncertain.",
-        ),
-    })
-}
-
-fn finish_thread_ack(
-    db: &crate::db::EmbeddedDb,
-    command_id: Option<&str>,
-    response: V3Response,
-) -> V3Response {
-    let Some(cid) = command_id else {
-        return response;
-    };
-    let op = match response.status {
-        200 => "complete_remote_command",
-        400..=499 => "fail_remote_command",
-        _ => "mark_remote_command_uncertain",
-    };
-    let mut params = json!({"commandId":cid});
-    if response.status == 200 {
-        params["response"] = json!({"ok":true});
-    }
-    if db.execute_op(op, &params).is_err() {
-        return V3Response::error(
-            409,
-            "command_outcome_uncertain",
-            "Could not record the completed command.",
-        );
+fn finish_thread_ack(receipt: &CommandReceipt<'_>, response: V3Response) -> V3Response {
+    match response.status {
+        200 => receipt.complete(&json!({ "ok": true })),
+        400..=499 => receipt.fail(),
+        _ => receipt.uncertain(),
     }
     response
+}
+
+/// The thread exists either way; without this write it only loses its group,
+/// parent and presentation, so report the failure and keep the thread.
+fn sync_created_thread(db: &crate::db::EmbeddedDb, thread_id: &str, body: &Value) {
+    if let Err(error) = db.sync_created_thread_fields(thread_id, body) {
+        eprintln!("poracode-hostd: could not save details of new thread {thread_id}: {error}");
+    }
 }
 
 fn run_receipted_supervisor_call(
@@ -3454,11 +3297,11 @@ fn run_receipted_supervisor_call(
     method: &str,
     payload: Value,
 ) -> V3Response {
-    if let Some(cmd_id) = command_id
-        && let Err(resp) = claim_thread_command(db, cmd_id, route, session, &payload)
-    {
-        return resp;
-    }
+    let receipt =
+        match CommandReceipt::claim(command_id.map(|id| (db, id)), route, session, &payload) {
+            Ok(receipt) => receipt,
+            Err(resp) => return resp,
+        };
     match ctx.call_supervisor(method, payload) {
         Ok(result) => {
             let result = if method == "sendThreadInput" {
@@ -3466,24 +3309,14 @@ fn run_receipted_supervisor_call(
             } else {
                 result
             };
-            if let Some(cmd_id) = command_id {
-                let _ = db.execute_op(
-                    "complete_remote_command",
-                    &json!({ "commandId": cmd_id, "response": result }),
-                );
-            }
+            receipt.complete(&result);
             V3Response::json(200, result)
         }
         Err(resp) => {
-            if let Some(cmd_id) = command_id {
-                let _ = db.execute_op(
-                    if resp.status == 422 {
-                        "fail_remote_command"
-                    } else {
-                        "mark_remote_command_uncertain"
-                    },
-                    &json!({ "commandId": cmd_id }),
-                );
+            if resp.status == 422 {
+                receipt.fail();
+            } else {
+                receipt.uncertain();
             }
             resp
         }
@@ -3752,11 +3585,13 @@ mod tests {
         receipt_db.execute_batch("CREATE TRIGGER deny_claim BEFORE INSERT ON remote_command_receipts BEGIN SELECT RAISE(ABORT, 'claim failed'); END;").unwrap();
         assert_eq!(acknowledge(&ack_headers).status, 503);
         receipt_db.execute_batch("DROP TRIGGER deny_claim; CREATE TRIGGER deny_complete BEFORE UPDATE ON remote_command_receipts BEGIN SELECT RAISE(ABORT, 'complete failed'); END;").unwrap();
-        assert_eq!(acknowledge(&ack_headers).status, 503);
+        let answered = acknowledge(&ack_headers);
+        assert_eq!(answered.status, 200, "the real result survives");
         receipt_db
             .execute_batch("DROP TRIGGER deny_complete")
             .unwrap();
-        assert_eq!(acknowledge(&ack_headers).status, 409);
+        let replayed = acknowledge(&ack_headers);
+        assert_eq!((replayed.status, replayed.body), (200, answered.body));
 
         receipt_db.execute_batch(
             "INSERT INTO thread_runtime_gap_notices VALUES('t1','invalid-token','suspect','unclean-epoch',1,8,1,50,50);"
