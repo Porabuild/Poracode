@@ -810,6 +810,18 @@ describe("cross-host read relay socket continuity", () => {
 });
 
 describe("remote event socket session (V5 2.1)", () => {
+  it("keeps reconnect backoff across upgrades until the host proves readiness", async () => {
+    const { deps } = makeHarness();
+    await startRemoteServerEventStream(deps);
+    const socket = FakeSocket.instances[0]!;
+    const entry = getRemoteServerEventSocketEntry(DESKTOP_ID)!;
+    const reset = vi.spyOn(entry.reconnectPolicy, "reset");
+    socket.onopen?.();
+    expect(reset).not.toHaveBeenCalled();
+    await deliver(socket, JSON.stringify({ type: "ready", seq: 0 }));
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
   it("resets the paired terminal feed on a scrollback resync", async () => {
     vi.mocked(emitRemoteTerminalReset).mockClear();
     const { deps } = makeHarness();
@@ -1060,7 +1072,7 @@ describe("remote event socket session (V5 2.1)", () => {
     expect(socket.closed).toBe(false);
   });
 
-  it("refreshes snapshot and agentStatuses when socket activates from offline, error, or detecting states", async () => {
+  it("refreshes the catalog on offline or error recovery and only statuses during detection", async () => {
     for (const scenario of ["offline", "error", "detecting"] as const) {
       const { deps, store } = makeHarness();
       const runtime = (store.runtime as Record<string, Record<string, unknown>>)[DESKTOP_ID]!;
@@ -1072,9 +1084,10 @@ describe("remote event socket session (V5 2.1)", () => {
       }
 
       await startRemoteServerEventStream(deps);
-      expect(store.scheduleServerRefresh).toHaveBeenCalledWith(DESKTOP_ID, {
-        includeAgentStatuses: true,
-      });
+      expect(store.scheduleServerRefresh).toHaveBeenCalledExactlyOnceWith(
+        DESKTOP_ID,
+        scenario === "detecting" ? { agentStatusesOnly: true } : { includeAgentStatuses: true },
+      );
       deleteRemoteServerEventSocketEntry(DESKTOP_ID);
     }
   });

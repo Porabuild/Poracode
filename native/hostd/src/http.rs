@@ -1383,7 +1383,7 @@ fn sha256_hex_digest(bytes: &[u8]) -> String {
 }
 
 fn finalize_http_response(request: &Request, response: &mut Response) {
-    if response.status != 200 || response.content_length.is_some() {
+    if response.status != 200 || !response.reusable_body() {
         return;
     }
 
@@ -1407,6 +1407,7 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
         if if_none_match_matches(request.header("if-none-match"), &etag) {
             response.status = 304;
             response.body.clear();
+            response.content_length = None;
             response
                 .headers
                 .retain(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"));
@@ -1427,7 +1428,11 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         if encoder.write_all(&response.body).is_ok()
             && let Ok(compressed) = encoder.finish()
+            && compressed.len() < response.body.len()
         {
+            // Bounded JSON was budgeted before encoding. Only shrink it, and
+            // advertise the actual wire length on persistent connections.
+            response.content_length = None;
             response.body = compressed;
             response
                 .headers

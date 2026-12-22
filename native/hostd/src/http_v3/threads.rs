@@ -207,6 +207,7 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
             "order": order,
             "limit": limit,
             "summaries": summaries,
+            "inventoryIds": mode == "inventory" && req.query_param("inventoryIds") == Some("v1"),
         });
         let cursor = req
             .query_param("cursor")

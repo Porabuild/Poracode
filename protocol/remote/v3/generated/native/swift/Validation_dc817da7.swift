@@ -173,6 +173,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_5a5c14edb225a7dc = RemoteSchema(type: "object", required: Set(["nextCursor", "runtimeSummariesByThread", "threads"]), properties: ["gitSummariesByThread": RemoteSchemas.schema_a70493f61e4a639a, "inventoryFrontier": RemoteSchemas.schema_36fea325bf1aca70, "inventoryIds": RemoteSchemas.schema_39d8d7cbf4384109, "nextCursor": RemoteSchemas.schema_2d0b6ec9f2b2decf, "reads": RemoteSchemas.schema_4659e6d395f41e16, "runtimeSummariesByThread": RemoteSchemas.schema_fc9d6f4c2617a24d, "threads": RemoteSchemas.schema_0e3f0faf622a804a], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_5a704f7ccb489059 = RemoteSchema(type: "object", required: Set(["code", "message", "scope", "severity"]), properties: ["code": RemoteSchemas.schema_36fea325bf1aca70, "message": RemoteSchemas.schema_36fea325bf1aca70, "scope": RemoteSchemas.schema_b414b8c354764ff5, "severity": RemoteSchemas.schema_b966eed60d2ff4bb, "target": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: false, unknownPolicy: .reject)
 }
 

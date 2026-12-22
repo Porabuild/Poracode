@@ -345,11 +345,11 @@ export interface RemoteServersState {
   listEnvironmentDependents(connectionKey: string): RemoteServerRecord[];
   refreshServer(
     desktopId: string,
-    options?: { readonly includeAgentStatuses?: boolean },
+    options?: { readonly includeAgentStatuses?: boolean; readonly agentStatusesOnly?: boolean },
   ): Promise<void>;
   scheduleServerRefresh(
     desktopId: string,
-    options?: { readonly includeAgentStatuses?: boolean },
+    options?: { readonly includeAgentStatuses?: boolean; readonly agentStatusesOnly?: boolean },
   ): void;
   /**
    * Connects every saved server that is not live. A server that is online with

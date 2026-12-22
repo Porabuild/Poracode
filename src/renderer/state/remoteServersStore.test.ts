@@ -1921,6 +1921,41 @@ describe("useRemoteServersStore", () => {
     }
   });
 
+  it("pairs with one bounded shell and opens the live channel before reconnect metadata finishes", async () => {
+    const client = makeClient();
+    const shell = vi.spyOn(client, "boundedShellSnapshot");
+    const legacy = vi.spyOn(client, "snapshot");
+    const sockets = vi.fn<RemoteSocketFactory>(() => makeSocket());
+    const store = useRemoteServersStore.getState();
+    store.setClientFactory(factoryFor(client));
+    store.setSocketFactory(sockets);
+    await store.pairServer({ endpoint: "192.168.1.9:38987", token: "a" });
+    expect(shell).toHaveBeenCalledTimes(1);
+    expect(legacy).not.toHaveBeenCalled();
+    const capabilities = await client.describeHost();
+    const statuses = await client.agentStatuses();
+    const delay = deferred<void>();
+    vi.spyOn(client, "describeHost").mockImplementation(async () => {
+      await delay.promise;
+      return capabilities;
+    });
+    vi.spyOn(client, "agentStatuses").mockImplementation(async () => {
+      await delay.promise;
+      return statuses;
+    });
+    const reconnect = store.reconnectServer("d1");
+    try {
+      await vi.waitFor(() => expect(sockets).toHaveBeenCalledTimes(2));
+      expect(shell).toHaveBeenCalledTimes(2);
+      expect(client.describeHost).toHaveBeenCalledTimes(1);
+      expect(client.agentStatuses).toHaveBeenCalledTimes(1);
+    } finally {
+      delay.resolve();
+      await reconnect;
+    }
+    expect(useRemoteServersStore.getState().servers[0]?.hostCapabilities).toEqual(capabilities);
+  });
+
   it("retains a rotated bearer when reconnect negotiation finishes", async () => {
     const client = makeClient();
     const environment = client.environment.bind(client);
@@ -3708,6 +3743,9 @@ describe("useRemoteServersStore", () => {
       .getState()
       .updateThreadRuntime(event.threadId, normalizeRuntimeSnapshotLaunchConfig(event));
     expect(appRowStatus()).toBe("working");
+
+    await vi.advanceTimersByTimeAsync(650);
+    expect(snapshot).toHaveBeenCalledTimes(1);
 
     // The server restarts its event sequence: the reset cursor re-baselines
     // the per-thread marks too, or every post-restart snapshot (low seqs)
@@ -5968,7 +6006,7 @@ describe("useRemoteServersStore", () => {
       }),
     });
     await vi.advanceTimersByTimeAsync(600);
-    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(snapshot).toHaveBeenCalledTimes(1);
     expect(agentStatuses).toHaveBeenCalledTimes(1);
 
     socket.onmessage?.({
@@ -5979,8 +6017,20 @@ describe("useRemoteServersStore", () => {
       }),
     });
     await vi.advanceTimersByTimeAsync(600);
-    expect(snapshot).toHaveBeenCalledTimes(3);
+    expect(snapshot).toHaveBeenCalledTimes(1);
     expect(agentStatuses).toHaveBeenCalledTimes(2);
+
+    for (const [seq, type] of [
+      [22, "remote-projects-changed"],
+      [23, "windows-agent-statuses"],
+    ]) {
+      socket.onmessage?.({
+        data: JSON.stringify({ type: "event", seq, event: { type, statuses: [] } }),
+      });
+    }
+    await vi.advanceTimersByTimeAsync(600);
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(agentStatuses).toHaveBeenCalledTimes(3);
   });
 
   // ── Finding #6: failing openRemoteThread does not reject ────────────

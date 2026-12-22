@@ -136,6 +136,13 @@ function descriptor(): Awaited<ReturnType<RemoteDesktopClient["environment"]>> {
 }
 
 function fakeClient(): RemoteDesktopClient {
+  const snapshot: RemoteDesktopClient["snapshot"] = async () => ({
+    snapshotSeq: 1,
+    projects: [],
+    threads: [],
+    runtimeSummariesByThread: {},
+    updatedAt: "now",
+  });
   const entry: CapturedClient = {
     pins: [],
     lifecycle: null,
@@ -157,13 +164,8 @@ function fakeClient(): RemoteDesktopClient {
       refreshToken: "fresh-grant",
     }),
     environment: async () => descriptor(),
-    snapshot: async () => ({
-      snapshotSeq: 1,
-      projects: [],
-      threads: [],
-      runtimeSummariesByThread: {},
-      updatedAt: "now",
-    }),
+    boundedShellSnapshot: async () => ({ negotiation: "legacy", page: await snapshot() }),
+    snapshot,
     agentStatuses: async () => ({ windows: [], wsl: [], updatedAt: "now" }),
     describeHost: async () => hostServiceCapabilities({}),
     websocketTicket: async () => "ticket-1",
