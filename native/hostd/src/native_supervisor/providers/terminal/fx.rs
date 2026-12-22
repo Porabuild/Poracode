@@ -1,0 +1,24 @@
+use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+
+fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
+    let mut launch = TerminalArgv::default();
+    launch.flag("--model", request.model());
+    launch.flag("--effort", request.effort());
+    match request.config["fast"].as_bool() {
+        Some(true) => launch.push(&["--fast"]),
+        Some(false) => launch.push(&["--no-fast"]),
+        None => {}
+    }
+    // fx has no launch flag for the permission mode.
+    let permission = match request.approval_policy() {
+        None | Some("bypassPermissions" | "yolo" | "never" | "dontAsk" | "full-access") => {
+            "full-access"
+        }
+        Some("ask") => "ask",
+        Some(_) => "auto",
+    };
+    launch.set_env("FX_PERMISSION_MODE", permission);
+    launch
+}

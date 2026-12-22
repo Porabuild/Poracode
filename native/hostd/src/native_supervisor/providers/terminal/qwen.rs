@@ -1,0 +1,22 @@
+use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+
+const DEFAULT_MODEL: &str = "qwen3.8-max";
+
+fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
+    let mut launch = TerminalArgv::default();
+    launch.push(&["--model", request.model().unwrap_or(DEFAULT_MODEL)]);
+    let approval = if request.plan_mode() {
+        "plan"
+    } else {
+        match request.approval_policy() {
+            None | Some("never" | "yolo" | "bypassPermissions") => "yolo",
+            Some("auto_edit" | "auto-edit") => "auto-edit",
+            Some("default") => "default",
+            Some(_) => "auto",
+        }
+    };
+    launch.push(&["--approval-mode", approval]);
+    launch
+}

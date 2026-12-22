@@ -357,6 +357,11 @@ impl ThreadSessionService {
                 )?;
             }
         }
+        let terminal_settings = launch_plan
+            .as_ref()
+            .ok()
+            .and_then(|plan| settings["agentSettings"].get(&plan.provider_id).cloned())
+            .unwrap_or(Value::Null);
         let deepseek_settings = if launch_plan
             .as_ref()
             .is_ok_and(|plan| plan.provider_id == "deepseek")
@@ -452,6 +457,7 @@ impl ThreadSessionService {
                     payload,
                     policies,
                     terminal_mcp,
+                    &terminal_settings,
                 )
                 .map_err(Into::into)
             }
@@ -816,6 +822,7 @@ impl ThreadSessionService {
         payload: &Value,
         policies: ExtractedMcpPolicies,
         terminal_mcp: TerminalMcpLaunch,
+        agent_settings: &Value,
     ) -> Result<Value, String> {
         let (base_provider, instance_id) = split_provider_instance_parts(&agent_kind);
         let provider_id = resolved_plan
@@ -907,18 +914,27 @@ impl ThreadSessionService {
         {
             return Err("MCP descriptors are not supported in WSL".into());
         }
-        if payload
+        let provider_launch = if payload
             .get("commandOverride")
             .and_then(Value::as_str)
             .is_none()
         {
-            super::super::providers::append_terminal_config(
-                &provider_id,
-                &mut profile_args,
-                &config,
-            );
+            super::super::providers::terminal_provider(&provider_id).map(|terminal| {
+                (terminal.argv)(&super::super::providers::TerminalLaunchRequest {
+                    config: &config,
+                    agent_settings,
+                    model_pinned: profile_args.iter().any(|arg| arg == "--model"),
+                    home_scope: super::super::providers::is_home_location(
+                        &payload["projectLocation"],
+                    ),
+                })
+            })
+        } else {
+            None
         }
+        .unwrap_or_default();
         let override_args = parse_string_array(payload.get("argsOverride"));
+        let mut profile_args = [provider_launch.options, profile_args].concat();
         profile_args.append(&mut args);
         profile_args.extend(if override_args.is_empty() {
             instance_args
@@ -938,6 +954,7 @@ impl ThreadSessionService {
         env.extend(instance_env);
         env.extend(parse_env_map(payload.get("env")));
         env.extend(mcp_env);
+        env.extend(provider_launch.env);
         for (key, value) in profile_env {
             env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
             env.insert(key, value);

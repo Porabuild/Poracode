@@ -1,0 +1,105 @@
+use serde_json::json;
+
+use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use crate::native_supervisor::detection::providers::claude::{
+    ClaudeFamily, claude_context_managed_model_id, parse_claude_model,
+};
+use crate::native_supervisor::providers::codex_context_tokens as context_tokens;
+
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+
+fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
+    let mut launch = TerminalArgv::default();
+    let context = request.text("contextSize").and_then(context_window);
+    if let Some(model) = request.model() {
+        launch.push(&["--model", &with_context_suffix(model, context)]);
+    }
+    // Older builds saved ultracode as an effort tier that runs at xhigh.
+    let legacy_ultracode = request.effort() == Some("ultracode");
+    let effort = request.effort().and_then(|effort| match effort {
+        "xHigh" | "xhigh" | "ultracode" => Some("xhigh"),
+        "low" | "medium" | "high" | "max" => Some(effort),
+        _ => None,
+    });
+    // A local profile's endpoint takes neither effort nor fast mode.
+    if !request.model_pinned {
+        launch.flag("--effort", effort);
+    }
+    launch.push(&["--allow-dangerously-skip-permissions"]);
+    launch.push(&["--permission-mode", permission_mode(request)]);
+
+    // The CLI keeps only the first `--settings`, so session flags share one.
+    let mut flags = serde_json::Map::new();
+    if request.config["workflows"]
+        .as_bool()
+        .unwrap_or(legacy_ultracode)
+    {
+        flags.insert("ultracode".to_owned(), json!(true));
+    }
+    if request.config["fast"] == true && !request.model_pinned {
+        flags.insert("fastMode".to_owned(), json!(true));
+    }
+    if !flags.is_empty() {
+        launch.push(&["--settings", &serde_json::Value::Object(flags).to_string()]);
+    }
+    if let Some(tokens) = context.filter(|_| !request.model_pinned) {
+        launch.set_env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", tokens.to_string());
+    }
+    launch
+}
+
+fn context_window(size: &str) -> Option<u32> {
+    context_tokens(size).filter(|tokens| (100_000..=1_000_000).contains(tokens))
+}
+
+/// The `[1m]` suffix selects Claude's long-context variant. A custom
+/// provider's own suffix is part of its model id and stays.
+fn with_context_suffix(model: &str, context: Option<u32>) -> String {
+    let base = claude_context_managed_model_id(model).or_else(|| {
+        let lower = model.to_ascii_lowercase();
+        (!model.ends_with(']') && (lower == "sonnet" || lower.starts_with("claude-")))
+            .then(|| model.to_owned())
+    });
+    match base {
+        Some(base) if context.is_some_and(|tokens| tokens > 200_000) => format!("{base}[1m]"),
+        Some(base) => base,
+        None => model.to_owned(),
+    }
+}
+
+/// Models without Auto approval reject `--permission-mode auto`.
+fn permission_mode<'a>(request: &TerminalLaunchRequest<'a>) -> &'a str {
+    if request.plan_mode() {
+        return "plan";
+    }
+    let policy = request.approval_policy().unwrap_or("auto");
+    if policy == "auto" && !supports_auto(request.text("model")) {
+        return "bypassPermissions";
+    }
+    policy
+}
+
+fn supports_auto(model: Option<&str>) -> bool {
+    let Some(model) = model else {
+        return true;
+    };
+    let parsed = parse_claude_model(model);
+    let minimum = match parsed.family {
+        ClaudeFamily::Haiku => return false,
+        ClaudeFamily::Fable => 5.0,
+        _ => 4.6,
+    };
+    parsed.version == 0.0 || parsed.version >= minimum
+}
+
+/// Wait for the interactive composer footer, which is absent from the
+/// workspace trust dialog. Output may be split across PTY chunks.
+pub(super) fn ready(output: &str) -> bool {
+    let Some((_, composer)) = output.rsplit_once('❯') else {
+        return false;
+    };
+    // Cursor positioning sequences often replace spaces between words.
+    composer.contains("shortcuts")
+        || (composer.contains("shift+tab") && composer.contains("cycle"))
+        || (output.contains("/effort") && composer.contains("───"))
+}

@@ -71,7 +71,6 @@ use super::sidecar_host::{SidecarManager, SidecarSessionSink};
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
 mod acp_selection;
-mod claude_terminal;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 mod codex_usage;
@@ -97,6 +96,7 @@ mod pipe_io;
 mod request_broker;
 mod sidecar_bridge;
 mod stdio_handle;
+mod terminal;
 mod worker;
 
 use acp::*;
@@ -105,6 +105,7 @@ use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
 use codex_voice::*;
+pub(super) use deepseek::deepseek_home_location as is_home_location;
 use deepseek::*;
 use devin::*;
 pub(crate) use mcp_config::*;
@@ -116,6 +117,10 @@ pub use pipe_io::*;
 use request_broker::*;
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
+pub(super) use terminal::{
+    TerminalLaunchRequest, composer_ready as terminal_composer_ready, terminal_provider,
+    waits_for_composer as terminal_waits_for_composer,
+};
 use worker::*;
 
 const DEFAULT_PIPE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
@@ -848,24 +853,6 @@ mod codex_voice_tests {
                 "outputModality":"audio", "transport":{"type":"webrtc", "sdp":"synthetic offer"}
             })
         );
-    }
-}
-
-/// Apply provider-specific interactive CLI options before the terminal starts.
-pub(super) fn append_terminal_config(provider: &str, args: &mut Vec<String>, config: &Value) {
-    if provider == "claude" {
-        claude_terminal::append_config(args, config);
-    }
-}
-
-pub(super) fn terminal_waits_for_composer(provider: &str) -> bool {
-    provider == "claude"
-}
-
-pub(super) fn terminal_composer_ready(provider: &str, output: &str) -> bool {
-    match provider {
-        "claude" => claude_terminal::ready(output),
-        _ => false,
     }
 }
 

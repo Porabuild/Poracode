@@ -382,7 +382,6 @@ fn codex_profile_routes_and_overrides_are_isolated() {
     );
 }
 use std::sync::mpsc::Receiver;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use poracode_supervisor::AcpProviderManifest;
@@ -392,6 +391,8 @@ use tempfile::TempDir;
 
 use super::super::execd_client::ExecdClientConfig;
 use crate::events::BusMessage;
+
+mod terminal_launch;
 
 fn fake_manifest(id: &str) -> AcpProviderManifest {
     AcpProviderManifest {
@@ -857,7 +858,6 @@ impl Harness {
         out
     }
 
-    #[cfg(unix)]
     fn wait_for_event<F>(&self, timeout: Duration, mut pred: F) -> Option<Value>
     where
         F: FnMut(&Value) -> bool,
