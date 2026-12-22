@@ -1,7 +1,6 @@
 //! Import of MCP servers configured in other agents and editors.
 
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{Scope, check_name, parse, summary};
@@ -54,10 +53,7 @@ pub(super) fn specs() -> [ToolSpec; 2] {
 
 /// Ties an import to the definition the caller was shown.
 fn review_digest(candidate: &Value) -> String {
-    Sha256::digest(candidate.to_string().as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::auth::sha256_hex(&candidate.to_string())
 }
 
 fn candidate_view(candidate: &Value) -> Value {

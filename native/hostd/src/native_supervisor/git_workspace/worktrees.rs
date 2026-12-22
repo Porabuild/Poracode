@@ -531,11 +531,8 @@ impl GitWorkspaceService {
         }
         directory_identity(&root)?;
         let record = root.join(format!("{}.json", Uuid::new_v4()));
-        let tmp = record.with_extension("tmp");
-        let bytes = serde_json::to_vec(&(path, original)).map_err(|err| err.to_string())?;
-        fs::write(&tmp, bytes)
-            .and_then(|()| fs::rename(&tmp, &record))
-            .map_err(|err| err.to_string())?;
+        let text = serde_json::to_string(&(path, original)).map_err(|err| err.to_string())?;
+        crate::private_file::replace(&record, &text).map_err(|err| err.to_string())?;
         self.wake_removal_worker()
     }
 

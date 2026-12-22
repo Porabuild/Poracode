@@ -2,14 +2,6 @@
 
 use serde_json::{Map, Value, json};
 
-pub(super) fn host_platform() -> &'static str {
-    match std::env::consts::OS {
-        "windows" => "win32",
-        "macos" => "darwin",
-        os => os,
-    }
-}
-
 fn allows(allowed: &Value, value: &str) -> bool {
     allowed
         .as_array()
@@ -69,7 +61,7 @@ impl Plugin<'_> {
     }
 
     pub(super) fn supported(&self, location: Option<&Value>) -> bool {
-        allows(&self.extension()["platforms"], host_platform())
+        allows(&self.extension()["platforms"], crate::platform_name())
             && location.is_none_or(|location| {
                 location["kind"]
                     .as_str()
