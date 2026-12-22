@@ -219,7 +219,16 @@ pub(super) fn save_user(db: &Connection, input: &Value) -> OpResult<Value> {
     let mut user: UserSave = parse(input)?;
     let id = user.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let old = find(db, &id)?;
-    if user.summary.trim().is_empty() {
+    // Saved notes reach model prompts and synced hosts, so secrets and memory
+    // tags are removed before they are stored.
+    let summary = transcript::sanitize_memory_summary(&user.summary);
+    user.body = if user.body == user.summary {
+        summary.clone()
+    } else {
+        transcript::sanitize_memory_summary(&user.body)
+    };
+    user.summary = summary;
+    if user.summary.is_empty() {
         return Err(failed("Memory text is empty."));
     }
     match user.scope.as_str() {

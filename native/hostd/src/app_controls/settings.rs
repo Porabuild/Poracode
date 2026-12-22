@@ -98,6 +98,10 @@ impl SettingsAuthority {
         self
     }
 
+    pub(super) fn data_root(&self) -> &std::path::Path {
+        self.authority.root()
+    }
+
     /// Read shared settings with secret-bearing transport headers/env and
     /// `agentInstances` environment values redacted.
     pub fn read_redacted(&self) -> Result<Value, SettingsAuthorityError> {

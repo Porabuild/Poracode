@@ -31,6 +31,7 @@ pub mod forward_registry;
 pub mod framed_ipc;
 pub mod helpers;
 pub mod host_admin;
+mod host_memory;
 pub mod http;
 #[cfg(test)]
 mod http_fixture;

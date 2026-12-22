@@ -44,15 +44,12 @@ const CROSSAGENT_TOOL_NAMES = [
   "cancel",
 ] as const;
 
-const RUST_NATIVE_MEMORY_ALIAS_TOOLS = new Set(["memory_list", "memory_save", "memory_delete"]);
-const rustAppControlsSource = ["catalog", "projects"]
+const rustAppControlsSource = ["catalog", "projects", "memory"]
   .map((name) => readFileSync(`native/hostd/src/app_controls/${name}.rs`, "utf8"))
   .join("\n");
 const rustAdvertisedAppControlsTools = [
   ...rustAppControlsSource.matchAll(/(?:tool|write)\(\s*\n\s*"([^"]+)"/g),
-]
-  .map((match) => match[1]!)
-  .filter((name) => !RUST_NATIVE_MEMORY_ALIAS_TOOLS.has(name));
+].map((match) => match[1]!);
 const rustComputerUseSource = readFileSync("native/hostd/src/computer_use/tools.rs", "utf8");
 const rustComputerUseToolNames = [
   ...rustComputerUseSource.matchAll(/tool\(\s*\n\s*"([^"]+)"/g),

@@ -155,6 +155,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.schedule_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.memory_tool(name, args, identity) {
+            return result;
+        }
         match name {
             // Settings tools (enforcing allow_privacy_write = false)
             "get_settings" => {
@@ -354,17 +357,6 @@ impl AppControlsMcpServer {
                 }
                 Some(other) => Err(format!("Unsupported pr_watch action: {other}")),
             },
-            // Memory tools
-            "memory_list" => self.db.memory_entries(),
-            "memory_save" => {
-                let entry = args.get("entry").unwrap_or(args);
-                self.db.upsert_memory_entry(entry, &self.events)
-            }
-            "memory_delete" => {
-                let id = req_str(args, "id")?;
-                let deleted = self.db.delete_memory_entry(id, &self.events)?;
-                Ok(json!({ "ok": true, "deleted": deleted }))
-            }
             // Supervisor-routed tools (terminals, git, github, reviews, files, devices, etc.)
             "list_terminals" => self.call_supervisor("listTerminals", args.clone()),
             "read_terminal" => self.call_supervisor("readTerminalScrollback", args.clone()),

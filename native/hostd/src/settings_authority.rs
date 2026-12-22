@@ -456,6 +456,11 @@ impl SettingsAuthority {
         Self::open_with_legacy_db(root, None)
     }
 
+    /// The host data root this authority serves.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Open the authority for `root`, falling back to legacy SQLite
     /// `app_state["shared-settings"]` when `<root>/settings.json` does not exist yet.
     pub fn open_with_legacy_db(

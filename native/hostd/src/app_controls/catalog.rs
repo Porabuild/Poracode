@@ -321,32 +321,9 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             false,
             json!({"type":"object"}),
         ),
-        tool(
-            "memory_list",
-            "memory",
-            "List memory entries.",
-            true,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "memory_save",
-            "memory",
-            "Save a memory entry.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "memory_delete",
-            "memory",
-            "Delete a memory entry.",
-            false,
-            false,
-            json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
-        ),
     ];
     tools.extend(projects::specs());
     tools.extend(schedules::specs());
+    tools.extend(memory::specs());
     tools
 }

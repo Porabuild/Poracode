@@ -293,15 +293,7 @@ impl SkillsPluginsService {
     // --- Skills ---
 
     fn home_dir(&self) -> PathBuf {
-        // When base_dir is `<home>/.poracode`, infer `<home>`; otherwise use $HOME.
-        env::var_os("HOME")
-            .or_else(|| env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                self.base_dir
-                    .parent()
-                    .map_or_else(|| self.base_dir.clone(), Path::to_path_buf)
-            })
+        user_home(&self.base_dir)
     }
 
     fn resolve_skill_roots(
@@ -1847,6 +1839,19 @@ fn validate_skill_file(
         return (false, Some("description-too-long"), None);
     }
     (true, None, None)
+}
+
+/// The home directory that holds shared user skills.
+pub(crate) fn user_home(base_dir: &Path) -> PathBuf {
+    // When base_dir is `<home>/.poracode`, infer `<home>`; otherwise use $HOME.
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            base_dir
+                .parent()
+                .map_or_else(|| base_dir.to_path_buf(), Path::to_path_buf)
+        })
 }
 
 pub fn is_valid_skill_name(name: &str) -> bool {
