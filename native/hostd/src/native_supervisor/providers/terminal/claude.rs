@@ -1,15 +1,20 @@
 use serde_json::json;
 
-use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::{SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider};
 use crate::native_supervisor::detection::providers::claude::{
     ClaudeFamily, claude_context_managed_model_id, parse_claude_model,
 };
 use crate::native_supervisor::providers::codex_context_tokens as context_tokens;
 
-pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::Assigned,
+    invalid_resume: &["noconversationfoundwithsessionid"],
+};
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
+    launch.session(request.session, "--session-id", "--resume");
     let context = request.text("contextSize").and_then(context_window);
     if let Some(model) = request.model() {
         launch.push(&["--model", &with_context_suffix(model, context)]);

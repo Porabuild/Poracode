@@ -1,6 +1,18 @@
-use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::session::{entries, name, read_prefix};
+use super::{
+    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
+    TerminalProvider, TerminalSession,
+};
 
-pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::Stored(SessionStore { list, claim }),
+    invalid_resume: &[
+        "conversationnotfound",
+        "invalidconversation",
+        "nosuchconversation",
+    ],
+};
 
 /// Display names saved by older builds, with the slug `--model` expects.
 const KNOWN_MODELS: [(&str, &str); 6] = [
@@ -14,8 +26,10 @@ const KNOWN_MODELS: [(&str, &str); 6] = [
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
-    // Keeps the file tools inside the selected project.
-    if !request.home_scope {
+    if let TerminalSession::Resume(id) = request.session {
+        launch.push(&["--conversation", id]);
+    } else if !request.home_scope {
+        // Keeps the file tools inside the selected project.
         launch.push(&["--new-project"]);
     }
     model_args(&mut launch, request);
@@ -70,4 +84,62 @@ fn slugify(value: &str) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// One `.db` or `.pb` file per conversation.
+fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
+    let Some(home) = scope.home() else {
+        return Ok(Vec::new());
+    };
+    let mut conversations = entries(&home.join(".gemini/antigravity-cli/conversations"))?;
+    conversations.retain(|entry| {
+        let name = name(&entry.path);
+        name.ends_with(".db") || name.ends_with(".pb")
+    });
+    Ok(conversations)
+}
+
+/// The conversation records its project as a `file://` URI. Fresh writes may
+/// still be in the write-ahead log.
+fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
+    let mut wal = session.path.clone().into_os_string();
+    wal.push("-wal");
+    let workspace = [session.path.clone(), wal.into()]
+        .iter()
+        .find_map(|file| workspace_uri(&read_prefix(file, 8 << 20)?))?;
+    // `file:///C:/x` leaves `/C:/x`.
+    let path = workspace
+        .strip_prefix('/')
+        .filter(|path| path.as_bytes().get(1) == Some(&b':'))
+        .unwrap_or(&workspace);
+    let id = name(&session.path).rsplit_once('.')?.0;
+    scope.is_cwd(path).then(|| id.to_owned())
+}
+
+/// The URI is a protobuf string, so its length precedes it. That tells the
+/// workspace field apart from a URI quoted in the conversation.
+fn workspace_uri(bytes: &[u8]) -> Option<String> {
+    const SCHEME: &[u8] = b"file://";
+    let mut unframed = None;
+    for start in 0..bytes.len().saturating_sub(SCHEME.len()) {
+        if !bytes[start..].starts_with(SCHEME) {
+            continue;
+        }
+        let length = bytes[start..]
+            .iter()
+            .take_while(|byte| (0x20..=0x7e).contains(*byte))
+            .count();
+        let value = String::from_utf8_lossy(&bytes[start + SCHEME.len()..start + length]);
+        let framed = if length < 0x80 {
+            bytes[..start].ends_with(&[0x0a, length as u8])
+        } else {
+            let low = (length & 0x7f) as u8 | 0x80;
+            bytes[..start].ends_with(&[0x0a, low, (length >> 7) as u8])
+        };
+        if framed {
+            return Some(value.into_owned());
+        }
+        unframed.get_or_insert_with(|| value.into_owned());
+    }
+    unframed
 }

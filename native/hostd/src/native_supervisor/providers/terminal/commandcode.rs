@@ -1,10 +1,34 @@
-use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::session::{entries, is_uuid, name};
+use super::{
+    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
+    TerminalProvider, TerminalSession,
+};
 
-pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::Stored(SessionStore { list, claim }),
+    invalid_resume: &[
+        "nopreviousconversation",
+        "noconversation",
+        "nothingtocontinue",
+        "nosessiontoresume",
+        "nosessiontocontinue",
+        "foundtoresume",
+        "sessioncouldnotbeloaded",
+        "linescouldnotbeparsed",
+        "linecouldnotbeparsed",
+    ],
+};
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
     launch.push(&["--trust", "--skip-onboarding"]);
+    match request.session {
+        TerminalSession::Resume(id) if is_uuid(id) => launch.push(&["--resume", id]),
+        // A ref without a real id can only continue the latest conversation.
+        TerminalSession::Resume(_) => launch.push(&["--continue"]),
+        TerminalSession::Fresh | TerminalSession::Assigned(_) => {}
+    }
     launch.flag("--model", request.model());
     launch.flag("--effort", request.effort());
     // `--yolo` only unlocks bypass in the TUI when a start mode is pinned, and
@@ -19,4 +43,38 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     launch.flag("--permission-mode", mode);
     launch.push(&["--yolo"]);
     launch
+}
+
+/// Transcripts live in `projects/<slug of the cwd>/<id>.jsonl` beside sidecar
+/// files whose names are not bare ids.
+fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
+    let Some(home) = scope.home() else {
+        return Ok(Vec::new());
+    };
+    // The slug only rearranges separators, so compare without them.
+    let letters = |text: &str| -> String {
+        text.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    let project = letters(&scope.cwd);
+    let mut transcripts = Vec::new();
+    for directory in entries(&home.join(".commandcode/projects"))? {
+        if letters(name(&directory.path)) == project {
+            transcripts.extend(entries(&directory.path)?);
+        }
+    }
+    transcripts.retain(|entry| transcript_id(entry).is_some());
+    Ok(transcripts)
+}
+
+fn transcript_id(session: &StoredSession) -> Option<&str> {
+    name(&session.path)
+        .strip_suffix(".jsonl")
+        .filter(|id| is_uuid(id))
+}
+
+fn claim(_scope: &SessionScope, session: &StoredSession) -> Option<String> {
+    transcript_id(session).map(str::to_owned)
 }

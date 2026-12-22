@@ -1,6 +1,10 @@
-use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::{SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession};
 
-pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::External,
+    invalid_resume: &["savedsessionnotfound"],
+};
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
@@ -20,5 +24,9 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         Some(_) => "auto",
     };
     launch.set_env("FX_PERMISSION_MODE", permission);
+    // fx reads `--resume` only as the last arguments.
+    if let TerminalSession::Resume(id) = request.session {
+        launch.trailing = vec!["--resume".to_owned(), id.to_owned()];
+    }
     launch
 }

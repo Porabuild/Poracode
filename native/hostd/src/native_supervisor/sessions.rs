@@ -64,6 +64,7 @@ mod provider_sink;
 mod retire;
 mod subagent_routing;
 mod terminal_io;
+mod terminal_session_ref;
 mod terminal_state;
 mod voice;
 
@@ -73,6 +74,7 @@ use launch_mcp::*;
 pub(crate) use launch_profile::*;
 use provider_sink::*;
 use subagent_routing::*;
+use terminal_session_ref::*;
 use terminal_state::*;
 use voice::*;
 
@@ -460,6 +462,8 @@ impl SessionsState {
 /// Native supervisor thread-session manager owning all 35 thread/provider RPCs.
 pub struct ThreadSessionService {
     inner: Arc<ThreadSessionInner>,
+    /// False for the handle an internal relaunch borrows.
+    owns_sessions: bool,
 }
 
 /// Only the session owner can prove that a command did not deliver input.
@@ -670,7 +674,10 @@ impl ThreadSessionService {
             disposed: AtomicBool::new(false),
         });
         inner.runtime.set_owner(Arc::downgrade(&inner));
-        Self { inner }
+        Self {
+            inner,
+            owns_sessions: true,
+        }
     }
 
     /// Attach or replace the host's [`ComputerUseService`].
@@ -1328,7 +1335,9 @@ impl ThreadSessionService {
 
 impl Drop for ThreadSessionService {
     fn drop(&mut self) {
-        self.clean_shutdown();
+        if self.owns_sessions {
+            self.clean_shutdown();
+        }
     }
 }
 

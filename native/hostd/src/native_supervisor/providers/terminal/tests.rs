@@ -1,6 +1,66 @@
-use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
-use super::{TerminalArgv, TerminalLaunchRequest, composer_ready, terminal_provider};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::{
+    SessionIds, SessionScope, TerminalArgv, TerminalLaunchRequest, TerminalSession, composer_ready,
+    is_session_id, terminal_provider,
+};
+
+fn scope_at(home: &Path) -> SessionScope {
+    let home = home.to_string_lossy().into_owned();
+    SessionScope {
+        cwd: project(),
+        env: ["HOME", "USERPROFILE", "APPDATA"]
+            .map(|key| (key.to_owned(), home.clone()))
+            .into(),
+        wsl: false,
+    }
+}
+
+fn project() -> String {
+    if cfg!(windows) {
+        "C:\\work\\myApp".to_owned()
+    } else {
+        "/work/myApp".to_owned()
+    }
+}
+
+fn launch_session(
+    provider: &str,
+    session: TerminalSession<'_>,
+    scope: &SessionScope,
+) -> TerminalArgv {
+    let terminal = terminal_provider(provider).expect("terminal provider");
+    (terminal.argv)(&TerminalLaunchRequest {
+        config: &json!({}),
+        agent_settings: &Value::Null,
+        model_pinned: false,
+        home_scope: false,
+        session,
+        scope,
+    })
+}
+
+fn stored_ids(provider: &str, scope: &SessionScope) -> Vec<String> {
+    let SessionIds::Stored(store) = &terminal_provider(provider).expect("provider").session_ids
+    else {
+        panic!("{provider} has no session store");
+    };
+    let mut ids: Vec<String> = (store.list)(scope)
+        .expect("readable store")
+        .iter()
+        .filter_map(|session| (store.claim)(scope, session))
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn write(path: PathBuf, content: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("directories");
+    std::fs::write(path, content).expect("session file");
+}
 
 fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: bool) -> TerminalArgv {
     let terminal = terminal_provider(provider).expect("terminal provider");
@@ -9,6 +69,12 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
         agent_settings: &agent_settings,
         model_pinned: pinned,
         home_scope: false,
+        session: TerminalSession::Fresh,
+        scope: &SessionScope {
+            cwd: String::new(),
+            env: Default::default(),
+            wsl: false,
+        },
     })
 }
 
@@ -245,4 +311,179 @@ fn composer_readiness_excludes_trust_dialog() {
     assert!(ready("low · /effort ─── ❯ ─── ⏵⏵ auto mode on"));
     assert!(ready("❯ ─── (shift+tab\x1b[40Gto\x1b[44Gcycle)"));
     assert!(!ready("❯ No, exit\nYes, I trust this folder"));
+}
+
+#[test]
+fn every_provider_resumes_the_saved_session() {
+    let home = TempDir::new().expect("home");
+    let scope = scope_at(home.path());
+    let resume = TerminalSession::Resume("saved-id");
+    for (provider, expected) in [
+        ("antigravity", &["--conversation", "saved-id"][..]),
+        ("claude", &["--resume", "saved-id"]),
+        ("codex", &["resume"]),
+        ("copilot", &["--session-id=saved-id"]),
+        ("gemini", &["--resume", "saved-id"]),
+        ("grok", &["-r", "saved-id"]),
+        ("kimi", &["--session", "saved-id"]),
+        ("muse", &["resume", "saved-id"]),
+        ("opencode", &["--session", "saved-id"]),
+        ("pi", &["--session", "saved-id"]),
+        ("qoder", &["--resume", "saved-id"]),
+        ("qwen", &["--resume", "saved-id"]),
+    ] {
+        let options = launch_session(provider, resume, &scope).options;
+        assert!(has(&options, expected), "{provider}: {options:?}");
+    }
+    let codex = launch_session("codex", resume, &scope);
+    assert_eq!(codex.trailing, ["saved-id"]);
+    for provider in ["devin", "fx"] {
+        let trailing = launch_session(provider, resume, &scope).trailing;
+        assert_eq!(trailing, ["--resume", "saved-id"], "{provider}");
+    }
+    let id = "0b9f3f0e-3c39-4a57-9d55-000000000001";
+    let commandcode = launch_session("commandcode", TerminalSession::Resume(id), &scope);
+    assert!(has(&commandcode.options, &["--resume", id]));
+    let antigravity = launch_session("antigravity", resume, &scope).options;
+    assert!(!has(&antigravity, &["--new-project"]), "{antigravity:?}");
+}
+
+#[test]
+fn grok_assigns_an_id_again_when_its_session_was_never_stored() {
+    let home = TempDir::new().expect("home");
+    let scope = scope_at(home.path());
+    let id = "0b9f3f0e-3c39-4a57-9d55-000000000001";
+    write(home.path().join(".grok/sessions/other/keep"), "");
+    let options = launch_session("grok", TerminalSession::Resume(id), &scope).options;
+    assert!(has(&options, &["-s", id]), "{options:?}");
+
+    let stored = home.path().join(".grok/sessions/moved").join(id);
+    write(stored.join("log"), "");
+    let options = launch_session("grok", TerminalSession::Resume(id), &scope).options;
+    assert!(has(&options, &["-r", id]), "{options:?}");
+}
+
+#[test]
+fn codex_claims_only_interactive_sessions_of_this_project() {
+    let home = TempDir::new().expect("home");
+    let scope = scope_at(home.path());
+    for (name, originator, source, cwd) in [
+        ("ours", "codex-tui", json!("cli"), project()),
+        ("headless", "codex_exec", json!("exec"), project()),
+        (
+            "child",
+            "codex-tui",
+            json!({"subagent":"review"}),
+            project(),
+        ),
+        ("elsewhere", "codex-tui", json!("cli"), "/other".to_owned()),
+    ] {
+        let meta = json!({"type":"session_meta","payload":{
+            "id":name,"originator":originator,"source":source,"cwd":cwd}});
+        let rollout = format!(".codex/sessions/2026/01/02/rollout-x-{name}.jsonl");
+        write(home.path().join(rollout), format!("{meta}\n"));
+    }
+    assert_eq!(stored_ids("codex", &scope), ["ours"]);
+}
+
+#[test]
+fn file_stores_claim_only_sessions_of_this_project() {
+    let home = TempDir::new().expect("home");
+    let scope = scope_at(home.path());
+    let root = home.path();
+    let ours = "0b9f3f0e-3c39-4a57-9d55-000000000001";
+    let theirs = "0b9f3f0e-3c39-4a57-9d55-000000000002";
+
+    write(
+        root.join(".kimi-code/sessions/key/session_ours/state.json"),
+        json!({"workDir": project()}).to_string(),
+    );
+    write(
+        root.join(".kimi-code/sessions/key2/session_theirs/state.json"),
+        json!({"workDir": "/other"}).to_string(),
+    );
+    assert_eq!(stored_ids("kimi", &scope), ["session_ours"]);
+
+    for (id, cwd) in [(ours, project()), (theirs, "/other".to_owned())] {
+        let record = json!({"payload_type":"runtime.session.metadata",
+            "payload":{"record":{"workspace_root": cwd}}});
+        let muse = format!(".local/share/muse/sessions/2026/01/02/{id}/session.jsonl");
+        write(root.join(muse), record.to_string());
+        write(
+            root.join(format!(".pi/agent/sessions/slug/{id}.jsonl")),
+            json!({"type":"session","id":id,"cwd":cwd}).to_string(),
+        );
+    }
+    assert_eq!(stored_ids("muse", &scope), [ours]);
+    assert_eq!(stored_ids("pi", &scope), [ours]);
+
+    let slug = if cfg!(windows) {
+        "c-work-my-app"
+    } else {
+        "work-my-app"
+    };
+    for name in [
+        format!("{slug}/{ours}.jsonl"),
+        format!("{slug}/{ours}.checkpoints.jsonl"),
+        format!("{slug}/hooks-audit-{theirs}.jsonl"),
+        format!("other/{theirs}.jsonl"),
+    ] {
+        write(root.join(".commandcode/projects").join(name), "{}");
+    }
+    assert_eq!(stored_ids("commandcode", &scope), [ours]);
+}
+
+#[test]
+fn antigravity_reads_the_workspace_field_rather_than_quoted_uris() {
+    let home = TempDir::new().expect("home");
+    let scope = scope_at(home.path());
+    let uri = format!(
+        "file://{}{}",
+        if cfg!(windows) { "/" } else { "" },
+        project().replace('\\', "/")
+    );
+    let framed = |uri: &str| [&[0x0a, uri.len() as u8], uri.as_bytes(), &[0x12]].concat();
+    let dir = home.path().join(".gemini/antigravity-cli/conversations");
+    let quoted = [b"see file:///other \x01".as_slice(), &framed(&uri)].concat();
+    write(dir.join("ours.db"), quoted);
+    write(dir.join("theirs.pb"), framed("file:///other"));
+    write(dir.join("ours.db-shm"), "");
+    assert_eq!(stored_ids("antigravity", &scope), ["ours"]);
+}
+
+#[test]
+fn devin_reads_the_ids_recorded_for_this_project() {
+    let home = TempDir::new().expect("home");
+    let mut scope = scope_at(home.path());
+    let data = home.path().to_string_lossy().into_owned();
+    scope.env.insert("XDG_DATA_HOME".to_owned(), data);
+    assert!(stored_ids("devin", &scope).is_empty());
+    std::fs::create_dir_all(home.path().join("devin/cli")).expect("directories");
+    let db = rusqlite::Connection::open(home.path().join("devin/cli/sessions.db")).expect("db");
+    db.execute_batch("CREATE TABLE sessions (id TEXT, working_directory TEXT)")
+        .expect("schema");
+    for (id, cwd) in [("brave-tiger", project()), ("other", "/other".to_owned())] {
+        db.execute("INSERT INTO sessions VALUES (?1, ?2)", [id, &cwd])
+            .expect("row");
+    }
+    assert_eq!(stored_ids("devin", &scope), ["brave-tiger"]);
+}
+
+#[test]
+fn rejected_resumes_are_recognised_through_terminal_layout() {
+    let claude = terminal_provider("claude").expect("claude");
+    assert!(claude.rejected_resume("No conversation found\r\nwith session ID: x"));
+    assert!(!claude.rejected_resume("Welcome back"));
+    let codex = terminal_provider("codex").expect("codex");
+    assert!(!codex.rejected_resume("not found"));
+}
+
+#[test]
+fn only_plain_ids_reach_a_command_line() {
+    for id in ["0b9f3f0e-3c39-4a57", "ses_9.a:b", "brave-tiger"] {
+        assert!(is_session_id(id), "{id}");
+    }
+    for id in ["--yolo", "a b", "a&calc", "%PATH%", "a\"b"] {
+        assert!(!is_session_id(id), "{id}");
+    }
 }

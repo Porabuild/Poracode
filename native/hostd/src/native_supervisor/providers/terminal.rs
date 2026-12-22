@@ -21,9 +21,12 @@ mod opencode;
 mod pi;
 mod qoder;
 mod qwen;
+mod session;
+
+pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests;
 
 /// The saved choices one launch has to honour.
@@ -36,6 +39,8 @@ pub(crate) struct TerminalLaunchRequest<'a> {
     pub(crate) model_pinned: bool,
     /// The project is the user's home directory.
     pub(crate) home_scope: bool,
+    pub(crate) session: TerminalSession<'a>,
+    pub(crate) scope: &'a SessionScope,
 }
 
 impl<'a> TerminalLaunchRequest<'a> {
@@ -67,6 +72,8 @@ impl<'a> TerminalLaunchRequest<'a> {
 pub(crate) struct TerminalArgv {
     /// Subcommand and options. Profile, MCP and user arguments follow them.
     pub(crate) options: Vec<String>,
+    /// Arguments the CLI only accepts after all of those.
+    pub(crate) trailing: Vec<String>,
     pub(crate) env: BTreeMap<String, String>,
 }
 
@@ -82,6 +89,15 @@ impl TerminalArgv {
         }
     }
 
+    /// The session flags of CLIs that take the id as an option value.
+    fn session(&mut self, session: TerminalSession<'_>, assign: &str, resume: &str) {
+        match session {
+            TerminalSession::Fresh => {}
+            TerminalSession::Assigned(id) => self.push(&[assign, id]),
+            TerminalSession::Resume(id) => self.push(&[resume, id]),
+        }
+    }
+
     fn set_env(&mut self, key: &str, value: impl Into<String>) {
         self.env.insert(key.to_owned(), value.into());
     }
@@ -89,6 +105,24 @@ impl TerminalArgv {
 
 pub(crate) struct TerminalProvider {
     pub(crate) argv: fn(&TerminalLaunchRequest<'_>) -> TerminalArgv,
+    pub(crate) session_ids: SessionIds,
+    /// What the CLI prints when it cannot resume an id, lowercase without
+    /// whitespace.
+    pub(crate) invalid_resume: &'static [&'static str],
+}
+
+impl TerminalProvider {
+    /// Whether `output` of a resume launch says the conversation is gone.
+    pub(crate) fn rejected_resume(&self, output: &str) -> bool {
+        let text: String = output
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect();
+        self.invalid_resume
+            .iter()
+            .any(|phrase| text.contains(phrase))
+    }
 }
 
 /// Providers without an interactive CLI launch have no entry.
@@ -122,4 +156,13 @@ pub(crate) fn composer_ready(provider: &str, output: &str) -> bool {
         "claude" => claude::ready(output),
         _ => false,
     }
+}
+
+/// Whether a saved id is safe on a command line: a Windows shim can hand it to
+/// `cmd.exe`, and a leading dash would read as a flag.
+pub(crate) fn is_session_id(id: &str) -> bool {
+    !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._:-".contains(c))
 }

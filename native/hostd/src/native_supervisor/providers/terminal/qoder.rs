@@ -1,9 +1,14 @@
-use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::{SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider};
 
-pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::Assigned,
+    invalid_resume: &["invalidsessionidentifier", "errorresumingsession"],
+};
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
+    launch.session(request.session, "--session-id", "--resume");
     launch.push(&["--model", request.model().unwrap_or("auto")]);
     // The aliases cover configs carried over from another provider's thread.
     let permission = if request.plan_mode() {

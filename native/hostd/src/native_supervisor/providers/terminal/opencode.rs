@@ -1,8 +1,16 @@
-use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::{SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession};
 
-pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::External,
+    invalid_resume: &[],
+};
 
 /// The TUI takes no model, agent or permission flags.
-fn argv(_request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
-    TerminalArgv::default()
+fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
+    let mut launch = TerminalArgv::default();
+    if let TerminalSession::Resume(id) = request.session {
+        launch.push(&["--session", id]);
+    }
+    launch
 }

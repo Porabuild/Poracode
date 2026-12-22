@@ -1,12 +1,24 @@
-use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::session::{entries_at_depth, name, read_text_prefix};
+use super::{
+    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
+    TerminalProvider, TerminalSession,
+};
 use crate::native_supervisor::providers::codex_context_tokens;
 
-pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::Stored(SessionStore { list, claim }),
+    invalid_resume: &[],
+};
 
 const DEFAULT_CONTEXT_WINDOW: u32 = 400_000;
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
+    if let TerminalSession::Resume(id) = request.session {
+        launch.push(&["resume"]);
+        launch.trailing = vec![id.to_owned()];
+    }
     // A local profile has exactly one model and sets its own window.
     if !request.model_pinned {
         launch.flag("-m", request.model());
@@ -35,4 +47,33 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     }
     launch.flag("-s", request.text("sandboxMode"));
     launch
+}
+
+/// Rollouts live in `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`.
+fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
+    let Some(home) = scope.dir("CODEX_HOME", ".codex") else {
+        return Ok(Vec::new());
+    };
+    let mut rollouts = entries_at_depth(&home.join("sessions"), 4)?;
+    rollouts.retain(|entry| {
+        let name = name(&entry.path);
+        name.starts_with("rollout-") && name.ends_with(".jsonl")
+    });
+    Ok(rollouts)
+}
+
+/// Sub-agents and headless runs write rollouts for the same project.
+fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
+    let head = read_text_prefix(&session.path, 1 << 20)?;
+    let meta: serde_json::Value = serde_json::from_str(head.lines().next()?).ok()?;
+    let payload = &meta["payload"];
+    let interactive = meta["type"] == "session_meta"
+        && payload["originator"] == "codex-tui"
+        && payload["source"] == "cli"
+        && payload["thread_source"] != "subagent"
+        && payload["cwd"].as_str().is_none_or(|cwd| scope.is_cwd(cwd));
+    payload["id"]
+        .as_str()
+        .filter(|_| interactive)
+        .map(str::to_owned)
 }

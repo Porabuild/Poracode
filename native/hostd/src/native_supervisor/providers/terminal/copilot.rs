@@ -1,10 +1,18 @@
-use super::{TerminalArgv, TerminalLaunchRequest, TerminalProvider};
+use super::{SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession};
 
-pub(super) const TERMINAL: TerminalProvider = TerminalProvider { argv };
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::Assigned,
+    invalid_resume: &["failedtoresumesession:", "sessionnotfound:"],
+};
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
     launch.push(&["--allow-all-paths"]);
+    // One flag both names a new session and resumes a stored one.
+    if let TerminalSession::Assigned(id) | TerminalSession::Resume(id) = request.session {
+        launch.push(&[&format!("--session-id={id}")]);
+    }
     // Saved models scraped from the status line can carry overlay glyphs.
     launch.flag(
         "--model",

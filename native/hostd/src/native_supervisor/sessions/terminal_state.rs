@@ -13,6 +13,9 @@ pub(super) struct TerminalRuntimeState {
     pub(super) input_serial: Arc<Mutex<u64>>,
     pub(super) goal_pending: Arc<AtomicBool>,
     pub(super) initial_submission: Option<PendingTerminalSubmission>,
+    /// Told about output while the CLI's session id is still unknown.
+    pub(super) session_watch: Option<std::sync::mpsc::SyncSender<()>>,
+    pub(super) resume: Option<super::ResumeAttempt>,
 }
 
 pub(super) struct PendingTerminalSubmission {
