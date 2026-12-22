@@ -166,21 +166,31 @@ impl ForgeService {
             if known.as_deref().is_some_and(|known| known != login) {
                 continue;
             }
+            // Another account may act only when the active one cannot see the
+            // repository, not when asking failed for another reason.
+            let active = account["active"] == true;
             let Ok(env) = self.gh_account_env(&repo.place, &host, login) else {
+                if active {
+                    break;
+                }
                 continue;
             };
             let mut probe = gh_invocation(&repo, &["repo", "view", "--json", "name,owner"]);
             probe.env.extend(env.iter().cloned());
             probe.timeout = Duration::from_secs(15);
-            if self.run_tool(&repo.place, &probe).is_ok() {
-                self.accounts.put(key, login.to_owned());
-                repo.gh_env = env;
-                repo.account = Some(ForgeAccountRef {
-                    forge: ForgeKind::GitHub.as_str().to_owned(),
-                    host: repo.host.clone(),
-                    login: login.to_owned(),
-                });
-                break;
+            match self.run_tool(&repo.place, &probe) {
+                Ok(_) => {
+                    self.accounts.put(key, login.to_owned());
+                    repo.gh_env = env;
+                    repo.account = Some(ForgeAccountRef {
+                        forge: ForgeKind::GitHub.as_str().to_owned(),
+                        host: repo.host.clone(),
+                        login: login.to_owned(),
+                    });
+                    break;
+                }
+                Err(error) if active && !is_repository_not_found(&error) => break,
+                Err(_) => {}
             }
         }
         Ok(repo)

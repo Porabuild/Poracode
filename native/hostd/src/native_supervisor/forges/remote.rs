@@ -35,6 +35,21 @@ pub fn normalize_forge_host(value: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+impl ForgeRemote {
+    /// Whether `host`, which may name a base path, serves this remote.
+    pub(super) fn is_on(&self, host: &str) -> bool {
+        host == self.host
+            || host
+                .strip_prefix(&self.host)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|base| self.path.starts_with(&format!("{base}/")))
+    }
+}
+
+pub(super) fn is_ssh_remote(url: &str) -> bool {
+    url.starts_with("ssh://") || !url.contains("://")
+}
+
 pub fn known_forge(host: &str) -> Option<ForgeKind> {
     let url = Url::parse(host).ok()?;
     let name = url.host_str()?;

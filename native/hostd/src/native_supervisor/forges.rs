@@ -173,6 +173,16 @@ impl ResolvedRepo {
         Value::Object(obj)
     }
 
+    /// The repository as a pull request's source. A fix agent works on the head
+    /// branch, so automatic fixes need that branch to be in this repository.
+    pub(super) fn to_pr_source_json(&self, head_in_repository: bool) -> Value {
+        let mut source = self.to_repository_json();
+        if !head_in_repository {
+            source["capabilities"]["autoFix"] = json!(false);
+        }
+        source
+    }
+
     fn host_header(&self) -> String {
         Url::parse(&self.host)
             .ok()
@@ -407,10 +417,13 @@ impl ForgeService {
 
         let requested = requested_account(params)?;
         if let Some(account) = &requested {
-            // An unknown remote host can be an SSH alias of the account's.
-            if known_forge(&selected.host).is_some()
-                && !normalize_forge_host(&account.host)?.starts_with(&selected.host)
-            {
+            // An unknown SSH host can be an alias of the account's.
+            let may_be_alias = known_forge(&selected.host).is_none()
+                && remote_output
+                    .lines()
+                    .filter_map(parse_git_remote_fetch_line)
+                    .any(|(name, url)| name == selected.remote && is_ssh_remote(&url));
+            if !may_be_alias && !selected.is_on(&normalize_forge_host(&account.host)?) {
                 return Err(HOST_MISMATCH.to_owned());
             }
         }
@@ -464,11 +477,12 @@ impl ForgeService {
                                 } else {
                                     &push.path
                                 };
-                                if forge == ForgeKind::GitHub {
-                                    push_repo.eq_ignore_ascii_case(&repository)
-                                } else {
-                                    push_repo == repository
-                                }
+                                (push.host == selected.host || push.is_on(&host))
+                                    && if forge == ForgeKind::GitHub {
+                                        push_repo.eq_ignore_ascii_case(&repository)
+                                    } else {
+                                        push_repo == repository
+                                    }
                             })
                         })
                 })

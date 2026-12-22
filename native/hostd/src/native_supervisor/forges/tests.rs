@@ -412,6 +412,119 @@ fn actions_pick_the_account_that_can_see_the_repository() {
 }
 
 #[test]
+fn a_failed_check_of_the_active_account_does_not_switch_accounts() {
+    let (service, runtime, _dir) = fake(|_, invocation| {
+        let as_active = invocation
+            .env
+            .contains(&("GH_TOKEN".to_owned(), "me-token".to_owned()));
+        if invocation.args[0] == "repo" && as_active {
+            return fail(1, "HTTP 502: Bad Gateway");
+        }
+        two_accounts(invocation)
+    });
+    service
+        .dispatch(
+            "ghListWorkflows",
+            &json!({ "projectLocation": wsl_project() }),
+        )
+        .unwrap();
+    let calls = runtime.calls.lock().unwrap();
+    assert!(calls.iter().all(|(_, call)| {
+        !call
+            .env
+            .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
+    }));
+}
+
+#[test]
+fn an_account_of_another_host_is_refused() {
+    let resolve = |remote: &'static str, host: &str| {
+        let (service, _runtime, _dir) = fake(move |_, invocation| {
+            if invocation.program == "git" && invocation.args[0] == "remote" {
+                return ok(&format!("origin\t{remote} (fetch)\n"));
+            }
+            two_accounts(invocation)
+        });
+        service.dispatch(
+            "forgeGetRepository",
+            &json!({
+                "projectLocation": wsl_project(),
+                "forgeAccount": { "forge": "github", "host": host, "login": "work" },
+            }),
+        )
+    };
+    let github = "https://github.com";
+    for (remote, host) in [
+        ("https://git.corp.example/acme/app.git", github),
+        (
+            "https://github.com/acme/app.git",
+            "https://github.com.example",
+        ),
+    ] {
+        let error = resolve(remote, host).unwrap_err();
+        assert_eq!(error, HOST_MISMATCH, "{remote} as {host}");
+    }
+    for remote in [
+        "https://github.com/acme/app.git",
+        "git@github.com-work:acme/app.git",
+    ] {
+        assert!(resolve(remote, github).is_ok(), "{remote}");
+    }
+}
+
+/// A GitHub pull request as `gh` prints it, seen through a branch and its details.
+fn auto_fix_of(is_fork: Option<bool>, push_url: &'static str) -> [Value; 2] {
+    let (service, _runtime, _dir) = fake(move |_, invocation| {
+        if invocation.args.iter().any(|arg| arg == "--push") {
+            return ok(push_url);
+        }
+        if invocation.args.first().is_some_and(|arg| arg == "pr") {
+            let mut raw = json!({
+                "number": 7, "state": "OPEN", "headRefOid": "abc",
+                "headRefName": "main", "baseRefName": "main",
+            });
+            if let Some(is_fork) = is_fork {
+                raw["isCrossRepository"] = json!(is_fork);
+            }
+            let list = invocation.args[1] == "list";
+            return ok(&if list { json!([raw]) } else { raw }.to_string());
+        }
+        two_accounts(invocation)
+    });
+    let call = |method: &str| {
+        service
+            .dispatch(method, &on_host(json!({ "prNumber": 7, "branch": "main" })))
+            .unwrap()
+    };
+    let capability = |source: &Value| source["capabilities"]["autoFix"].clone();
+    [
+        capability(&call("forgeGetPrForBranch")["source"]),
+        capability(&call("forgeGetPrDetails")["details"]["source"]),
+    ]
+}
+
+#[test]
+fn only_a_branch_of_this_repository_can_be_fixed_automatically() {
+    let origin = "git@github.com:acme/app.git\n";
+    assert_eq!(auto_fix_of(Some(false), origin), [true, true]);
+    assert_eq!(auto_fix_of(Some(true), origin), [false, false]);
+    assert_eq!(auto_fix_of(None, origin), [false, false]);
+    let elsewhere = "https://git.example/acme/app.git\n";
+    assert_eq!(auto_fix_of(Some(false), elsewhere), [false, false]);
+}
+
+#[test]
+fn an_unknown_merge_method_is_refused() {
+    let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    let merged = service.dispatch(
+        "forgeMergePr",
+        &on_host(json!({ "prNumber": 7, "method": "fast-forward" })),
+    );
+    assert!(merged.is_err());
+    assert!(pr_calls(&runtime).is_empty());
+}
+
+#[test]
 fn a_workflow_is_read_from_the_default_branch_not_the_checkout() {
     let (service, _runtime, _dir) = fake(|_, invocation| {
         if invocation.program == "git" {

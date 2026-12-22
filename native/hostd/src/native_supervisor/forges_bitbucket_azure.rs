@@ -202,17 +202,10 @@ fn bitbucket_pr_json(repo: &ResolvedRepo, r: &Value) -> Value {
         .as_array()
         .is_some_and(|parts| parts.iter().any(|p| p["state"] == "changes_requested"));
 
-    let mut source_json = repo.to_repository_json();
     let same_repo = r["source"]["repository"]["full_name"]
         .as_str()
         .is_some_and(|full| full.eq_ignore_ascii_case(&repo.repository));
-    if !same_repo
-        && let Some(caps) = source_json
-            .get_mut("capabilities")
-            .and_then(Value::as_object_mut)
-    {
-        caps.insert("autoFix".into(), json!(false));
-    }
+    let source_json = repo.to_pr_source_json(same_repo);
 
     let mut pr = Map::new();
     pr.insert("source".into(), source_json);
@@ -359,14 +352,7 @@ fn azure_pr_json(repo: &ResolvedRepo, r: &Value) -> Result<Value, String> {
         _ if draft => "draft",
         _ => "open",
     };
-    let mut source_json = repo.to_repository_json();
-    if !r["forkSource"].is_null()
-        && let Some(caps) = source_json
-            .get_mut("capabilities")
-            .and_then(Value::as_object_mut)
-    {
-        caps.insert("autoFix".into(), json!(false));
-    }
+    let source_json = repo.to_pr_source_json(r["forkSource"].is_null());
     let target_branch = r["targetRefName"]
         .as_str()
         .unwrap_or("")
@@ -1489,7 +1475,7 @@ pub(super) fn get_pr_details(
             Ok(json!({
                 "pr": pr,
                 "details": {
-                    "source": repo.to_repository_json(),
+                    "source": pr["source"],
                     "number": pr_number,
                     "title": r["title"].as_str().unwrap_or_default(),
                     "body": r["description"].as_str().unwrap_or_default(),
@@ -1605,7 +1591,7 @@ pub(super) fn get_pr_details(
             let deletions: u64 = files.iter().filter_map(|f| f["deletions"].as_u64()).sum();
 
             let mut details = Map::new();
-            details.insert("source".into(), repo.to_repository_json());
+            details.insert("source".into(), pr["source"].clone());
             details.insert("number".into(), json!(pr_number));
             details.insert("title".into(), pr["title"].clone());
             details.insert(

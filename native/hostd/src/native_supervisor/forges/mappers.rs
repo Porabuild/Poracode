@@ -15,7 +15,10 @@ pub(super) fn map_gh_pr_data(
     };
     let mut obj = Map::new();
     if let Some(r) = repo {
-        obj.insert("source".into(), r.to_repository_json());
+        obj.insert(
+            "source".into(),
+            r.to_pr_source_json(raw["isCrossRepository"] == false),
+        );
     }
     obj.insert("number".into(), json!(raw["number"].as_u64().unwrap_or(0)));
     obj.insert("state".into(), json!(state));
@@ -269,7 +272,10 @@ pub(super) fn map_gh_pr_details(raw: &Value, repo: &ResolvedRepo) -> Value {
     let required = |key: &str| Some(json!(raw[key].as_str().unwrap_or_default()));
     let optional = |key: &str| Some(json!(text(raw, key)));
     object_of([
-        ("source", Some(repo.to_repository_json())),
+        (
+            "source",
+            Some(repo.to_pr_source_json(raw["isCrossRepository"] == false)),
+        ),
         ("number", Some(json!(raw["number"].as_u64().unwrap_or(0)))),
         ("title", required("title")),
         ("body", required("body")),

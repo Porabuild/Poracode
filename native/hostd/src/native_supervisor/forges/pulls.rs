@@ -313,11 +313,7 @@ impl ForgeService {
         }
 
         let num_str = pr_number.to_string();
-        let method_flag = match method {
-            "squash" => "--squash",
-            "rebase" => "--rebase",
-            _ => "--merge",
-        };
+        let method_flag = merge_flag(method)?;
         let mut args = vec!["pr", "merge", &num_str, method_flag];
         if admin {
             args.push("--admin");

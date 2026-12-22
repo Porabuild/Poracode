@@ -165,6 +165,19 @@ pub(super) fn merge_flag(method: &str) -> Result<&'static str, String> {
 pub(super) const GH_UNAUTHENTICATED: &str =
     "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal.";
 
+/// What `gh` says when the account cannot see the repository.
+pub(super) fn is_repository_not_found(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    [
+        "http 404",
+        "could not resolve to a repository",
+        "no such repository",
+        "repository not found",
+    ]
+    .iter()
+    .any(|text| lower.contains(text))
+}
+
 fn is_gh_auth_failure(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     [

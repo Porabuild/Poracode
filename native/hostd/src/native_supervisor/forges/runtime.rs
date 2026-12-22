@@ -187,18 +187,20 @@ const DISTRO_ENV_TTL: Duration = Duration::from_secs(60);
 
 impl SystemRuntime {
     fn distro_env(&self, distro: &str) -> Arc<BTreeMap<String, String>> {
-        let mut cache = self.distro_envs.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((at, env)) = cache.get(distro)
+        let cache = || self.distro_envs.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, env)) = cache().get(distro)
             && at.elapsed() < DISTRO_ENV_TTL
         {
             return Arc::clone(env);
         }
+        // Starting a login shell can take seconds; other distros must not wait.
         let Some(mut captured) = git_workspace::wsl_full_login_env(distro) else {
+            eprintln!("poracode-hostd: could not read the login environment of {distro}");
             return Arc::default();
         };
         captured.retain(|key, value| ENV_KEYS.contains(&key.as_str()) && !value.is_empty());
         let captured = Arc::new(captured);
-        cache.insert(distro.to_owned(), (Instant::now(), Arc::clone(&captured)));
+        cache().insert(distro.to_owned(), (Instant::now(), Arc::clone(&captured)));
         captured
     }
 
