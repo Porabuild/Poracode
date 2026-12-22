@@ -468,18 +468,19 @@ fn acp_registry_reads_cached_manifest_when_offline() {
 }
 
 #[test]
-fn hook_plugin_status_marks_unsupported_when_mock_agents_enabled() {
-    let (_dir, svc) = test_service();
-    let spec = find_detection_spec("codex").expect("codex spec");
-    let env_val = json!({ "kind": "native" });
-
-    let real_status = svc.hook_plugin_status_for_spec_with_mock_flag(spec, &env_val, false);
-    assert_eq!(real_status["supported"], json!(true));
-
-    let mock_status = svc.hook_plugin_status_for_spec_with_mock_flag(spec, &env_val, true);
-    assert_eq!(mock_status["supported"], json!(false));
-    assert_eq!(mock_status["installed"], json!(false));
-    assert_eq!(mock_status["canUninstall"], json!(false));
+fn hook_plugins_are_not_offered_and_never_claim_an_installation() {
+    let (dir, svc) = test_service();
+    let params = json!({ "agentKind": "codex", "env": { "kind": "native" } });
+    for method in ["installAgentHookPlugin", "uninstallAgentHookPlugin"] {
+        let error = svc.dispatch(method, &params).expect_err(method);
+        assert!(error.contains("Nothing was changed"), "{error}");
+    }
+    assert!(!dir.path().join("agent-plugins").exists());
+    let statuses = svc
+        .dispatch("getAgentHookPluginStatuses", &params)
+        .expect("statuses");
+    assert_eq!(statuses[0]["supported"], json!(false));
+    assert_eq!(statuses[0]["installed"], json!(false));
 }
 
 #[test]

@@ -117,7 +117,6 @@ pub struct AgentDetectionSpec {
     pub latest_version_urls: &'static [&'static str],
     pub auth_logout_supported: bool,
     pub first_class_acp_registry_id: Option<&'static str>,
-    pub hook_plugin_dir_name: Option<&'static str>,
     pub hook_plugin_bundled_version: &'static str,
     pub session_roots: &'static [&'static str],
     pub session_ext: Option<&'static str>,
@@ -161,7 +160,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("claude-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".claude/projects"],
         session_ext: Some("jsonl"),
@@ -222,7 +220,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("codex-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".codex/sessions"],
         session_ext: Some("jsonl"),
@@ -280,7 +277,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("gemini-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".gemini/tmp"],
         session_ext: Some("json"),
@@ -326,7 +322,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("copilot-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -375,7 +370,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -417,7 +411,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("qoder-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -462,7 +455,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("grok-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -522,7 +514,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://code.kimi.com/kimi-code/latest"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -580,7 +571,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -628,7 +618,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -670,7 +659,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("commandcode-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -725,7 +713,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://registry.npmjs.org/@opencode%2Fcli/latest"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("opencode-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -783,7 +770,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[".pi/agent/sessions"],
         session_ext: Some("jsonl"),
@@ -825,7 +811,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: Some("factory-droid"),
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -879,7 +864,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://static.devin.ai/cli/current/manifest.json"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -926,7 +910,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -971,7 +954,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://releases.fx.sh/latest.txt"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -1446,8 +1428,8 @@ impl DetectionUsageService {
             "manageAgentCredentials" => self.manage_agent_credentials(params),
             "manageModelProviders" => self.manage_model_providers(params),
             "getAgentHookPluginStatuses" => self.get_agent_hook_plugin_statuses(params),
-            "installAgentHookPlugin" => self.install_agent_hook_plugin(params),
-            "uninstallAgentHookPlugin" => self.uninstall_agent_hook_plugin(params),
+            "installAgentHookPlugin" => Self::change_agent_hook_plugin(),
+            "uninstallAgentHookPlugin" => Self::change_agent_hook_plugin(),
             "listImportableSessions" => self.list_importable_sessions(params),
             "importSessionTranscript" => self.import_session_transcript(params),
             "lspStart" => self.lsp_start(params),
@@ -2468,6 +2450,8 @@ impl DetectionUsageService {
 
     // --- CLI Hook Plugins ---
 
+    /// Launches load no provider hook plugin yet, so none is offered and an
+    /// installation is never claimed.
     fn get_agent_hook_plugin_statuses(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
             .as_str()
@@ -2479,109 +2463,27 @@ impl DetectionUsageService {
         let Some(spec) = find_detection_spec(agent_kind) else {
             return Ok(Value::Array(Vec::new()));
         };
-        let statuses: Vec<Value> = envs
+        let statuses = envs
             .into_iter()
-            .map(|env_val| self.hook_plugin_status_for_spec(spec, &env_val))
+            .map(|env| {
+                json!({
+                    "agentKind": spec.kind,
+                    "env": env,
+                    "supported": false,
+                    "installed": false,
+                    "bundledVersion": spec.hook_plugin_bundled_version,
+                    "canUninstall": false,
+                })
+            })
             .collect();
         Ok(Value::Array(statuses))
     }
 
-    fn install_agent_hook_plugin(&self, params: &Value) -> Result<Value, String> {
-        if Self::is_mock_agents_mode() {
-            return Err(
-                "CLI hook plugin installation is disabled when PORACODE_MOCK_AGENTS is enabled."
-                    .to_owned(),
-            );
-        }
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let env_val = params
-            .get("env")
-            .cloned()
-            .unwrap_or_else(|| json!({ "kind": "native" }));
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| format!("Unknown agent kind: {agent_kind}"))?;
-        let Some(dir_name) = spec.hook_plugin_dir_name else {
-            return Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }));
-        };
-        let plugin_dir = self.base_dir.join("agent-plugins").join(dir_name);
-        fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
-        fs::write(
-            plugin_dir.join("manifest.json"),
-            serde_json::to_string_pretty(&json!({
-                "version": spec.hook_plugin_bundled_version,
-                "agentKind": spec.kind,
-            }))
-            .map_err(|e| e.to_string())?,
+    fn change_agent_hook_plugin() -> Result<Value, String> {
+        Err(
+            "This host cannot install or remove CLI hook plugins yet. Nothing was changed."
+                .to_owned(),
         )
-        .map_err(|e| e.to_string())?;
-        Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }))
-    }
-
-    fn uninstall_agent_hook_plugin(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let env_val = params
-            .get("env")
-            .cloned()
-            .unwrap_or_else(|| json!({ "kind": "native" }));
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| format!("Unknown agent kind: {agent_kind}"))?;
-        if let Some(dir_name) = spec.hook_plugin_dir_name {
-            let plugin_dir = self.base_dir.join("agent-plugins").join(dir_name);
-            if plugin_dir.exists() {
-                let _ = fs::remove_dir_all(&plugin_dir);
-            }
-        }
-        Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }))
-    }
-
-    fn hook_plugin_status_for_spec(&self, spec: &AgentDetectionSpec, env_val: &Value) -> Value {
-        self.hook_plugin_status_for_spec_with_mock_flag(spec, env_val, Self::is_mock_agents_mode())
-    }
-
-    fn hook_plugin_status_for_spec_with_mock_flag(
-        &self,
-        spec: &AgentDetectionSpec,
-        env_val: &Value,
-        mock_agents: bool,
-    ) -> Value {
-        let Some(dir_name) = spec.hook_plugin_dir_name.filter(|_| !mock_agents) else {
-            return json!({
-                "agentKind": spec.kind,
-                "env": env_val,
-                "supported": false,
-                "installed": false,
-                "bundledVersion": spec.hook_plugin_bundled_version,
-                "canUninstall": false,
-            });
-        };
-        let manifest_path = self
-            .base_dir
-            .join("agent-plugins")
-            .join(dir_name)
-            .join("manifest.json");
-        let installed_ver = fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["version"].as_str().map(str::to_owned));
-        let installed = installed_ver.is_some();
-        let mut obj = Map::new();
-        obj.insert("agentKind".into(), json!(spec.kind));
-        obj.insert("env".into(), env_val.clone());
-        obj.insert("supported".into(), json!(true));
-        obj.insert("installed".into(), json!(installed));
-        if let Some(v) = installed_ver {
-            obj.insert("version".into(), json!(v));
-        }
-        obj.insert(
-            "bundledVersion".into(),
-            json!(spec.hook_plugin_bundled_version),
-        );
-        obj.insert("canUninstall".into(), json!(installed));
-        Value::Object(obj)
     }
 
     fn is_mock_agents_mode() -> bool {
