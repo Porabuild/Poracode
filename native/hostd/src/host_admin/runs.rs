@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::sync::MutexGuard;
 
 use super::*;
+use crate::native_supervisor::sessions::CONTROLLED_THREAD_REQUEST_VERSION;
 
 mod attachments;
 mod events;
@@ -534,7 +535,7 @@ impl HostAdminService {
         let reply = self.call_bridge(
             "controlledThreadRequest",
             json!({
-                "version": 1,
+                "version": CONTROLLED_THREAD_REQUEST_VERSION,
                 "action": "read",
                 "operationId": operation,
                 "threadId": run.thread_id,
@@ -617,7 +618,7 @@ impl HostAdminService {
             .call_bridge(
                 "controlledThreadRequest",
                 json!({
-                    "version": 1,
+                    "version": CONTROLLED_THREAD_REQUEST_VERSION,
                     "action": "respond",
                     "operationId": operation,
                     "threadId": run.thread_id,

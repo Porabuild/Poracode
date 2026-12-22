@@ -10,6 +10,9 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::auth::AuthStore;
+use crate::native_supervisor::sessions::{
+    THREAD_EXECUTION_CONTROL_VERSION, THREAD_EXECUTION_RESERVATION_VERSION,
+};
 use crate::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -91,8 +94,21 @@ fn supervise(listener: TcpListener, events: Arc<EventBus>, script: Script, calls
         if let Some(id) = payload["threadId"].as_str() {
             thread_id = id.to_owned();
         }
+        // Refuse the versions the real supervisor refuses.
+        let version = match method.as_str() {
+            "controlThreadExecution" => THREAD_EXECUTION_CONTROL_VERSION,
+            "controlledThreadRequest" => CONTROLLED_THREAD_REQUEST_VERSION,
+            _ => THREAD_EXECUTION_RESERVATION_VERSION,
+        };
+        if payload.get("version").is_some_and(|sent| *sent != version) {
+            write_frame(
+                &mut stream,
+                &json!({ "replyTo": request["id"], "ok": false, "error": "Unsupported version." }),
+            );
+            continue;
+        }
         let operation = payload["operationId"].as_str().unwrap_or("operation");
-        let reply = |state: &str| json!({ "version": 1, "state": state, "operationId": operation, "threadId": thread_id });
+        let reply = |state: &str| json!({ "version": version, "state": state, "operationId": operation, "threadId": thread_id });
         let data = match (method.as_str(), payload["action"].as_str()) {
             ("probeSelectedAgent", _) => json!({
                 "version": 1, "agentKind": "sample", "environment": "native", "status": status(),

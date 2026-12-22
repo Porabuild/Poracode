@@ -6,6 +6,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::ScopedJoinHandle;
 
 use super::*;
+use crate::native_supervisor::sessions::{
+    CONTROLLED_THREAD_REQUEST_VERSION, THREAD_EXECUTION_CONTROL_VERSION,
+    THREAD_EXECUTION_RESERVATION_VERSION,
+};
 
 const POLL: Duration = Duration::from_millis(100);
 const CALLER_GONE: &str = "The CLI caller disconnected or cancelled this run.";
@@ -77,7 +81,7 @@ impl HostAdminService {
         run.state().stream.observing = true;
         self.publish_run_thread(&run.thread_id);
         let start = json!({
-            "version": 1,
+            "version": THREAD_EXECUTION_CONTROL_VERSION,
             "action": "start",
             "operationId": operation,
             "launch": launch,
@@ -161,7 +165,7 @@ impl HostAdminService {
             .is_some()
             .then(|| Uuid::new_v4().to_string());
         let mut payload = json!({
-            "version": 1,
+            "version": custody_version(run),
             "action": "prepare",
             "threadId": run.thread_id,
         });
@@ -197,7 +201,7 @@ impl HostAdminService {
         let reply = self.call_bridge(
             "controlledThreadRequest",
             json!({
-                "version": 1,
+                "version": CONTROLLED_THREAD_REQUEST_VERSION,
                 "action": "qualify",
                 "operationId": operation,
                 "threadId": run.thread_id,
@@ -324,7 +328,7 @@ impl HostAdminService {
             }
         };
         let mut payload = json!({
-            "version": 1,
+            "version": custody_version(run),
             "action": "cancel",
             "operationId": operation,
         });
@@ -415,6 +419,15 @@ fn custody_method(run: &Run) -> &'static str {
         "reserveThreadExecution"
     } else {
         "controlThreadExecution"
+    }
+}
+
+/// The two custody calls are versioned independently.
+fn custody_version(run: &Run) -> u64 {
+    if run.selection.resume.is_some() {
+        THREAD_EXECUTION_RESERVATION_VERSION
+    } else {
+        THREAD_EXECUTION_CONTROL_VERSION
     }
 }
 
