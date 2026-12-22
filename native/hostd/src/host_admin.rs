@@ -5710,12 +5710,15 @@ mod tests {
         let session_id = exchanged["sessionId"].as_str().expect("sid").to_owned();
         let clients = exec_ok(&fix.service, 1, json!({ "action": "clients-list" }));
         assert_eq!(clients["clients"].as_array().expect("clients").len(), 1);
+        let connection =
+            crate::ws::WsRevocation::register(fix.auth.connections(), session_id.to_string());
         let c_revoked = exec_ok(
             &fix.service,
             1,
             json!({ "action": "clients-revoke", "sessionId": session_id }),
         );
         assert_eq!(c_revoked["revoked"], json!(session_id));
+        assert!(connection.is_revoked(), "the open WebSocket must be closed");
     }
 
     #[test]

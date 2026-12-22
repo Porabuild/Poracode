@@ -2106,15 +2106,15 @@ pub fn validate_terminal_watch(
     Ok(InboundWsMessage::TerminalWatch { id, cursor_sync })
 }
 
-/// Validate `terminal-input` respecting operate scope (`session:operate` /
-/// `terminal:operate`) and [`MAX_TERMINAL_WS_INPUT_CHARS`] UTF-16 limit.
+/// Validate `terminal-input`: it needs `terminal:operate`, like the HTTP
+/// `terminal-write` route, and obeys [`MAX_TERMINAL_WS_INPUT_CHARS`] UTF-16 limit.
 pub fn validate_terminal_input(
     obj: &Map<String, Value>,
     scopes: &HashSet<String>,
 ) -> Result<InboundWsMessage, InboundValidationError> {
-    if !scopes.contains("session:operate") && !scopes.contains("terminal:operate") {
+    if !scopes.contains("terminal:operate") {
         return Err(InboundValidationError::ForbiddenScope {
-            required: "session:operate",
+            required: "terminal:operate",
             action: "terminal-input",
         });
     }
@@ -2479,6 +2479,11 @@ mod tests {
         let input_payload = br#"{"type":"terminal-input","id":"t1","data":"ls\r"}"#;
         let denied = validate_inbound_ws_message(input_payload, &viewer_scopes())
             .expect_err("viewer must not send terminal-input");
+        assert_eq!(denied.code(), "scope_denied");
+
+        let session_only = HashSet::from(["session:read".into(), "session:operate".into()]);
+        let denied = validate_inbound_ws_message(input_payload, &session_only)
+            .expect_err("session:operate alone must not type into terminals");
         assert_eq!(denied.code(), "scope_denied");
 
         let ok = validate_inbound_ws_message(input_payload, &operator_scopes())

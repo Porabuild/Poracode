@@ -1365,7 +1365,7 @@ fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         ctx.settings,
         ctx.db,
         ctx.events,
-        &patch,
+        &crate::settings_authority::remote_settings_patch(&patch),
         expected,
         true,
         true,

@@ -380,11 +380,6 @@ impl ServerState {
         crate::ws::connected_session_ids(&self.ws_revocations)
     }
 
-    /// Access the live WebSocket revocation registry for session teardowns.
-    pub(crate) fn ws_revocations(&self) -> &crate::ws::WsRevocationRegistry {
-        &self.ws_revocations
-    }
-
     /// The persisted descriptor `(desktopId, label)`, resolved once per process.
     /// Without a base dir this falls back to the owner generation and default label.
     fn resolve_identity(&self) -> (String, String) {
@@ -446,6 +441,7 @@ impl ServerState {
 
     /// Attach the remote-access auth store (`/oauth/token`, bearers, tickets).
     pub fn with_auth(mut self, auth: Arc<AuthStore>) -> Self {
+        self.ws_revocations = Arc::clone(auth.connections());
         self.auth = Some(auth);
         self
     }
@@ -2477,6 +2473,7 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
                 let auth = Arc::clone(auth);
                 move || auth.session_exists(&session_id)
             })),
+            heartbeat_interval: None,
             native_request: state.native_requests.clone().map(|mgr| {
                 Arc::new(move |op: &str, body| {
                     mgr.request_operation(op, body).map_err(|e| e.to_string())
@@ -3725,7 +3722,7 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
         state.settings.as_deref(),
         Some(db),
         &state.events,
-        &patch,
+        &crate::settings_authority::remote_settings_patch(&patch),
         expected,
         true,
         true,
@@ -4268,7 +4265,6 @@ fn delete_v1_auth_session(state: &ServerState, session_id: &str) -> Response {
         Err(error) => return Response::from_auth(error),
     };
     if revoked {
-        crate::ws::revoke_ws_session(&state.ws_revocations, session_id);
         state.events.publish(json!({
             "type": "auth-session-revoked",
             "kind": "auth-session-revoked",

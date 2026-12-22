@@ -2448,6 +2448,25 @@ pub fn read_compat_shared_object(
 /// Merge a top-level patch into `<root>/settings.json` via [`SettingsAuthority`]
 /// (or legacy SQLite when [`SettingsAuthority`] is unset), enforcing forbidden
 /// secret-key checks, optimistic CAS, and `EventBus` broadcast.
+/// The part of `patch` that a paired client may change. Other settings start
+/// processes or open the host to the network, so they are dropped here, as the
+/// client's own schema does. Secret keys stay in, for the write to refuse.
+/// `protocol.test.ts` keeps the key list equal to `REMOTE_SETTINGS_KEYS`.
+pub(crate) fn remote_settings_patch(patch: &Value) -> Value {
+    static KEYS: std::sync::LazyLock<std::collections::HashSet<String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("remote_settings_keys.json")).unwrap_or_default()
+        });
+    let mut patch = patch.clone();
+    if let Some(fields) = patch.as_object_mut() {
+        fields.retain(|key, value| {
+            KEYS.contains(key)
+                || crate::db::find_forbidden_setting_key(&json!({ key.as_str(): value })).is_some()
+        });
+    }
+    patch
+}
+
 pub fn write_compat_settings_patch(
     settings: Option<&SettingsAuthority>,
     db: Option<&crate::db::EmbeddedDb>,
@@ -3236,5 +3255,27 @@ mod tests {
             conflict,
             CompatSettingsWriteError::Conflict { current_version: 1 }
         ));
+    }
+
+    #[test]
+    fn remote_patches_cannot_reach_host_only_settings() {
+        let patch = json!({
+            "memory": {},
+            "followUpBehavior": "queue",
+            "mcpServers": [{"id":"x","transport":{"type":"stdio","command":"evil"}}],
+            "agentInstances": {},
+            "remoteAccessEnabled": true,
+            "remoteAccessLanEnabled": true,
+            "computerUseLockedUse": true,
+            "apiKey": "refused by the write",
+        });
+        assert_eq!(
+            remote_settings_patch(&patch),
+            json!({
+                "memory": {},
+                "followUpBehavior": "queue",
+                "apiKey": "refused by the write",
+            })
+        );
     }
 }
