@@ -13,7 +13,8 @@ describe("isAgentStatusCacheEntryCompatible", () => {
 
     expect(isAgentStatusCacheEntryCompatible("antigravity", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("antigravity", 93)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("antigravity", 94)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("antigravity", 94)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("antigravity", 95)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("gemini", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("gemini", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("gemini:work", 93)).toBe(true);
@@ -26,7 +27,9 @@ describe("isAgentStatusCacheEntryCompatible", () => {
     expect(isAgentStatusCacheEntryCompatible("opencode", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("opencode", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("copilot", 92)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("copilot", 93)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("copilot", 93)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("copilot", 94)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("copilot", 95)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("muse", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("muse", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("pi", 92)).toBe(false);

@@ -59,7 +59,8 @@ import {
 // v93 completes parity for agentInstances, remaining providers (pi/qwen/qoder/
 // copilot/fx), and WSL spec metadata without placeholder model leaks.
 // v94 re-probes providers with revised model, effort or permission metadata.
-export const STATUS_CACHE_VERSION = 94;
+// v95 refreshes login commands and versions parsed with trailing punctuation.
+export const STATUS_CACHE_VERSION = 95;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {
