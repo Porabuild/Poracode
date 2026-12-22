@@ -75,6 +75,7 @@ pub mod scrollback;
 mod secret_keyring;
 pub mod settings_authority;
 pub mod shutdown;
+pub mod socket;
 pub mod sqlite_ops;
 pub mod standalone_ssh;
 pub mod static_web;

@@ -56,6 +56,7 @@ mod forward;
 mod transport;
 pub(crate) use transport::{Connection, wait_socket};
 
+use crate::socket::PrivateClone as _;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 #[cfg(test)]
@@ -2165,7 +2166,8 @@ fn register_proxy(
     stream: &Connection,
     shutdown: &AtomicBool,
 ) -> Option<(crate::ws::WsRevocation, crate::ws::WsShutdownGuard)> {
-    let wake = crate::ws::WsWakeSender::Disconnect(Arc::new(stream.socket().try_clone().ok()?));
+    let wake =
+        crate::ws::WsWakeSender::Disconnect(Arc::new(stream.socket().try_clone_private().ok()?));
     let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, principal.to_owned());
     revocation.set_wake(wake.clone());
     let guard = crate::ws::WsShutdownGuard::register(Some(&state.ws_wakers), wake);

@@ -11,6 +11,7 @@ mod trust;
 
 pub use controller::{EnvironmentReconnectSuppression, EnvironmentRuntime};
 
+use crate::socket::PrivateClone as _;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -1843,10 +1844,10 @@ fn relay_nonblocking_bidirectional(
     if client.set_nonblocking(true).is_err() || upstream.set_nonblocking(true).is_err() {
         return;
     }
-    let Ok(client_socket) = client.socket().try_clone() else {
+    let Ok(client_socket) = client.socket().try_clone_private() else {
         return;
     };
-    let Ok(upstream_socket) = upstream.socket().try_clone() else {
+    let Ok(upstream_socket) = upstream.socket().try_clone_private() else {
         return;
     };
     #[cfg(windows)]

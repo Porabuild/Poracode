@@ -1,3 +1,4 @@
+use crate::socket::PrivateClone as _;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -236,7 +237,7 @@ pub(super) fn serve(
         }
         let stream = TcpStream::connect_timeout(&address, IO_TIMEOUT).ok()?;
         stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
-        let mut writer = stream.try_clone().ok()?;
+        let mut writer = stream.try_clone_private().ok()?;
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).ok()?;
         let ws_key = STANDARD.encode(nonce);
@@ -295,7 +296,7 @@ pub(super) fn serve(
     let worker_credits = Arc::clone(&credits);
     let upstream_writer = Arc::new(Mutex::new(upstream));
     let worker_writer = Arc::clone(&upstream_writer);
-    let client_shutdown = client.socket().try_clone();
+    let client_shutdown = client.socket().try_clone_private();
     let Ok(client_shutdown) = client_shutdown else {
         return;
     };

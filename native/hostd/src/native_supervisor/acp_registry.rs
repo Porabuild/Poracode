@@ -2216,6 +2216,7 @@ fn run_wsl_command(distro: &str, exec_args: &[&str]) -> Result<String, String> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::socket::PrivateClone as _;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use flate2::Compression;
@@ -2250,7 +2251,7 @@ mod tests {
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
-                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut reader = BufReader::new(stream.try_clone_private().expect("clone"));
                     let mut req_line = String::new();
                     let _ = reader.read_line(&mut req_line);
                     loop {

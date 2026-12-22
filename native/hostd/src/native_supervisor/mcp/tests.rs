@@ -1,4 +1,5 @@
 use super::*;
+use crate::socket::PrivateClone as _;
 
 fn test_service() -> (tempfile::TempDir, McpService) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -458,7 +459,7 @@ fn probe_http_server_fetches_tools_list_count() {
     let handle = thread::spawn(move || {
         for _ in 0..3 {
             let (mut stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut reader = BufReader::new(stream.try_clone_private().expect("clone"));
             let mut content_len = 0usize;
             let mut header_line = String::new();
             while reader.read_line(&mut header_line).unwrap_or(0) > 0 {

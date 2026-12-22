@@ -796,6 +796,7 @@ fn restricted_codex_rejects_unverifiable_config() {
 }
 
 use super::*;
+use crate::socket::PrivateClone as _;
 
 #[test]
 fn codex_initial_text_and_mcp_search_payloads_are_preserved() {
@@ -1333,7 +1334,7 @@ fn opencode_goal_monitor_watches_atomic_replacements_and_stops() {
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .expect("timeout");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut reader = BufReader::new(stream.try_clone_private().expect("clone"));
             let mut line = String::new();
             reader.read_line(&mut line).expect("request");
             let body = if line.starts_with("GET /api/command?") {

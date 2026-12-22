@@ -1,4 +1,5 @@
 use super::*;
+use crate::socket::PrivateClone as _;
 
 #[test]
 fn failed_delivery_worker_closes_socket_and_unsubscribes() {
@@ -418,7 +419,7 @@ fn windows_wake_reports_peer_disconnect() {
             started_rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("worker started");
-            let clone = client.try_clone().expect("clone");
+            let clone = client.try_clone_private().expect("clone");
             match shutdown {
                 0 => {
                     drop(clone);
@@ -561,7 +562,9 @@ fn spawn_pair_options(
     let active = Arc::new(AtomicU64::new(0));
     let active_thread = Arc::clone(&active);
     let _ = server.set_nodelay(true);
-    let server_guard = server.try_clone().expect("retain test server socket");
+    let server_guard = server
+        .try_clone_private()
+        .expect("retain test server socket");
     let bus_thread = Arc::clone(&bus);
     let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
     let revocations_thread = Arc::clone(&revocations);
@@ -1166,7 +1169,7 @@ fn cursor_sync_v2_chunks_respect_window_and_respond_to_ping_mid_baseline() {
     let (server, _) = listener.accept().expect("accept");
     let _ = client.set_nonblocking(false);
     let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
-    let server_guard = server.try_clone().expect("guard");
+    let server_guard = server.try_clone_private().expect("guard");
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));

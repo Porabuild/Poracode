@@ -10,6 +10,7 @@
 
 mod execd_recovery;
 
+use poracode_hostd::socket::PrivateClone as _;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -1243,7 +1244,7 @@ fn forward_http_request(
     stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     if let Some(control) = control {
-        control.register_socket(stream.try_clone()?)?;
+        control.register_socket(stream.try_clone_private()?)?;
     }
     if let Some(pin) = local_tls {
         let mut secure = poracode_hostd::managed_tls::pinned_local_stream(stream, pin)?;
@@ -1361,7 +1362,7 @@ fn forward_http_stream_request(
     socket.set_nodelay(true)?;
     socket.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     socket.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
-    output.register_socket(socket.try_clone()?)?;
+    output.register_socket(socket.try_clone_private()?)?;
     if let Some(pin) = local_tls {
         let mut secure = poracode_hostd::managed_tls::pinned_local_stream(socket, pin)?;
         write_relay_request(&mut secure, target, &request, hop, true)?;
