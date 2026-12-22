@@ -99,6 +99,9 @@ impl ThreadSessionService {
     }
 
     pub(super) fn retire_thread_runtime(&self, thread_id: &str) -> Result<bool, String> {
+        // A lost executor cannot confirm anything, and a launch starts here.
+        // Retirement still runs when this fails.
+        let reconnected = self.inner.backend.execd().recover_lost_connection();
         self.inner.events.publish(json!({
             "type": "cross-host-thread-grants-retired",
             "threadId": thread_id,
@@ -118,7 +121,12 @@ impl ThreadSessionService {
             let Some(mut session) = guard.sessions.remove(thread_id) else {
                 drop(guard);
                 drop(routing);
-                return Ok(self.inner.backend.execd().thread_scopes_clear(thread_id));
+                let clear = self.inner.backend.execd().thread_scopes_clear(thread_id);
+                return if clear {
+                    Ok(true)
+                } else {
+                    reconnected.map(|()| false)
+                };
             };
             if let Some(sid) = session.provider_session_id().map(str::to_owned) {
                 guard.index_session_ref(thread_id, Some(&sid), None);
@@ -168,6 +176,10 @@ impl ThreadSessionService {
         }
 
         let _ = &self.inner.base_dir;
-        Ok(confirmed && self.inner.backend.execd().thread_scopes_clear(thread_id))
+        if confirmed && self.inner.backend.execd().thread_scopes_clear(thread_id) {
+            Ok(true)
+        } else {
+            reconnected.map(|()| false)
+        }
     }
 }

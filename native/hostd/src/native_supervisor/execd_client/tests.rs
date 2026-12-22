@@ -940,6 +940,7 @@ fn concurrent_starts_are_sent_in_operation_sequence_order() {
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         child: Mutex::new(None),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(false),
@@ -950,7 +951,8 @@ fn concurrent_starts_are_sent_in_operation_sequence_order() {
     let client = Arc::new(ExecdClient {
         config: ExecdClientConfig::direct_only(Path::new(".")),
         extra_env: Mutex::default(),
-        backend: ClientBackend::Execd(Arc::clone(&conn)),
+        backend: ClientBackend::Execd(Mutex::new(Arc::clone(&conn))),
+        reconnect: None,
         closed: AtomicBool::new(false),
     });
     #[cfg(windows)]
@@ -1059,6 +1061,7 @@ pub(super) fn managed_test_connection()
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         child: Mutex::new(None),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(false),
@@ -1352,7 +1355,8 @@ fn shutdown_leaves_pending_readoption_to_global_drain() {
     let client = ExecdClient {
         config: ExecdClientConfig::direct_only(Path::new(".")),
         extra_env: Mutex::default(),
-        backend: ClientBackend::Execd(Arc::clone(&conn)),
+        backend: ClientBackend::Execd(Mutex::new(Arc::clone(&conn))),
+        reconnect: None,
         closed: AtomicBool::new(false),
     };
     let worker = thread::spawn(move || client.clean_shutdown());
@@ -1442,7 +1446,8 @@ fn concurrent_output_ack_survives_retirement_handoff() {
     let client = ExecdClient {
         config: ExecdClientConfig::direct_only(Path::new(".")),
         extra_env: Mutex::default(),
-        backend: ClientBackend::Execd(Arc::clone(&conn)),
+        backend: ClientBackend::Execd(Mutex::new(Arc::clone(&conn))),
+        reconnect: None,
         closed: AtomicBool::new(true),
     };
     let barrier = std::sync::Barrier::new(2);
@@ -1607,7 +1612,8 @@ fn managed_retirement_releases_callbacks_and_accepts_duplicate_retirement() {
             let client = ExecdClient {
                 config: ExecdClientConfig::direct_only(Path::new(".")),
                 extra_env: Mutex::default(),
-                backend: ClientBackend::Execd(Arc::clone(&conn)),
+                backend: ClientBackend::Execd(Mutex::new(Arc::clone(&conn))),
+                reconnect: None,
                 closed: AtomicBool::new(true),
             };
             client.send_output_ack(&key, 1).unwrap();
@@ -1660,6 +1666,7 @@ fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         child: Mutex::new(None),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(true),
@@ -1724,6 +1731,7 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         pipe_custody: AtomicBool::new(false),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),

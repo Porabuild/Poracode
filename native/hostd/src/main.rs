@@ -1986,15 +1986,15 @@ fn build_execd_client(
 ) -> Arc<ExecdClient> {
     let connect = || -> Result<ExecdClient, String> {
         let permit = permit.ok_or("Managed execution requires the data fence.")?;
-        let mut config = ExecdClientConfig::new(root.join("execd-state"));
-        config.execd_binary = ExecdClient::resolve_execd_binary(execd_path.as_deref());
-        if execd_path.is_some() && config.execd_binary != execd_path {
+        let state_dir = root.join("execd-state");
+        let binary = ExecdClient::resolve_execd_binary(execd_path.as_deref());
+        if execd_path.is_some() && binary != execd_path {
             return Err("The configured executor is unavailable.".into());
         }
-        if config.execd_binary.is_none() {
+        if binary.is_none() {
             for path in [
                 root.join(".executor-binding.sqlite"),
-                config.state_dir.join("custody.sqlite3"),
+                state_dir.join("custody.sqlite3"),
                 database.with_file_name("execution-custody.sqlite"),
             ] {
                 if !matches!(path.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
@@ -2002,10 +2002,9 @@ fn build_execd_client(
                     return Err("Existing custody requires a matching executor.".into());
                 }
             }
-            return ExecdClient::new(ExecdClientConfig::direct_only(config.state_dir));
+            return ExecdClient::new(ExecdClientConfig::direct_only(state_dir));
         }
-        execd_recovery::configure(&mut config, db, database, root, guard, permit)?;
-        ExecdClient::new(config)
+        execd_recovery::managed_client(binary, db, database, root, guard, permit)
     };
     Arc::new(connect().unwrap_or_else(ExecdClient::unavailable))
 }

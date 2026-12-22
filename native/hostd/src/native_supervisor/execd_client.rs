@@ -34,8 +34,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 mod lifecycle;
+mod reconnect;
 mod recovery;
 mod transport;
+use reconnect::connection;
 
 use tokio::sync::Semaphore;
 use transport::IoCommand;
@@ -1792,6 +1794,8 @@ struct ExecdConnection {
     /// Launches the executor refused, until it reports that nothing is left of
     /// them. That report can arrive after the caller has given up on the launch.
     failed_launches: Mutex<HashMap<String, (Arc<ExecdManagedExecution>, Instant)>>,
+    /// Executions this connection ended without the executor's retirement proof.
+    lost: Mutex<Vec<reconnect::LostExecution>>,
     child: Mutex<Option<Child>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     stopping: AtomicBool,
@@ -1931,11 +1935,24 @@ impl ExecdConnection {
             return;
         }
         self.cancel_pending_global(reason);
+        self.end_executions(reason);
+    }
+
+    /// Ends everything this connection was running. Safe to repeat.
+    fn end_executions(&self, reason: &str) {
         let slots: Vec<ExecutionSlot> = {
             let mut map = lock_unpoisoned(&self.executions);
             lock_unpoisoned(&self.retired_acks).clear();
             map.drain().map(|(_, slot)| slot).collect()
         };
+        // Record every loss before a callback can start a replacement.
+        if self.recovery.is_some() && !self.stopping.load(Ordering::Acquire) {
+            for slot in &slots {
+                if let Err(error) = lifecycle::owner_lost(self, &slot.execution.operation_id) {
+                    eprintln!("Failed to record a lost executor owner: {error}");
+                }
+            }
+        }
         for mut slot in slots {
             if let Some(waiter) = slot.start_waiter.take() {
                 let _ = waiter.send(Err(reason.to_owned()));
@@ -1944,12 +1961,25 @@ impl ExecdConnection {
                 let _ = waiter.send(Err(reason.to_owned()));
             }
             slot.execution.mark_retirement_unconfirmed();
+            lock_unpoisoned(&self.lost).push(reconnect::LostExecution {
+                execution: Arc::clone(&slot.execution),
+                on_retired: slot.callbacks.on_retired.clone(),
+            });
             if let Some(cb) = &slot.callbacks.on_error {
                 cb(reason);
             }
             if !slot.execution.exited.swap(true, Ordering::AcqRel) {
                 (slot.callbacks.on_exit)(None);
             }
+        }
+    }
+
+    /// Stops the I/O worker and waits for it.
+    fn stop_io(&self) {
+        self.stop_writer.notify_one();
+        lock_unpoisoned(&self.cmd_tx).take();
+        if let Some(handle) = lock_unpoisoned(&self.worker).take() {
+            let _ = handle.join();
         }
     }
 
@@ -2384,7 +2414,8 @@ impl ExecdConnection {
 
 enum ClientBackend {
     Unavailable(String),
-    Execd(Arc<ExecdConnection>),
+    /// The live connection, replaced in place after the executor is lost.
+    Execd(Mutex<Arc<ExecdConnection>>),
     Direct {
         executions: Arc<Mutex<HashMap<String, Arc<DirectProcessExecution>>>>,
     },
@@ -2394,15 +2425,25 @@ enum ClientBackend {
 pub struct ExecdClient {
     config: ExecdClientConfig,
     backend: ClientBackend,
+    /// Absent when a lost connection stays lost.
+    reconnect: Option<reconnect::Reconnect>,
     extra_env: Mutex<BTreeMap<String, String>>,
     closed: AtomicBool,
 }
 
 impl ExecdClient {
     pub fn unavailable(reason: String) -> Self {
+        Self::with_backend(
+            ExecdClientConfig::new("."),
+            ClientBackend::Unavailable(reason),
+        )
+    }
+
+    fn with_backend(config: ExecdClientConfig, backend: ClientBackend) -> Self {
         Self {
-            config: ExecdClientConfig::new("."),
-            backend: ClientBackend::Unavailable(reason),
+            config,
+            backend,
+            reconnect: None,
             extra_env: Mutex::default(),
             closed: AtomicBool::new(false),
         }
@@ -2472,52 +2513,21 @@ impl ExecdClient {
         if config.recovery.is_some() && config.force_direct_fallback {
             return Err("Managed recovery cannot use direct execution.".into());
         }
-        if config.force_direct_fallback {
-            return Ok(Self {
-                config,
-                backend: ClientBackend::Direct {
-                    executions: Arc::new(Mutex::new(HashMap::new())),
-                },
-                extra_env: Mutex::new(BTreeMap::new()),
-                closed: AtomicBool::new(false),
-            });
-        }
-
-        if let (Some(endpoint), Some(control_key), Some(exec_inst)) = (
-            config.reconnect_endpoint.as_ref(),
-            config.control_key,
-            config.executor_instance_id.as_ref(),
-        ) {
-            let conn = connect_existing_execd(&config, endpoint, exec_inst, control_key)?;
-            return Ok(Self {
-                config,
-                backend: ClientBackend::Execd(conn),
-                extra_env: Mutex::new(BTreeMap::new()),
-                closed: AtomicBool::new(false),
-            });
-        }
-
-        let Some(binary) = Self::resolve_execd_binary(config.execd_binary.as_deref()) else {
-            if config.recovery.is_some() {
+        let conn = if config.force_direct_fallback {
+            None
+        } else {
+            connect_execd(&config)?
+        };
+        let backend = match conn {
+            Some(conn) => ClientBackend::Execd(Mutex::new(conn)),
+            None if config.recovery.is_some() => {
                 return Err("Managed executor is unavailable.".into());
             }
-            return Ok(Self {
-                config,
-                backend: ClientBackend::Direct {
-                    executions: Arc::new(Mutex::new(HashMap::new())),
-                },
-                extra_env: Mutex::new(BTreeMap::new()),
-                closed: AtomicBool::new(false),
-            });
+            None => ClientBackend::Direct {
+                executions: Arc::new(Mutex::new(HashMap::new())),
+            },
         };
-
-        let conn = spawn_and_connect_execd(&config, &binary)?;
-        Ok(Self {
-            config,
-            backend: ClientBackend::Execd(conn),
-            extra_env: Mutex::new(BTreeMap::new()),
-            closed: AtomicBool::new(false),
-        })
+        Ok(Self::with_backend(config, backend))
     }
 
     /// Merge supervisor environment overrides applied to spawned executions.
@@ -2534,9 +2544,15 @@ impl ExecdClient {
     pub fn is_execd_connected(&self) -> bool {
         match &self.backend {
             ClientBackend::Unavailable(_) => false,
-            ClientBackend::Execd(conn) => !conn.failed.load(Ordering::Acquire),
+            ClientBackend::Execd(current) => !connection(current).failed.load(Ordering::Acquire),
             ClientBackend::Direct { .. } => false,
         }
+    }
+
+    /// Whether launches go to an executor, which confirms a retirement after
+    /// the exit. This stays true while a lost connection is being replaced.
+    pub fn uses_executor(&self) -> bool {
+        matches!(self.backend, ClientBackend::Execd(_))
     }
 
     const THREAD_SCOPE_PREFIXES: [&'static str; 8] = [
@@ -2570,10 +2586,13 @@ impl ExecdClient {
         apply: impl FnOnce(&HashSet<String>, bool) -> Result<(), String>,
         on_release: impl Fn(&[&str]) -> Result<(), String> + Send + Sync + 'static,
     ) -> Result<(), String> {
-        let mut inventory = match &self.backend {
-            ClientBackend::Execd(conn) => Some(lock_unpoisoned(&conn.recovery_receipt)),
+        let conn = match &self.backend {
+            ClientBackend::Execd(current) => Some(connection(current)),
             _ => None,
         };
+        let mut inventory = conn
+            .as_ref()
+            .map(|conn| lock_unpoisoned(&conn.recovery_receipt));
         if let Some(blocked) = self.startup_blocked_threads() {
             apply(&blocked, self.is_execd_connected())?;
             if !blocked.is_empty()
@@ -2597,7 +2616,8 @@ impl ExecdClient {
             ClientBackend::Direct { executions } => {
                 lock_unpoisoned(executions).is_empty().then(HashSet::new)
             }
-            ClientBackend::Execd(conn) => {
+            ClientBackend::Execd(current) => {
+                let conn = connection(current);
                 let _admission = lock_unpoisoned(&conn.admission_order);
                 if conn.failed.load(Ordering::Acquire) {
                     return None;
@@ -2607,7 +2627,7 @@ impl ExecdClient {
                     .as_ref()?
                     .read(
                         "startupBlockedScopes",
-                        json!({"authority":recovery::authority(conn)}),
+                        json!({"authority":recovery::authority(&conn)}),
                     )
                     .ok()?;
                 let mut blocked = HashSet::new();
@@ -2644,13 +2664,14 @@ impl ExecdClient {
                     true
                 })
             }
-            ClientBackend::Execd(conn) => {
+            ClientBackend::Execd(current) => {
+                let conn = connection(current);
                 let _admission = lock_unpoisoned(&conn.admission_order);
                 if conn.failed.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire) {
                     return false;
                 }
                 if conn.recovery.is_some() {
-                    return recovery::scopes_clear(conn, scopes, "executionScopesClear")
+                    return recovery::scopes_clear(&conn, scopes, "executionScopesClear")
                         .unwrap_or(false);
                 }
                 !lock_unpoisoned(&conn.executions)
@@ -2667,7 +2688,9 @@ impl ExecdClient {
     pub fn barrier_items(&self) -> Vec<ExecdInventoryItem> {
         match &self.backend {
             ClientBackend::Unavailable(_) => Vec::new(),
-            ClientBackend::Execd(conn) => lock_unpoisoned(&conn.barrier_items).clone(),
+            ClientBackend::Execd(current) => {
+                lock_unpoisoned(&connection(current).barrier_items).clone()
+            }
             ClientBackend::Direct { .. } => Vec::new(),
         }
     }
@@ -2675,7 +2698,8 @@ impl ExecdClient {
     pub fn inventory(&self) -> Result<ExecdInventory, String> {
         match &self.backend {
             ClientBackend::Unavailable(reason) => Err(reason.clone()),
-            ClientBackend::Execd(conn) => {
+            ClientBackend::Execd(current) => {
+                let conn = connection(current);
                 if conn.recovery.is_some() {
                     return Err("Managed inventory requires a paged recovery snapshot.".into());
                 }
@@ -2687,7 +2711,7 @@ impl ExecdClient {
                     "type": "inventory",
                 });
                 let reply = conn.request_global("inventory", &req)?;
-                decode_inventory(conn, reply)
+                decode_inventory(&conn, reply)
             }
             ClientBackend::Direct { .. } => Ok(ExecdInventory {
                 executor_store_id: self.config.root_id.clone(),
@@ -2706,6 +2730,7 @@ impl ExecdClient {
         if self.closed.load(Ordering::Acquire) {
             return Err("ExecdClient is shut down.".to_owned());
         }
+        self.recover_lost_connection()?;
         // WSL launches explicitly select the environment allowed across the distro boundary.
         if !(cfg!(windows)
             && std::path::Path::new(&params.command)
@@ -2746,7 +2771,8 @@ impl ExecdClient {
                     backend: ExecutionBackend::Direct(direct),
                 }))
             }
-            ClientBackend::Execd(conn) => {
+            ClientBackend::Execd(current) => {
+                let conn = &connection(current);
                 #[cfg(windows)]
                 if params.mode == StartMode::Pipe && !conn.pipe_custody.load(Ordering::Acquire) {
                     return Err("Connected executor does not support pipe custody; update the executor helper.".to_owned());
@@ -2754,6 +2780,10 @@ impl ExecdClient {
                 let mut admission = Some(lock_unpoisoned(&conn.admission_order));
                 if self.closed.load(Ordering::Acquire) {
                     return Err("ExecdClient is shut down.".to_owned());
+                }
+                // Admit nothing under a connection that is about to be replaced.
+                if conn.failed.load(Ordering::Acquire) {
+                    return Err("Executor service connection is closed.".to_owned());
                 }
                 let on_start_unconfirmed = callbacks.on_start_unconfirmed.clone();
                 let (op_seq, lease_id) = if conn.recovery.is_some() {
@@ -2891,9 +2921,10 @@ impl ExecdClient {
         preserved_stream_generation_id: Option<&str>,
         callbacks: ExecutionCallbacks,
     ) -> Result<(ExecdReadopted, Arc<ExecdExecutionHandle>), String> {
-        let ClientBackend::Execd(conn) = &self.backend else {
+        let ClientBackend::Execd(current) = &self.backend else {
             return Err("Readoption requires an active poracode-execd custody session.".to_owned());
         };
+        let conn = &connection(current);
         let admission = lock_unpoisoned(&conn.admission_order);
         if self.closed.load(Ordering::Acquire) {
             return Err("ExecdClient is shut down.".to_owned());
@@ -3057,9 +3088,10 @@ impl ExecdClient {
         execution_generation_id: &str,
         committed_high_water_byte: u64,
     ) -> Result<(), String> {
-        let ClientBackend::Execd(conn) = &self.backend else {
+        let ClientBackend::Execd(current) = &self.backend else {
             return Ok(());
         };
+        let conn = connection(current);
         let key = execution_generation_id.to_ascii_lowercase();
         let map = lock_unpoisoned(&conn.executions);
         if let Some(slot) = map.get(&key) {
@@ -3099,7 +3131,13 @@ impl ExecdClient {
                 }
                 Ok(())
             }
-            ClientBackend::Execd(conn) => {
+            ClientBackend::Execd(current) => {
+                // An attempt in flight finishes first, so that its executor is
+                // the one shut down here.
+                if let Some(reconnect) = &self.reconnect {
+                    reconnect.settle();
+                }
+                let conn = connection(current);
                 let active: Vec<Arc<ExecdManagedExecution>> = {
                     let _admission = lock_unpoisoned(&conn.admission_order);
                     let map = lock_unpoisoned(&conn.executions);
@@ -3165,11 +3203,7 @@ impl ExecdClient {
                         "Managed executor connection failed before shutdown.".to_owned()
                     });
                 }
-                conn.stop_writer.notify_one();
-                lock_unpoisoned(&conn.cmd_tx).take();
-                if let Some(handle) = lock_unpoisoned(&conn.worker).take() {
-                    let _ = handle.join();
-                }
+                conn.stop_io();
                 if let Some(mut child) = lock_unpoisoned(&conn.child).take() {
                     let deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
                     loop {
@@ -3254,6 +3288,23 @@ fn select_endpoint(state_dir: &Path, root_id: &str, executor_instance_id: &str) 
         let _ = (state_dir, root_id, executor_instance_id);
         String::new()
     }
+}
+
+/// Connects to the configured executor or starts one. `None` means there is no
+/// executor binary to start.
+fn connect_execd(config: &ExecdClientConfig) -> Result<Option<Arc<ExecdConnection>>, String> {
+    if let (Some(endpoint), Some(control_key), Some(executor_instance_id)) = (
+        config.reconnect_endpoint.as_ref(),
+        config.control_key,
+        config.executor_instance_id.as_ref(),
+    ) {
+        return connect_existing_execd(config, endpoint, executor_instance_id, control_key)
+            .map(Some);
+    }
+    let Some(binary) = ExecdClient::resolve_execd_binary(config.execd_binary.as_deref()) else {
+        return Ok(None);
+    };
+    spawn_and_connect_execd(config, &binary).map(Some)
 }
 
 fn spawn_and_connect_execd(
@@ -3533,6 +3584,7 @@ fn establish_pipe_connection(
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         child: Mutex::new(child),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(false),
@@ -3547,7 +3599,7 @@ fn establish_pipe_connection(
         let incarnation = config.incarnation;
         let expected = config.expected_identity.clone();
         let handle = thread::Builder::new()
-            .name("execd-io".to_owned())
+            .name(reconnect::IO_THREAD_NAME.to_owned())
             .spawn(move || {
                 let rt = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()

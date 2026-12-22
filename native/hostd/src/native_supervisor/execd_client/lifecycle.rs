@@ -88,6 +88,12 @@ pub(super) fn ambiguous(conn: &ExecdConnection, operation_id: &str) -> Result<()
     Ok(())
 }
 
+/// Records that the executor running a launch can no longer be reached.
+pub(super) fn owner_lost(conn: &ExecdConnection, operation_id: &str) -> Result<(), String> {
+    commit(conn, "markOwnerLost", json!({"operationId":operation_id}))?;
+    Ok(())
+}
+
 pub(super) fn not_admitted(
     conn: &ExecdConnection,
     operation_id: &str,
@@ -355,6 +361,7 @@ mod tests {
             executions: Mutex::new(HashMap::new()),
             retired_acks: Mutex::new(HashMap::new()),
             failed_launches: Mutex::new(HashMap::new()),
+            lost: Mutex::new(Vec::new()),
             child: Mutex::new(None),
             worker: Mutex::new(None),
             stopping: AtomicBool::new(false),
