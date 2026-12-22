@@ -62,6 +62,7 @@ impl ProviderEventSink for SessionProviderSink {
             return;
         }
         let mut thread_state_event: Option<Value> = None;
+        let mut queue_event = None;
         let decision = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
@@ -72,6 +73,7 @@ impl ProviderEventSink for SessionProviderSink {
             }
 
             let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+            let mut failed = event_type == "error";
             match event_type {
                 "turn.started" if session.active_turn_id.is_none() => {
                     if let Some(turn_id) = event.get("turnId").and_then(Value::as_str) {
@@ -126,6 +128,12 @@ impl ProviderEventSink for SessionProviderSink {
                         return;
                     }
                     session.pending_requests.clear();
+                    // A cancel that makes way for a staged steer is not a failure.
+                    failed = match event["state"].as_str() {
+                        Some("failed") => true,
+                        Some("cancelled" | "interrupted") => session.pending_steer.is_none(),
+                        _ => false,
+                    };
                     if let Some(tid) = event.get("turnId").and_then(Value::as_str) {
                         session.last_completed_event_turn_id = Some(tid.to_owned());
                     }
@@ -156,6 +164,9 @@ impl ProviderEventSink for SessionProviderSink {
                 _ => {}
             }
 
+            if failed {
+                queue_event = guard.pause_follow_ups(&self.thread_id);
+            }
             guard
                 .subagents
                 .route_event(&self.thread_id, &mut event, now_ms())
@@ -175,6 +186,9 @@ impl ProviderEventSink for SessionProviderSink {
         }
         if let Some(ev) = thread_state_event {
             inner.publish_thread_state(&ev);
+        }
+        if let Some(ev) = queue_event {
+            inner.events.publish(ev);
         }
     }
 
@@ -247,6 +261,9 @@ impl ProviderEventSink for SessionProviderSink {
             session.thread_state_event(false)
         };
         inner.publish_thread_state(&state_event);
+        if status == ThreadStatus::Error {
+            inner.pause_follow_ups(&self.thread_id);
+        }
         if is_steer_drainable_status(status) {
             inner.maybe_drain_pending_steer(&self.thread_id);
         }
@@ -343,6 +360,7 @@ impl ProviderEventSink for SessionProviderSink {
             .sessions_registry
             .remove(&self.thread_id, self.generation);
         inner.publish_thread_state(&state_event);
+        inner.pause_follow_ups(&self.thread_id);
         drop(retired);
         inner.events.publish(json!({
             "type": "thread-exited",

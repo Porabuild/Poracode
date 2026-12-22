@@ -69,6 +69,7 @@ impl ThreadSessionService {
         };
 
         let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let client_context = payload.get("clientContext").filter(|v| v.is_object());
 
         if presentation == PresentationMode::Terminal {
             let pty = pty_handle
@@ -118,6 +119,7 @@ impl ThreadSessionService {
                     &formatted,
                     segments.as_ref(),
                     &config,
+                    client_context,
                     &user_item_id,
                 )
             {
@@ -129,6 +131,7 @@ impl ThreadSessionService {
                 formatted,
                 segments,
                 config,
+                client_context.cloned(),
                 user_item_id,
             )?;
             let _ = handle.interrupt(active_turn_id.as_deref());
@@ -147,6 +150,7 @@ impl ThreadSessionService {
                 formatted,
                 segments,
                 config,
+                client_context.cloned(),
                 user_item_id,
             )?;
             self.inner.maybe_drain_pending_steer(thread_id);
@@ -169,6 +173,7 @@ impl ThreadSessionService {
             &formatted,
             segments.as_ref(),
             &config,
+            client_context,
             user_item_id.as_deref(),
             automatic,
             false,
@@ -185,6 +190,7 @@ impl ThreadSessionService {
         prompt: &str,
         segments: Option<&Value>,
         config: &Value,
+        client_context: Option<&Value>,
         user_item_id: Option<&str>,
         automatic: bool,
         is_steer_drain: bool,
@@ -270,36 +276,17 @@ impl ThreadSessionService {
             }));
         }
 
-        if let Err(err) = self
-            .inner
-            .start_structured_turn(&handle, thread_id, turn_id, prompt, config, segments)
-        {
-            let revert_event = {
-                let mut guard = lock_unpoisoned(&self.inner.state);
-                if let Some(session) = guard.sessions.get_mut(thread_id)
-                    && session.generation == generation
-                {
-                    if session.active_turn_id.as_deref() == Some(turn_id) {
-                        session.active_turn_id = None;
-                    }
-                    session.status = ThreadStatus::Error;
-                    session.attention = ThreadAttention::Error;
-                    session.error_message = Some(err.clone());
-                    let _ = self.inner.sessions_registry.update_state(
-                        thread_id,
-                        generation,
-                        ThreadStatus::Error,
-                        ThreadAttention::Error,
-                        now_ms(),
-                    );
-                    Some(session.thread_state_event(false))
-                } else {
-                    None
-                }
-            };
-            if let Some(ev) = revert_event {
-                self.inner.publish_thread_state(&ev);
-            }
+        let input = turn_prep::prepare(prompt, segments, client_context);
+        if let Err(err) = self.inner.start_structured_turn(
+            &handle,
+            thread_id,
+            turn_id,
+            &input.prompt,
+            config,
+            input.segments.as_ref(),
+        ) {
+            self.inner
+                .mark_turn_dispatch_failed(thread_id, generation, turn_id, &err);
             return Err(err);
         }
 
@@ -360,18 +347,7 @@ impl ThreadSessionService {
             settled_state_event,
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
-            let queue_ev = if let Some(q) = guard.follow_up_queues.get_mut(thread_id)
-                && !q.paused
-            {
-                q.paused = true;
-                Some(json!({
-                    "type": "thread-follow-up-queue",
-                    "threadId": thread_id,
-                    "queue": q.to_wire(),
-                }))
-            } else {
-                None
-            };
+            let queue_ev = guard.pause_follow_ups(thread_id);
 
             let Some(session) = guard.sessions.get_mut(thread_id) else {
                 drop(guard);
@@ -769,6 +745,7 @@ impl ThreadSessionInner {
                     "type": "error", "threadId": thread_id, "message": error,
                 }),
             );
+            self.pause_follow_ups(thread_id);
         }
         Some(wait_for_turn)
     }

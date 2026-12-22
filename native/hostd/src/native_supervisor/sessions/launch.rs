@@ -805,6 +805,7 @@ impl ThreadSessionService {
                 &formatted,
                 segments.as_ref(),
                 &config,
+                payload.get("clientContext").filter(|v| v.is_object()),
                 user_item_id.as_deref(),
                 automatic,
                 false,

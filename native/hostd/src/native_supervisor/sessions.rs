@@ -68,6 +68,7 @@ mod terminal_io;
 mod terminal_session_ref;
 mod terminal_state;
 mod terminal_status;
+mod turn_prep;
 mod user_message;
 mod voice;
 

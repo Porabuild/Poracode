@@ -55,6 +55,7 @@ pub(super) struct PendingSteerSlot {
     pub(super) prompt: String,
     pub(super) segments: Option<Value>,
     pub(super) config: Value,
+    pub(super) client_context: Option<Value>,
     pub(super) staged_at: u64,
     pub(super) user_message_item_id: String,
 }
@@ -81,6 +82,7 @@ impl ThreadSessionService {
         prompt: String,
         segments: Option<Value>,
         config: Value,
+        client_context: Option<Value>,
         user_message_item_id: String,
     ) -> Result<(), String> {
         let slot = PendingSteerSlot {
@@ -88,6 +90,7 @@ impl ThreadSessionService {
             prompt,
             segments,
             config,
+            client_context,
             staged_at: now_ms(),
             user_message_item_id,
         };
@@ -125,6 +128,8 @@ impl ThreadSessionService {
             .filter(|v| v.is_object())
             .cloned()
             .ok_or_else(|| "config must be an object".to_owned())?;
+
+        let client_context = payload.get("clientContext").filter(|v| v.is_object());
 
         let (generation, status, active_turn_id, has_existing_steer, handle) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
@@ -189,6 +194,7 @@ impl ThreadSessionService {
                 &formatted,
                 segments.as_ref(),
                 &config,
+                client_context,
                 &user_item_id,
             )
         {
@@ -204,6 +210,7 @@ impl ThreadSessionService {
                 &formatted,
                 segments.as_ref(),
                 &config,
+                client_context,
                 Some(&user_item_id),
                 false,
                 false,
@@ -216,6 +223,7 @@ impl ThreadSessionService {
             formatted,
             segments,
             config,
+            client_context.cloned(),
             user_item_id,
         )?;
 
@@ -629,14 +637,31 @@ impl ThreadSessionInner {
         );
         self.publish_thread_state(&state_event);
 
+        let input = turn_prep::prepare(
+            &slot.prompt,
+            slot.segments.as_ref(),
+            slot.client_context.as_ref(),
+        );
         if let Err(err) = self.start_structured_turn(
             &handle,
             thread_id,
             &turn_id,
-            &slot.prompt,
+            &input.prompt,
             &slot.config,
-            slot.segments.as_ref(),
+            input.segments.as_ref(),
         ) {
+            self.requeue_follow_up(
+                thread_id,
+                QueuedFollowUpItem {
+                    id: format!("follow-up-{}", Uuid::new_v4()),
+                    prompt: slot.prompt,
+                    segments: slot.segments,
+                    config: slot.config,
+                    client_context: slot.client_context,
+                    staged_at: slot.staged_at,
+                    user_message_item_id: slot.user_message_item_id,
+                },
+            );
             self.mark_turn_dispatch_failed(thread_id, generation, &turn_id, &err);
         }
     }
@@ -646,7 +671,10 @@ impl ThreadSessionInner {
             let mut guard = lock_unpoisoned(&self.state);
             let can_drain = guard.sessions.get(thread_id).is_some_and(|s| {
                 s.presentation_mode == PresentationMode::Gui
-                    && matches!(s.status, ThreadStatus::Idle | ThreadStatus::Finished)
+                    && matches!(
+                        s.status,
+                        ThreadStatus::Idle | ThreadStatus::Finished | ThreadStatus::Error
+                    )
                     && s.pending_steer.is_none()
                     && s.active_turn_id.is_none()
                     && s.structured_handle.is_some()
@@ -665,9 +693,6 @@ impl ThreadSessionInner {
                     return;
                 };
                 let wire = queue.to_wire();
-                if queue.items.is_empty() {
-                    guard.follow_up_queues.remove(thread_id);
-                }
                 (
                     item,
                     json!({
@@ -716,6 +741,7 @@ impl ThreadSessionInner {
             format_prompt_from_segments(item.segments.as_ref(), &item.prompt)
         };
         if handle.lane() == RuntimeLane::CodexJsonRpc && codex_slash_command(&formatted).is_some() {
+            self.drop_empty_follow_up_queue(thread_id);
             let inner = Arc::clone(self);
             let thread_id = thread_id.to_owned();
             std::thread::spawn(move || {
@@ -751,15 +777,66 @@ impl ThreadSessionInner {
         );
         self.publish_thread_state(&state_event);
 
+        let input = turn_prep::prepare(
+            &formatted,
+            item.segments.as_ref(),
+            item.client_context.as_ref(),
+        );
         if let Err(err) = self.start_structured_turn(
             &handle,
             thread_id,
             &turn_id,
-            &formatted,
+            &input.prompt,
             &item.config,
-            item.segments.as_ref(),
+            input.segments.as_ref(),
         ) {
+            self.requeue_follow_up(thread_id, item);
             self.mark_turn_dispatch_failed(thread_id, generation, &turn_id, &err);
+        } else {
+            self.drop_empty_follow_up_queue(thread_id);
+        }
+    }
+
+    fn drop_empty_follow_up_queue(&self, thread_id: &str) {
+        let mut guard = lock_unpoisoned(&self.state);
+        if guard
+            .follow_up_queues
+            .get(thread_id)
+            .is_some_and(|queue| queue.items.is_empty())
+        {
+            guard.follow_up_queues.remove(thread_id);
+        }
+    }
+
+    /// Returns a message that never reached the provider to the head of the
+    /// queue and holds it there. A closed thread gets nothing back.
+    fn requeue_follow_up(&self, thread_id: &str, item: QueuedFollowUpItem) {
+        let event = {
+            let mut guard = lock_unpoisoned(&self.state);
+            if !guard.sessions.contains_key(thread_id)
+                && !guard.follow_up_queues.contains_key(thread_id)
+            {
+                return;
+            }
+            let queue = guard
+                .follow_up_queues
+                .entry(thread_id.to_owned())
+                .or_default();
+            queue.items.push_front(item);
+            queue.paused = true;
+            json!({
+                "type": "thread-follow-up-queue",
+                "threadId": thread_id,
+                "queue": queue.to_wire(),
+            })
+        };
+        self.events.publish(event);
+    }
+
+    pub(super) fn pause_follow_ups(&self, thread_id: &str) {
+        let event = lock_unpoisoned(&self.state).pause_follow_ups(thread_id);
+        if let Some(event) = event {
+            self.events.publish(event);
         }
     }
 
@@ -796,6 +873,24 @@ impl ThreadSessionInner {
         if let Some(ev) = state_event {
             self.publish_thread_state(&ev);
         }
+        self.pause_follow_ups(thread_id);
+    }
+}
+
+impl SessionsState {
+    /// Holds the thread's queue after a Stop or a failure. Returns the event to
+    /// publish when that changed anything.
+    pub(super) fn pause_follow_ups(&mut self, thread_id: &str) -> Option<Value> {
+        let queue = self.follow_up_queues.get_mut(thread_id)?;
+        if queue.paused {
+            return None;
+        }
+        queue.paused = true;
+        Some(json!({
+            "type": "thread-follow-up-queue",
+            "threadId": thread_id,
+            "queue": queue.to_wire(),
+        }))
     }
 }
 

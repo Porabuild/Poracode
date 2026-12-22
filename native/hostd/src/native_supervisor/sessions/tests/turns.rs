@@ -132,3 +132,126 @@ fn a_rejected_native_steer_is_delivered_next_without_a_second_row() {
         )
     );
 }
+
+fn queue(h: &Harness, id: &str) -> Value {
+    h.service
+        .dispatch("getThreadFollowUpQueue", &json!({"threadId":id}))
+        .expect("queue")
+}
+
+fn queued_prompts(h: &Harness, id: &str) -> Vec<String> {
+    queue(h, id)["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["prompt"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn finish_turn(h: &Harness, id: &str, handle: &MockProviderHandle, state: &str) {
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions[id]
+        .active_turn_id
+        .clone()
+        .unwrap_or_else(|| "done".to_owned());
+    handle.sink.on_turn_completed(&turn, Some(state));
+}
+
+fn started(handle: &MockProviderHandle) -> Vec<String> {
+    handle
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_follow_up_that_cannot_be_delivered_returns_to_the_head_and_waits() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    send(&h, "queueThreadFollowUp", "t", "one");
+    send(&h, "queueThreadFollowUp", "t", "two");
+    lock_unpoisoned(&handle.state).fail_start_turn = Some("rejected".to_owned());
+    finish_turn(&h, "t", &handle, "completed");
+
+    assert_eq!(queued_prompts(&h, "t"), ["one", "two"]);
+    assert_eq!(queue(&h, "t")["paused"], true);
+    assert_eq!(started(&handle), ["first", "one"]);
+
+    lock_unpoisoned(&handle.state).fail_start_turn = None;
+    h.service
+        .dispatch("resumeThreadFollowUps", &json!({"threadId":"t"}))
+        .expect("resume");
+    assert_eq!(started(&handle), ["first", "one", "one"]);
+    assert_eq!(queued_prompts(&h, "t"), ["two"]);
+    assert_eq!(user_rows(&h, "t"), ["first", "one"]);
+}
+
+#[test]
+fn a_staged_message_that_cannot_be_delivered_is_queued() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    send(&h, "setPendingSteer", "t", "steer");
+    lock_unpoisoned(&handle.state).fail_start_turn = Some("rejected".to_owned());
+    finish_turn(&h, "t", &handle, "cancelled");
+
+    assert_eq!(queued_prompts(&h, "t"), ["steer"]);
+    assert_eq!(queue(&h, "t")["paused"], true);
+}
+
+#[test]
+fn a_provider_failure_pauses_the_queue_but_a_steer_cancel_does_not() {
+    for failure in [
+        json!({"type":"error", "message":"quota"}),
+        json!({"type":"turn.completed", "state":"failed"}),
+        json!({"type":"turn.completed", "state":"cancelled"}),
+    ] {
+        let h = harness();
+        let handle = chat(&h, "t");
+        send(&h, "queueThreadFollowUp", "t", "one");
+        handle.sink.on_runtime_event(failure.clone());
+        assert_eq!(queue(&h, "t")["paused"], true, "{failure}");
+    }
+
+    let h = harness();
+    let handle = chat(&h, "t");
+    send(&h, "queueThreadFollowUp", "t", "one");
+    send(&h, "setPendingSteer", "t", "steer");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "state":"cancelled"}));
+    assert_eq!(queue(&h, "t")["paused"], false);
+}
+
+#[test]
+fn a_provider_exit_keeps_the_queue_paused() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    send(&h, "queueThreadFollowUp", "t", "one");
+    handle.sink.on_exit(Some(1), Some("crashed"));
+    assert_eq!(queued_prompts(&h, "t"), ["one"]);
+    assert_eq!(queue(&h, "t")["paused"], true);
+}
+
+#[test]
+fn a_queued_turn_carries_the_context_it_was_sent_with() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    h.service
+        .dispatch(
+            "queueThreadFollowUp",
+            &json!({"threadId":"t", "prompt":"look", "config":{}, "clientContext":{"browserFocus":{"activeTab":{"tabId":7}}}}),
+        )
+        .expect("queue");
+    finish_turn(&h, "t", &handle, "completed");
+
+    let delivered = started(&handle).pop().expect("turn");
+    assert!(
+        delivered.starts_with("look\n\n[client context]"),
+        "{delivered}"
+    );
+    assert!(delivered.contains("- tab_id: 7"));
+    assert_eq!(user_rows(&h, "t"), ["first", "look"]);
+}
