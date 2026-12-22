@@ -1683,7 +1683,8 @@ byte-level fallback; it is **not** consistent if any owner is live — prefer
 release under `<prefix>/releases/<id>` through the shared release installer,
 classifies the candidate's pending migrations from the candidate's own
 `doctor --json` registry, drains the single authenticated owner, captures a
-consistent pre-migration backup when a forward-only migration is pending, swaps
+consistent pre-migration backup (without `worktrees/`, which no migration
+touches) when a forward-only migration is pending, swaps
 `<prefix>/current`, then starts the candidate with admission held. Admission is
 released only after the candidate proves the exact expected build (version,
 entrypoint SHA-256, prefix root, profile/data root, owner generation) over the

@@ -83,10 +83,8 @@ impl SkillsPluginsService {
             .to_owned();
         let folder = name.to_string_lossy();
         let skill_file = source.join(SKILL_FILE_NAME);
-        let (skill_name, description) = read_skill_frontmatter(&skill_file, &folder);
-        if let (false, reason) =
-            validate_skill_file(&skill_file, &folder, &skill_name, &description)
-        {
+        let metadata = read_skill_frontmatter(&skill_file, &folder);
+        if let (false, reason) = validate_skill_file(&skill_file, &folder, &metadata) {
             return Err(format!(
                 "Cannot import an invalid skill ({}).",
                 reason.unwrap_or("invalid")

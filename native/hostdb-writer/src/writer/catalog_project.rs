@@ -117,6 +117,55 @@ pub(super) fn register(conn: &Connection, input: &Value) -> OpResult<Value> {
     Ok(Value::Null)
 }
 
+/// The plain spelling of a `\\?\` drive or share path. Other verbatim forms
+/// (volume GUIDs, devices) have none.
+fn plain_windows_path(path: &str) -> Option<String> {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    let rest = path.strip_prefix(r"\\?\")?;
+    let drive = rest.as_bytes();
+    (drive.len() >= 3 && drive[0].is_ascii_alphabetic() && drive[1..3] == *br":\")
+        .then(|| rest.to_owned())
+}
+
+/// Earlier native hosts could save the `\\?\` path that Windows
+/// `canonicalize` returns, which never matches the same folder without it.
+/// Only the path text changes, so ids and threads stay. A row whose folder
+/// already belongs to another project is left as it is: repairing it would
+/// call for merging or deleting one of them.
+pub(super) fn repair_verbatim_paths(conn: &Connection) -> OpResult<Value> {
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
+    let rows = tx
+        .prepare(
+            r"SELECT id, location_path FROM projects
+              WHERE location_kind='windows' AND location_path LIKE '\\?\%'
+              ORDER BY sort_order, id",
+        )
+        .map_err(sql_failed)?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(sql_failed)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql_failed)?;
+    for (id, path) in rows {
+        let Some(plain) = plain_windows_path(&path) else {
+            continue;
+        };
+        let location = json!({"kind":"windows","path":plain});
+        if find_location(&tx, &location, Some(&id))?.is_some() {
+            continue;
+        }
+        tx.execute(
+            "UPDATE projects SET location_path=? WHERE id=?",
+            params![plain, id],
+        )
+        .map_err(sql_failed)?;
+    }
+    tx.commit().map_err(sql_failed)?;
+    Ok(Value::Null)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Patch {
@@ -306,6 +355,71 @@ mod tests {
             db.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0))
                 .map_err(|e| e.to_string())?,
             2
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verbatim_windows_prefixes_are_removed_without_merging_rows() -> Result<(), String> {
+        let db = thread_fixture()?;
+        // The shape earlier native hosts wrote from `canonicalize`.
+        let rows = [
+            ("plain-later", r"\\?\C:\Work\App"),
+            ("share", r"\\?\UNC\server\share\repo"),
+            ("shadowed", r"\\?\D:\Dup"),
+            ("shadowing", r"d:\dup"),
+            ("first", r"\\?\E:\Twice"),
+            ("second", r"\\?\e:\twice"),
+            ("volume", r"\\?\Volume{0000}\repo"),
+        ];
+        for (order, (id, path)) in rows.iter().enumerate() {
+            execute_op(
+                &db,
+                "upsert_project",
+                &json!({"project":{"id":id,"createdAt":"now","name":id,
+                    "location":{"kind":"windows","path":path}},"sortOrder":order}),
+            )
+            .map_err(|e| e.message)?;
+        }
+        db.execute(
+            "UPDATE threads SET project_id='plain-later' WHERE id='t1'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        let paths = || -> Result<Vec<String>, String> {
+            rows.iter()
+                .map(|(id, _)| {
+                    db.query_row("SELECT location_path FROM projects WHERE id=?", [id], |r| {
+                        r.get(0)
+                    })
+                    .map_err(|e| e.to_string())
+                })
+                .collect()
+        };
+        let repaired = [
+            r"C:\Work\App",
+            r"\\server\share\repo",
+            r"\\?\D:\Dup",
+            r"d:\dup",
+            r"E:\Twice",
+            r"\\?\e:\twice",
+            r"\\?\Volume{0000}\repo",
+        ];
+        for _ in 0..2 {
+            execute_op(&db, "repair_project_paths", &json!({})).map_err(|e| e.message)?;
+            assert_eq!(paths()?, repaired);
+        }
+        assert_eq!(
+            db.query_row("SELECT project_id FROM threads WHERE id='t1'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?,
+            "plain-later"
+        );
+        let location = json!({"kind":"windows","path":r"C:\Work\App"});
+        assert_eq!(
+            by_location(&db, &json!({ "location": location })).map_err(|e| e.message)?["id"],
+            "plain-later"
         );
         Ok(())
     }

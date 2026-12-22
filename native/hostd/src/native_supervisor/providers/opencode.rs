@@ -216,6 +216,10 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) initial_model: Option<String>,
     pub(super) initial_effort: Option<String>,
     pub(super) applied_model: Mutex<Option<(String, String, Option<String>)>>,
+    /// The agent the session had when it opened, which may be the user's own.
+    pub(super) session_agent: Option<String>,
+    /// The agent that runs the next turn.
+    pub(super) applied_agent: Mutex<Option<String>>,
     pub(super) mcp: Mutex<opencode_mcp::OpenCodeMcp>,
     pub(super) pipe_writer: ExecdPipeWriter,
     pub(super) command_gate: Mutex<()>,
@@ -260,6 +264,29 @@ impl OpenCodeSessionHandle {
         }
         Ok(())
     }
+
+    /// Runs the next turn with the agent the thread's mode asks for.
+    fn sync_agent(&self, config: &Value) -> Result<(), String> {
+        let mut applied = lock_unpoisoned(&self.applied_agent);
+        let agent = opencode_agent(config, self.session_agent.as_deref());
+        if applied.as_deref() != Some(agent) {
+            self.client
+                .switch_agent(&self.opencode_session_id, agent)
+                .map_err(|err| err.to_string())?;
+            *applied = Some(agent.to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// The agent for a thread's mode, given the one its session had. Outside plan
+/// mode that is the user's own agent, or `build` for a session left in `plan`.
+pub(super) fn opencode_agent<'a>(config: &Value, current: Option<&'a str>) -> &'a str {
+    match current {
+        _ if config["mode"] == "plan" => "plan",
+        Some("plan") | None => "build",
+        Some(agent) => agent,
+    }
 }
 
 impl ProviderSessionHandle for OpenCodeSessionHandle {
@@ -296,6 +323,9 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             return Err("OpenCode session is closed".to_owned());
         }
         self.sync_model(config)?;
+        if let Some(config) = config {
+            self.sync_agent(config)?;
+        }
         let _command = lock_unpoisoned(&self.command_gate);
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
         if let Err(err) = self.client.send_prompt(&self.opencode_session_id, prompt) {
@@ -608,25 +638,23 @@ pub(super) fn url_to_socket_addr(raw_url: &str) -> Result<SocketAddr, String> {
     Ok(SocketAddr::new(ip, port))
 }
 
-pub(super) fn open_opencode_session(
-    execd: &Arc<ExecdClient>,
-    config: &ProviderSessionConfig,
-    sink: Arc<dyn ProviderEventSink>,
-) -> Result<Arc<dyn ProviderSessionHandle>, String> {
-    let command = config
-        .command_override
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("opencode");
-    let args = config.args_override.clone().unwrap_or_else(|| {
-        vec![
-            "serve".to_owned(),
-            "--hostname=127.0.0.1".to_owned(),
-            "--port=0".to_owned(),
-            "--print-logs".to_owned(),
-        ]
-    });
+/// A running `opencode serve`; closing `writer` stops it.
+pub(super) struct OpenCodeServerProcess {
+    pub(super) writer: ExecdPipeWriter,
+    pub(super) stdout_thread: JoinHandle<()>,
+    pub(super) url: String,
+    pub(super) address: SocketAddr,
+    pub(super) password: Option<String>,
+}
 
+/// Start `command args` in the thread's OpenCode scope and wait until it reports
+/// where it listens.
+pub(super) fn spawn_opencode_server(
+    execd: &ExecdClient,
+    config: &ProviderSessionConfig,
+    command: &str,
+    args: Vec<String>,
+) -> Result<OpenCodeServerProcess, String> {
     let pipe = spawn_pipe_for_config(execd, "opencode", command, args, config, BTreeMap::new())?;
     let (reader, writer) = pipe.split();
 
@@ -710,23 +738,69 @@ pub(super) fn open_opencode_session(
         ready_password = Some(pw);
     }
 
-    let Some(url_str) = ready_url else {
+    let Some(url) = ready_url else {
         let _ = writer.close();
         let _ = stdout_thread.join();
         return Err("opencode serve did not report a ready URL".to_owned());
     };
-    let addr = url_to_socket_addr(&url_str).inspect_err(|_| {
+    let address = url_to_socket_addr(&url).inspect_err(|_| {
         let _ = writer.close();
     })?;
 
-    let mut client = OpenCodeClient::new(addr);
-    let mut sse_client = OpenCodeClient::new(addr).with_timeout(OPENCODE_SSE_TIMEOUT);
-    if let Some(pw) = ready_password.as_ref() {
-        let encoded = STANDARD.encode(format!("opencode:{pw}"));
-        let auth = format!("Basic {encoded}");
-        client = client.with_authorization(auth.clone());
-        sse_client = sse_client.with_authorization(auth);
+    Ok(OpenCodeServerProcess {
+        writer,
+        stdout_thread,
+        url,
+        address,
+        password: ready_password,
+    })
+}
+
+/// The arguments that start a server of this host's own.
+pub(super) fn opencode_serve_args() -> Vec<String> {
+    ["serve", "--hostname=127.0.0.1", "--port=0", "--print-logs"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// The client for a server, authenticated with the password it reported.
+pub(super) fn opencode_client(address: SocketAddr, password: Option<&str>) -> OpenCodeClient {
+    let client = OpenCodeClient::new(address);
+    match password {
+        Some(password) => client.with_authorization(format!(
+            "Basic {}",
+            STANDARD.encode(format!("opencode:{password}"))
+        )),
+        None => client,
     }
+}
+
+pub(super) fn open_opencode_session(
+    execd: &Arc<ExecdClient>,
+    config: &ProviderSessionConfig,
+    sink: Arc<dyn ProviderEventSink>,
+) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let command = config
+        .command_override
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("opencode");
+    let args = config
+        .args_override
+        .clone()
+        .unwrap_or_else(opencode_serve_args);
+
+    let OpenCodeServerProcess {
+        writer,
+        stdout_thread,
+        address: addr,
+        password: ready_password,
+        ..
+    } = spawn_opencode_server(execd, config, command, args)?;
+
+    let client = opencode_client(addr, ready_password.as_deref());
+    let sse_client =
+        opencode_client(addr, ready_password.as_deref()).with_timeout(OPENCODE_SSE_TIMEOUT);
 
     let mut sse_stream = sse_client.subscribe_events().map_err(|err| {
         let _ = writer.close();
@@ -742,6 +816,7 @@ pub(super) fn open_opencode_session(
         err.to_string()
     })?;
 
+    let session_agent = session.raw["agent"].as_str().map(str::to_owned);
     let opencode_session_id = session.id;
     let mcp = (|| {
         let mut mcp = opencode_mcp::OpenCodeMcp::new(
@@ -749,7 +824,6 @@ pub(super) fn open_opencode_session(
             ready_password.as_deref(),
             &config.cwd,
             &opencode_session_id,
-            config.approval_mode.as_deref(),
         )?;
         mcp.sync(
             &config.user_mcp_servers,
@@ -1136,6 +1210,8 @@ pub(super) fn open_opencode_session(
         initial_model: config.model.clone(),
         initial_effort: config.reasoning_effort.clone(),
         applied_model: Mutex::new(None),
+        applied_agent: Mutex::new(session_agent.clone()),
+        session_agent,
         mcp: Mutex::new(mcp),
         pipe_writer: writer,
         active_turn_id,

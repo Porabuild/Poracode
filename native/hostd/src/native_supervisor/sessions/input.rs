@@ -403,6 +403,9 @@ impl ThreadSessionService {
             }
             let had_steer = session.pending_steer.take().is_some();
             let active_turn = session.active_turn_id.take();
+            if active_turn.is_some() {
+                session.stopped_turn_id.clone_from(&active_turn);
+            }
             let generation = session.generation;
             let structured = session.structured_handle.clone();
             let pty = session
@@ -715,7 +718,7 @@ impl ThreadSessionInner {
                     let message = super::super::providers::unreachable_in_wsl(&agent, &names, "");
                     self.emit_runtime_event(
                         thread_id,
-                        json!({"type":"warning", "threadId":thread_id, "message":message}),
+                        super::launch_mcp::notice_warning(thread_id, &message),
                     );
                 }
                 Vec::new()
@@ -735,10 +738,10 @@ impl ThreadSessionInner {
                     changed && !locked.is_empty()
                 };
                 if unreported {
-                    let message = super::launch_mcp::locked_secret_warning(&locked);
+                    let message = super::launch_mcp::locked_secret_warning("chat", &locked);
                     self.emit_runtime_event(
                         thread_id,
-                        json!({"type":"warning", "threadId":thread_id, "message":message}),
+                        super::launch_mcp::notice_warning(thread_id, &message),
                     );
                 }
                 servers

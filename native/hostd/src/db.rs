@@ -599,6 +599,19 @@ impl EmbeddedDb {
     /// `poracode-hostdb-writer` process exposes) against the embedded
     /// connection.
     pub fn execute_op(&self, op: &str, params: &Value) -> Result<Value, OpError> {
+        // No experiment changes in a project being removed. The claim is held
+        // until the op returns, so a removal waits for an admitted one.
+        let project = match op {
+            "experiment_intent" => crate::experiment_guard::intent_project(self, params)?,
+            _ => None,
+        };
+        let _admitted = match &project {
+            Some(project) => match self.removals().prepare_in_project(project) {
+                Some(claim) => Some(claim),
+                None => return Ok(json!({ "status": "project_removing" })),
+            },
+            None => None,
+        };
         // Deleting threads copies their unread notes aside first, if the user
         // asked for that. Settings are read before the connection is taken.
         let spooled;
@@ -763,6 +776,22 @@ impl EmbeddedDb {
         // A successful delete cascades to durable evidence. Retain the
         // in-memory counters unless absence is confirmed under the same lock.
         runtime.pending.retain(|id, _| !deleted(id));
+    }
+
+    /// Saves what is still queued in memory, for a process about to exit
+    /// without a clean shutdown. The runtime epoch stays armed, so the next
+    /// start still treats this one as interrupted.
+    pub fn flush_pending_writes(&self) {
+        let conn = self.lock();
+        if self.drain_states(&conn, true).is_err() {
+            eprintln!("thread states could not be persisted");
+        }
+        let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        for id in runtime.pending.keys().cloned().collect::<Vec<_>>() {
+            if runtime.retry_gap(&conn, &id).is_err() {
+                eprintln!("runtime refusals could not be persisted");
+            }
+        }
     }
 
     /// Clean shutdown: TRUNCATE-checkpoint the WAL so the next open sees a

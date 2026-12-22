@@ -102,9 +102,15 @@ impl SkillsPluginsService {
         }
         mark_import_state(&mut skills);
 
+        // A skill the agent has switched off stays listed, but is not used.
+        let mut names: BTreeSet<String> = agent_kind.map_or_else(BTreeSet::new, |kind| {
+            (self.disabled_skill_names)(kind, environment.distro.as_deref())
+                .iter()
+                .map(|name| name.to_lowercase())
+                .collect()
+        });
         // The first skill of a name in the provider's own order is the one used.
         usable.sort_by_key(|(rank, ..)| *rank);
-        let mut names = BTreeSet::new();
         let effective: Vec<String> = usable
             .into_iter()
             .filter(|(_, name, _)| names.insert(name.clone()))
@@ -185,8 +191,8 @@ fn describe(
 ) -> Value {
     let folder_name = folder.file_name().unwrap_or_default().to_string_lossy();
     let file = folder.join(SKILL_FILE_NAME);
-    let (name, description) = read_skill_frontmatter(&file, &folder_name);
-    let (portable, reason) = validate_skill_file(&file, &folder_name, &name, &description);
+    let metadata = read_skill_frontmatter(&file, &folder_name);
+    let (portable, reason) = validate_skill_file(&file, &folder_name, &metadata);
     // Providers accept more than Poracode does, so only an unreadable skill of
     // theirs is unusable. An import still needs a portable one.
     let valid = portable
@@ -198,8 +204,8 @@ fn describe(
     };
     let mut skill = json!({
         "id": format!("{}:{}:{}", root.provider_id, root.scope, folder.to_string_lossy()),
-        "name": name,
-        "description": description,
+        "name": metadata.name,
+        "description": metadata.description,
         "folderName": folder_name,
         "absolutePath": folder.to_string_lossy(),
         "skillFilePath": root.folder.join(&below).display,

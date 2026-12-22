@@ -1,7 +1,7 @@
 //! Starting and restoring thread sessions.
 
 use super::super::providers::{
-    Composer, SessionIds, SessionScope, TerminalLaunchRequest, TerminalSession,
+    Composer, SessionIds, SessionScope, TerminalLaunchRequest, TerminalPreparation, TerminalSession,
 };
 use super::*;
 
@@ -391,8 +391,13 @@ impl ThreadSessionService {
                     scope,
                     &mut mcp.omitted,
                 )?;
-                if presentation_mode.is_gui() && !mcp.omitted.is_empty() {
-                    mcp.warning = Some(locked_secret_warning(&mcp.omitted));
+                if !mcp.omitted.is_empty() {
+                    let surface = if presentation_mode.is_gui() {
+                        "chat"
+                    } else {
+                        "terminal session"
+                    };
+                    mcp.warning = Some(locked_secret_warning(surface, &mcp.omitted));
                 }
             }
             if !wsl && (presentation_mode.is_gui() || plan.provider_id != "codex") {
@@ -513,6 +518,7 @@ impl ThreadSessionService {
                     .filter(|terminal| terminal.takes_hooks && !wsl)
                     .filter(|_| payload["commandOverride"].as_str().is_none())
                     .and_then(|_| self.inner.hook_launch(provider, &thread_id));
+                let mcp_warning = mcp.warning.take();
                 let terminal_mcp =
                     TerminalMcpLaunch::prepare(provider, &command, &config, hooks, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
@@ -520,8 +526,8 @@ impl ThreadSessionService {
                         .to_owned()
                         .into());
                 }
-                self.start_terminal_session(
-                    thread_id,
+                let started = self.start_terminal_session(
+                    thread_id.clone(),
                     session_id,
                     agent_kind,
                     config,
@@ -539,8 +545,13 @@ impl ThreadSessionService {
                     policies,
                     terminal_mcp,
                     &terminal_settings,
-                )
-                .map_err(Into::into)
+                )?;
+                // After the launch, so a failed start reports only its error.
+                if let Some(message) = mcp_warning {
+                    self.inner
+                        .emit_runtime_event(&thread_id, notice_warning(&thread_id, &message));
+                }
+                Ok(started)
             }
         }
     }
@@ -768,6 +779,7 @@ impl ThreadSessionService {
             last_completed_event_turn_id: None,
             pending_steer: None,
             interrupting: None,
+            stopped_turn_id: None,
             structured_handle: None,
             terminal: None,
             pending_requests: BTreeMap::new(),
@@ -934,10 +946,8 @@ impl ThreadSessionService {
         }
 
         if let Some(message) = mcp_warning {
-            self.inner.emit_runtime_event(
-                &thread_id,
-                json!({"type":"warning", "threadId":thread_id, "message":message}),
-            );
+            self.inner
+                .emit_runtime_event(&thread_id, notice_warning(&thread_id, &message));
         }
 
         if transcript_unreadable {
@@ -1090,17 +1100,36 @@ impl ThreadSessionService {
         {
             return Err("The saved session id is not valid.".into());
         }
-        let assigned_session_id = terminal
-            .filter(|terminal| {
-                saved_session_id.is_none() && matches!(terminal.session_ids, SessionIds::Assigned)
-            })
-            .map(|_| Uuid::new_v4().to_string());
         let mut scope = SessionScope {
             cwd: cwd.clone(),
             env: env.clone(),
             wsl: wsl_launch,
         };
         scope.env.extend(profile_env.clone());
+        let mut prepared = terminal
+            .and_then(|terminal| terminal.prepare)
+            .map(|prepare| {
+                prepare(TerminalPreparation {
+                    execd: self.inner.backend.execd(),
+                    thread_id: &thread_id,
+                    command: &command,
+                    cwd: &cwd,
+                    wsl: wsl.clone(),
+                    env: scope.env.clone(),
+                    config: &config,
+                    session_id: saved_session_id.as_deref(),
+                })
+            })
+            .transpose()?;
+        // A prepared launch names its new session the way an assigned id does.
+        let assigned_session_id =
+            terminal
+                .filter(|_| saved_session_id.is_none())
+                .and_then(|terminal| match &prepared {
+                    Some(prepared) => Some(prepared.session_id.clone()),
+                    None => matches!(terminal.session_ids, SessionIds::Assigned)
+                        .then(|| Uuid::new_v4().to_string()),
+                });
         let provider_launch = terminal
             .map(|terminal| {
                 (terminal.argv)(&TerminalLaunchRequest {
@@ -1118,7 +1147,11 @@ impl ThreadSessionService {
             })
             .unwrap_or_default();
         let override_args = parse_string_array(payload.get("argsOverride"));
-        let mut profile_args = [provider_launch.options, profile_args].concat();
+        let prepared_args = prepared
+            .as_mut()
+            .map(|prepared| std::mem::take(&mut prepared.args))
+            .unwrap_or_default();
+        let mut profile_args = [prepared_args, provider_launch.options, profile_args].concat();
         profile_args.append(&mut args);
         profile_args.extend(if override_args.is_empty() {
             instance_args
@@ -1149,6 +1182,9 @@ impl ThreadSessionService {
         let prompt_on_command_line = prompt_args.is_some();
         profile_args.extend(prompt_args.into_iter().flatten());
         env.extend(provider_launch.env);
+        if let Some(prepared) = &mut prepared {
+            env.append(&mut prepared.env);
+        }
         for (key, value) in profile_env {
             env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
             env.insert(key, value);
@@ -1162,6 +1198,7 @@ impl ThreadSessionService {
             .or_insert_with(|| "xterm-256color".to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
+        super::super::binary_exec::bypass_proxy_for_loopback(&mut env);
         let (resolved_cmd, resolved_args, launch_cwd, env) = match &wsl {
             Some(target) => {
                 if let Some(restrict) = wsl_env {
@@ -1285,6 +1322,7 @@ impl ThreadSessionService {
             last_completed_event_turn_id: None,
             pending_steer: None,
             interrupting: None,
+            stopped_turn_id: None,
             structured_handle: None,
             terminal: Some(TerminalRuntimeState {
                 initial_submission,
@@ -1310,8 +1348,20 @@ impl ThreadSessionService {
 
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
+            // Setting a session up takes seconds. Dropping it stops its service.
+            if guard.stopped_starts.remove(&thread_id) {
+                drop(guard);
+                let _ = self.inner.sessions_registry.remove(&thread_id, generation);
+                return Err("Thread was stopped before its terminal opened.".to_owned());
+            }
             guard.retained_terminals.remove(&thread_id);
             guard.sessions.insert(thread_id.clone(), record);
+            if let Some(prepared) = prepared {
+                guard.companions.insert(
+                    thread_id.clone(),
+                    (generation, Arc::new(prepared.companion)),
+                );
+            }
             if let Some(sid) = provider_sid.as_deref() {
                 guard.index_session_ref(&thread_id, None, Some(sid));
             }
@@ -1430,6 +1480,7 @@ impl ThreadSessionService {
                 state_event = Some(removed.thread_state_event(true));
             }
         }
+        self.inner.request_companion_stop(thread_id, generation);
         let _ = self.inner.sessions_registry.remove(thread_id, generation);
         if let Some(ev) = state_event {
             self.inner.publish_thread_state(&ev);
@@ -1638,6 +1689,7 @@ impl ThreadSessionService {
             let Some(inner) = inner_exit.upgrade() else {
                 return;
             };
+            inner.request_companion_stop(&tid_exit, generation);
             let (tail, tail_from, tail_to, tail_cols, state_event, session_watch, replacement) = {
                 let mut guard = lock_unpoisoned(&inner.state);
                 let Some(mut session) = guard.sessions.remove(&tid_exit) else {

@@ -1242,6 +1242,32 @@ fn status_wsl_distro(status: &Value) -> Option<&str> {
         .or_else(|| status["wslDistro"].as_str())
 }
 
+/// The skill names the accepted status of `agent_kind` reports as disabled,
+/// on this host or in `wsl_distro`.
+pub(super) fn disabled_skill_names(
+    statuses: &AcceptedStatuses,
+    agent_kind: &str,
+    wsl_distro: Option<&str>,
+) -> Vec<String> {
+    let guard = statuses.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = if wsl_distro.is_some() {
+        &guard.1
+    } else {
+        &guard.0
+    };
+    rows.iter()
+        .find(|row| {
+            row["kind"] == agent_kind
+                && wsl_distro.is_none_or(|distro| status_wsl_distro(row) == Some(distro))
+        })
+        .and_then(|row| row["capabilities"]["disabledSkillNames"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
 fn normalize_cached_wsl_status(mut item: Value) -> Value {
     if let Some(obj) = item.as_object_mut()
         && let Some(distro) = obj.remove("wslDistro")
@@ -1264,6 +1290,8 @@ fn filter_wsl_statuses(statuses: &[Value], allowed: Option<&[String]>) -> Vec<Va
 }
 
 pub(super) type AcceptedStatuses = Arc<Mutex<(Vec<Value>, Vec<Value>)>>;
+
+type SessionCloser = Box<dyn Fn(&str) + Send + Sync>;
 
 pub struct DetectionUsageService {
     base_dir: PathBuf,
@@ -1292,6 +1320,8 @@ pub struct DetectionUsageService {
     latest_version_cache: Mutex<HashMap<String, (Instant, Value)>>,
     search_path_override: Option<Vec<PathBuf>>,
     acp_skip_warm_probe: bool,
+    /// Stops the live sessions of an adapter kind before its install goes.
+    session_closer: Option<SessionCloser>,
 }
 
 impl DetectionUsageService {
@@ -1342,6 +1372,7 @@ impl DetectionUsageService {
             latest_version_cache: Mutex::new(HashMap::new()),
             search_path_override: None,
             acp_skip_warm_probe: false,
+            session_closer: None,
         };
         svc.preload_caches();
         svc
@@ -1351,6 +1382,10 @@ impl DetectionUsageService {
     pub fn with_search_path_override(mut self, dirs: Vec<PathBuf>) -> Self {
         self.search_path_override = Some(dirs);
         self
+    }
+
+    pub fn close_sessions_with(&mut self, closer: impl Fn(&str) + Send + Sync + 'static) {
+        self.session_closer = Some(Box::new(closer));
     }
 
     fn preload_caches(&mut self) {
@@ -1879,6 +1914,10 @@ impl DetectionUsageService {
             registry_url: &self.acp_registry_url,
             search_path_override: self.search_path_override.as_deref(),
             skip_warm_probe: self.acp_skip_warm_probe,
+            close_sessions: self
+                .session_closer
+                .as_deref()
+                .map(|close| close as &dyn Fn(&str)),
         }
     }
 

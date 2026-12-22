@@ -397,6 +397,53 @@ fn a_confirmed_stop_keeps_the_session() {
 }
 
 #[test]
+fn a_stopped_turn_still_reports_its_end() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    set_deadline(&h, std::time::Duration::from_secs(3600));
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("running turn");
+    interrupt(&h, "t");
+    h.service.flush_runtime_events("t");
+    h.drain_events();
+
+    let ended =
+        json!({"type":"turn.completed", "threadId":"t", "turnId":turn, "state":"cancelled"});
+    handle.sink.on_runtime_event(ended.clone());
+    handle.sink.on_turn_completed(&turn, Some("cancelled"));
+    h.service.flush_runtime_events("t");
+    let events = h.drain_events();
+    let end = events
+        .iter()
+        .position(|event| event.to_string().contains("turn.completed"))
+        .expect("clients see the end of the stopped turn");
+    assert!(
+        events[end..]
+            .iter()
+            .any(|event| event["type"] == "thread-state" && event["status"] == "idle"),
+        "the thread settles after the turn ends: {events:?}"
+    );
+
+    // A repeat must not end the turn that follows.
+    send(&h, "sendThreadInput", "t", "next");
+    assert_eq!(started(&handle), ["first", "next"]);
+    h.service.flush_runtime_events("t");
+    h.drain_events();
+    handle.sink.on_runtime_event(ended);
+    h.service.flush_runtime_events("t");
+    assert!(
+        !h.drain_events()
+            .iter()
+            .any(|event| event.to_string().contains("turn.completed"))
+    );
+    let guard = lock_unpoisoned(&h.service.inner.state);
+    assert!(guard.sessions["t"].active_turn_id.is_some());
+    assert_eq!(guard.sessions["t"].status, ThreadStatus::Working);
+}
+
+#[test]
 fn a_stop_that_retires_the_provider_keeps_the_queue_usable() {
     let h = harness();
     lock_unpoisoned(&h.backend.next_state).stop_retires_session = true;

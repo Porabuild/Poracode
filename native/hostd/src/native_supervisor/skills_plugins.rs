@@ -88,6 +88,8 @@ pub(super) struct TrustedPluginMcp {
     pub(super) entry: Value,
 }
 
+type DisabledSkillNames = dyn Fn(&str, Option<&str>) -> Vec<String> + Send + Sync;
+
 pub struct SkillsPluginsService {
     base_dir: PathBuf,
     hosts: roots::SkillHosts,
@@ -95,6 +97,7 @@ pub struct SkillsPluginsService {
     configured_skills_dir: Option<PathBuf>,
     /// The `installedPlugins` setting; null when it cannot be read.
     installed_plugins: Arc<dyn Fn() -> Value + Send + Sync>,
+    disabled_skill_names: Arc<DisabledSkillNames>,
     events: Arc<EventBus>,
     http: Arc<dyn marketplace::Fetch>,
     marketplace: marketplace::Marketplace,
@@ -127,6 +130,7 @@ impl SkillsPluginsService {
             configured_plugins_dir: env::var_os("PORACODE_BUNDLED_PLUGINS_DIR").map(PathBuf::from),
             configured_skills_dir: env::var_os("PORACODE_BUNDLED_SKILLS_DIR").map(PathBuf::from),
             installed_plugins: Arc::new(|| Value::Null),
+            disabled_skill_names: Arc::new(|_, _| Vec::new()),
             events,
             http: Arc::new(http_agent),
             marketplace: marketplace::Marketplace::default(),
@@ -153,6 +157,17 @@ impl SkillsPluginsService {
         read: impl Fn() -> Value + Send + Sync + 'static,
     ) -> Self {
         self.installed_plugins = Arc::new(read);
+        self
+    }
+
+    /// Where to read the skill names an agent reports as switched off in its
+    /// own settings, on this host or in a WSL distribution.
+    #[must_use]
+    pub(super) fn with_disabled_skill_names(
+        mut self,
+        read: impl Fn(&str, Option<&str>) -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.disabled_skill_names = Arc::new(read);
         self
     }
 
@@ -1037,25 +1052,59 @@ fn frontmatter_value(path: &Path, key: &str) -> Option<String> {
         .map(|(_, value)| value.to_owned())
 }
 
-fn read_skill_frontmatter(path: &Path, fallback_name: &str) -> (String, String) {
-    let text = read_frontmatter_text(path).unwrap_or_default();
-    let (mut name, mut description) = (fallback_name, "");
-    for (key, value) in frontmatter(&text) {
+/// Whether `text` opens a frontmatter block and closes it.
+fn has_frontmatter(text: &str) -> bool {
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
+    lines.next().is_some_and(|line| line.trim() == "---")
+        && lines.any(|line| matches!(line.trim(), "---" | "..."))
+}
+
+struct SkillFrontmatter {
+    /// The folder's name when the file names none.
+    name: String,
+    description: String,
+    /// The invalid reason when the block or its name is absent.
+    missing: Option<&'static str>,
+}
+
+fn read_skill_frontmatter(path: &Path, fallback_name: &str) -> SkillFrontmatter {
+    let read = read_frontmatter_text(path);
+    let text = read.as_deref().unwrap_or_default();
+    let (mut name, mut description) = (None, "");
+    for (key, value) in frontmatter(text) {
         match key {
-            "name" if !value.is_empty() => name = value,
+            "name" if !value.is_empty() => name = Some(value),
             "description" => description = value,
             _ => {}
         }
     }
-    (name.to_owned(), description.to_owned())
+    // A file that cannot be read says nothing about what it lacks.
+    let missing = if read.is_none() {
+        None
+    } else if !has_frontmatter(text) {
+        Some("missing-frontmatter")
+    } else if name.is_none() {
+        Some("missing-name")
+    } else {
+        None
+    };
+    SkillFrontmatter {
+        name: name.unwrap_or(fallback_name).to_owned(),
+        description: description.to_owned(),
+        missing,
+    }
 }
 
 fn validate_skill_file(
     path: &Path,
     folder_name: &str,
-    name: &str,
-    description: &str,
+    metadata: &SkillFrontmatter,
 ) -> (bool, Option<&'static str>) {
+    let SkillFrontmatter {
+        name,
+        description,
+        missing,
+    } = metadata;
     let Ok(meta) = fs::metadata(path) else {
         return (false, Some("missing-file"));
     };
@@ -1064,6 +1113,9 @@ fn validate_skill_file(
     }
     if meta.len() > MAX_SKILL_FILE_BYTES {
         return (false, Some("too-large"));
+    }
+    if missing.is_some() {
+        return (false, *missing);
     }
     if !is_valid_skill_name(name) {
         return (false, Some("invalid-name"));
@@ -1931,7 +1983,7 @@ fn write_plugin_journal(path: &Path, value: &Value) -> Result<(), String> {
         if fs::symlink_metadata(path).is_ok() {
             return Err("Plugin recovery is already pending.".to_owned());
         }
-        fs::rename(&temp, path).map_err(|e| e.to_string())
+        crate::private_file::rename(&temp, path).map_err(|e| e.to_string())
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);

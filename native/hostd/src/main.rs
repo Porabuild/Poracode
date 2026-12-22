@@ -6,7 +6,8 @@
 //! surface until SIGTERM/SIGINT (or stdin EOF with `--exit-on-stdin-eof`):
 //! HTTP stops accepting, supervised helpers drain within
 //! `--shutdown-drain-ms`, the data fence is released, and the owner lease
-//! is released last.
+//! is released last. The same value bounds the whole shutdown: past it,
+//! queued writes are saved and the process exits with status 1.
 
 mod execd_recovery;
 
@@ -24,7 +25,6 @@ use std::time::Duration;
 use poracode_hostd::auth::{
     ACCESS_TTL_MS, AuthStore, OPERATOR_SCOPES, PAIRING_TTL_MS, PairingOptions,
 };
-use poracode_hostd::child_media::ChildMedia;
 use poracode_hostd::db::EmbeddedDb;
 use poracode_hostd::desktop_helpers;
 use poracode_hostd::desktop_ipc::protocol::BackendBrowserEvent;
@@ -64,7 +64,7 @@ use poracode_hostd::scrollback::{
     ScrollbackEvent, StreamCommitRef, TerminalScrollbackOptions, TerminalScrollbackPersistence,
 };
 use poracode_hostd::settings_authority::SettingsAuthority;
-use poracode_hostd::shutdown::ShutdownSignal;
+use poracode_hostd::shutdown::{ShutdownSignal, enforce_exit_deadline};
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
@@ -1986,15 +1986,15 @@ fn build_execd_client(
 ) -> Arc<ExecdClient> {
     let connect = || -> Result<ExecdClient, String> {
         let permit = permit.ok_or("Managed execution requires the data fence.")?;
-        let mut config = ExecdClientConfig::new(root.join("execd-state"));
-        config.execd_binary = ExecdClient::resolve_execd_binary(execd_path.as_deref());
-        if execd_path.is_some() && config.execd_binary != execd_path {
+        let state_dir = root.join("execd-state");
+        let binary = ExecdClient::resolve_execd_binary(execd_path.as_deref());
+        if execd_path.is_some() && binary != execd_path {
             return Err("The configured executor is unavailable.".into());
         }
-        if config.execd_binary.is_none() {
+        if binary.is_none() {
             for path in [
                 root.join(".executor-binding.sqlite"),
-                config.state_dir.join("custody.sqlite3"),
+                state_dir.join("custody.sqlite3"),
                 database.with_file_name("execution-custody.sqlite"),
             ] {
                 if !matches!(path.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
@@ -2002,10 +2002,9 @@ fn build_execd_client(
                     return Err("Existing custody requires a matching executor.".into());
                 }
             }
-            return ExecdClient::new(ExecdClientConfig::direct_only(config.state_dir));
+            return ExecdClient::new(ExecdClientConfig::direct_only(state_dir));
         }
-        execd_recovery::configure(&mut config, db, database, root, guard, permit)?;
-        ExecdClient::new(config)
+        execd_recovery::managed_client(binary, db, database, root, guard, permit)
     };
     Arc::new(connect().unwrap_or_else(ExecdClient::unavailable))
 }
@@ -2472,7 +2471,6 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
-    let child_media = Arc::new(Mutex::new(ChildMedia::default()));
     let web = match &options.web_root {
         Some(web_root) => match StaticWeb::new(web_root) {
             Ok(web) => Some(Arc::new(web)),
@@ -2510,6 +2508,26 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let scrollback = build_scrollback_with_execd_acks(&db, serve_execd.as_ref());
     let scrollback_worker = scrollback.spawn_flush_worker();
+    // A cleanup that hangs must not keep the owner lease.
+    let flush = {
+        let (db, scrollback, auth) = (Arc::clone(&db), Arc::clone(&scrollback), Arc::clone(&auth));
+        move || {
+            db.flush_pending_writes();
+            if let Err(error) = scrollback.drain(None) {
+                eprintln!("poracode-hostd: {error}");
+            }
+            auth.flush_audit();
+        }
+    };
+    if let Err(error) = enforce_exit_deadline(
+        &SHUTDOWN_SIGNAL,
+        Duration::from_millis(options.shutdown_drain_ms).max(Duration::from_secs(1)),
+        Duration::from_secs(5),
+        flush,
+        || std::process::exit(1),
+    ) {
+        eprintln!("poracode-hostd: shutdown has no deadline: {error}");
+    }
     if options.exit_on_stdin_eof {
         std::thread::spawn(|| {
             let stdin = std::io::stdin();
@@ -2624,7 +2642,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .with_events(Arc::clone(&events))
         .with_settings(Arc::clone(&settings))
         .with_computer_use(Arc::clone(&computer_use))
-        .with_media_stores(uploads, local_images, image_store, child_media);
+        .with_media_stores(uploads, local_images, image_store);
     if let Some(native) = &native_supervisor {
         state = state.with_native_supervisor(Arc::clone(native));
     }
@@ -3866,7 +3884,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
-    let child_media = Arc::new(Mutex::new(ChildMedia::default()));
     let host_capabilities = Arc::new(Mutex::new(None));
     let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
 
@@ -3886,7 +3903,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         uploads,
         local_images,
         image_store,
-        child_media,
         web,
         app_controls: Some(app_controls),
         hook_secret: Some(hook_secret),

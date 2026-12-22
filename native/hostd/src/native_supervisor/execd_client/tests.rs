@@ -939,6 +939,8 @@ fn concurrent_starts_are_sent_in_operation_sequence_order() {
         pending_global: Mutex::new(None),
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
+        failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         child: Mutex::new(None),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(false),
@@ -949,7 +951,8 @@ fn concurrent_starts_are_sent_in_operation_sequence_order() {
     let client = Arc::new(ExecdClient {
         config: ExecdClientConfig::direct_only(Path::new(".")),
         extra_env: Mutex::default(),
-        backend: ClientBackend::Execd(Arc::clone(&conn)),
+        backend: ClientBackend::Execd(Mutex::new(Arc::clone(&conn))),
+        reconnect: None,
         closed: AtomicBool::new(false),
     });
     #[cfg(windows)]
@@ -1057,6 +1060,8 @@ pub(super) fn managed_test_connection()
         pending_global: Mutex::new(None),
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
+        failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         child: Mutex::new(None),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(false),
@@ -1259,6 +1264,78 @@ pub(super) fn managed_test_execution(
 }
 
 #[test]
+fn a_refused_launch_can_report_its_end_after_the_caller_gave_up() {
+    #[derive(Debug, Default)]
+    struct Journal(Mutex<Vec<String>>);
+    impl ExecdRecovery for Journal {
+        fn migration_id(&self) -> &str {
+            "unused"
+        }
+        fn bind_store(&self, _: &str) -> Result<(), String> {
+            Err("unused".into())
+        }
+        fn commit(&self, action: &str, _: Value) -> Result<Value, String> {
+            lock_unpoisoned(&self.0).push(action.to_owned());
+            Ok(json!({ "receipt": {} }))
+        }
+        fn read(&self, _: &str, _: Value) -> Result<Value, String> {
+            Err("unused".into())
+        }
+    }
+    let journal = Arc::new(Journal::default());
+    let recovery: Arc<dyn ExecdRecovery> = journal.clone();
+    let (mut conn, _rx) = managed_test_connection();
+    Arc::get_mut(&mut conn).expect("unique connection").recovery = Some(recovery);
+    let mut execution = managed_test_execution(&conn, 1);
+    Arc::get_mut(&mut execution).expect("unique").lease_id =
+        "00000000-0000-4000-8000-000000000005".to_owned();
+    let mut frame = execution.execution_fields();
+    let (tx, reply) = mpsc::channel();
+    lock_unpoisoned(&conn.executions).insert(
+        "1".to_owned(),
+        ExecutionSlot {
+            admitted: false,
+            execution,
+            callbacks: ExecutionCallbacks::new(|_| {}, |_| {}),
+            start_waiter: Some(tx),
+            readopt_waiter: None,
+            output_cursor: 0,
+        },
+    );
+
+    frame["type"] = json!("error");
+    frame["code"] = json!("launch");
+    frame["detail"] = json!("terminal launch failed");
+    conn.handle_json_value(&frame).expect("launch error");
+    assert!(reply.try_recv().expect("the caller hears of it").is_err());
+    conn.forget_execution("1");
+
+    // An error about what is left of the launch must not end the connection.
+    frame["code"] = json!("retirement");
+    conn.handle_json_value(&frame).expect("late error");
+
+    frame["type"] = json!("retired");
+    frame["proof"] = json!({
+        "executorConfirmed": true, "kernelEmpty": true,
+        "resourcesJoined": true, "launchEffectsFenced": true,
+    });
+    let mut foreign = frame.clone();
+    foreign["leaseId"] = json!("00000000-0000-4000-8000-000000000009");
+    assert!(conn.handle_json_value(&foreign).is_err());
+    conn.handle_json_value(&frame).expect("late retirement");
+    assert_eq!(
+        *lock_unpoisoned(&journal.0),
+        [
+            "markLaunchAmbiguous",
+            "dispatchRetirement",
+            "completeExecutorRetirement"
+        ]
+    );
+    assert!(lock_unpoisoned(&conn.failed_launches).is_empty());
+    assert!(conn.handle_json_value(&frame).is_err(), "reported once");
+}
+
+#[test]
 fn shutdown_leaves_pending_readoption_to_global_drain() {
     let (conn, mut rx) = managed_test_connection();
     let mut execution = managed_test_execution(&conn, 1);
@@ -1278,7 +1355,8 @@ fn shutdown_leaves_pending_readoption_to_global_drain() {
     let client = ExecdClient {
         config: ExecdClientConfig::direct_only(Path::new(".")),
         extra_env: Mutex::default(),
-        backend: ClientBackend::Execd(Arc::clone(&conn)),
+        backend: ClientBackend::Execd(Mutex::new(Arc::clone(&conn))),
+        reconnect: None,
         closed: AtomicBool::new(false),
     };
     let worker = thread::spawn(move || client.clean_shutdown());
@@ -1368,7 +1446,8 @@ fn concurrent_output_ack_survives_retirement_handoff() {
     let client = ExecdClient {
         config: ExecdClientConfig::direct_only(Path::new(".")),
         extra_env: Mutex::default(),
-        backend: ClientBackend::Execd(Arc::clone(&conn)),
+        backend: ClientBackend::Execd(Mutex::new(Arc::clone(&conn))),
+        reconnect: None,
         closed: AtomicBool::new(true),
     };
     let barrier = std::sync::Barrier::new(2);
@@ -1533,7 +1612,8 @@ fn managed_retirement_releases_callbacks_and_accepts_duplicate_retirement() {
             let client = ExecdClient {
                 config: ExecdClientConfig::direct_only(Path::new(".")),
                 extra_env: Mutex::default(),
-                backend: ClientBackend::Execd(Arc::clone(&conn)),
+                backend: ClientBackend::Execd(Mutex::new(Arc::clone(&conn))),
+                reconnect: None,
                 closed: AtomicBool::new(true),
             };
             client.send_output_ack(&key, 1).unwrap();
@@ -1585,6 +1665,8 @@ fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
         pending_global: Mutex::new(None),
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
+        failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         child: Mutex::new(None),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(true),
@@ -1648,6 +1730,8 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
         retired_acks: Mutex::new(HashMap::new()),
+        failed_launches: Mutex::new(HashMap::new()),
+        lost: Mutex::new(Vec::new()),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),

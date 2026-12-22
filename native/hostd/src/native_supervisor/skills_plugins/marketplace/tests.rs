@@ -252,7 +252,7 @@ fn install_refuses_reserved_names_foreign_sources_and_invalid_skills() {
     );
     assert_eq!(
         host.install("acme/tools/review", false).unwrap_err(),
-        "Cannot install an invalid skill (missing-description)."
+        "Cannot install an invalid skill (missing-frontmatter)."
     );
     host.assert_untouched();
     assert!(

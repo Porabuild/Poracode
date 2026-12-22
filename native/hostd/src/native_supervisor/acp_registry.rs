@@ -124,6 +124,20 @@ pub struct AcpRegistryContext<'a> {
     pub registry_url: &'a str,
     pub search_path_override: Option<&'a [PathBuf]>,
     pub skip_warm_probe: bool,
+    /// Stops the live sessions of an adapter kind.
+    pub close_sessions: Option<&'a dyn Fn(&str)>,
+}
+
+/// The adapter that runs a registry agent: its first-class one, else the
+/// generic ACP adapter under the agent's id.
+fn default_adapter_kind(agent_id: &str) -> String {
+    AGENT_DETECTION_SPECS
+        .iter()
+        .find(|spec| spec.first_class_acp_registry_id == Some(agent_id))
+        .map_or_else(
+            || format!("acp-generic:{agent_id}"),
+            |spec| spec.kind.to_owned(),
+        )
 }
 
 fn cache_path(base_dir: &Path) -> PathBuf {
@@ -300,11 +314,7 @@ pub fn install_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Val
         .get("adapterKind")
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .unwrap_or_else(|| {
-            first_class
-                .map(|s| s.kind.to_owned())
-                .unwrap_or_else(|| format!("acp-generic:{agent_id}"))
-        });
+        .unwrap_or_else(|| default_adapter_kind(agent_id));
     let install_kind = params
         .get("installKind")
         .and_then(Value::as_str)
@@ -451,6 +461,16 @@ pub fn remove_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Valu
     };
 
     let install_dir = checked_agent_install_dir(ctx.base_dir, agent_id)?;
+    // Running processes would outlive the install, and hold its files open.
+    if let Some(close) = ctx.close_sessions {
+        let kind = snapshot
+            .pointer(&format!(
+                "/acpRegistryInstalledAgents/{agent_id}/adapterKind"
+            ))
+            .and_then(Value::as_str)
+            .map_or_else(|| default_adapter_kind(agent_id), str::to_owned);
+        close(&kind);
+    }
     remove_acp_registry_install_dir(&install_dir);
     #[cfg(windows)]
     for distro in &wsl_distros {
@@ -2226,7 +2246,7 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         file.write_all(bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
     }
-    fs::rename(&tmp, path).map_err(|e| {
+    crate::private_file::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         e.to_string()
     })
@@ -2389,6 +2409,7 @@ mod tests {
             registry_url,
             search_path_override: None,
             skip_warm_probe: true,
+            close_sessions: None,
         }
     }
 

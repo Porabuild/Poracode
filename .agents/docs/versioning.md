@@ -133,6 +133,12 @@ Those hosts also stored a run `result` of only `version`, `unread` and
 `archivedAt` from the moment the run started. The run reader completes such a
 row from its status (a running one reads as no result), so no rows are rewritten.
 
+Early native hosts could save a Windows project path with the `\\?\` prefix that
+`canonicalize` returns. `repair_project_paths` removes it from drive and UNC
+paths in `projects.location_path` at the same point. Ids and threads stay, a row
+whose plain folder already belongs to another project is left unchanged, and no
+schema version bump is needed. Other stored paths are not rewritten.
+
 Native terminal font selection uses the device-local UserDefaults string slot
 `poracode.terminal-font.v1` (`TerminalFontPreference.swift`). Empty or absent names
 retain the system monospaced default. Missing or malformed names fall back
@@ -203,6 +209,10 @@ back to local probes or deterministic tinted monograms when absent.
   - Version constant: Migration 72 (`forward-only`); `native/hostdb-writer/src/writer/cluster2.rs` `$poracodeInlineImageBlob: 1` stub + `runtime_inline_image_blobs` / `thread_runtime_item_image_refs`
   - Mirrored copies / consumers: `native/hostdb-writer/src/reader/inline_images.rs`, `export_session.rs`, `transfer_import.rs`, `migrations/transforms.rs`; wire `RemoteImageRef`
   - Old artifacts: Canonical >= 8 KiB inline images are externalized losslessly and tracked in `thread_runtime_item_image_refs`; smaller or non-canonical strings remain inline, and untrusted stubs without a ref row stay inert JSON. The native remote server produces `RemoteImageRef` on bounded history pages and item reads (`native/hostdb-writer/src/reader/inline_images.rs`) and serves the bytes from `http_v3/workspace.rs`; live runtime events carry images inline.
+- **Provider revert anchor**
+  - Version constant: envelope `version` (1): `providerRevertAnchorSchema` in `src/shared/contracts/thread.ts`, `native/hostd/src/native_supervisor/providers/codex.rs` (the only writer), `native/hostdb-writer/src/writer/checkpoint.rs`; stored in `checkpoint_revert_operations.provider_anchor_json` (schema 46)
+  - Mirrored copies / consumers: `native/hostd/src/desktop_ipc/supervisor_launcher.rs` (restore step)
+  - Old artifacts: Codex v1 `data` is `variant: "rollback"` with `anchorId`, `sourceThreadId` and `numTurns`. The Node host wrote `variant: "fork"` (with `lastTurnId`) or `"rollback"` (with `reason`), neither with an `anchorId`. All restore from `numTurns`, and a different `sourceThreadId` or envelope version refuses. Gap: a Node `fork` anchor is restored as a relative rollback, and repeat restores are only detected by `anchorId` within one session.
 - **Crossagents provider marker**
   - Version constant: `src/shared/contracts/runtimeEvent.ts` `toolCallPayloadSchema.crossagentProvider` (optional `z.string().min(1)`)
   - Mirrored copies / consumers: Persisted runtime items; remote runtime-event stream; renderer sub-agent tiles

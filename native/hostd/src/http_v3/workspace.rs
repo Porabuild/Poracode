@@ -1130,23 +1130,6 @@ fn handle_file_media(
     if ticket.is_empty() && session.is_none() {
         return V3Response::error(401, "invalid_media_ticket", "A media ticket is required.");
     }
-    if let Some(cm_mutex) = ctx.child_media
-        && let Some(port_val) = req.query_i64("port")
-        && let Ok(port) = u16::try_from(port_val)
-    {
-        let reply = {
-            let mut cm = cm_mutex.lock().unwrap_or_else(|p| p.into_inner());
-            let req_id = uuid::Uuid::new_v4().to_string();
-            cm.dispatch(
-                "host.childMedia.read",
-                &json!({ "requestId": req_id, "port": port, "ticket": ticket }),
-            )
-            .and_then(resolve_host_reply)
-        };
-        if let Ok(val) = reply {
-            return V3Response::json(200, val);
-        }
-    }
     if ticket.is_empty() {
         return V3Response::error(400, "invalid_media_ticket", "A media ticket is required.");
     }

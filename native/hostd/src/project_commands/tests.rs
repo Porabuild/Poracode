@@ -503,3 +503,43 @@ fn worktrees_are_not_prepared_for_a_project_being_removed() {
     .unwrap();
     assert!(!during.get());
 }
+
+#[test]
+fn experiment_intents_are_refused_while_their_project_is_removed() {
+    let host = Host::new();
+    host.seed(json!({}), 0);
+    seed_experiment(&host);
+    let revision = host
+        .db
+        .execute_op("experiment_snapshot", &json!({}))
+        .unwrap()["revision"]
+        .clone();
+    let intents = [
+        json!({ "kind": "remove", "experimentId": "mine", "revision": revision,
+            "candidateDisposition": "release" }),
+        json!({ "kind": "replace", "experimentId": "mine", "revision": revision, "rows": [],
+            "record": { "id": "mine", "projectId": "p", "candidates": [] } }),
+        json!({ "kind": "create", "experimentId": "new", "threads": [],
+            "record": { "id": "new", "projectId": "p", "candidates": [] } }),
+    ];
+    let status = |command: &Value, phase: &str| {
+        let input = json!({ "command": command, "baseline": revision, "phase": phase,
+            "now": "2026-01-01T00:00:00.000Z" });
+        host.db.execute_op("experiment_intent", &input).unwrap()["status"].clone()
+    };
+
+    let removing = host.db.removals().remove_project("p");
+    for command in &intents {
+        for phase in ["preflight", "apply"] {
+            assert_eq!(status(command, phase), "project_removing", "{command}");
+        }
+    }
+    drop(removing);
+    for command in &intents {
+        assert_ne!(
+            status(command, "preflight"),
+            "project_removing",
+            "{command}"
+        );
+    }
+}

@@ -1,5 +1,7 @@
 use poracode_hostd::db::EmbeddedDb;
-use poracode_hostd::native_supervisor::execd_client::{ExecdClientConfig, ExecdRecovery};
+use poracode_hostd::native_supervisor::execd_client::{
+    ExecdClient, ExecdClientConfig, ExecdRecovery,
+};
 use poracode_hostd::ownership::{CustodyGuard, EnvironmentWritePermit};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
@@ -191,7 +193,26 @@ fn legacy_witness(path: &Path, store: &Path) -> Result<(String, i64, Option<Stri
     Ok((root, current, Some(id)))
 }
 
-pub(super) fn configure(
+/// Connects the managed executor, and keeps what replacing a lost one takes.
+pub(super) fn managed_client(
+    binary: Option<PathBuf>,
+    db: &Arc<EmbeddedDb>,
+    database: &Path,
+    root: &Path,
+    guard: CustodyGuard,
+    permit: EnvironmentWritePermit,
+) -> Result<ExecdClient, String> {
+    let (db, database, root) = (Arc::clone(db), database.to_owned(), root.to_owned());
+    let open = move || {
+        let mut config = ExecdClientConfig::new(root.join("execd-state"));
+        config.execd_binary.clone_from(&binary);
+        configure(&mut config, &db, &database, &root, guard, permit.clone())?;
+        Ok(config)
+    };
+    Ok(ExecdClient::new(open()?)?.with_reconnect(open))
+}
+
+fn configure(
     config: &mut ExecdClientConfig,
     db: &Arc<EmbeddedDb>,
     database: &Path,
@@ -353,6 +374,7 @@ pub(super) fn configure(
 #[cfg(test)]
 mod tests {
     mod legacy;
+    mod loss;
     use super::*;
     use poracode_hostd::ownership::OwnerLease;
 

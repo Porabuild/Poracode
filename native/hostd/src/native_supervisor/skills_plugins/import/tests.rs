@@ -123,7 +123,7 @@ fn only_a_valid_provider_skill_is_imported_and_only_global_ones_as_links() {
         ),
         (
             item(&external.join("nameless"), "copy", "global"),
-            "missing-description",
+            "missing-frontmatter",
         ),
         (item(&external.join("big"), "copy", "global"), "too-large"),
         (

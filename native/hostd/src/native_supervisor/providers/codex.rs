@@ -1614,22 +1614,9 @@ pub(super) fn open_codex_session(
             .map_err(|_| "Codex rollback timed out or worker disconnected".to_owned())?
     });
 
-    let anchor_source_tid = codex_thread_id.clone();
-    let create_anchor_fn: CreateAnchorFn = Box::new(move |num_turns| {
-        if num_turns == 0 {
-            return Err("numTurns must be >= 1".to_owned());
-        }
-        Ok(Some(json!({
-            "version": 1,
-            "data": {
-                "variant": "rollback",
-                "anchorId": Uuid::new_v4().to_string(),
-                "sourceThreadId": anchor_source_tid,
-                "numTurns": num_turns,
-            }
-        })))
-    });
-
+    // Codex only rolls back by a count, and repeating that drops more turns. So
+    // no anchor is offered: the revert journal never replays a plain rollback.
+    // Anchors in journals from earlier builds can still be restored.
     let applied_anchors: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
     let restore_tx = tx.clone();
     let restore_source_tid = codex_thread_id.clone();
@@ -1814,7 +1801,6 @@ pub(super) fn open_codex_session(
         }),
         steer_fn: Some(steer_fn),
         rollback_fn: Some(rollback_fn),
-        create_anchor_fn: Some(create_anchor_fn),
         restore_anchor_fn: Some(restore_anchor_fn),
         goal_fn: Some(goal_fn),
         voice: config.extra["codexLocalProfile"].is_null().then_some(voice),

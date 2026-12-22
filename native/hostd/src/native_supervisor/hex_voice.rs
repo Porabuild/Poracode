@@ -663,10 +663,12 @@ fn run_hex_install(
         let encoded = serde_json::to_string_pretty(&active).map_err(|_| "unavailable")?;
         let active_tmp = managed_dir.join(format!(".active-{}.tmp", Uuid::new_v4()));
         fs::write(&active_tmp, encoded).map_err(|_| "unavailable")?;
-        fs::rename(&active_tmp, managed_dir.join("active.json")).map_err(|_| {
-            let _ = fs::remove_dir_all(&promoted);
-            "unavailable"
-        })?;
+        crate::private_file::rename(&active_tmp, &managed_dir.join("active.json")).map_err(
+            |_| {
+                let _ = fs::remove_dir_all(&promoted);
+                "unavailable"
+            },
+        )?;
 
         if let Ok(entries) = fs::read_dir(&releases_dir) {
             for entry in entries.flatten() {

@@ -643,6 +643,99 @@ fn file_checkpoints_create_finalize_list_and_restore() {
 }
 
 #[test]
+fn restoring_a_subfolder_project_leaves_the_rest_of_the_repository_alone() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(repo.join("app/src")).unwrap();
+    init_git_repo(&repo);
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    fs::write(repo.join("app/src/kept.txt"), "one\n").unwrap();
+    fs::write(repo.join("app/src/removed.txt"), "one\n").unwrap();
+    git(&["add", "app"]);
+    git(&["commit", "-qm", "app"]);
+    let (svc, _) = make_service(tmp.path());
+    let app = posix_loc(&repo.join("app"));
+    let run = |method: &str, item: &str| {
+        svc.dispatch(
+            method,
+            &json!({ "threadId": "t", "checkpointItemId": item, "projectLocation": app }),
+        )
+        .unwrap()
+    };
+
+    fs::write(repo.join("README.md"), "unsaved work\n").unwrap();
+    fs::write(repo.join("outside.txt"), "staged\n").unwrap();
+    git(&["add", "outside.txt"]);
+    run("createFileCheckpoint", "before");
+
+    fs::write(repo.join("app/src/kept.txt"), "two\n").unwrap();
+    fs::remove_file(repo.join("app/src/removed.txt")).unwrap();
+    fs::write(repo.join("app/src/added.txt"), "new\n").unwrap();
+    git(&["add", "app/src/added.txt"]);
+    run("restoreFileCheckpoint", "before");
+
+    let read = |path: &str| {
+        fs::read_to_string(repo.join(path))
+            .unwrap()
+            .replace('\r', "")
+    };
+    assert_eq!(read("README.md"), "unsaved work\n");
+    assert_eq!(read("outside.txt"), "staged\n");
+    assert_eq!(
+        git(&["diff", "--cached", "--name-only"]).trim(),
+        "outside.txt"
+    );
+    assert_eq!(read("app/src/kept.txt"), "one\n");
+    assert_eq!(read("app/src/removed.txt"), "one\n");
+    assert!(!repo.join("app/src/added.txt").exists());
+
+    // A merge that stopped on files the checkpoint does not have.
+    git(&["reset", "-q", "--hard"]);
+    let branch = git(&["branch", "--show-current"]);
+    git(&["switch", "-qc", "theirs"]);
+    for side in ["theirs", "ours"] {
+        if side == "ours" {
+            git(&["switch", "-q", branch.trim()]);
+        }
+        fs::write(repo.join("app/both.txt"), side).unwrap();
+        fs::write(repo.join("both.txt"), side).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", side]);
+    }
+    let merge = Command::new("git")
+        .current_dir(&repo)
+        .args(["merge", "-q", "theirs"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "both sides added the files");
+    let outside = git(&["ls-files", "--unmerged", "both.txt"]);
+    run("restoreFileCheckpoint", "before");
+    assert!(!repo.join("app/both.txt").exists());
+    assert_eq!(read("app/src/kept.txt"), "one\n");
+    assert_eq!(git(&["ls-files", "--unmerged"]), outside);
+    git(&["merge", "--abort"]);
+    fs::write(repo.join("README.md"), "unsaved work\n").unwrap();
+
+    // A checkpoint taken while the project folder had no files.
+    fs::remove_dir_all(repo.join("app/src")).unwrap();
+    run("createFileCheckpoint", "empty");
+    fs::create_dir_all(repo.join("app/src")).unwrap();
+    fs::write(repo.join("app/src/kept.txt"), "one\n").unwrap();
+    run("restoreFileCheckpoint", "empty");
+    assert!(!repo.join("app/src/kept.txt").exists());
+    assert_eq!(read("README.md"), "unsaved work\n");
+    svc.clean_shutdown();
+}
+
+#[test]
 fn git_stage_and_revert_treat_file_paths_literally() {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");

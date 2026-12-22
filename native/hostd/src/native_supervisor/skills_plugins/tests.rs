@@ -993,3 +993,90 @@ fn unreadable_plugin_accounts_are_reported_and_left_untouched() {
             .contains("example.test")
     );
 }
+
+#[test]
+fn skills_the_agent_reports_as_disabled_are_listed_but_not_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let status =
+        |kind: &str| json!({"kind": kind, "capabilities": {"disabledSkillNames": ["Off-Skill"]}});
+    fs::create_dir_all(data.join("cache")).unwrap();
+    fs::write(
+        data.join("cache/agent-status-cache.json"),
+        json!({
+            "version": crate::native_supervisor::detection::status_cache::STATUS_CACHE_VERSION,
+            "windows": [status("codex")],
+            "wsl": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let project = dir.path().join("project");
+    write_skill(&project.join(".agents/skills"), "kept-skill", "");
+    write_skill(&project.join(".agents/skills"), "off-skill", "");
+
+    let db = Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+    let scrollback = Arc::new(crate::scrollback::TerminalScrollbackPersistence::new(
+        Arc::clone(&db),
+        crate::scrollback::TerminalScrollbackOptions::default(),
+    ));
+    let native = crate::native_supervisor::NativeSupervisor::new_direct(
+        data,
+        db,
+        Arc::new(EventBus::new()),
+        scrollback,
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    native.set_skill_home(dir.path().join("home"));
+    let scan = |agent_kind: &str| {
+        let location = json!({"kind": "posix", "path": project.to_string_lossy()});
+        let payload = json!({"agentKind": agent_kind, "projectLocation": location});
+        let scan = native.dispatch("scanSkills", &payload).unwrap().unwrap();
+        let effective = scan["effectiveSkillIds"].as_array().unwrap().clone();
+        ["kept-skill", "off-skill"]
+            .map(|name| effective.contains(&named(&scan, name).expect(name)["id"]))
+    };
+    assert_eq!(scan("codex"), [true, false]);
+    // Only the agent that reports them leaves them out.
+    assert_eq!(scan("claude"), [true, true]);
+}
+
+#[test]
+fn a_skill_without_frontmatter_is_told_from_one_without_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let cases = [
+        ("no-frontmatter", "Body\n", "missing-frontmatter"),
+        (
+            "unclosed",
+            "---\nname: unclosed\ndescription: A skill\nBody\n",
+            "missing-frontmatter",
+        ),
+        (
+            "no-name",
+            "---\ndescription: A skill\n---\n",
+            "missing-name",
+        ),
+        (
+            "blank-name",
+            "---\nname:\ndescription: A skill\n---\n",
+            "missing-name",
+        ),
+    ];
+    for (folder, text, _) in cases {
+        let folder = project.join(".agents/skills").join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("SKILL.md"), text).unwrap();
+    }
+    let service = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    service.set_user_home(dir.path().join("home"));
+    let location = json!({"kind": "posix", "path": project.to_string_lossy()});
+    let scan = service
+        .dispatch("scanSkills", &json!({"projectLocation": location}))
+        .unwrap();
+    for (folder, _, reason) in cases {
+        let skill = named(&scan, folder).expect(folder);
+        assert_eq!(skill["invalidReason"], reason, "{folder}");
+        assert_eq!(skill["valid"], false, "{folder}");
+    }
+}

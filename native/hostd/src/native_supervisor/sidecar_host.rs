@@ -942,8 +942,29 @@ fn electron_asar_path(path: &Path) -> PathBuf {
 
 fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     let mut command = sidecar_command(config)?;
+    bypass_loopback_proxy(&mut command, std::env::vars_os());
     super::remove_host_only_env(&mut command, std::env::vars_os().map(|(key, _)| key));
     Ok(command)
+}
+
+/// SDK providers start their CLI with the sidecar's environment.
+fn bypass_loopback_proxy(
+    command: &mut Command,
+    inherited: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) {
+    let inherited: std::collections::BTreeMap<String, String> = inherited
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    let mut bypassed = inherited.clone();
+    super::binary_exec::bypass_proxy_for_loopback(&mut bypassed);
+    for key in inherited.keys().filter(|key| !bypassed.contains_key(*key)) {
+        command.env_remove(key);
+    }
+    for (key, value) in &bypassed {
+        if inherited.get(key) != Some(value) {
+            command.env(key, value);
+        }
+    }
 }
 
 fn sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
@@ -1558,6 +1579,18 @@ process.stdin.resume();"#,
         };
         let error = encode_request(&request).expect_err("oversized request");
         assert!(error.contains("frame limit"));
+    }
+
+    #[test]
+    fn a_sidecar_behind_a_proxy_still_reaches_loopback() {
+        let inherited = [("HTTPS_PROXY", "http://proxy.invalid:9")]
+            .map(|(key, value)| (key.into(), value.into()));
+        let mut command = Command::new("unused");
+        super::bypass_loopback_proxy(&mut command, inherited.into_iter());
+        assert!(command.get_envs().any(|(key, value)| {
+            key.eq_ignore_ascii_case("no_proxy")
+                && value.and_then(std::ffi::OsStr::to_str) == Some("127.0.0.1,localhost,::1")
+        }));
     }
 
     #[test]

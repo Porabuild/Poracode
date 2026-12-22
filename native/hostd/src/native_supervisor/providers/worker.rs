@@ -63,8 +63,6 @@ pub(super) type SteerSessionFn = Box<
 
 pub(super) type RollbackSessionFn = Box<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
 
-pub(super) type CreateAnchorFn = Box<dyn Fn(u64) -> Result<Option<Value>, String> + Send + Sync>;
-
 pub(super) type RestoreAnchorFn = Box<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 
 pub(super) type GoalSessionFn = Box<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
@@ -89,6 +87,7 @@ pub(super) fn spawn_pipe_for_config(
         env.retain(|key, _| !key.eq_ignore_ascii_case(&k));
         env.insert(k, v);
     }
+    super::super::binary_exec::bypass_proxy_for_loopback(&mut env);
     let (program, args, cwd, env) = match &config.wsl {
         Some(target) => {
             let launch = target.process(command, &args, &env)?;

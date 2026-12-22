@@ -2078,6 +2078,7 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "upsert_project" => op_upsert_project(conn, params),
         "register_project" => catalog_project::register(conn, params),
         "patch_project" => catalog_project::patch(conn, params),
+        "repair_project_paths" => catalog_project::repair_verbatim_paths(conn),
         "delete_project" | "delete_project_reviewed" => mirror::delete(
             conn,
             params,

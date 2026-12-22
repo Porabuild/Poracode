@@ -203,7 +203,6 @@ fn chunked_upload_whole_package_sha_commit_idempotent_replay_and_rollback() {
         uploads: None,
         local_images: None,
         image_store: None,
-        child_media: None,
         uptime_ms: 0,
         requests_total: 0,
         ws_active: 0,

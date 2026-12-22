@@ -101,8 +101,8 @@ fn shared_skills(root: &Path, disabled: &dyn Fn(&Path) -> bool) -> BTreeMap<Stri
         if name.starts_with('.') || !skill_file.is_file() || disabled(&folder) {
             continue;
         }
-        let (skill_name, description) = read_skill_frontmatter(&skill_file, name);
-        if !validate_skill_file(&skill_file, name, &skill_name, &description).0 {
+        let metadata = read_skill_frontmatter(&skill_file, name);
+        if !validate_skill_file(&skill_file, name, &metadata).0 {
             continue;
         }
         match compute_skill_digest(&folder) {

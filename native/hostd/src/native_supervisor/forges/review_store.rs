@@ -61,7 +61,7 @@ fn write_document(path: &Path, entries: &str, values: Map<String, Value>) -> Res
     let mut file = options.open(&staged).map_err(failed)?;
     std::io::Write::write_all(&mut file, document.to_string().as_bytes()).map_err(failed)?;
     drop(file);
-    fs::rename(&staged, path).map_err(failed)
+    crate::private_file::rename(&staged, path).map_err(failed)
 }
 
 fn marks_key(repo: &ResolvedRepo, number: u64) -> String {

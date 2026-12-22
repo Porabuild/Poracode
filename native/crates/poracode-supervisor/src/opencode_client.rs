@@ -260,6 +260,30 @@ impl OpenCodeClient {
         Ok(())
     }
 
+    /// Switch the agent that runs the session's next turn (`plan`, `build`).
+    pub fn switch_agent(&self, session_id: &str, agent: &str) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() || agent.is_empty() {
+            return Err(invalid("session and agent identifiers must not be empty"));
+        }
+        let path = format!("/api/session/{}/agent", encode_path_segment(session_id));
+        self.request_json("POST", &path, Some(&json!({ "agent": agent })))?;
+        Ok(())
+    }
+
+    /// Replace the session's permission rules.
+    pub fn set_permissions(
+        &self,
+        session_id: &str,
+        rules: &[Value],
+    ) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}", encode_path_segment(session_id));
+        self.request_json("PATCH", &path, Some(&json!({ "permissions": rules })))?;
+        Ok(())
+    }
+
     /// Send one prompt to a session.
     pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
         self.post_prompt(session_id, text, false)

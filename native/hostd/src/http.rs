@@ -146,7 +146,6 @@ pub struct ServerState {
     uploads: Option<Arc<Mutex<crate::managed_upload::Uploads>>>,
     local_images: Option<Arc<Mutex<crate::local_image::LocalImages>>>,
     image_store: Option<Arc<Mutex<crate::image_store::ImageStore>>>,
-    child_media: Option<Arc<Mutex<crate::child_media::ChildMedia>>>,
     app_controls: Option<Arc<crate::app_controls::AppControlsMcpServer>>,
     computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
     hook_secret: Option<String>,
@@ -200,7 +199,6 @@ impl ServerState {
             uploads: None,
             local_images: None,
             image_store: None,
-            child_media: None,
             app_controls: None,
             computer_use: None,
             hook_secret: None,
@@ -364,7 +362,6 @@ impl ServerState {
             uploads: self.uploads.as_deref(),
             local_images: self.local_images.as_deref(),
             image_store: self.image_store.as_deref(),
-            child_media: self.child_media.as_deref(),
             uptime_ms: self.uptime_ms(),
             requests_total: self.requests_total(),
             ws_active: self.ws_active(),
@@ -542,12 +539,10 @@ impl ServerState {
         uploads: Arc<Mutex<crate::managed_upload::Uploads>>,
         local_images: Arc<Mutex<crate::local_image::LocalImages>>,
         image_store: Arc<Mutex<crate::image_store::ImageStore>>,
-        child_media: Arc<Mutex<crate::child_media::ChildMedia>>,
     ) -> Self {
         self.uploads = Some(uploads);
         self.local_images = Some(local_images);
         self.image_store = Some(image_store);
-        self.child_media = Some(child_media);
         self
     }
 
@@ -3062,11 +3057,11 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             return resp.into();
         }
     }
-    // Authenticated supervisor RPC: a POST command, so it needs
-    // `session:operate` like the other command routes. It is served without
+    // Authenticated supervisor RPC: it reaches every supervisor method, so it
+    // needs every scope those methods need on their own routes. It is served without
     // an embedded database (the host may route everything to a supervisor).
     if method == "POST" && normalized_path(path) == "/api/v1/supervisor/rpc" {
-        if let Err(response) = require_api_scopes(request, state, &["session:operate"]) {
+        if let Err(response) = require_api_scopes(request, state, &crate::auth::OPERATOR_SCOPES) {
             return response;
         }
         return supervisor_rpc(request, state);
@@ -3231,7 +3226,12 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
     }
 
     let result: Result<Value, String> = match (method, segments.as_slice()) {
-        ("GET", ["api", "projects"]) => db.projects().map(|rows| json!({ "projects": rows })),
+        ("GET", ["api", "projects"]) => db.projects().map(|mut rows| {
+            for row in rows.as_array_mut().into_iter().flatten() {
+                crate::http_v3::session::sanitize_remote_project(row);
+            }
+            json!({ "projects": rows })
+        }),
         ("GET", ["api", "threads"]) => {
             let (http_base_url, ws_base_url) = state.descriptor_urls();
             let (desktop_id, host_label) = state.resolve_identity();

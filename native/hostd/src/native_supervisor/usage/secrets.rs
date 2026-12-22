@@ -117,7 +117,7 @@ impl UsageSecretStore {
             .map_err(|e| e.to_string())?;
         file.flush().map_err(|e| e.to_string())?;
         drop(file);
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        crate::private_file::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 }
 

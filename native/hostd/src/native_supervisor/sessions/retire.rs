@@ -42,8 +42,33 @@ impl ThreadSessionService {
         result
     }
 
+    /// A removed install must not keep running under its threads.
+    pub(crate) fn close_agent_sessions(&self, agent_kind: &str) {
+        let ids: Vec<_> = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.agent_kind == agent_kind)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if !matches!(self.retire_thread_runtime(&id), Ok(true)) {
+                eprintln!("[hostd] could not confirm {agent_kind} stopped in thread {id}.");
+            }
+        }
+    }
+
+    /// A launch that has not opened its terminal yet has nothing to retire, so
+    /// it has to stop itself.
+    fn stop_pending_start(&self, thread_id: &str) {
+        let mut state = lock_unpoisoned(&self.inner.state);
+        if state.pending_starts.contains_key(thread_id) {
+            state.stopped_starts.insert(thread_id.to_owned());
+        }
+    }
+
     pub(super) fn close_thread(&self, payload: &Value) -> Result<(), String> {
         let thread_id = req_str(payload, "threadId")?;
+        self.stop_pending_start(thread_id);
         let _ = self.retire_thread_runtime(thread_id)?;
         Ok(())
     }
@@ -64,6 +89,7 @@ impl ThreadSessionService {
                 return Ok(json!({ "confirmed": false }));
             }
         }
+        self.stop_pending_start(thread_id);
         let confirmed = self.retire_thread_runtime(thread_id)? && {
             let state = lock_unpoisoned(&self.inner.state);
             !state.pending_starts.contains_key(thread_id) && !state.sessions.contains_key(thread_id)
@@ -99,10 +125,21 @@ impl ThreadSessionService {
     }
 
     pub(super) fn retire_thread_runtime(&self, thread_id: &str) -> Result<bool, String> {
+        // A lost executor cannot confirm anything, and a launch starts here.
+        // Retirement still runs when this fails.
+        let reconnected = self.inner.backend.execd().recover_lost_connection();
         self.inner.events.publish(json!({
             "type": "cross-host-thread-grants-retired",
             "threadId": thread_id,
         }));
+
+        // Before any scope check below, which counts its process.
+        let companion = lock_unpoisoned(&self.inner.state)
+            .companions
+            .remove(thread_id);
+        if let Some((_, companion)) = companion {
+            companion.stop();
+        }
 
         let routing = lock_unpoisoned(&self.inner.runtime_routing);
         let batches = lock_unpoisoned(&self.inner.state)
@@ -118,7 +155,12 @@ impl ThreadSessionService {
             let Some(mut session) = guard.sessions.remove(thread_id) else {
                 drop(guard);
                 drop(routing);
-                return Ok(self.inner.backend.execd().thread_scopes_clear(thread_id));
+                let clear = self.inner.backend.execd().thread_scopes_clear(thread_id);
+                return if clear {
+                    Ok(true)
+                } else {
+                    reconnected.map(|()| false)
+                };
             };
             if let Some(sid) = session.provider_session_id().map(str::to_owned) {
                 guard.index_session_ref(thread_id, Some(&sid), None);
@@ -168,6 +210,10 @@ impl ThreadSessionService {
         }
 
         let _ = &self.inner.base_dir;
-        Ok(confirmed && self.inner.backend.execd().thread_scopes_clear(thread_id))
+        if confirmed && self.inner.backend.execd().thread_scopes_clear(thread_id) {
+            Ok(true)
+        } else {
+            reconnected.map(|()| false)
+        }
     }
 }
