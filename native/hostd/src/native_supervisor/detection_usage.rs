@@ -7,7 +7,7 @@
 
 use poracode_forge_http::tls_config;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use super::binary_exec::{command_for_binary, run_command_with_timeout};
+use super::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use super::detection::binary::{
     invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
     resolve_binary_with_search, user_home_dir,
@@ -1294,6 +1295,8 @@ pub struct DetectionUsageService {
     probe_slots: Arc<DiscoveryProbeSlots>,
     usage: UsageService,
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
+    /// Sign-ins that finished or were cancelled; their ids cannot start again.
+    retired_logins: Mutex<VecDeque<String>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
     hex_jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
     hex_voice: super::hex_voice::HexVoiceRuntime,
@@ -1343,6 +1346,7 @@ impl DetectionUsageService {
             probe_slots: Arc::new(DiscoveryProbeSlots::default()),
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
+            retired_logins: Mutex::new(VecDeque::new()),
             lsp_sessions: Mutex::new(HashMap::new()),
             hex_jobs: Arc::new(Mutex::new(HashMap::new())),
             hex_voice,
@@ -2440,66 +2444,6 @@ impl DetectionUsageService {
             .unwrap_or_default();
         Ok(json!({ "defaults": defaults }))
     }
-
-    fn authenticate_acp_agent(&self, params: &Value) -> Result<Value, String> {
-        let _agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let _method_id = params["methodId"]
-            .as_str()
-            .ok_or_else(|| "methodId is required".to_owned())?;
-        Ok(Value::Null)
-    }
-
-    fn control_acp_authentication(&self, params: &Value) -> Result<Value, String> {
-        let version = params["version"].as_u64().unwrap_or(0);
-        if version != 1 {
-            return Err("Unsupported ACP authentication control version".to_owned());
-        }
-        let op_id = params["operationId"]
-            .as_str()
-            .ok_or_else(|| "operationId is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        match action {
-            "start" => {
-                let flag = Arc::new(AtomicBool::new(false));
-                let now = now_ms();
-                if let Ok(mut ops) = self.acp_auth_ops.lock() {
-                    insert_acp_auth_op(&mut ops, op_id.to_owned(), now, Arc::clone(&flag));
-                }
-                let res = self.authenticate_acp_agent(params);
-                if let Ok(mut ops) = self.acp_auth_ops.lock() {
-                    ops.remove(op_id);
-                }
-                res
-            }
-            "cancel" => {
-                if let Ok(ops) = self.acp_auth_ops.lock()
-                    && let Some((_, flag)) = ops.get(op_id)
-                {
-                    flag.store(true, Ordering::Release);
-                }
-                Ok(Value::Null)
-            }
-            other => Err(format!(
-                "Unsupported controlAcpAuthentication action: {other}"
-            )),
-        }
-    }
-
-    fn logout_acp_agent(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        if let Ok(mut cache) = self.account_cache.lock() {
-            cache.remove(agent_kind);
-        }
-        Ok(Value::Null)
-    }
-
-    // --- Agent Plugins / Credentials / Model Providers ---
 
     fn manage_agent_plugins(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
