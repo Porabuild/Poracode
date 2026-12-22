@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCapability, AgentStatus } from "@/shared/contracts";
+import { registerPrimaryModelChoices } from "@/renderer/components/providers/modelPickerLayout";
+import * as providerManifest from "@/renderer/components/providers/providerManifest";
 import type { NativeAgentRuntimeSlots } from "./nativeAgentRuntimes";
 import {
   buildProviderVisibilityCatalog,
-  computeSetAllVisibilityUpdates,
   computeTargetToggleUpdates,
   countVisibleModels,
   modelGroupCheckState,
@@ -310,7 +311,11 @@ describe("buildProviderVisibilityCatalog", () => {
     const group = groups[0]!;
     expect(group.unifiedModels.map((m) => m.label)).toEqual(["Composite", "Solo T"]);
 
-    const hideAll = computeSetAllVisibilityUpdates([group], true);
+    const hideAll = computeTargetToggleUpdates(
+      group.unifiedModels.flatMap((m) => m.targets),
+      true,
+      new Map(),
+    );
     expect(hideAll.get("fusion-agent")?.toSorted()).toEqual([
       "pair-g-a",
       "pair-g-b",
@@ -460,6 +465,109 @@ describe("buildProviderVisibilityCatalog", () => {
     const cliOnly = group.unifiedModels.find((row) => row.label === "CLI Exclusive")!;
     expect(cliOnly.searchText).toContain("cli");
     expect(cliOnly.searchText).not.toContain("acp");
+  });
+
+  it("promotes primary choices above a Models divider across single and multi-surface catalogs", () => {
+    registerPrimaryModelChoices("primary-vis", (caps) =>
+      caps.models.filter((m) => m.id === "adaptive" || m.id === "term-primary").map((m) => m.id),
+    );
+    const agent: AgentStatus = {
+      kind: "primary-vis",
+      label: "Primary Vis",
+      installed: true,
+      authState: "authenticated",
+      capabilities: makeCapabilities({
+        presentationModes: ["terminal", "gui"],
+        models: [
+          { id: "regular-t", label: "Regular T" },
+          { id: "term-primary", label: "Term Primary" },
+        ],
+        presentationCapabilities: {
+          gui: {
+            presentationMode: "gui",
+            liveInputMode: "server",
+            models: [
+              { id: "regular-g", label: "Regular G" },
+              { id: "adaptive", label: "Adaptive" },
+            ],
+          },
+        },
+      }),
+    };
+
+    const { groups } = buildProviderVisibilityCatalog({ agents: [agent] });
+    const group = groups[0]!;
+    expect(
+      group.unifiedItems.map((item) => (item.type === "model" ? item.label : item.type)),
+    ).toEqual(["Adaptive", "Term Primary", "header-plain", "Regular G", "Regular T"]);
+    expect(
+      group.surfaces[0]!.items.map((item) => (item.type === "model" ? item.label : item.type)),
+    ).toEqual(["Term Primary", "header-plain", "Regular T"]);
+  });
+
+  it("orders sub-providers before ungrouped models with a Models divider when showSubProvidersBeforeUngrouped is set", () => {
+    registerPrimaryModelChoices("sub-first-vis", (caps) =>
+      caps.models.filter((m) => m.id === "adaptive").map((m) => m.id),
+    );
+    const spy = vi.spyOn(providerManifest, "getProviderManifest").mockReturnValue({
+      kind: "sub-first-vis",
+      label: { id: "Sub First" },
+      order: 99,
+      showSubProvidersBeforeUngrouped: true,
+    });
+    try {
+      const agent: AgentStatus = {
+        kind: "sub-first-vis",
+        label: "Sub First",
+        installed: true,
+        authState: "authenticated",
+        capabilities: makeCapabilities({
+          models: [
+            { id: "other", label: "Other Model" },
+            { id: "adaptive", label: "Adaptive" },
+            { id: "grp-1", label: "Group 1" },
+            { id: "grp-2", label: "Group 2" },
+          ],
+          subProviders: [{ id: "grp", label: "Featured Group" }],
+          modelSubProvider: { "grp-1": "grp", "grp-2": "grp" },
+        }),
+      };
+
+      const { groups } = buildProviderVisibilityCatalog({ agents: [agent] });
+      expect(
+        groups[0]!.unifiedItems.map((item) =>
+          item.type === "model"
+            ? item.label
+            : item.type === "header-sub"
+              ? `sub:${item.label}`
+              : "header-plain",
+        ),
+      ).toEqual([
+        "Adaptive",
+        "sub:Featured Group",
+        "Group 1",
+        "Group 2",
+        "header-plain",
+        "Other Model",
+      ]);
+
+      // Falls back to Models divider directly under primary rows when no sub-provider rows exist.
+      const flatAgent: AgentStatus = {
+        ...agent,
+        capabilities: makeCapabilities({
+          models: [
+            { id: "adaptive", label: "Adaptive" },
+            { id: "other", label: "Other Model" },
+          ],
+        }),
+      };
+      const flat = buildProviderVisibilityCatalog({ agents: [flatAgent] }).groups[0]!;
+      expect(
+        flat.unifiedItems.map((item) => (item.type === "model" ? item.label : item.type)),
+      ).toEqual(["Adaptive", "header-plain", "Other Model"]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

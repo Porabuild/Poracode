@@ -348,6 +348,7 @@ impl DesktopHostRouter {
         let (sub_id, receiver) = self.events.subscribe_v3(true);
         let events = Arc::clone(&self.events);
         let supervisor = Arc::clone(&self.supervisor);
+        let service_ctx = Arc::clone(&self.service_ctx);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
         let sender_thread = sender.clone();
@@ -355,6 +356,7 @@ impl DesktopHostRouter {
             .name("hostd-desktop-event-bridge".to_owned())
             .spawn(move || {
                 let mut settings_sequence = 0;
+                let mut pending_plugin_inventory_changed = false;
                 while !stop_thread.load(Ordering::Acquire) {
                     let Ok(msg) = receiver.recv() else {
                         break;
@@ -368,9 +370,12 @@ impl DesktopHostRouter {
                     if supervisor.native_supervisor().is_some() {
                         supervisor.activity_projection().observe_event(&event);
                     }
-                    if let Some(native_event) =
-                        map_bus_event_to_native_event(&event, &mut settings_sequence)
-                    {
+                    if let Some(native_event) = map_bus_event_to_native_event(
+                        &event,
+                        &mut settings_sequence,
+                        &mut pending_plugin_inventory_changed,
+                        || service_ctx.current_settings_sequence(),
+                    ) {
                         let _ = sender_thread.send(&BackendHostOutboundMessage::NativeEvent {
                             event: native_event,
                         });
@@ -390,12 +395,19 @@ impl DesktopHostRouter {
 fn map_bus_event_to_native_event(
     event: &Value,
     settings_sequence: &mut u64,
+    pending_plugin_inventory_changed: &mut bool,
+    latest_committed_sequence: impl FnOnce() -> Option<u64>,
 ) -> Option<BackendNativeEvent> {
     let event_type = event.get("type").and_then(Value::as_str)?;
     match event_type {
         "settings-changed" | "settings-updated" => {
             let settings = event.get("settings")?;
-            // Settings notifications can reach the bus out of commit order.
+            let event_plugin_changed = event
+                .get("pluginInventoryChanged")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // Settings notifications can reach the bus out of commit order, and
+            // a superseded snapshot may still sit queued after a newer commit.
             let revision = if event_type == "settings-changed" {
                 "sequence"
             } else {
@@ -405,13 +417,18 @@ fn map_bus_event_to_native_event(
                 if sequence < *settings_sequence {
                     return None;
                 }
+                if latest_committed_sequence().is_some_and(|latest| sequence < latest) {
+                    if event_plugin_changed {
+                        *pending_plugin_inventory_changed = true;
+                    }
+                    return None;
+                }
                 *settings_sequence = sequence;
             }
             let settings = settings.clone();
-            let plugin_inventory_changed = event
-                .get("pluginInventoryChanged")
-                .and_then(Value::as_bool)
-                .filter(|b| *b);
+            let plugin_inventory_changed =
+                (event_plugin_changed || *pending_plugin_inventory_changed).then_some(true);
+            *pending_plugin_inventory_changed = false;
             Some(BackendNativeEvent::SharedSettingsChanged {
                 settings,
                 plugin_inventory_changed,
@@ -603,7 +620,16 @@ mod tests {
     #[test]
     fn desktop_permissions_ignore_older_settings_from_either_write_path() {
         let mut sequence = 0;
-        let mut deliver = |event| map_bus_event_to_native_event(&event, &mut sequence).is_some();
+        let mut pending_plugin_changed = false;
+        let mut deliver = |event| {
+            map_bus_event_to_native_event(
+                &event,
+                &mut sequence,
+                &mut pending_plugin_changed,
+                || None,
+            )
+            .is_some()
+        };
         assert!(deliver(
             json!({"type":"settings-updated","version":4,"settings":{"disabledBuiltInMcpServers":{"browser":true}}})
         ));
@@ -619,6 +645,84 @@ mod tests {
         assert!(deliver(
             json!({"type":"settings-updated","version":6,"settings":{}})
         ));
+        // A superseded event queued before a newer commit is dropped even when
+        // its sequence exceeds the last event delivered on the bus.
+        assert!(
+            map_bus_event_to_native_event(
+                &json!({"type":"settings-changed","sequence":7,"settings":{}}),
+                &mut sequence,
+                &mut pending_plugin_changed,
+                || Some(9),
+            )
+            .is_none()
+        );
+        assert!(
+            map_bus_event_to_native_event(
+                &json!({"type":"settings-changed","sequence":9,"settings":{}}),
+                &mut sequence,
+                &mut pending_plugin_changed,
+                || Some(9),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn superseded_settings_event_preserves_plugin_inventory_changed_flag() {
+        let mut sequence = 0;
+        let mut pending_plugin_changed = false;
+        let mut seq_checked_for_non_settings = false;
+        assert!(
+            map_bus_event_to_native_event(
+                &json!({"type":"git-state-changed","patch":{}}),
+                &mut sequence,
+                &mut pending_plugin_changed,
+                || {
+                    seq_checked_for_non_settings = true;
+                    Some(99)
+                },
+            )
+            .is_some()
+        );
+        assert!(!seq_checked_for_non_settings);
+
+        assert!(
+            map_bus_event_to_native_event(
+                &json!({"type":"settings-changed","sequence":2,"pluginInventoryChanged":true,"settings":{}}),
+                &mut sequence,
+                &mut pending_plugin_changed,
+                || Some(3),
+            )
+            .is_none()
+        );
+        assert!(pending_plugin_changed);
+
+        match map_bus_event_to_native_event(
+            &json!({"type":"settings-changed","sequence":3,"settings":{"themeMode":"dark"}}),
+            &mut sequence,
+            &mut pending_plugin_changed,
+            || Some(3),
+        ) {
+            Some(BackendNativeEvent::SharedSettingsChanged {
+                plugin_inventory_changed,
+                ..
+            }) => assert_eq!(plugin_inventory_changed, Some(true)),
+            other => panic!("expected SharedSettingsChanged, got {other:?}"),
+        }
+        assert!(!pending_plugin_changed);
+
+        match map_bus_event_to_native_event(
+            &json!({"type":"settings-changed","sequence":4,"settings":{}}),
+            &mut sequence,
+            &mut pending_plugin_changed,
+            || Some(4),
+        ) {
+            Some(BackendNativeEvent::SharedSettingsChanged {
+                plugin_inventory_changed,
+                ..
+            }) => assert_eq!(plugin_inventory_changed, None),
+            other => panic!("expected SharedSettingsChanged, got {other:?}"),
+        }
     }
 
     struct TestServiceContext {

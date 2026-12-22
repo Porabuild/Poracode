@@ -19,6 +19,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -444,6 +445,7 @@ pub struct SettingsAuthority {
     authority_id: String,
     root: PathBuf,
     settings_path: PathBuf,
+    sequence: AtomicU64,
     state: Mutex<AuthorityState>,
     commit_listeners: Mutex<Vec<SettingsCommitListener>>,
 }
@@ -495,6 +497,7 @@ impl SettingsAuthority {
             authority_id: Uuid::new_v4().to_string(),
             root,
             settings_path,
+            sequence: AtomicU64::new(0),
             state: Mutex::new(AuthorityState {
                 raw,
                 settings,
@@ -536,7 +539,7 @@ impl SettingsAuthority {
     }
 
     pub fn sequence(&self) -> u64 {
-        self.lock_state().sequence
+        self.sequence.load(Ordering::Acquire)
     }
 
     pub fn persisted_contents(&self) -> Option<String> {
@@ -1110,6 +1113,7 @@ impl SettingsAuthority {
         let document_version = settings_document_version_for(&next_settings);
         state.sequence += 1;
         let sequence = state.sequence;
+        self.sequence.store(sequence, Ordering::Release);
 
         // Increment monotonic per-subject counters for subjects whose revision changed.
         let mut revisions = BTreeMap::new();

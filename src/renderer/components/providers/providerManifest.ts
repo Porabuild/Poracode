@@ -30,6 +30,8 @@ export interface RendererProviderManifest {
   offerAllPresentationModesInPicker?: boolean;
   /** Group named runtime choices beneath a single provider heading in model pickers. */
   groupPickerRuntimes?: boolean;
+  /** Place declared sub-provider sections before ungrouped models, separated by a Models heading. */
+  showSubProvidersBeforeUngrouped?: boolean;
   /** Retired adapter kinds hidden from new picks and redirected in Settings. */
   retiredPickerKinds?: readonly string[];
   /** Default GUI runtime variant for statuses without an explicit variant. */

@@ -25,12 +25,13 @@ import com.poracode.app.model.settings.HostSettingsPatch
 import com.poracode.app.model.settings.HostSettingsSnapshot
 import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.session.replay.HostReplayCacheUi
+import com.poracode.app.ui.components.FamilyPickerRow
 import com.poracode.app.ui.components.ModelVisibility
 import com.poracode.app.ui.components.PoracodeActionButton
 import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSheet
-import com.poracode.app.ui.crews.agentModelOptions
+import com.poracode.app.ui.components.ProjectedModelFamilies
 import com.poracode.app.ui.crews.modelOptionsFromCapabilities
 import com.poracode.app.ui.home.HomeQuickComposeCatalog
 import com.poracode.app.ui.theme.PoracodeIcons
@@ -80,25 +81,85 @@ internal fun modelVisibilitySurface(agent: AgentStatusEntry): Pair<JsonObject, S
         guiVariant,
     )
     val models = modelOptionsFromCapabilities(resolved)
-    return if (models.isNotEmpty() || guiVariant != null) {
+    return if (models.isNotEmpty()) {
         resolved to guiVariant
     } else {
         agent.capabilities to null
     }
 }
 
-internal fun visibilityModelsForAgent(agent: AgentStatusEntry): List<Pair<String, String>> {
-    val (caps, _) = modelVisibilitySurface(agent)
-    val surfaceModels = modelOptionsFromCapabilities(caps)
-    return surfaceModels.ifEmpty { agentModelOptions(agent) }
+private data class VisibilityModelEntry(
+    val id: String,
+    val label: String,
+    val memberIds: List<String>,
+    val isFamily: Boolean,
+)
+
+private fun surfaceVisibilityEntries(caps: JsonObject): List<VisibilityModelEntry> {
+    val rawModels = modelOptionsFromCapabilities(caps)
+        .filterNot { it.first == "auto" }
+        .distinctBy { it.first }
+    val families = ProjectedModelFamilies.project(caps["modelFamilies"], rawModels.map { it.first })
+    return families.collapsePicker(rawModels) { it.first }.map { row ->
+        when (row) {
+            is FamilyPickerRow.FamilyRow -> VisibilityModelEntry(
+                id = row.family.model,
+                label = row.family.label,
+                memberIds = row.family.members.map { it.model }.distinct(),
+                isFamily = true,
+            )
+            is FamilyPickerRow.Kept -> VisibilityModelEntry(
+                id = row.option.first,
+                label = row.option.second,
+                memberIds = listOf(row.option.first),
+                isFamily = false,
+            )
+        }
+    }
 }
+
+private fun visibilityEntriesForAgent(agent: AgentStatusEntry): List<VisibilityModelEntry> {
+    val (caps, variant) = modelVisibilitySurface(agent)
+    val primary = surfaceVisibilityEntries(caps).ifEmpty {
+        surfaceVisibilityEntries(agent.capabilities)
+    }
+    if (variant != null || caps === agent.capabilities) return primary
+    val secondary = surfaceVisibilityEntries(agent.capabilities)
+    if (secondary.isEmpty()) return primary
+
+    val merged = primary.toMutableList()
+    for (candidate in secondary) {
+        val candidateSet = candidate.memberIds.toSet()
+        val matchIndex = merged.indexOfFirst { existing ->
+            existing.memberIds.any { it in candidateSet } ||
+                (existing.isFamily && candidate.isFamily && existing.label.equals(candidate.label, ignoreCase = true)) ||
+                (!existing.isFamily && !candidate.isFamily && existing.id.equals(candidate.id, ignoreCase = true))
+        }
+        if (matchIndex >= 0) {
+            val existing = merged[matchIndex]
+            merged[matchIndex] = existing.copy(
+                memberIds = (existing.memberIds + candidate.memberIds).distinct(),
+            )
+        } else {
+            merged += candidate
+        }
+    }
+    return merged
+}
+
+internal fun visibilityModelsForAgent(agent: AgentStatusEntry): List<Pair<String, String>> =
+    visibilityEntriesForAgent(agent).map { it.id to it.label }
 
 internal fun effectiveHiddenModelsForAgent(
     agent: AgentStatusEntry,
     rawHiddenModels: JsonObject?,
 ): Set<String> {
     val (caps, variant) = modelVisibilitySurface(agent)
-    return ModelVisibility.hiddenModelIds(caps, rawHiddenModels, agent.kind, variant)
+    val key = variant?.let { "${agent.kind}-$it" } ?: agent.kind
+    val saved = rawHiddenModels?.containsKey(key) == true
+    val primaryHidden = ModelVisibility.hiddenModelIds(caps, rawHiddenModels, agent.kind, variant)
+    if (saved || variant != null || caps === agent.capabilities) return primaryHidden
+    return primaryHidden + ModelVisibility.hiddenModelIds(agent.capabilities, rawHiddenModels, agent.kind, null)
 }
 
 internal fun toggleModelVisibilityJson(
@@ -107,9 +168,13 @@ internal fun toggleModelVisibilityJson(
     modelId: String,
     visible: Boolean,
 ): JsonObject {
-    val (caps, variant) = modelVisibilitySurface(agent)
-    val currentHidden = ModelVisibility.hiddenModelIds(caps, rawHiddenModels, agent.kind, variant)
-    val nextHidden = if (visible) currentHidden - modelId else currentHidden + modelId
+    val (_, variant) = modelVisibilitySurface(agent)
+    val currentHidden = effectiveHiddenModelsForAgent(agent, rawHiddenModels)
+    val targetIds = visibilityEntriesForAgent(agent)
+        .firstOrNull { it.id == modelId }
+        ?.memberIds
+        ?: listOf(modelId)
+    val nextHidden = if (visible) currentHidden - targetIds.toSet() else currentHidden + targetIds
     val key = variant?.let { "${agent.kind}-$it" } ?: agent.kind
     val nextMap = rawHiddenModels.orEmpty().toMutableMap()
     // Preserve an explicit empty list (`[]`) instead of deleting the key so
@@ -171,14 +236,17 @@ internal fun SettingsAgentsControlsSection(
             }
         }
 
-        val totalModels = remember(orderedAgents) {
-            orderedAgents.sumOf { visibilityModelsForAgent(it).size }
+        val entriesByKind = remember(orderedAgents) {
+            orderedAgents.associate { it.kind to visibilityEntriesForAgent(it) }
+        }
+        val totalModels = remember(entriesByKind) {
+            entriesByKind.values.sumOf { it.size }
         }
         if (totalModels > 0) {
-            val hiddenCount = remember(orderedAgents, config.rawHiddenModels) {
+            val hiddenCount = remember(orderedAgents, entriesByKind, config.rawHiddenModels) {
                 orderedAgents.sumOf { agent ->
                     val hidden = effectiveHiddenModelsForAgent(agent, config.rawHiddenModels)
-                    visibilityModelsForAgent(agent).count { (id, _) -> id in hidden }
+                    entriesByKind[agent.kind].orEmpty().count { entry -> entry.memberIds.all { it in hidden } }
                 }
             }
             SettingsSection(stringResource(R.string.settings_agents_visible_models)) {
@@ -317,16 +385,16 @@ private fun ModelVisibilitySheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             agents.forEach { agent ->
-                val models = visibilityModelsForAgent(agent)
+                val models = remember(agent) { visibilityEntriesForAgent(agent) }
                 if (models.isNotEmpty()) {
                     SettingsSection(agent.label) {
                         val hidden = effectiveHiddenModelsForAgent(agent, rawHiddenModels)
-                        models.forEach { (id, label) ->
+                        models.forEach { entry ->
                             SettingsSwitchRow(
-                                label = label,
-                                checked = id !in hidden,
+                                label = entry.label,
+                                checked = entry.memberIds.any { it !in hidden },
                                 enabled = canWrite,
-                                onChange = { visible -> onToggleModel(agent, id, visible) },
+                                onChange = { visible -> onToggleModel(agent, entry.id, visible) },
                             )
                         }
                     }

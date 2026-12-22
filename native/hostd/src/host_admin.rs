@@ -59,8 +59,6 @@ const HOST_RUN_IDLE_TTL_MS: u128 = 5 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_DEFAULT_TTL_MS: u64 = 10 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_MAX_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const CUSTOM_ACP_AGENTS_VERSION: u64 = 1;
-const STATUS_CACHE_VERSION: u64 = 93;
-const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION: u64 = 67;
 const ENCRYPTED_SECRET_PREFIXES: [&str; 3] = ["safe:", "lc-safe:v1:", "plaintext:"];
 
 const BUILTIN_AGENT_IDS: [&str; 25] = [
@@ -4677,7 +4675,12 @@ fn read_agent_status_cache(
     let raw = fs::read_to_string(cache_path).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
     let version = parsed.get("version").and_then(Value::as_u64)?;
-    if !(MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION..=STATUS_CACHE_VERSION).contains(&version) {
+    let min_version = u64::from(
+        crate::native_supervisor::detection::status_cache::MIN_COMPAT_STATUS_CACHE_VERSION,
+    );
+    let max_version =
+        u64::from(crate::native_supervisor::detection::status_cache::STATUS_CACHE_VERSION);
+    if !(min_version..=max_version).contains(&version) {
         return None;
     }
     let saved_at = parsed.get("savedAt").and_then(Value::as_u64);
