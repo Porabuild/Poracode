@@ -519,7 +519,9 @@ impl GitWorkspaceService {
                     omit_repo_dir,
                 )?;
                 let on_host = match &location {
-                    ProjectLocation::Wsl { distro, .. } => to_wsl_unc_path(distro, &candidate_path),
+                    ProjectLocation::Wsl { distro, .. } => {
+                        location_unc_path(distro, &candidate_path)
+                    }
                     _ => candidate_path.clone(),
                 };
                 if !Path::new(&on_host).exists() {

@@ -503,6 +503,7 @@ fn unix_secs_now() -> u64 {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
+    use crate::socket::PrivateClone as _;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -547,7 +548,7 @@ pub(crate) mod tests {
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
-                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut reader = BufReader::new(stream.try_clone_private().expect("clone"));
                     let mut req_line = String::new();
                     let _ = reader.read_line(&mut req_line);
                     let path = req_line.split_whitespace().nth(1).unwrap_or("/").to_owned();

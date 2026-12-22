@@ -14,11 +14,11 @@ renderer.
  (loopback HTTP/WS +               |                        |               |
   preload local-shell IPC)         +------------------------+---------------+
        |                                                   |
- desktop backend child                                     |
+ desktop poracode-hostd                                    |
        |                                                   |
-       +------------- shared backend / headless host ------+
+       +------------- shared Rust host (hostd) ------------+
                               |
-                       supervisor runtime
+                       embedded supervisor
                   provider SDKs, ACPs and real PTYs
 ```
 
@@ -49,24 +49,24 @@ plus that bootstrap. The browser/PWA uses `src/renderer/browser/remoteBridge.ts`
 and cannot pin a self-signed LAN certificate — it is browser-trust-dependent.
 Native apps pin the QR/mDNS leaf SHA-256 before spending the pairing credential.
 
-### Electron main and backend host
+### Electron main and host daemon
 
 Electron main owns the desktop OS boundary: windows, filesystem dialogs, app
-lifecycle, updater integration, secure IPC exposure, and the local backend-host
-connection. Heavy agent, PTY, Git, SQLite, and provider work must not run on its
-window event loop.
+lifecycle, updater integration, secure IPC exposure, and the connection to
+`poracode-hostd`. Heavy agent, PTY, Git, SQLite, and provider work must not run
+on its window event loop.
 
-The desktop app and `dist/main/server.cjs` share the backend/supervisor model.
-The backend host owns persistence and remote authorization. The headless host
-can begin serving HTTP and WebSocket traffic before the supervisor is forked;
-the supervisor starts lazily on the first operation that needs agent, PTY,
-provider, or Git authority and is then reused.
+The desktop app and the standalone `poracode` server run the same
+`poracode-hostd`, which embeds the supervisor. It owns persistence and remote
+authorization.
 
 This is the intended authority split. Desktop and standalone hosts share one
 owned `.host-v1` data root (automatic journaled promotion on first managed
 launch), bind modes `loopback`/`lan`/`tailnet`, optional TLS with Electron/native
-certificate pinning, rotating refresh tokens, a JSONL audit log, and a Host-header
-gate. The listener starts after owner admission; attach mode is a first-class
+certificate pinning, rotating refresh tokens, and a Host-header gate.
+Security-relevant remote events are written to `<root>/remote-audit.jsonl`
+(`native/hostd/src/remote_audit.rs`). The listener starts after owner
+admission; attach mode is a first-class
 renderer flavor. See [Host ownership and local control](HOST_OWNERSHIP.md) for
 `PORACODE_BASE_DIR`, the authenticated pairing command, and the host-control
 protocol.
@@ -75,7 +75,7 @@ protocol.
 
 The supervisor is the sole owner of structured provider processes, ACP
 sessions, terminal-native agent CLIs, and real PTYs. It emits normalized events
-to the backend host. Every client observes or commands that same authoritative
+to the host. Every client observes or commands that same authoritative
 runtime; none simulates agent state locally.
 
 ## Native client layers
@@ -106,7 +106,7 @@ derives every published artifact from it: the language-neutral inventory at
 the HTTP router dispatches from the same registry through an exhaustively-typed
 per-route handler table, so a route that is not in the registry fails
 typecheck. The `v3` directory name is retained; the current wire protocol
-version is 16. The inventory describes:
+version is 17. The inventory describes:
 
 - 136 HTTP routes;
 - 195 supervisor procedures;
@@ -263,6 +263,10 @@ validate the endpoint before replacing an existing host, and show a sanitized
 host during confirmation. A loopback endpoint pairs without that confirmation
 unless it would replace an existing pairing: it cannot leave the device.
 
+The list below records fixes from a review of the former TypeScript host; it is
+history. The clone URL allowlist, relay secret binding, `projects:manage` scope
+and per-visitor rate limit are enforced in the Rust host and relay.
+
 - **Clone RCE (high, security).** `applyRemoteProjectCommand` now validates a
   clone `url` against an allowlist of safe transports (https/http/ssh/git/ftp(s)
   - scp-style `user@host:path`) and rejects git remote-helper transports
@@ -293,8 +297,7 @@ unless it would replace an existing pairing: it cannot leave the device.
   activation are still required; PID checks do not exclude a later legacy launch.
   The relay adapter's
   local proxy base is derived from the actual bind host (only `127.0.0.1` for
-  wildcard binds), fixing ECONNREFUSED when bound to a Tailscale/VPN IP. SQLite
-  uses its package-bundled N-API binary, independent of the launch directory.
+  wildcard binds), fixing ECONNREFUSED when bound to a Tailscale/VPN IP.
 - **Desktop-as-client event scoping (high, bug).** The open-remote-thread socket
   now filters events before dispatch: desktop-global events (agent statuses, git
   summaries) are dropped and runtime batches are scoped to the open thread, so a
@@ -346,11 +349,11 @@ When the remote access listener runs with TLS material configured in a `lan`
 or `tailnet` bind, the host advertises one DNS-SD service record set,
 `_poracode._tcp.local`, over multicast UDP 5353 so native pairing screens can
 list nearby hosts instead of typing an endpoint. The advertiser
-(`src/main/remote/mdnsAdvertiser.ts`) is a dependency-free minimal responder:
+(`native/hostd/src/mdns.rs`) is a minimal responder:
 one record set (PTR + SRV + TXT + A), a bounded announcement/refresh cadence,
 and a bounded query responder. It is wired into both composition roots
-(`headlessRemoteComposition.ts` and `DesktopRemoteAccessController.ts`) and is
-governed by `shouldAdvertiseMdns`, the single advertise decision:
+(`run_serve` in `main.rs` and `desktop_remote_access.rs`) and is governed by
+`MdnsAdvertiser::advertise`, the single advertise decision:
 
 - default: advertise only when TLS material is configured AND the bind mode is
   `lan` or `tailnet`; `loopback` never advertises (a loopback endpoint is
@@ -372,10 +375,8 @@ form, which stays available; both parse the TXT fingerprint and surface it
 with the host. The service type is declared in the iOS `Info.plist`
 (`NSBonjourServices`) so local-network browsing is allowed.
 
-Live mDNS traffic is a device/journey item, not a CI item: the advertiser's
-wire format is pinned in unit tests against an independently written RFC 1035
-parser and a golden byte fixture (`mdnsAdvertiser.test.ts`), and the pure TXT
-decoding has JVM tests (`PoracodeServiceRecordsTest`); the NsdManager and
+Live mDNS traffic is a device/journey item, not a CI item: the advertiser has
+unit tests in `mdns.rs`, and the pure TXT decoding has JVM tests (`PoracodeServiceRecordsTest`); the NsdManager and
 NWBrowser coordinators are thin platform bindings. Enforcement of the
 discovered fingerprint at the native TLS handshake is the recorded follow-up
 of this slice: the discovered `fp` rides with the host model on both
@@ -394,11 +395,8 @@ and WebSocket traffic is not intercepted.
   Tailscale), and the self-hostable relay transport is available for
   cross-network deployments. The managed cloud subscription layer is outside
   this repo and can sit on top of the relay protocol.
-- **Headless runtime:** plain-Node CLI. The composition root is runtime-agnostic;
-  packaging the N-API prebuilds of `better-sqlite3` / `node-pty` lets Node and
-  Electron use the same native packages.
-- **Source of truth (headless):** the SQLite DB. No renderer, so
-  `dispatchThreadCommand` is absent and the DB-path handlers apply.
+- **Headless runtime:** the native `poracode` CLI starts `poracode-hostd`.
+- **Source of truth (headless):** the SQLite DB. There is no renderer.
 
 `app.poracode.com/` is the stable PWA origin and
 `app-nightly.poracode.com/` is the nightly origin. Legacy `/app`, `/desktop`,
@@ -463,20 +461,8 @@ a real PTY; and a real structured-provider/ACP turn. Static, unit, schema, mock,
 and host-wire tests establish important contracts but do not replace those
 client proofs.
 
-- **Native SQLite binding:** better-sqlite3 13 bundles N-API prebuilds shared
-  by Node and Electron. Both desktop and headless startup use the package's
-  platform/architecture selection. Old `dist/server-native` binaries are ignored
-  automatically so an upgrade cannot load a previous-generation SQLite addon.
-  - `bun run prepare:server-native` copies the current N-API prebuild into
-    `dist/server-native/better_sqlite3.node` for callers that need a standalone file.
-  - Operators can explicitly select a compatible SQLite 13 binary with
-    `PORACODE_BETTER_SQLITE3_NATIVE_BINDING`.
-
-- **Supervisor startup is lazy; SQLite is required at boot.** The headless
-  composition constructs `BackendHostCore` and opens SQLite before binding HTTP.
-  A provider or `node-pty` failure in the lazily started supervisor can therefore
-  be separate from HTTP availability. `createHeadlessRemoteHost.test.ts` proves
-  an ephemeral-port HTTP bind with the DB stubbed; it does not prove that a
-  production host boots without a working SQLite native module.
-- `wsl-helpers` resolution mirrors `main.ts` (packaged vs. dev). On non-Windows
-  servers WSL is irrelevant; the path is still passed for parity.
+- **SQLite** is compiled into the host (`native/hostdb-writer`); the host opens
+  it before it serves HTTP.
+- WSL helper directories are resolved in
+  `native/hostd/src/native_supervisor/wsl.rs`. On non-Windows servers WSL is
+  irrelevant.

@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::arg_values::page;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
 use crate::host_memory::{self, MemorySettings};
@@ -37,7 +38,6 @@ impl AppControlsMcpServer {
     }
 
     fn search_memory(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
-        only_keys(args, &["query", "projectId"])?;
         let needle = req_str(args, "query")?.trim().to_lowercase();
         if needle.is_empty() {
             return Err("query is required".to_owned());
@@ -92,28 +92,6 @@ impl AppControlsMcpServer {
 
     fn manage_memory(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
         let action = req_str(args, "action")?;
-        let allowed: &[&str] = match action {
-            "status" => &["projectId"],
-            "list" => &["projectId", "offset", "limit", "includeBody"],
-            "save" => &["entry"],
-            "delete" => &["id", "projectId"],
-            "thread-mode" => &["threadId", "mode"],
-            "dream" | "sync" => &[],
-            "undo" => &["runId"],
-            "suggestions" => &["projectId", "offset", "limit", "includeBody"],
-            "suggestion" => &[
-                "id",
-                "decision",
-                "name",
-                "description",
-                "body",
-                "scope",
-                "availability",
-                "projectId",
-            ],
-            other => return Err(format!("Unsupported manage_memory action: {other}")),
-        };
-        only_keys(args, &[allowed, &["action"]].concat())?;
         let caller = self.memory_caller(identity)?;
         let requested = match action {
             "save" => &args["entry"]["projectId"],
@@ -224,7 +202,7 @@ impl AppControlsMcpServer {
 
     fn list_memory(&self, args: &Value, caller: &Caller) -> Result<Value, String> {
         let rows = self.scoped_entries(&caller.project_id)?;
-        let rows = if include_body(args)? {
+        let rows = if args["includeBody"] == true {
             rows
         } else {
             rows.iter()
@@ -244,41 +222,14 @@ impl AppControlsMcpServer {
                 })
                 .collect()
         };
-        page(args, "list", rows)
+        Ok(memory_page(args, "list", &rows))
     }
 
     fn save_memory(&self, entry: &Value, caller: &Caller) -> Result<Value, String> {
-        only_keys(
-            entry,
-            &[
-                "id",
-                "scope",
-                "projectId",
-                "category",
-                "summary",
-                "body",
-                "polarity",
-                "pinned",
-                "quote",
-            ],
-        )?;
-        let scope = one_of(entry, "scope", &SCOPES)?;
-        one_of(entry, "category", &CATEGORIES)?;
-        one_of(entry, "polarity", &POLARITIES)?;
-        req_str(entry, "summary")?;
-        if !entry["body"].is_string() || !entry["pinned"].is_boolean() {
-            return Err("entry.body and entry.pinned are required".to_owned());
-        }
-        if !(entry["id"].is_null() || entry["id"].as_str().is_some_and(|id| !id.is_empty())) {
-            return Err("entry.id must be a non-empty string".to_owned());
-        }
-        if !(entry["quote"].is_null() || entry["quote"].is_string()) {
-            return Err("entry.quote must be a string".to_owned());
-        }
         let mut input = entry.clone();
         input["action"] = json!("save");
         input["now"] = json!(super::now_iso_utc());
-        if scope == "project" {
+        if entry["scope"] == "project" {
             input["projectId"] = json!(caller.project_id);
             if entry["id"].is_null() {
                 input["repoKey"] = json!(host_memory::repo_key(&self.db, &caller.project_id)?);
@@ -330,7 +281,7 @@ impl AppControlsMcpServer {
         {
             return Err("Memory mode can only be changed for the calling thread.".to_owned());
         }
-        let mode = one_of(args, "mode", &MODES)?;
+        let mode = &args["mode"];
         self.memory_op(
             "set_memory_thread_state",
             &json!({
@@ -348,12 +299,12 @@ impl AppControlsMcpServer {
             &json!({ "projectId": caller.project_id }),
         )?;
         let mut rows = found.as_array().cloned().unwrap_or_default();
-        if !include_body(args)? {
+        if args["includeBody"] != true {
             for row in &mut rows {
                 row.as_object_mut().map(|row| row.remove("body"));
             }
         }
-        page(args, "suggestions", rows)
+        Ok(memory_page(args, "suggestions", &rows))
     }
 
     fn decide_memory_suggestion(&self, args: &Value, caller: &Caller) -> Result<Value, String> {
@@ -367,10 +318,10 @@ impl AppControlsMcpServer {
         {
             return Err("Pending skill suggestion not found in this memory scope.".to_owned());
         }
-        let scope = match args.get("scope") {
-            Some(_) => one_of(args, "scope", &SCOPES)?,
-            None => suggestion["scope"].as_str().unwrap_or(""),
-        };
+        let scope = args["scope"]
+            .as_str()
+            .or_else(|| suggestion["scope"].as_str())
+            .unwrap_or("");
         let mut command = args.clone();
         command["scope"] = json!(scope);
         command["projectId"] = match scope {
@@ -381,32 +332,6 @@ impl AppControlsMcpServer {
     }
 }
 
-fn only_keys(value: &Value, allowed: &[&str]) -> Result<(), String> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| "Expected an object.".to_owned())?;
-    match object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        Some(key) => Err(format!("Unrecognized key: {key}")),
-        None => Ok(()),
-    }
-}
-
-fn one_of<'a>(value: &'a Value, key: &str, allowed: &[&str]) -> Result<&'a str, String> {
-    value[key]
-        .as_str()
-        .filter(|found| allowed.contains(found))
-        .ok_or_else(|| format!("{key} must be one of: {}", allowed.join(", ")))
-}
-
-fn include_body(args: &Value) -> Result<bool, String> {
-    match &args["includeBody"] {
-        Value::Null => Ok(false),
-        value => value
-            .as_bool()
-            .ok_or_else(|| "includeBody must be a boolean.".to_owned()),
-    }
-}
-
 fn pick(entry: &Value, keys: &[&str]) -> Value {
     keys.iter()
         .map(|key| ((*key).to_owned(), entry[*key].clone()))
@@ -414,27 +339,10 @@ fn pick(entry: &Value, keys: &[&str]) -> Value {
         .into()
 }
 
-fn page(args: &Value, action: &str, rows: Vec<Value>) -> Result<Value, String> {
-    let number = |key: &str, default: u64| match &args[key] {
-        Value::Null => Ok(default),
-        value => value
-            .as_u64()
-            .ok_or_else(|| format!("{key} must be a non-negative integer.")),
-    };
-    let offset = number("offset", 0)?;
-    let limit = number("limit", PAGE_SIZE)?;
-    if !(1..=MAX_PAGE).contains(&limit) {
-        return Err(format!("limit must be between 1 and {MAX_PAGE}."));
-    }
-    let count = rows.len();
-    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(count);
-    let end = usize::try_from(limit).map_or(count, |limit| start.saturating_add(limit).min(count));
-    let entries: Vec<Value> = rows.into_iter().take(end).skip(start).collect();
-    let mut result = json!({ "action": action, "entries": entries, "count": count });
-    if end < count {
-        result["nextOffset"] = json!(end);
-    }
-    Ok(result)
+fn memory_page(args: &Value, action: &str, rows: &[Value]) -> Value {
+    let mut reply = page(args, "entries", rows, Some(PAGE_SIZE), Value::clone);
+    reply["action"] = json!(action);
+    reply
 }
 
 pub(super) fn specs() -> Vec<ToolSpec> {
@@ -477,7 +385,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "search_memory",
             "memory",
             "Search global memory and the calling thread's project memories across providers. Pass a short query. Returns at most eight matching summaries.",
-            true,
+            false,
             false,
             json!({
                 "type": "object",

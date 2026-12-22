@@ -98,20 +98,36 @@ impl DurableServices {
         else {
             return Ok(false);
         };
-        self.db
-            .execute_op(
-                "transition_schedule_retry",
-                &json!({ "id": retry.run.run_id, "phase": "retry-cancelled" }),
-            )
-            .map_err(|e| e.message)?;
+        self.end_retry(
+            schedule_id,
+            &retry.run,
+            &Outcome::new("cancelled", None, None),
+        )?;
+        Ok(true)
+    }
+
+    /// Give a schedule its final state when the retry it waited for will not
+    /// happen.
+    pub(super) fn end_retry(
+        &self,
+        schedule_id: &str,
+        run: &ActiveScheduleRun,
+        outcome: &Outcome,
+    ) -> Result<(), String> {
+        let settled = self.db.execute_op(
+            "transition_schedule_retry",
+            &json!({ "id": run.run_id, "phase": "retry-cancelled" }),
+        );
         let now = format_iso_ms(now_ms());
         let mut patch = json!({
-            "lastStatus": "cancelled",
+            "lastStatus": outcome.status,
             "lastCompletedAt": now,
             "updatedAt": now,
         });
-        let cancelled = Outcome::new("cancelled", None, None);
-        if stops_schedule(&retry.run.automation, retry.run.iteration, &cancelled) {
+        if let Some(error) = &outcome.error {
+            patch["lastError"] = json!(error);
+        }
+        if stops_schedule(&run.automation, run.iteration, outcome) {
             patch["enabled"] = json!(false);
             patch["nextRunAt"] = Value::Null;
         }
@@ -125,11 +141,11 @@ impl DurableServices {
             "type": "schedule-run-updated",
             "kind": "schedule-run-updated",
             "scheduleId": schedule_id,
-            "runId": retry.run.run_id,
-            "threadId": retry.run.thread_id,
-            "status": "cancelled",
+            "runId": run.run_id,
+            "threadId": run.thread_id,
+            "status": outcome.status,
         }));
-        Ok(true)
+        settled.map(drop).map_err(|e| e.message)
     }
 }
 

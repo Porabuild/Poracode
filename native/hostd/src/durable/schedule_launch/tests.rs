@@ -28,7 +28,7 @@ fn write_frame(stream: &mut TcpStream, value: &Value) {
 }
 
 /// Services whose supervisor answers with `reply`, and the requests it got.
-pub(in crate::durable) fn launching(
+pub(crate) fn launching(
     dir: &Path,
     mut reply: impl FnMut(&str) -> Result<Value, &'static str> + Send + 'static,
 ) -> (
@@ -223,6 +223,31 @@ fn a_heartbeat_resumes_its_conversation_before_sending() {
     assert_eq!(resume["prompt"], "");
     assert_eq!(resume["sessionRef"]["providerSessionId"], "saved");
     assert_eq!(requests[3].1["prompt"], "Check");
+}
+
+#[test]
+fn a_heartbeat_ignores_its_conversation_while_that_reopens() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease, _requests) = launching(tmp.path(), |_| Ok(json!({})));
+    add_target(&svc, tmp.path(), false);
+    add_due(&svc, heartbeat());
+    svc.tick_schedules_once(now_ms()).expect("tick");
+    let run_id = run(&svc)["id"].as_str().expect("id").to_owned();
+    let report = |status: &str| {
+        svc.handle_schedule_bus_event(&json!({
+            "type": "thread-state", "threadId": "t", "status": status, "attention": "none",
+        }));
+    };
+
+    svc.set_schedule_run_resuming(&run_id, true);
+    report("working");
+    report("idle");
+    assert_eq!(run(&svc)["status"], "running");
+
+    svc.set_schedule_run_resuming(&run_id, false);
+    report("working");
+    report("idle");
+    assert_eq!(run(&svc)["status"], "succeeded");
 }
 
 #[test]

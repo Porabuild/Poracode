@@ -22,6 +22,10 @@ fn posix_loc(path: &Path) -> Value {
     json!({ "kind": "posix", "path": path.to_string_lossy() })
 }
 
+/// Ends a wait for an update that was lost. One status runs several Git
+/// commands, which queue behind every other test's, so its time says nothing.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
 fn init_git_repo(dir: &Path) {
     let run = |args: &[&str]| {
         let out = Command::new("git")
@@ -1294,10 +1298,11 @@ fn git_index_event_refreshes_search_for_force_added_files() {
     fs::write(repo.join("hidden.txt"), "hidden").unwrap();
     let (svc, bus) = make_service(tmp.path());
     let mut actor = WatcherActor::new(bus, notify::recommended_watcher(|_| {}).unwrap());
+    let (ack, _armed) = mpsc::sync_channel(1);
     actor.handle_command(WatcherCommand::WatchProject {
         project_id: "project".into(),
         location: serde_json::from_value(posix_loc(&repo)).unwrap(),
-        ack: mpsc::sync_channel(1).0,
+        ack,
     });
     let query = json!({"projectLocation": posix_loc(&repo), "query": "hidden.txt"});
     let matches = || {
@@ -1714,7 +1719,7 @@ fn watcher_reattaches_recreated_root_and_releases_it() {
     assert!(actor.registered.contains(&root));
 
     fs::rename(&root, tmp.path().join("moved")).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + HANG_GUARD;
     while actor.retry_at.is_none() {
         let event: notify::Result<Event> = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1732,7 +1737,7 @@ fn watcher_reattaches_recreated_root_and_releases_it() {
 
     let file = root.join("new.txt");
     fs::write(&file, "new").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + HANG_GUARD;
     loop {
         let event: notify::Result<Event> = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1767,6 +1772,26 @@ fn watcher_retries_failed_registration_only_while_referenced() {
     actor.sync_paths();
     assert!(actor.registered.is_empty());
     assert!(actor.retry_at.is_none());
+}
+
+#[test]
+fn a_watch_armed_after_its_caller_gave_up_reports_the_checkout() {
+    let tmp = TempDir::new().unwrap();
+    init_git_repo(tmp.path());
+    for caller_waits in [true, false] {
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let (ack, armed) = mpsc::sync_channel(1);
+        let armed = caller_waits.then_some(armed);
+        actor.handle_command(WatcherCommand::WatchProject {
+            project_id: "project".into(),
+            location: serde_json::from_value(posix_loc(tmp.path())).unwrap(),
+            ack,
+        });
+        let key = WatchTargetKey::Project("project".into());
+        assert_eq!(actor.targets[&key].pending.is_empty(), caller_waits);
+        assert_eq!(armed.is_some_and(|rx| rx.try_recv().is_ok()), caller_waits);
+    }
 }
 
 #[test]
@@ -1831,7 +1856,7 @@ fn watcher_publishes_tree_and_git_events_and_clean_shutdown() {
     assert!(!search("searchProjectFiles"));
     fs::write(repo.join("watched.txt"), "hello").unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + HANG_GUARD;
     let mut saw_tree = false;
     while Instant::now() < deadline && !saw_tree {
         if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(200))
@@ -1859,7 +1884,7 @@ fn watcher_publishes_tree_and_git_events_and_clean_shutdown() {
         .unwrap();
     assert!(out2.status.success());
 
-    let deadline2 = Instant::now() + Duration::from_secs(3);
+    let deadline2 = Instant::now() + HANG_GUARD;
     let mut saw_git = false;
     while Instant::now() < deadline2 && !saw_git {
         if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(200))
@@ -1894,7 +1919,7 @@ fn watcher_shares_live_status_until_last_remote_disconnects() {
     let (_, desktop) = bus.subscribe_v3(true);
     let interest = vec![json!({"kind":"target","projectId":"p"})];
     let next = |rx: &Receiver<BusMessage>| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG_GUARD;
         loop {
             if let BusMessage::Shared(_, e) = rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1944,14 +1969,14 @@ fn watcher_shares_live_status_until_last_remote_disconnects() {
     let local = json!({"projectId":"p","projectLocation":posix_loc(&repo)});
     svc.dispatch("gitWatchProject", &local).unwrap();
     bus.unsubscribe(&b);
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + HANG_GUARD;
     while !svc.watches.lock().unwrap().remote.is_empty() {
         assert!(Instant::now() < until);
         thread::sleep(Duration::from_millis(10));
     }
     assert!(svc.watches.lock().unwrap().registered.contains_key("p"));
     svc.dispatch("gitUnwatchProject", &local).unwrap();
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + HANG_GUARD;
     while !svc.watches.lock().unwrap().registered.is_empty() {
         assert!(Instant::now() < until);
         thread::sleep(Duration::from_millis(10));
@@ -2020,7 +2045,7 @@ fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
         move |marker: &str| {
             let _keep_watching = &fence;
             fs::write(parent.join(marker), "ready").unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + HANG_GUARD;
             loop {
                 let event = rx
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -2070,7 +2095,7 @@ fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
     // after the quiet assertion so marker writes cannot pollute it.
     fs::write(repo.join("ready.txt"), "ready").unwrap();
     fs::write(repo.join(".git/ORIG_HEAD"), "ready").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + HANG_GUARD;
     let mut tree = false;
     let mut git = false;
     while !(tree && git) {
@@ -2817,7 +2842,7 @@ fn wsl_checkpoints_leave_the_staged_changes_alone() {
         "kind": "wsl",
         "distro": distro,
         "linuxPath": linux_path,
-        "uncPath": to_wsl_unc_path(&distro, &linux_path),
+        "uncPath": location_unc_path(&distro, &linux_path),
     });
     let tmp = TempDir::new().unwrap();
     let (svc, _) = make_service(tmp.path());

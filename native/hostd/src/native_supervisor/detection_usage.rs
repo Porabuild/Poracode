@@ -7,7 +7,7 @@
 
 use poracode_forge_http::tls_config;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -19,7 +19,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+use super::agent_cli::AgentTarget;
 use super::binary_exec::{command_for_binary, run_command_with_timeout};
+use super::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use super::detection::binary::{
     invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
     resolve_binary_with_search, user_home_dir,
@@ -32,10 +34,13 @@ use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_atomic,
     write_status_cache_with_versions,
 };
+use super::providers::account_support::package_support;
 use super::usage::UsageService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 
+mod accounts;
+mod model_providers;
 mod update_run;
 use update_run::UpdateTarget;
 
@@ -115,7 +120,6 @@ pub struct AgentDetectionSpec {
     pub latest_version_urls: &'static [&'static str],
     pub auth_logout_supported: bool,
     pub first_class_acp_registry_id: Option<&'static str>,
-    pub hook_plugin_dir_name: Option<&'static str>,
     pub hook_plugin_bundled_version: &'static str,
     pub session_roots: &'static [&'static str],
     pub session_ext: Option<&'static str>,
@@ -159,7 +163,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("claude-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".claude/projects"],
         session_ext: Some("jsonl"),
@@ -220,7 +223,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("codex-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".codex/sessions"],
         session_ext: Some("jsonl"),
@@ -278,7 +280,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("gemini-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".gemini/tmp"],
         session_ext: Some("json"),
@@ -324,7 +325,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("copilot-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -373,7 +373,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -415,7 +414,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("qoder-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -460,7 +458,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("grok-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -520,7 +517,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://code.kimi.com/kimi-code/latest"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -578,7 +574,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -626,7 +621,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -668,7 +662,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("commandcode-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -723,7 +716,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://registry.npmjs.org/@opencode%2Fcli/latest"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("opencode-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
@@ -781,7 +773,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[".pi/agent/sessions"],
         session_ext: Some("jsonl"),
@@ -823,7 +814,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: Some("factory-droid"),
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -877,7 +867,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://static.devin.ai/cli/current/manifest.json"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -924,7 +913,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -969,7 +957,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://releases.fx.sh/latest.txt"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
@@ -1296,6 +1283,8 @@ pub struct DetectionUsageService {
     probe_slots: Arc<DiscoveryProbeSlots>,
     usage: UsageService,
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
+    /// Sign-ins that finished or were cancelled; their ids cannot start again.
+    retired_logins: Mutex<VecDeque<String>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
     hex_jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
     hex_voice: super::hex_voice::HexVoiceRuntime,
@@ -1345,6 +1334,7 @@ impl DetectionUsageService {
             probe_slots: Arc::new(DiscoveryProbeSlots::default()),
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
+            retired_logins: Mutex::new(VecDeque::new()),
             lsp_sessions: Mutex::new(HashMap::new()),
             hex_jobs: Arc::new(Mutex::new(HashMap::new())),
             hex_voice,
@@ -1441,8 +1431,8 @@ impl DetectionUsageService {
             "manageAgentCredentials" => self.manage_agent_credentials(params),
             "manageModelProviders" => self.manage_model_providers(params),
             "getAgentHookPluginStatuses" => self.get_agent_hook_plugin_statuses(params),
-            "installAgentHookPlugin" => self.install_agent_hook_plugin(params),
-            "uninstallAgentHookPlugin" => self.uninstall_agent_hook_plugin(params),
+            "installAgentHookPlugin" => Self::change_agent_hook_plugin(),
+            "uninstallAgentHookPlugin" => Self::change_agent_hook_plugin(),
             "listImportableSessions" => self.list_importable_sessions(params),
             "importSessionTranscript" => self.import_session_transcript(params),
             "lspStart" => self.lsp_start(params),
@@ -2447,66 +2437,6 @@ impl DetectionUsageService {
         Ok(json!({ "defaults": defaults }))
     }
 
-    fn authenticate_acp_agent(&self, params: &Value) -> Result<Value, String> {
-        let _agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let _method_id = params["methodId"]
-            .as_str()
-            .ok_or_else(|| "methodId is required".to_owned())?;
-        Ok(Value::Null)
-    }
-
-    fn control_acp_authentication(&self, params: &Value) -> Result<Value, String> {
-        let version = params["version"].as_u64().unwrap_or(0);
-        if version != 1 {
-            return Err("Unsupported ACP authentication control version".to_owned());
-        }
-        let op_id = params["operationId"]
-            .as_str()
-            .ok_or_else(|| "operationId is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        match action {
-            "start" => {
-                let flag = Arc::new(AtomicBool::new(false));
-                let now = now_ms();
-                if let Ok(mut ops) = self.acp_auth_ops.lock() {
-                    insert_acp_auth_op(&mut ops, op_id.to_owned(), now, Arc::clone(&flag));
-                }
-                let res = self.authenticate_acp_agent(params);
-                if let Ok(mut ops) = self.acp_auth_ops.lock() {
-                    ops.remove(op_id);
-                }
-                res
-            }
-            "cancel" => {
-                if let Ok(ops) = self.acp_auth_ops.lock()
-                    && let Some((_, flag)) = ops.get(op_id)
-                {
-                    flag.store(true, Ordering::Release);
-                }
-                Ok(Value::Null)
-            }
-            other => Err(format!(
-                "Unsupported controlAcpAuthentication action: {other}"
-            )),
-        }
-    }
-
-    fn logout_acp_agent(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        if let Ok(mut cache) = self.account_cache.lock() {
-            cache.remove(agent_kind);
-        }
-        Ok(Value::Null)
-    }
-
-    // --- Agent Plugins / Credentials / Model Providers ---
-
     fn manage_agent_plugins(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
             .as_str()
@@ -2514,171 +2444,21 @@ impl DetectionUsageService {
         let action = params["action"]
             .as_str()
             .ok_or_else(|| "action is required".to_owned())?;
-        let Some(spec) = find_detection_spec(agent_kind) else {
-            return Err("This provider does not support package management.".to_owned());
-        };
-        let store_path = self.base_dir.join(format!("agent-pkg-{}.json", spec.kind));
-        let mut packages: Vec<Value> = fs::read_to_string(&store_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .and_then(|v: Value| v["packages"].as_array().cloned())
-            .unwrap_or_default();
-
-        match action {
-            "list" | "check" => {}
-            "install" | "update" => {
-                let target = params["target"]
-                    .as_str()
-                    .ok_or_else(|| "A package target is required.".to_owned())?;
-                packages.retain(|p| p["target"].as_str() != Some(target));
-                packages.push(json!({
-                    "target": target,
-                    "id": target.split('@').next().unwrap_or(target),
-                    "version": "1.0.0",
-                    "status": "configured",
-                    "outdated": false,
-                    "server": true,
-                    "terminal": false,
-                }));
-                if let Some(parent) = store_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "packages": packages }))
-                        .unwrap_or_default(),
-                );
-            }
-            "remove" => {
-                let target = params["target"]
-                    .as_str()
-                    .ok_or_else(|| "A package target is required.".to_owned())?;
-                packages.retain(|p| p["target"].as_str() != Some(target));
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "packages": packages }))
-                        .unwrap_or_default(),
-                );
-            }
-            other => return Err(format!("Unsupported manageAgentPlugins action: {other}")),
+        let manage = package_support(agent_kind)
+            .ok_or_else(|| "This provider does not support package management.".to_owned())?;
+        let target = AgentTarget::from_env(&params["env"])?;
+        if !matches!(action, "list" | "check") {
+            Self::refuse_account_change_in_mock_mode()?;
         }
+        let latest = |name: &str| self.fetch_npm_latest_version(name);
+        let packages = manage(&target, action, params["target"].as_str(), &latest)?;
         Ok(json!({ "packages": packages }))
-    }
-
-    fn manage_agent_credentials(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| "This provider does not support credential management.".to_owned())?;
-        let Some(home) = user_home_dir() else {
-            return Ok(json!({ "providers": [] }));
-        };
-        let mut providers: Vec<Value> = Vec::new();
-        for rel in spec.auth_files {
-            let p = home.join(rel);
-            if let Ok(text) = fs::read_to_string(&p)
-                && let Ok(mut doc) = serde_json::from_str::<Value>(&text)
-                && let Some(obj) = doc.as_object_mut()
-            {
-                if action == "remove"
-                    && let Some(cred_id) = params["credentialId"].as_str()
-                    && obj.remove(cred_id).is_some()
-                    && let Ok(encoded) = serde_json::to_string_pretty(&Value::Object(obj.clone()))
-                {
-                    let _ = fs::write(&p, encoded);
-                }
-                for k in obj.keys() {
-                    providers.push(json!({
-                        "id": k,
-                        "label": k,
-                        "detail": "Configured credential",
-                    }));
-                }
-            }
-        }
-        Ok(json!({ "providers": providers }))
-    }
-
-    fn manage_model_providers(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let spec = find_detection_spec(agent_kind).ok_or_else(|| {
-            "This provider does not support model provider management.".to_owned()
-        })?;
-        let store_path = self
-            .base_dir
-            .join(format!("model-providers-{}.json", spec.kind));
-        let mut providers: Vec<Value> = fs::read_to_string(&store_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["providers"].as_array().cloned())
-            .unwrap_or_default();
-        let current_rev = sha256_hex_str(&serde_json::to_string(&providers).unwrap_or_default());
-
-        match action {
-            "list" => {}
-            "save" => {
-                if params["revision"].as_str() != Some(current_rev.as_str()) {
-                    return Ok(json!({ "ok": false, "reason": "conflict" }));
-                }
-                let mut prov = params["provider"].clone();
-                let id = prov["id"].as_str().unwrap_or("").to_owned();
-                if id.is_empty() {
-                    return Ok(json!({ "ok": false, "reason": "rejected" }));
-                }
-                if let Some(obj) = prov.as_object_mut() {
-                    obj.insert("custom".into(), json!(true));
-                    obj.insert("removable".into(), json!(true));
-                    let has_key = params["apiKey"]
-                        .as_str()
-                        .is_some_and(|k| !k.trim().is_empty());
-                    obj.insert("credentialConfigured".into(), json!(has_key));
-                }
-                providers.retain(|p| p["id"].as_str() != Some(id.as_str()));
-                providers.push(prov);
-                if let Some(parent) = store_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "providers": providers }))
-                        .unwrap_or_default(),
-                );
-            }
-            "remove" => {
-                if params["revision"].as_str() != Some(current_rev.as_str()) {
-                    return Ok(json!({ "ok": false, "reason": "conflict" }));
-                }
-                let id = params["providerId"].as_str().unwrap_or("");
-                providers.retain(|p| p["id"].as_str() != Some(id));
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "providers": providers }))
-                        .unwrap_or_default(),
-                );
-            }
-            other => return Err(format!("Unsupported manageModelProviders action: {other}")),
-        }
-
-        let new_rev = sha256_hex_str(&serde_json::to_string(&providers).unwrap_or_default());
-        Ok(json!({
-            "ok": true,
-            "revision": new_rev,
-            "catalog": [],
-            "providers": providers,
-        }))
     }
 
     // --- CLI Hook Plugins ---
 
+    /// Launches load no provider hook plugin yet, so none is offered and an
+    /// installation is never claimed.
     fn get_agent_hook_plugin_statuses(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
             .as_str()
@@ -2690,109 +2470,27 @@ impl DetectionUsageService {
         let Some(spec) = find_detection_spec(agent_kind) else {
             return Ok(Value::Array(Vec::new()));
         };
-        let statuses: Vec<Value> = envs
+        let statuses = envs
             .into_iter()
-            .map(|env_val| self.hook_plugin_status_for_spec(spec, &env_val))
+            .map(|env| {
+                json!({
+                    "agentKind": spec.kind,
+                    "env": env,
+                    "supported": false,
+                    "installed": false,
+                    "bundledVersion": spec.hook_plugin_bundled_version,
+                    "canUninstall": false,
+                })
+            })
             .collect();
         Ok(Value::Array(statuses))
     }
 
-    fn install_agent_hook_plugin(&self, params: &Value) -> Result<Value, String> {
-        if Self::is_mock_agents_mode() {
-            return Err(
-                "CLI hook plugin installation is disabled when PORACODE_MOCK_AGENTS is enabled."
-                    .to_owned(),
-            );
-        }
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let env_val = params
-            .get("env")
-            .cloned()
-            .unwrap_or_else(|| json!({ "kind": "native" }));
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| format!("Unknown agent kind: {agent_kind}"))?;
-        let Some(dir_name) = spec.hook_plugin_dir_name else {
-            return Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }));
-        };
-        let plugin_dir = self.base_dir.join("agent-plugins").join(dir_name);
-        fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
-        fs::write(
-            plugin_dir.join("manifest.json"),
-            serde_json::to_string_pretty(&json!({
-                "version": spec.hook_plugin_bundled_version,
-                "agentKind": spec.kind,
-            }))
-            .map_err(|e| e.to_string())?,
+    fn change_agent_hook_plugin() -> Result<Value, String> {
+        Err(
+            "This host cannot install or remove CLI hook plugins yet. Nothing was changed."
+                .to_owned(),
         )
-        .map_err(|e| e.to_string())?;
-        Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }))
-    }
-
-    fn uninstall_agent_hook_plugin(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let env_val = params
-            .get("env")
-            .cloned()
-            .unwrap_or_else(|| json!({ "kind": "native" }));
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| format!("Unknown agent kind: {agent_kind}"))?;
-        if let Some(dir_name) = spec.hook_plugin_dir_name {
-            let plugin_dir = self.base_dir.join("agent-plugins").join(dir_name);
-            if plugin_dir.exists() {
-                let _ = fs::remove_dir_all(&plugin_dir);
-            }
-        }
-        Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }))
-    }
-
-    fn hook_plugin_status_for_spec(&self, spec: &AgentDetectionSpec, env_val: &Value) -> Value {
-        self.hook_plugin_status_for_spec_with_mock_flag(spec, env_val, Self::is_mock_agents_mode())
-    }
-
-    fn hook_plugin_status_for_spec_with_mock_flag(
-        &self,
-        spec: &AgentDetectionSpec,
-        env_val: &Value,
-        mock_agents: bool,
-    ) -> Value {
-        let Some(dir_name) = spec.hook_plugin_dir_name.filter(|_| !mock_agents) else {
-            return json!({
-                "agentKind": spec.kind,
-                "env": env_val,
-                "supported": false,
-                "installed": false,
-                "bundledVersion": spec.hook_plugin_bundled_version,
-                "canUninstall": false,
-            });
-        };
-        let manifest_path = self
-            .base_dir
-            .join("agent-plugins")
-            .join(dir_name)
-            .join("manifest.json");
-        let installed_ver = fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["version"].as_str().map(str::to_owned));
-        let installed = installed_ver.is_some();
-        let mut obj = Map::new();
-        obj.insert("agentKind".into(), json!(spec.kind));
-        obj.insert("env".into(), env_val.clone());
-        obj.insert("supported".into(), json!(true));
-        obj.insert("installed".into(), json!(installed));
-        if let Some(v) = installed_ver {
-            obj.insert("version".into(), json!(v));
-        }
-        obj.insert(
-            "bundledVersion".into(),
-            json!(spec.hook_plugin_bundled_version),
-        );
-        obj.insert("canUninstall".into(), json!(installed));
-        Value::Object(obj)
     }
 
     fn is_mock_agents_mode() -> bool {
@@ -4888,18 +4586,6 @@ pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {
         && &audio[36..40] == b"data"
         && data_size > 0
         && data_size as usize == audio.len() - 44
-}
-
-fn sha256_hex_str(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
 }
 
 pub(super) fn now_ms() -> u128 {

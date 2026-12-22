@@ -296,6 +296,30 @@ fn delegate(
     }
 }
 
+/// Give `command` this terminal and return its exit code.
+///
+/// On Unix it replaces this process. On Windows it stays in this console's
+/// Ctrl+C group, and this process only waits for it.
+pub(crate) fn run_in_foreground(mut command: Command) -> i32 {
+    #[cfg(unix)]
+    let result = {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec())
+    };
+    #[cfg(windows)]
+    let result = windows_console::install().and_then(|()| command.status());
+    match result {
+        Ok(status) => exit_code(status),
+        Err(error) => {
+            eprintln!(
+                "poracode-cli: could not run {}: {error}",
+                command.get_program().to_string_lossy()
+            );
+            1
+        }
+    }
+}
+
 fn exit_code(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
         return code;

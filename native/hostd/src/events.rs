@@ -248,6 +248,7 @@ pub struct EventBus {
     inner: Mutex<Inner>,
     pub(crate) browser: crate::ws::BrowserWatches,
     pub(crate) relay: crate::cross_host::ReadRelay,
+    pub(crate) terminals: Arc<crate::ws::TerminalDeliveries>,
 }
 
 impl Default for EventBus {
@@ -262,6 +263,7 @@ impl EventBus {
         EventBus {
             browser: Default::default(),
             relay: Default::default(),
+            terminals: Default::default(),
             git: Default::default(),
             inner: Mutex::new(Inner {
                 epoch: uuid::Uuid::new_v4().to_string(),
@@ -387,6 +389,11 @@ impl EventBus {
             for wake in wakes {
                 wake();
             }
+        }
+        match (event["type"].as_str(), event["threadId"].as_str()) {
+            (Some("thread-output"), _) => self.terminals.observe(&event),
+            (Some("thread-reset" | "thread-exited"), Some(id)) => self.terminals.forget(id),
+            _ => {}
         }
         let mut inner = self.lock();
         let event_type = event.get("type").and_then(Value::as_str);

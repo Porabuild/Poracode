@@ -1,5 +1,6 @@
 //! Turns, prompts and attachments.
 
+use super::super::providers::Composer;
 use super::*;
 
 impl ThreadSessionService {
@@ -30,6 +31,8 @@ impl ThreadSessionService {
             has_pending_steer,
             pty_handle,
             structured_handle,
+            provider_id,
+            interrupting,
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let starting = guard.pending_starts.contains_key(thread_id);
@@ -62,20 +65,28 @@ impl ThreadSessionService {
                     .as_ref()
                     .and_then(TerminalRuntimeState::input),
                 session.structured_handle.clone(),
+                session.provider_id.clone(),
+                session.interrupting.is_some(),
             )
         };
 
+        let segments = self.inner.skill_segments(thread_id, segments);
         let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let client_context = payload.get("clientContext").filter(|v| v.is_object());
 
         if presentation == PresentationMode::Terminal {
             let pty = pty_handle
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?;
-            let mut to_send = formatted;
-            if !to_send.ends_with('\r') && !to_send.ends_with('\n') {
-                to_send.push('\r');
-            }
-            return pty.write_input(to_send.as_bytes()).map_err(Into::into);
+            let composer = super::super::providers::terminal_provider(&provider_id)
+                .map_or(&Composer::DEFAULT, |terminal| &terminal.composer);
+            let (formatted, _) =
+                self.inner
+                    .agent_input(thread_id, &formatted, segments.as_ref())?;
+            return pty
+                .submit(composer, &formatted, attachment_count(segments.as_ref()))
+                .map_err(Into::into);
         }
+        self.inner.expect_model_switch(thread_id, payload);
 
         let handle = structured_handle
             .ok_or_else(|| format!("Thread {thread_id} has no live structured session."))?;
@@ -102,31 +113,40 @@ impl ThreadSessionService {
             {
                 return Ok(());
             }
+            let user_item_id = payload
+                .get("userMessageItemId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
             if let Some(turn_id) = active_turn_id.as_deref()
-                && handle
-                    .steer_segmented_turn(turn_id, &formatted, Some(&config), segments.as_ref())
-                    .is_ok()
+                && self.inner.try_native_steer(
+                    thread_id,
+                    &handle,
+                    turn_id,
+                    &formatted,
+                    segments.as_ref(),
+                    &config,
+                    client_context,
+                    &user_item_id,
+                )
             {
                 return Ok(());
             }
-            let user_item_id = payload
-                .get("userMessageItemId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
             self.stage_pending_steer_slot(
                 thread_id,
                 generation,
                 formatted,
                 segments,
                 config,
+                client_context.cloned(),
                 user_item_id,
             )?;
-            let _ = handle.interrupt(active_turn_id.as_deref());
+            self.inner
+                .interrupt_for_steer(thread_id, &handle, active_turn_id.as_deref());
             return Ok(());
         }
 
-        if has_pending_steer {
+        if has_pending_steer || interrupting {
             let user_item_id = payload
                 .get("userMessageItemId")
                 .and_then(Value::as_str)
@@ -138,6 +158,7 @@ impl ThreadSessionService {
                 formatted,
                 segments,
                 config,
+                client_context.cloned(),
                 user_item_id,
             )?;
             self.inner.maybe_drain_pending_steer(thread_id);
@@ -160,6 +181,7 @@ impl ThreadSessionService {
             &formatted,
             segments.as_ref(),
             &config,
+            client_context,
             user_item_id.as_deref(),
             automatic,
             false,
@@ -176,6 +198,7 @@ impl ThreadSessionService {
         prompt: &str,
         segments: Option<&Value>,
         config: &Value,
+        client_context: Option<&Value>,
         user_item_id: Option<&str>,
         automatic: bool,
         is_steer_drain: bool,
@@ -243,37 +266,13 @@ impl ThreadSessionService {
         let item_id = user_item_id
             .map(str::to_owned)
             .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
-        let content_blocks = build_user_message_blocks(prompt, segments);
-        let mut msg_payload = Map::new();
-        msg_payload.insert("content".to_owned(), Value::Array(content_blocks));
-        if let Some(model) = config.get("model").and_then(Value::as_str)
-            && !model.is_empty()
-        {
-            msg_payload.insert("model".to_owned(), json!(model));
-        }
-        if automatic {
-            msg_payload.insert("automatic".to_owned(), json!(true));
-        }
-        let msg_payload_val = Value::Object(msg_payload);
-
-        self.inner.emit_runtime_event(
+        self.inner.emit_user_message(
             thread_id,
-            json!({
-                "type": "item.started",
-                "threadId": thread_id,
-                "itemId": item_id,
-                "itemType": "user_message",
-                "payload": msg_payload_val,
-            }),
-        );
-        self.inner.emit_runtime_event(
-            thread_id,
-            json!({
-                "type": "item.completed",
-                "threadId": thread_id,
-                "itemId": item_id,
-                "payload": msg_payload_val,
-            }),
+            &item_id,
+            prompt,
+            segments,
+            config.get("model").and_then(Value::as_str),
+            automatic,
         );
         self.inner.publish_thread_state(&state_event);
 
@@ -285,36 +284,24 @@ impl ThreadSessionService {
             }));
         }
 
-        if let Err(err) = self
-            .inner
-            .start_structured_turn(&handle, thread_id, turn_id, prompt, config, segments)
-        {
-            let revert_event = {
-                let mut guard = lock_unpoisoned(&self.inner.state);
-                if let Some(session) = guard.sessions.get_mut(thread_id)
-                    && session.generation == generation
-                {
-                    if session.active_turn_id.as_deref() == Some(turn_id) {
-                        session.active_turn_id = None;
-                    }
-                    session.status = ThreadStatus::Error;
-                    session.attention = ThreadAttention::Error;
-                    session.error_message = Some(err.clone());
-                    let _ = self.inner.sessions_registry.update_state(
-                        thread_id,
-                        generation,
-                        ThreadStatus::Error,
-                        ThreadAttention::Error,
-                        now_ms(),
-                    );
-                    Some(session.thread_state_event(false))
-                } else {
-                    None
-                }
-            };
-            if let Some(ev) = revert_event {
-                self.inner.publish_thread_state(&ev);
-            }
+        let mut input = turn_prep::prepare(prompt, segments, client_context);
+        let handoff = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .get_mut(thread_id)
+            .and_then(|session| session.handoff_note.take());
+        if let Some(note) = handoff {
+            input.append_unless_command(&note);
+        }
+        if let Err(err) = self.inner.start_structured_turn(
+            &handle,
+            thread_id,
+            turn_id,
+            &input.prompt,
+            config,
+            input.segments.as_ref(),
+        ) {
+            self.inner
+                .mark_turn_dispatch_failed(thread_id, generation, turn_id, &err);
             return Err(err);
         }
 
@@ -354,7 +341,11 @@ impl ThreadSessionService {
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?
         };
 
-        let formatted = format_prompt_from_segments(segments, prompt);
+        let segments = self.inner.skill_segments(thread_id, segments.cloned());
+        let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let (formatted, _) = self
+            .inner
+            .agent_input(thread_id, &formatted, segments.as_ref())?;
         let single_line = collapse_to_single_line(&formatted);
         if single_line.is_empty() {
             return Ok(());
@@ -375,18 +366,20 @@ impl ThreadSessionService {
             settled_state_event,
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
-            let queue_ev = if let Some(q) = guard.follow_up_queues.get_mut(thread_id)
-                && !q.paused
+            let queue_ev = guard.pause_follow_ups(thread_id);
+            if guard.pending_starts.contains_key(thread_id)
+                && guard.sessions.get(thread_id).is_none_or(|session| {
+                    session.presentation_mode == PresentationMode::Gui
+                        && session.active_turn_id.is_none()
+                })
             {
-                q.paused = true;
-                Some(json!({
-                    "type": "thread-follow-up-queue",
-                    "threadId": thread_id,
-                    "queue": q.to_wire(),
-                }))
-            } else {
-                None
-            };
+                guard.stopped_starts.insert(thread_id.to_owned());
+                drop(guard);
+                if let Some(qev) = queue_ev {
+                    self.inner.events.publish(qev);
+                }
+                return Ok(());
+            }
 
             let Some(session) = guard.sessions.get_mut(thread_id) else {
                 drop(guard);
@@ -421,6 +414,9 @@ impl ThreadSessionService {
                 session.status,
                 ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
             ) {
+                if structured.is_some() {
+                    session.interrupting = Some(stop::PendingInterrupt::new(active_turn.clone()));
+                }
                 session.status = ThreadStatus::Idle;
                 session.attention = ThreadAttention::None;
                 let _ = self.inner.sessions_registry.update_state(
@@ -457,11 +453,19 @@ impl ThreadSessionService {
             self.inner.publish_thread_state(&ev);
         }
 
-        let _ = generation;
         if let Some(handle) = structured_handle {
-            handle.interrupt(active_turn_id.as_deref())?;
+            if handle.stop_retires_session() {
+                self.inner.close_stopped_session(thread_id, generation);
+                return Ok(());
+            }
+            self.inner.watch_interrupt(thread_id);
+            if let Err(error) = handle.interrupt(active_turn_id.as_deref()) {
+                self.inner.forget_interrupt(thread_id);
+                return Err(error);
+            }
         } else if let Some(pty) = pty_handle {
             pty.write_input(b"\x03")?;
+            self.inner.watch_terminal_interrupt(thread_id);
         }
         Ok(())
     }
@@ -591,6 +595,9 @@ impl ThreadSessionInner {
         config: &Value,
         segments: Option<&Value>,
     ) -> Result<(), String> {
+        let (prompt, segments) = self.with_inline_skills(thread_id, prompt, segments);
+        let (prompt, segments) = self.agent_input(thread_id, &prompt, segments.as_ref())?;
+        let (prompt, segments) = (prompt.as_str(), segments.as_ref());
         if matches!(
             handle.lane(),
             RuntimeLane::OpenCodeHttpSse | RuntimeLane::ClaudeStreamJson | RuntimeLane::NodeSidecar
@@ -610,7 +617,7 @@ impl ThreadSessionInner {
             };
             let stale = || "Session changed before MCP refresh.".to_owned();
             let mut mcp = LaunchMcp::default();
-            let (scope, title, policies) = {
+            let (scope, title, policies, launched_in_wsl) = {
                 let mut state = lock_unpoisoned(&self.state);
                 let session = state
                     .sessions
@@ -687,9 +694,55 @@ impl ThreadSessionInner {
                     scope,
                     session.mcp_title.clone(),
                     (disabled, session.disabled_built_in_mcp_tools.clone()),
+                    session.wsl_launch,
                 )
             };
-            let mut servers = self.resolve_mcp_servers(&settings, thread_id, config, scope)?;
+            // A chat in a distribution runs on without servers it cannot be
+            // given, and says so when that set changes.
+            let mut servers = if scope == McpScope::WslUnsupported && launched_in_wsl {
+                let names = self.saved_mcp_names(&settings, thread_id, config)?;
+                let unreported = lock_unpoisoned(&self.state)
+                    .sessions
+                    .get_mut(thread_id)
+                    .filter(current)
+                    .map(|session| {
+                        let changed = session.omitted_mcp != names;
+                        session.omitted_mcp.clone_from(&names);
+                        (changed && !names.is_empty()).then(|| session.agent_kind.clone())
+                    })
+                    .ok_or_else(stale)?;
+                if let Some(agent) = unreported {
+                    let message = super::super::providers::unreachable_in_wsl(&agent, &names, "");
+                    self.emit_runtime_event(
+                        thread_id,
+                        json!({"type":"warning", "threadId":thread_id, "message":message}),
+                    );
+                }
+                Vec::new()
+            } else {
+                let mut locked = Vec::new();
+                let servers =
+                    self.resolve_mcp_servers(&settings, thread_id, config, scope, &mut locked)?;
+                let unreported = {
+                    let mut state = lock_unpoisoned(&self.state);
+                    let session = state
+                        .sessions
+                        .get_mut(thread_id)
+                        .filter(current)
+                        .ok_or_else(stale)?;
+                    let changed = session.omitted_mcp != locked;
+                    session.omitted_mcp.clone_from(&locked);
+                    changed && !locked.is_empty()
+                };
+                if unreported {
+                    let message = super::launch_mcp::locked_secret_warning(&locked);
+                    self.emit_runtime_event(
+                        thread_id,
+                        json!({"type":"warning", "threadId":thread_id, "message":message}),
+                    );
+                }
+                servers
+            };
             if scope == McpScope::Local {
                 super::super::user_mcp::prepare_relays(&mut servers, handle.lane())?;
             }
@@ -721,7 +774,14 @@ impl ThreadSessionInner {
                     session.computer_use_access = mcp.access;
                 }
             }
-            return handle.start_mcp_turn(turn_id, prompt, config, &servers, &mcp.builtins);
+            return handle.start_mcp_turn(
+                turn_id,
+                prompt,
+                config,
+                &servers,
+                &mcp.builtins,
+                segments,
+            );
         }
         handle.start_segmented_turn(turn_id, prompt, Some(config), segments)
     }
@@ -754,22 +814,14 @@ impl ThreadSessionInner {
         let item_id = user_item_id
             .map(str::to_owned)
             .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
-        let mut payload = json!({"content": build_user_message_blocks(prompt, segments)});
-        if let Some(model) = config.get("model").and_then(Value::as_str)
-            && !model.is_empty()
-        {
-            payload["model"] = json!(model);
-        }
-        self.emit_runtime_event(
+        self.emit_user_message(
             thread_id,
-            json!({
-                "type": "item.started", "threadId": thread_id, "itemId": item_id,
-                "itemType": "user_message", "payload": payload,
-            }),
+            &item_id,
+            prompt,
+            segments,
+            config.get("model").and_then(Value::as_str),
+            false,
         );
-        self.emit_runtime_event(thread_id, json!({
-            "type": "item.completed", "threadId": thread_id, "itemId": item_id, "payload": payload,
-        }));
         let error = if action == "compact" && active {
             Some("Codex can't compact the conversation while a turn is running. Send /compact again once it finishes.".to_owned())
         } else if action == "view" {
@@ -792,6 +844,7 @@ impl ThreadSessionInner {
                     "type": "error", "threadId": thread_id, "message": error,
                 }),
             );
+            self.pause_follow_ups(thread_id);
         }
         Some(wait_for_turn)
     }
@@ -810,6 +863,14 @@ pub(super) fn has_attachment_segment(segments: Option<&Value>) -> bool {
     segments.and_then(Value::as_array).is_some_and(|arr| {
         arr.iter()
             .any(|seg| seg.get("kind").and_then(Value::as_str) == Some("attachment"))
+    })
+}
+
+pub(super) fn attachment_count(segments: Option<&Value>) -> usize {
+    segments.and_then(Value::as_array).map_or(0, |arr| {
+        arr.iter()
+            .filter(|seg| seg.get("kind").and_then(Value::as_str) == Some("attachment"))
+            .count()
     })
 }
 
@@ -834,11 +895,17 @@ pub(crate) fn format_prompt_from_segments(
         return fallback_prompt.to_owned();
     }
     let mut out = String::new();
+    let mut after_attachment = false;
     for seg in arr {
         let kind = seg.get("kind").and_then(Value::as_str).unwrap_or("");
+        let follows_attachment = std::mem::replace(&mut after_attachment, kind == "attachment");
         match kind {
             "text" => {
                 if let Some(content) = seg.get("content").and_then(Value::as_str) {
+                    // Without a space the text would become part of the path.
+                    if follows_attachment && !content.starts_with(char::is_whitespace) {
+                        out.push(' ');
+                    }
                     out.push_str(content);
                 }
             }

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use poracode_supervisor::RuntimeLane;
+use poracode_supervisor::acp_client::McpServer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
@@ -25,6 +26,50 @@ pub enum McpApprovalMode {
 }
 
 impl UserMcpServer {
+    /// A built-in server in the shape of a saved one.
+    pub(super) fn from_builtin(server: &McpServer) -> Self {
+        let (name, transport) = match server {
+            McpServer::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => (
+                name,
+                UserMcpTransport::Stdio {
+                    command: command.clone(),
+                    args: args.clone(),
+                    env: env
+                        .iter()
+                        .map(|entry| (entry.name.clone(), entry.value.clone()))
+                        .collect(),
+                    cwd: None,
+                },
+            ),
+            McpServer::Http { name, url, headers } | McpServer::Sse { name, url, headers } => {
+                let url = url.clone();
+                let headers = headers
+                    .iter()
+                    .map(|entry| (entry.name.clone(), entry.value.clone()))
+                    .collect();
+                let transport = if matches!(server, McpServer::Http { .. }) {
+                    UserMcpTransport::Http { url, headers }
+                } else {
+                    UserMcpTransport::Sse { url, headers }
+                };
+                (name, transport)
+            }
+        };
+        Self {
+            id: name.clone(),
+            name: name.clone(),
+            timeout_ms: 30_000,
+            disabled_tools: Vec::new(),
+            approval_mode: None,
+            transport,
+        }
+    }
+
     pub(super) fn settings_name(&self) -> String {
         let normalized = self.name.replace('.', "_");
         let normalized = normalized.trim_matches('_');
@@ -331,11 +376,13 @@ pub(crate) fn resolve(
 }
 
 /// Open sealed environment values and headers. A server whose secret cannot be
-/// opened is left out, so it never receives the stored ciphertext.
+/// opened is left out, so it never receives the stored ciphertext, and its name
+/// is returned.
 pub(super) fn open_secrets(
     secrets: &crate::secret_keyring::SecretKeyring,
     servers: &mut Vec<UserMcpServer>,
-) {
+) -> Vec<String> {
+    let mut locked = Vec::new();
     servers.retain_mut(|server| {
         let values = match &mut server.transport {
             UserMcpTransport::Stdio { env, .. } => env,
@@ -350,10 +397,12 @@ pub(super) fn open_secrets(
                     "[hostd] MCP server {} was not started: {error}",
                     server.name
                 );
+                locked.push(server.name.clone());
                 false
             }
         }
     });
+    locked
 }
 
 pub(super) fn apply_cached_tokens(service: &super::mcp::McpService, servers: &mut [UserMcpServer]) {
@@ -574,7 +623,7 @@ mod tests {
         let service = super::super::mcp::McpService::new(dir.path().to_path_buf(), db, events);
         fs::write(
             dir.path().join("mcp-oauth.json"),
-            r#"{"version":1,"servers":{"https://example.test/mcp":{"accessToken":"cached","savedAtMs":1},"https://example.test/expired":{"accessToken":"expired","savedAtMs":1,"expiresAtMs":1}}}"#,
+            r#"{"version":1,"servers":{"https://example.test/mcp":{"accessToken":"cached","tokenEndpoint":"https://example.test/token","savedAtMs":1},"https://example.test/expired":{"accessToken":"expired","tokenEndpoint":"https://example.test/token","savedAtMs":1,"expiresAtMs":1}}}"#,
         )
         .expect("write synthetic OAuth store");
         let servers = [

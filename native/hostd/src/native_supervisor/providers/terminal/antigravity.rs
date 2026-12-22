@@ -1,0 +1,184 @@
+use super::session::{entries, name, read_prefix};
+use super::{
+    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule,
+    status::approval, status::idle, status::reply, status::working,
+};
+
+pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
+    argv,
+    session_ids: SessionIds::Stored(SessionStore { list, claim }),
+    invalid_resume: &[
+        "conversationnotfound",
+        "invalidconversation",
+        "nosuchconversation",
+    ],
+    attach: None,
+    executable: None,
+    wsl_env: None,
+    status: TerminalStatus {
+        rules: STATUS,
+        ..TerminalStatus::NONE
+    },
+    takes_hooks: false,
+    launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
+    composer: Composer::DEFAULT,
+};
+
+/// Display names saved by older builds, with the slug `--model` expects.
+const KNOWN_MODELS: [(&str, &str); 6] = [
+    ("Gemini 3.6 Flash", "gemini-3.6-flash"),
+    ("Gemini 3.5 Flash", "gemini-3.5-flash"),
+    ("Gemini 3.1 Pro", "gemini-3.1-pro"),
+    ("Claude Sonnet 4.6", "claude-sonnet-4-6"),
+    ("Claude Opus 4.6", "claude-opus-4-6-thinking"),
+    ("GPT-OSS 120B", "gpt-oss-120b"),
+];
+
+fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
+    let mut launch = TerminalArgv::default();
+    if let TerminalSession::Resume(id) = request.session {
+        launch.push(&["--conversation", id]);
+    } else if !request.home_scope {
+        // Keeps the file tools inside the selected project.
+        launch.push(&["--new-project"]);
+    }
+    model_args(&mut launch, request);
+    let mode = if request.plan_mode() {
+        Some("plan")
+    } else {
+        request
+            .approval_policy()
+            .filter(|policy| matches!(*policy, "accept-edits" | "auto"))
+    };
+    launch.flag("--mode", mode);
+    if matches!(request.approval_policy(), Some("never" | "yolo")) {
+        launch.push(&["--dangerously-skip-permissions"]);
+    }
+    if request.config["sandboxMode"] == "sandbox" {
+        launch.push(&["--sandbox"]);
+    }
+    launch
+}
+
+fn model_args(launch: &mut TerminalArgv, request: &TerminalLaunchRequest<'_>) {
+    let saved = request.model().filter(|model| *model != "auto");
+    // Older rows carry the effort inside the model as `Name (Effort)`.
+    let (model, saved_effort) = match saved.and_then(split_effort) {
+        Some((model, effort)) => (Some(model), Some(effort)),
+        None => (saved, None),
+    };
+    let effort = request.effort().or(saved_effort);
+    let slug = model.map(|model| {
+        KNOWN_MODELS
+            .iter()
+            .find(|(name, _)| *name == model)
+            .map_or_else(|| slugify(model), |(_, slug)| (*slug).to_owned())
+    });
+    launch.flag("--model", slug.as_deref());
+    // "Thinking" is a name suffix of the Claude models, not an `--effort` value.
+    let effort = effort
+        .filter(|effort| !effort.eq_ignore_ascii_case("thinking"))
+        .map(slugify);
+    launch.flag("--effort", effort.as_deref());
+}
+
+fn split_effort(model: &str) -> Option<(&str, &str)> {
+    let (name, effort) = model.trim().strip_suffix(')')?.rsplit_once(" (")?;
+    Some((name.trim(), effort.trim()))
+}
+
+fn slugify(value: &str) -> String {
+    value
+        .to_ascii_lowercase()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_'))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// One `.db` or `.pb` file per conversation.
+fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
+    let Some(home) = scope.home() else {
+        return Ok(Vec::new());
+    };
+    let mut conversations = entries(&home.join(".gemini/antigravity-cli/conversations"))?;
+    conversations.retain(|entry| {
+        let name = name(&entry.path);
+        name.ends_with(".db") || name.ends_with(".pb")
+    });
+    Ok(conversations)
+}
+
+/// The conversation records its project as a `file://` URI. Fresh writes may
+/// still be in the write-ahead log.
+fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
+    let mut wal = session.path.clone().into_os_string();
+    wal.push("-wal");
+    let workspace = [session.path.clone(), wal.into()]
+        .iter()
+        .find_map(|file| workspace_uri(&read_prefix(file, 8 << 20)?))?;
+    // `file:///C:/x` leaves `/C:/x`.
+    let path = workspace
+        .strip_prefix('/')
+        .filter(|path| path.as_bytes().get(1) == Some(&b':'))
+        .unwrap_or(&workspace);
+    let id = name(&session.path).rsplit_once('.')?.0;
+    scope.is_cwd(path).then(|| id.to_owned())
+}
+
+/// The URI is a protobuf string, so its length precedes it. That tells the
+/// workspace field apart from a URI quoted in the conversation.
+fn workspace_uri(bytes: &[u8]) -> Option<String> {
+    const SCHEME: &[u8] = b"file://";
+    let mut unframed = None;
+    for start in 0..bytes.len().saturating_sub(SCHEME.len()) {
+        if !bytes[start..].starts_with(SCHEME) {
+            continue;
+        }
+        let length = bytes[start..]
+            .iter()
+            .take_while(|byte| (0x20..=0x7e).contains(*byte))
+            .count();
+        let value = String::from_utf8_lossy(&bytes[start + SCHEME.len()..start + length]);
+        let framed = if length < 0x80 {
+            bytes[..start].ends_with(&[0x0a, length as u8])
+        } else {
+            let low = (length & 0x7f) as u8 | 0x80;
+            bytes[..start].ends_with(&[0x0a, low, (length >> 7) as u8])
+        };
+        if framed {
+            return Some(value.into_owned());
+        }
+        unframed.get_or_insert_with(|| value.into_owned());
+    }
+    unframed
+}
+
+const STATUS: &[StatusRule] = &[
+    reply(
+        "antigravity-action-required",
+        40,
+        r"(?i)✋\s+Action Required",
+    ),
+    reply("antigravity-needs-reply-select", 40, "(?i)Enter to select"),
+    approval(
+        "antigravity-needs-approval",
+        40,
+        r"(?i)\[y/n\]|\(y/N\)|Allow\s+.*\?|Do you want to proceed|Continue\?",
+    ),
+    working(
+        "antigravity-working-spinner",
+        30,
+        r"^[^\S\r\n]*[⣷⣯⣟⡿⢿⣻⣽⣾](?:\s|$)",
+    ),
+    working(
+        "antigravity-working-label",
+        30,
+        r"(?i)✦\s+Working|⚙\s+Working",
+    ),
+    working("antigravity-working-cancel", 30, r"(?i)\(esc to cancel"),
+    idle("antigravity-idle-ready", 10, r"(?i)◇\s+Ready"),
+    idle("antigravity-idle-prompt", 5, r"^\s*>\s*$"),
+    idle("antigravity-idle-shortcuts", 5, r"(?i)\?\s+for shortcuts"),
+];

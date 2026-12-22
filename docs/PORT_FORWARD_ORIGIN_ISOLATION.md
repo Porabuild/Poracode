@@ -9,10 +9,12 @@ origin. Child origins require a configured wildcard HTTPS base
 forwarding is disabled and raw TCP forwards keep working. The legacy shared
 `lc_forward` and `lc_relay` cookies are only stripped, never minted.
 
-Code: `src/host/remote/portForward/forwardOrigin*.ts`,
-`src/host/remote/server/forwardOriginDispatch.ts`,
-`src/server/relay/relayForwardOrigins.test.ts`, and the end-to-end two-host
-probe `src/server/relay/forwardOriginTwoHostProbe.test.ts`. The rest of this
+Code: `native/hostd/src/{forward_auth,forward_http}.rs`,
+`native/hostd/src/relay_client/forward_ws.rs` and
+`native/relay-server/src/forward.rs`. Tests:
+`native/hostd/tests/forward_browser.rs` and
+`native/relay-server/tests/relay_loopback.rs`. Gap: the two-host probe was
+deleted with the TypeScript host and has no Rust replacement. The rest of this
 document records the original failures and the rationale behind the design.
 
 ## Original failures
@@ -97,8 +99,8 @@ approach is accepted as full remediation.
 - Deployment validation for actual wildcard DNS/TLS and proxy behavior; local
   Host-header tests alone are not evidence that production routing is ready.
 
-The two-host probe covers the first item in Node with a per-origin cookie jar.
-The storage and service-worker isolation probes, web/iOS/Android checks against
+The former Node two-host probe covered the first item with a per-origin cookie
+jar; it is history. The storage and service-worker isolation probes, web/iOS/Android checks against
 older hosts, and validation against a real wildcard DNS/TLS deployment remain
 open and are tracked in `docs/BACKLOG.md`.
 

@@ -81,94 +81,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         ),
         // Direct hot-path tools (matching DIRECT_TOOL_NAMES)
         tool(
-            "get_current_thread",
-            "threads",
-            "Get the calling thread's metadata.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "list_threads",
-            "threads",
-            "List threads, optionally filtered by projectId.",
-            true,
-            true,
-            json!({"type":"object","properties":{"projectId":{"type":"string"}}}),
-        ),
-        tool(
-            "get_thread",
-            "threads",
-            "Get one thread by id.",
-            true,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "read_thread",
-            "threads",
-            "Read local history or a bounded page from a granted cross-host thread mention.",
-            true,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"before":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":500,"maximum":10000}}}),
-        ),
-        tool(
-            "create_thread",
-            "threads",
-            "Create and launch a new thread.",
-            false,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "send_to_thread",
-            "threads",
-            "Send input to a running thread.",
-            false,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "wait_for_thread",
-            "threads",
-            "Wait for a thread turn to finish.",
-            true,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "update_thread",
-            "threads",
-            "Update thread metadata (title/done/starred/archived).",
-            false,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "stop_thread",
-            "threads",
-            "Interrupt a running thread.",
-            false,
-            true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "list_terminals",
-            "terminals",
-            "List integrated terminal panes.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "read_terminal",
-            "terminals",
-            "Read integrated terminal scrollback.",
-            true,
-            true,
-            json!({"type":"object","required":["terminalId"],"properties":{"terminalId":{"type":"string"}}}),
-        ),
-        tool(
             "search",
             "settings",
             "Search across the app. 'threads' matches titles; 'messages' searches saved user text and final assistant replies, including archived and unopened chats (excludes delegated threads and subagent/tool/reasoning content). 'projects' matches names/paths; 'files' requires projectId. 'all' includes titles, messages, projects and optional files. Message pages contain excerpts and threadId/itemId, at most 50 hits; pass their nextCursor with the same query/filter and scope 'messages' or 'all'. A cursor returns only messages, without repeating other search results. indexing=true means saved text is still being indexed; repeat the first page to finish indexing.",
@@ -186,62 +98,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
                     "includeArchived": { "type": "boolean" },
                 },
             }),
-        ),
-        tool(
-            "git_status",
-            "git",
-            "Read git status for a project or worktree.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "git_diff",
-            "git",
-            "Read git diff for a project or worktree.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "git_stage",
-            "git",
-            "Stage paths in git.",
-            false,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "git_commit",
-            "git",
-            "Create a git commit.",
-            false,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "git_sync",
-            "git",
-            "Sync git branch with upstream.",
-            false,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "gh_list_prs",
-            "reviews",
-            "List pull requests.",
-            true,
-            true,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "gh_get_pr",
-            "reviews",
-            "Get pull request details.",
-            true,
-            true,
-            json!({"type":"object"}),
         ),
         // Extended operations discovered via poracode_discover
         tool(
@@ -263,7 +119,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         tool(
             "get_app_info",
             "settings",
-            "Read host version and platform metadata.",
+            "Read-only overview of the running Poracode app: version, platform, UI locale setting, project and thread counts, and this MCP server's name and version.",
             true,
             false,
             json!({"type":"object"}),
@@ -292,49 +148,33 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             false,
             json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
         ),
-        tool(
-            "read_thread_history",
-            "threads",
-            "Read thread history.",
-            true,
-            false,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "steer_thread",
-            "threads",
-            "Set pending steer input on a thread.",
-            false,
-            false,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "thread_goal",
-            "threads",
-            "Set or clear a thread goal.",
-            false,
-            false,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "reopen_thread",
-            "threads",
-            "Ensure a thread runtime is running.",
-            false,
-            false,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
-        ),
-        tool(
-            "pr_watch",
-            "schedules",
-            "List, upsert, or delete PR watches.",
-            false,
-            false,
-            json!({"type":"object"}),
-        ),
     ];
+    tools.extend(threads::specs());
+    tools.extend(thread_runtime::specs());
+    tools.extend(thread_launch::specs());
+    tools.extend(thread_lifecycle::specs());
+    tools.extend(catalog_order::specs());
+    tools.extend(git::specs());
+    tools.extend(git_remote::specs());
+    tools.extend(worktrees::specs());
+    tools.extend(git_text::specs());
+    tools.extend(files::specs());
+    tools.extend(terminals::specs());
+    tools.extend(workspaces::specs());
+    tools.extend(experiments::specs());
     tools.extend(projects::specs());
+    tools.extend(mcp_servers::specs());
+    tools.extend(plugins::specs());
+    tools.extend(skills::specs());
+    tools.extend(agents::specs());
+    tools.extend(provider_installation::specs());
+    tools.extend(provider_profiles::specs());
+    tools.extend(provider_auth::specs());
+    tools.extend(provider_settings::specs());
+    tools.extend(desktop::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());
+    tools.extend(reviews::specs());
+    tools.extend(pr_watches::specs());
     tools
 }

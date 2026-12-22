@@ -111,7 +111,7 @@ fn close_interrupts_a_saturated_writer() {
     let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
     let (_peer, _) = listener.accept().expect("accept");
     socket.set_nonblocking(true).expect("nonblocking");
-    let mut fill = socket.try_clone().expect("clone");
+    let mut fill = socket.try_clone_private().expect("clone");
     let data = [0u8; 65536];
     loop {
         match fill.write(&data) {
@@ -123,7 +123,9 @@ fn close_interrupts_a_saturated_writer() {
     }
     let wake = Arc::new(crate::ws::WsWake::new().expect("wake"));
     let writer = Arc::new(Mutex::new(RelayTransport::Woken(
-        Box::new(RelayTransport::Plain(socket.try_clone().expect("clone"))),
+        Box::new(RelayTransport::Plain(
+            socket.try_clone_private().expect("clone"),
+        )),
         Arc::clone(&wake),
     )));
     let worker_writer = Arc::clone(&writer);
@@ -175,7 +177,7 @@ fn control_heartbeat_closes_a_half_open_link_after_a_missing_pong() {
         .expect("timeout");
     socket.set_nonblocking(true).expect("nonblocking");
     let writer = Arc::new(Mutex::new(RelayTransport::Plain(
-        socket.try_clone().expect("clone"),
+        socket.try_clone_private().expect("clone"),
     )));
     let wake = Arc::new(crate::ws::WsWake::new().expect("wake"));
     let mut reader = FrameReader::new(RelayTransport::Plain(socket));

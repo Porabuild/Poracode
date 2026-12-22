@@ -32,7 +32,7 @@ impl ProjectLocation {
         match self {
             Self::Wsl { distro, .. } if absolute.starts_with('/') => PathBuf::from(
                 wsl_drvf_to_windows_path(absolute)
-                    .unwrap_or_else(|| to_wsl_unc_path(distro, absolute)),
+                    .unwrap_or_else(|| location_unc_path(distro, absolute)),
             ),
             _ => PathBuf::from(absolute),
         }
@@ -78,7 +78,7 @@ impl ProjectLocation {
             } => Self::Wsl {
                 distro: distro.clone(),
                 linux_path: worktree_path.to_owned(),
-                unc_path: to_wsl_unc_path(distro, worktree_path),
+                unc_path: location_unc_path(distro, worktree_path),
                 remote_server_id: remote_server_id.clone(),
             },
         }
@@ -99,31 +99,6 @@ pub(super) fn to_forward_slash(path: &str) -> String {
     } else {
         path.to_owned()
     }
-}
-
-pub(super) fn to_wsl_unc_path(distro: &str, linux_path: &str) -> String {
-    let trimmed = linux_path.trim_start_matches('/').replace('/', "\\");
-    format!("\\\\wsl.localhost\\{distro}\\{trimmed}")
-}
-
-pub(super) fn wsl_drvf_to_windows_path(linux_path: &str) -> Option<String> {
-    let rest = linux_path.strip_prefix("/mnt/")?;
-    let mut chars = rest.chars();
-    let drive = chars.next()?;
-    if !drive.is_ascii_lowercase() {
-        return None;
-    }
-    let tail = match chars.next() {
-        None => "",
-        Some('/') => &rest[2..],
-        Some(_) => return None,
-    };
-    let joined = tail
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\\");
-    Some(format!("{}:\\{joined}", drive.to_ascii_uppercase()))
 }
 
 pub(super) fn normalize_project_relative_path(input: &str) -> Result<String, String> {

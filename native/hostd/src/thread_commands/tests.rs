@@ -15,7 +15,6 @@ struct Host {
     calls: RefCell<Vec<(String, Value)>>,
     trees: RefCell<Vec<Value>>,
     scripts: RefCell<Vec<(Value, String)>>,
-    unmerged_pr: Cell<bool>,
 }
 
 impl Host {
@@ -29,7 +28,6 @@ impl Host {
             calls: RefCell::default(),
             trees: RefCell::default(),
             scripts: RefCell::default(),
-            unmerged_pr: Cell::new(false),
         };
         host.project(json!({}));
         host.tree("root", "main", true);
@@ -131,13 +129,11 @@ impl Host {
             self.scripts.borrow_mut().push(call);
             Err("exit 1".to_owned())
         };
-        let unmerged_pr = |_: &[&str]| self.unmerged_pr.get();
         run(&ThreadCommands {
             db: &self.db,
             events: &self.events,
             supervisor: &supervisor,
             run_script: &run_script,
-            unmerged_pr: &unmerged_pr,
         })
     }
 
@@ -266,6 +262,7 @@ fn removing_a_group_stops_agents_then_removes_files_then_rows() {
             "gitListWorktrees",
             "gitListWorktrees",
             "gitRemoveWorktree",
+            "forgeGetPrForBranch",
             "gitDeleteBranch",
         ]
     );
@@ -280,25 +277,52 @@ fn removing_a_group_stops_agents_then_removes_files_then_rows() {
     assert!(host.row("a").is_null() && host.row("b").is_null());
 }
 
-#[test]
-fn an_open_pull_request_keeps_unmerged_commits() {
+/// The `force` of the branch delete after the source host answers `lookup`.
+fn forced_delete(lookup: impl Fn() -> Option<Outcome<Value>>) -> Value {
     let host = Host::new();
+    host.project(json!({ "ghAccount": { "host": "github.com", "login": "sample" } }));
     host.in_tree("a", "tree", "feature");
     host.tree("tree", "feature", false);
-    host.unmerged_pr.set(true);
     let path = host.path("tree");
-    let refuse = |method: &str, payload: &Value| {
-        if method != "gitDeleteBranch" {
-            return None;
+    let reply = |method: &str, payload: &Value| match method {
+        "forgeGetPrForBranch" => {
+            assert_eq!(payload["branch"], "feature");
+            assert_eq!(payload["ghAccount"]["login"], "sample");
+            assert!(payload["withinMs"].as_u64().is_some_and(|ms| ms > 0));
+            lookup()
         }
-        assert_eq!(payload["force"], false);
-        failure("error: The branch 'feature' is not fully merged.")
+        "gitDeleteBranch" if payload["force"] == false => {
+            failure("error: The branch 'feature' is not fully merged.")
+        }
+        _ => None,
     };
-    host.run_with(refuse, |c| {
+    host.run_with(reply, |c| {
         c.delete_worktree_group("p", &path, &owned(&["a"]))
     })
     .unwrap();
     assert!(host.row("a").is_null());
+    host.payload("gitDeleteBranch")["force"].clone()
+}
+
+#[test]
+fn an_unfinished_pull_request_keeps_unmerged_commits() {
+    for state in ["open", "draft", "closed"] {
+        let pr = json!({ "number": 1, "state": state });
+        assert_eq!(forced_delete(|| Some(Ok(pr.clone()))), false, "{state}");
+    }
+}
+
+#[test]
+fn an_unknown_pull_request_state_keeps_unmerged_commits() {
+    let forced = forced_delete(|| failure("The source host did not answer in time."));
+    assert_eq!(forced, false);
+}
+
+#[test]
+fn a_branch_without_a_pull_request_to_protect_is_deleted() {
+    assert_eq!(forced_delete(|| Some(Ok(Value::Null))), true);
+    let merged_pr = json!({ "number": 1, "state": "merged" });
+    assert_eq!(forced_delete(|| Some(Ok(merged_pr.clone()))), true);
 }
 
 #[test]
@@ -600,4 +624,26 @@ fn a_failed_switch_does_not_undo_a_newer_change() {
     host.run_with(changed, |c| c.switch_provider(&switch("sample")))
         .unwrap_err();
     assert_eq!(host.row("a")["agentKind"], "third");
+}
+
+#[test]
+fn a_thread_cannot_start_while_its_worktree_is_removed() {
+    let host = Host::new();
+    host.in_tree("a", "tree", "feature");
+    host.tree("tree", "feature", false);
+    let path = host.path("tree");
+    let refused = || host.db.removals().refused_start("a", Some("p")).is_some();
+    let during = Cell::new(false);
+    let reply = |method: &str, _: &Value| {
+        if method == "gitRemoveWorktree" {
+            during.set(refused());
+        }
+        None
+    };
+    host.run_with(reply, |c| {
+        c.delete_worktree_group("p", &path, &owned(&["a"]))
+    })
+    .unwrap();
+    assert!(during.get());
+    assert!(!refused(), "released when the command ends");
 }

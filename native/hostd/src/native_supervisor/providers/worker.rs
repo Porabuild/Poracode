@@ -77,22 +77,32 @@ pub(super) fn spawn_pipe_for_config(
     config: &ProviderSessionConfig,
     extra_env: BTreeMap<String, String>,
 ) -> Result<ExecdPipeIo, String> {
-    let (resolved_cmd, resolved_args) =
-        super::super::binary_exec::resolve_launch_command(command, &args);
-    let mut params = ExecdStartParams::new(
-        format!("{scope_prefix}:{}", config.thread_id),
-        resolved_cmd,
-        &config.cwd,
-    );
-    params.mode = StartMode::Pipe;
-    params.args = resolved_args;
-    params.env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
+    // A distribution gets only what the launch adds, not the host environment.
+    let mut env = match &config.wsl {
+        Some(_) => BTreeMap::new(),
+        None => super::super::binary_exec::collect_sanitized_env_with_merged_path(),
+    };
     for (k, v) in &config.env {
-        params.env.insert(k.clone(), v.clone());
+        env.insert(k.clone(), v.clone());
     }
     for (k, v) in extra_env {
-        params.env.retain(|key, _| !key.eq_ignore_ascii_case(&k));
-        params.env.insert(k, v);
+        env.retain(|key, _| !key.eq_ignore_ascii_case(&k));
+        env.insert(k, v);
     }
+    let (program, args, cwd, env) = match &config.wsl {
+        Some(target) => {
+            let launch = target.process(command, &args, &env)?;
+            (launch.program, launch.args, launch.cwd, launch.env)
+        }
+        None => {
+            let (program, args) = super::super::binary_exec::resolve_launch_command(command, &args);
+            (program, args, config.cwd.clone(), env)
+        }
+    };
+    let mut params =
+        ExecdStartParams::new(format!("{scope_prefix}:{}", config.thread_id), program, cwd);
+    params.mode = StartMode::Pipe;
+    params.args = args;
+    params.env = env;
     ExecdPipeIo::open(execd, params)
 }

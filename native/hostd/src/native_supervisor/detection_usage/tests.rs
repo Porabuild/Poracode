@@ -1,3 +1,4 @@
+use super::super::providers::account_support::credential_support;
 use super::*;
 
 #[test]
@@ -468,18 +469,19 @@ fn acp_registry_reads_cached_manifest_when_offline() {
 }
 
 #[test]
-fn hook_plugin_status_marks_unsupported_when_mock_agents_enabled() {
-    let (_dir, svc) = test_service();
-    let spec = find_detection_spec("codex").expect("codex spec");
-    let env_val = json!({ "kind": "native" });
-
-    let real_status = svc.hook_plugin_status_for_spec_with_mock_flag(spec, &env_val, false);
-    assert_eq!(real_status["supported"], json!(true));
-
-    let mock_status = svc.hook_plugin_status_for_spec_with_mock_flag(spec, &env_val, true);
-    assert_eq!(mock_status["supported"], json!(false));
-    assert_eq!(mock_status["installed"], json!(false));
-    assert_eq!(mock_status["canUninstall"], json!(false));
+fn hook_plugins_are_not_offered_and_never_claim_an_installation() {
+    let (dir, svc) = test_service();
+    let params = json!({ "agentKind": "codex", "env": { "kind": "native" } });
+    for method in ["installAgentHookPlugin", "uninstallAgentHookPlugin"] {
+        let error = svc.dispatch(method, &params).expect_err(method);
+        assert!(error.contains("Nothing was changed"), "{error}");
+    }
+    assert!(!dir.path().join("agent-plugins").exists());
+    let statuses = svc
+        .dispatch("getAgentHookPluginStatuses", &params)
+        .expect("statuses");
+    assert_eq!(statuses[0]["supported"], json!(false));
+    assert_eq!(statuses[0]["installed"], json!(false));
 }
 
 #[test]
@@ -1510,4 +1512,30 @@ fn normalize_cached_wsl_status_migrates_legacy_key_and_removes_it() {
     let norm_null = normalize_cached_wsl_status(null_env);
     assert_eq!(norm_null["envDistro"], json!("Debian"));
     assert!(norm_null.get("wslDistro").is_none());
+}
+
+/// Removing a top-level key of a login file signs that provider out, so only
+/// providers whose entries are separate credentials may be listed or edited.
+#[test]
+fn credential_management_is_limited_to_providers_with_keyed_stores() {
+    let (_dir, service) = test_service();
+    for kind in ["claude", "codex", "grok"] {
+        // `list` never writes, so a regression here cannot touch a real login.
+        let error = service
+            .manage_agent_credentials(&json!({ "agentKind": kind, "action": "list" }))
+            .expect_err("login files are not credential lists");
+        assert_eq!(
+            error,
+            "This provider does not support credential management."
+        );
+    }
+    for kind in ["opencode", "fx"] {
+        assert!(credential_support(kind).is_some());
+    }
+    // Profiles keep their own accounts, so they do not inherit this.
+    assert!(credential_support("opencode:work").is_none());
+    let error = service
+        .manage_agent_credentials(&json!({ "agentKind": "opencode", "action": "remove" }))
+        .expect_err("removal needs a credential");
+    assert_eq!(error, "A credential is required.");
 }

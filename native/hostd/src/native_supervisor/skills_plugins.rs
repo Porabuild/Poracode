@@ -3,30 +3,41 @@
 //! Replaces `SkillsService`, `PluginRegistry`, `PluginCatalogService`, and
 //! `PluginAccountService`. Reuses `poracode_supervisor::skills_scanner`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use poracode_forge_http::tls_config;
-use poracode_supervisor::skills_scanner::{SKILL_FILE_NAME, scan_skills};
+use poracode_supervisor::skills_scanner::SKILL_FILE_NAME;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::skill_entries::SkillEntry;
 use crate::events::EventBus;
+use crate::native_supervisor::mcp::McpService;
 
-const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
-const MARKETPLACE_CACHE_TTL_SECS: u64 = 300;
+pub(super) mod accounts;
+mod import;
+mod listing;
+mod manifest;
+mod marketplace;
+mod plugin_skills;
+mod projection;
+mod prompt;
+mod roots;
+mod toggle;
+
+use roots::Environment;
+
+pub(crate) const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
 const PLUGIN_CATALOG_STORE_VERSION: u32 = 3;
-const PLUGIN_ACCOUNT_STORE_VERSION: u32 = 1;
 const RECEIPT_FILE: &str = ".poracode-install.json";
 
 const HANDLED_METHODS: &[&str] = &[
@@ -40,123 +51,6 @@ const HANDLED_METHODS: &[&str] = &[
     "pluginCatalog",
     "pluginAccounts",
     "refreshPlugins",
-];
-
-struct SkillRootSpec {
-    provider_id: &'static str,
-    provider_label: &'static str,
-    rel_segments: &'static [&'static str],
-    scope: &'static str,
-    scope_label: &'static str,
-    availability: Option<&'static str>,
-    origin: &'static str,
-    mutable: bool,
-}
-
-const USER_SKILL_ROOTS: &[SkillRootSpec] = &[
-    SkillRootSpec {
-        provider_id: "poracode-shared",
-        provider_label: "Shared (~/.agents/skills)",
-        rel_segments: &[".agents", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: Some("shared"),
-        origin: "managed",
-        mutable: true,
-    },
-    SkillRootSpec {
-        provider_id: "poracode",
-        provider_label: "Poracode (~/.poracode/skills)",
-        rel_segments: &[".poracode", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: Some("poracode"),
-        origin: "managed",
-        mutable: true,
-    },
-    SkillRootSpec {
-        provider_id: "claude",
-        provider_label: "Claude Code",
-        rel_segments: &[".claude", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-    SkillRootSpec {
-        provider_id: "codex",
-        provider_label: "Codex CLI",
-        rel_segments: &[".codex", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-    SkillRootSpec {
-        provider_id: "gemini",
-        provider_label: "Gemini CLI",
-        rel_segments: &[".gemini", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-    SkillRootSpec {
-        provider_id: "cursor",
-        provider_label: "Cursor",
-        rel_segments: &[".cursor", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-];
-
-const PROJECT_SKILL_ROOTS: &[SkillRootSpec] = &[
-    SkillRootSpec {
-        provider_id: "poracode-shared",
-        provider_label: "Shared (.agents/skills)",
-        rel_segments: &[".agents", "skills"],
-        scope: "project",
-        scope_label: "Project",
-        availability: Some("shared"),
-        origin: "managed",
-        mutable: true,
-    },
-    SkillRootSpec {
-        provider_id: "poracode",
-        provider_label: "Poracode (.poracode/skills)",
-        rel_segments: &[".poracode", "skills"],
-        scope: "project",
-        scope_label: "Project",
-        availability: Some("poracode"),
-        origin: "managed",
-        mutable: true,
-    },
-    SkillRootSpec {
-        provider_id: "claude",
-        provider_label: "Claude Code",
-        rel_segments: &[".claude", "skills"],
-        scope: "project",
-        scope_label: "Project",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-    SkillRootSpec {
-        provider_id: "cursor",
-        provider_label: "Cursor",
-        rel_segments: &[".cursor", "skills"],
-        scope: "project",
-        scope_label: "Project",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,32 +81,6 @@ impl Default for PluginCatalogStore {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PluginAccountRecord {
-    id: String,
-    plugin_name: String,
-    server_name: String,
-    label: String,
-    selected: bool,
-    url: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct PluginAccountStore {
-    version: u32,
-    accounts: Vec<PluginAccountRecord>,
-}
-
-impl Default for PluginAccountStore {
-    fn default() -> Self {
-        Self {
-            version: PLUGIN_ACCOUNT_STORE_VERSION,
-            accounts: Vec::new(),
-        }
-    }
-}
-
 pub(super) struct TrustedPluginMcp {
     pub(super) plugin_name: String,
     pub(super) root: PathBuf,
@@ -222,18 +90,23 @@ pub(super) struct TrustedPluginMcp {
 
 pub struct SkillsPluginsService {
     base_dir: PathBuf,
+    hosts: roots::SkillHosts,
     configured_plugins_dir: Option<PathBuf>,
+    configured_skills_dir: Option<PathBuf>,
+    /// The `installedPlugins` setting; null when it cannot be read.
+    installed_plugins: Arc<dyn Fn() -> Value + Send + Sync>,
     events: Arc<EventBus>,
-    http_agent: ureq::Agent,
-    marketplace_cache: Mutex<HashMap<String, (Instant, Value)>>,
-    marketplace_skills: Mutex<HashMap<String, Value>>,
+    http: Arc<dyn marketplace::Fetch>,
+    marketplace: marketplace::Marketplace,
+    projection_lock: Mutex<()>,
     catalog_lock: Mutex<()>,
     accounts_lock: Mutex<()>,
+    mcp: Option<Arc<McpService>>,
 }
 
 impl SkillsPluginsService {
     pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
-        let http_agent = match tls_config() {
+        let http_agent: ureq::Agent = match tls_config() {
             Ok(tls) => ureq::Agent::config_builder()
                 .http_status_as_error(false)
                 .max_redirects(3)
@@ -249,17 +122,38 @@ impl SkillsPluginsService {
                 .into(),
         };
         let service = Self {
+            hosts: roots::SkillHosts::new(base_dir.clone()),
             base_dir,
             configured_plugins_dir: env::var_os("PORACODE_BUNDLED_PLUGINS_DIR").map(PathBuf::from),
+            configured_skills_dir: env::var_os("PORACODE_BUNDLED_SKILLS_DIR").map(PathBuf::from),
+            installed_plugins: Arc::new(|| Value::Null),
             events,
-            http_agent,
-            marketplace_cache: Mutex::new(HashMap::new()),
-            marketplace_skills: Mutex::new(HashMap::new()),
+            http: Arc::new(http_agent),
+            marketplace: marketplace::Marketplace::default(),
+            projection_lock: Mutex::new(()),
             catalog_lock: Mutex::new(()),
             accounts_lock: Mutex::new(()),
+            mcp: None,
         };
         let _ = service.recover_plugin_replacement();
         service
+    }
+
+    /// The MCP OAuth service that holds plugin account tokens.
+    #[must_use]
+    pub(super) fn with_mcp(mut self, mcp: Arc<McpService>) -> Self {
+        self.mcp = Some(mcp);
+        self
+    }
+
+    /// Where to read which plugins are installed and switched on.
+    #[must_use]
+    pub(super) fn with_installed_plugins(
+        mut self,
+        read: impl Fn() -> Value + Send + Sync + 'static,
+    ) -> Self {
+        self.installed_plugins = Arc::new(read);
+        self
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
@@ -267,22 +161,19 @@ impl SkillsPluginsService {
     }
 
     pub fn clean_shutdown(&self) {
-        if let Ok(mut c) = self.marketplace_cache.lock() {
-            c.clear();
-        }
-        if let Ok(mut s) = self.marketplace_skills.lock() {
-            s.clear();
-        }
+        self.marketplace.clear();
     }
 
     pub fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "scanSkills" => self.scan_skills_rpc(params),
-            "setSkillEnabled" => self.set_skill_enabled(params),
-            "deleteSkill" => self.delete_skill(params),
+            "setSkillEnabled" => self.synced(params, self.set_skill_enabled(params)),
+            "deleteSkill" => self.synced(params, self.delete_skill(params)),
             "importSkills" => self.import_skills(params),
-            "listSkillMarketplace" => self.list_skill_marketplace(params),
-            "installMarketplaceSkill" => self.install_marketplace_skill(params),
+            "listSkillMarketplace" => self.marketplace.list(self.http.as_ref(), params),
+            "installMarketplaceSkill" => {
+                self.synced(params, self.install_marketplace_skill(params))
+            }
             "listPlugins" | "refreshPlugins" => self.list_plugins(params),
             "pluginCatalog" => self.plugin_catalog(params),
             "pluginAccounts" => self.plugin_accounts(params),
@@ -292,340 +183,70 @@ impl SkillsPluginsService {
 
     // --- Skills ---
 
-    fn home_dir(&self) -> PathBuf {
-        user_home(&self.base_dir)
+    /// Replaces the user's home for skill folders. Tests use it so they never
+    /// touch the developer's own.
+    #[doc(hidden)]
+    pub fn set_user_home(&self, home: PathBuf) {
+        self.hosts.set_home(home);
     }
 
-    fn resolve_skill_roots(
+    /// Refreshes provider copies after a change to the skills `params` selects.
+    fn synced(&self, params: &Value, changed: Result<Value, String>) -> Result<Value, String> {
+        if changed.is_ok() {
+            self.sync_copies(&self.environment(params)?, None, &BTreeMap::new());
+        }
+        changed
+    }
+
+    /// Readies the shared skills of a thread's machine for its provider, before
+    /// it launches with `launch_env`.
+    pub(super) fn prepare_launch(
         &self,
         project_location: Option<&Value>,
-    ) -> Vec<(PathBuf, &'static SkillRootSpec)> {
-        let home = self.home_dir();
-        let mut out = Vec::new();
-        let mut seen_paths: Vec<PathBuf> = Vec::new();
-        let mut push_root = |root: PathBuf, spec: &'static SkillRootSpec| {
-            let key = root.canonicalize().unwrap_or_else(|_| root.clone());
-            if !seen_paths.iter().any(|existing| existing == &key) {
-                seen_paths.push(key);
-                out.push((root, spec));
-            }
-        };
-
-        if let Some(loc) = project_location
-            && let Some(project_path) = extract_project_path(loc)
-        {
-            for spec in PROJECT_SKILL_ROOTS {
-                let mut p = project_path.clone();
-                for seg in spec.rel_segments {
-                    p.push(seg);
-                }
-                push_root(p, spec);
-            }
+        agent_kind: &str,
+        launch_env: &BTreeMap<String, String>,
+    ) {
+        match self.hosts.environment(project_location, None) {
+            Ok(environment) => self.sync_copies(&environment, Some(agent_kind), launch_env),
+            Err(error) => eprintln!("[skills] {error}"),
         }
-        for spec in USER_SKILL_ROOTS {
-            let root = if spec.provider_id == "poracode" {
-                self.base_dir.join("skills")
-            } else {
-                let mut p = home.clone();
-                for seg in spec.rel_segments {
-                    p.push(seg);
-                }
-                p
-            };
-            push_root(root, spec);
-        }
-        out
     }
 
-    fn scan_skills_rpc(&self, params: &Value) -> Result<Value, String> {
-        let project_loc = params.get("projectLocation").filter(|v| !v.is_null());
-        let roots = self.resolve_skill_roots(project_loc);
+    fn sync_copies(
+        &self,
+        environment: &Environment,
+        agent_kind: Option<&str>,
+        launch_env: &BTreeMap<String, String>,
+    ) {
+        let _guard = self
+            .projection_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let disabled_state = self.read_disabled_skill_paths();
-        let invocation_mode =
-            skill_invocation_for_agent(params.get("agentKind").and_then(Value::as_str));
-
-        let mut all_entries: Vec<Value> = Vec::new();
-        let mut effective_ids: Vec<String> = Vec::new();
-        let mut seen_effective_names: BTreeSet<String> = BTreeSet::new();
-        let issues: Vec<Value> = Vec::new();
-
-        for (root, spec) in &roots {
-            if !root.is_dir() {
-                continue;
-            }
-            // Enabled skills via poracode_supervisor::skills_scanner
-            let discovered = scan_skills(&[root]);
-            for skill in discovered {
-                let Some(folder_dir) = skill.path.parent() else {
-                    continue;
-                };
-                let folder_name = folder_dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&skill.name)
-                    .to_owned();
-                let abs_path = folder_dir.to_string_lossy().into_owned();
-                let is_disabled_in_state = disabled_state.contains(&abs_path)
-                    || folder_dir
+        projection::sync(
+            environment,
+            agent_kind,
+            &|name| {
+                launch_env.get(name).cloned().or_else(|| {
+                    environment
+                        .distro
+                        .is_none()
+                        .then(|| (self.hosts.variable)(name))
+                        .flatten()
+                })
+            },
+            &|folder| {
+                disabled_state.contains(&*folder.to_string_lossy())
+                    || folder
                         .canonicalize()
-                        .ok()
-                        .is_some_and(|c| disabled_state.contains(&*c.to_string_lossy()));
-                let enabled = !is_disabled_in_state;
-                let (valid, invalid_reason, invocation) =
-                    validate_skill_file(&skill.path, &folder_name, &skill.name, &skill.description);
-                let id = format!("{}:{}:{}", spec.provider_id, spec.scope, abs_path);
-                if enabled && valid && seen_effective_names.insert(skill.name.clone()) {
-                    effective_ids.push(id.clone());
-                }
-                all_entries.push(build_skill_entry(
-                    &id,
-                    &skill.name,
-                    &skill.description,
-                    &folder_name,
-                    &abs_path,
-                    &skill.path.to_string_lossy(),
-                    &root.to_string_lossy(),
-                    spec,
-                    enabled,
-                    valid,
-                    invalid_reason,
-                    invocation.as_deref(),
-                    None,
-                    None,
-                ));
-            }
-
-            // Disabled skills in `<root>/.disabled`
-            let disabled_dir = root.join(".disabled");
-            if disabled_dir.is_dir()
-                && let Ok(children) = fs::read_dir(&disabled_dir)
-            {
-                let mut child_dirs: Vec<PathBuf> = children
-                    .filter_map(Result::ok)
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir())
-                    .collect();
-                child_dirs.sort();
-                for folder_dir in child_dirs {
-                    let skill_md = folder_dir.join(SKILL_FILE_NAME);
-                    let folder_name = folder_dir
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("skill")
-                        .to_owned();
-                    let abs_path = folder_dir.to_string_lossy().into_owned();
-                    let (name, description) = read_skill_frontmatter(&skill_md, &folder_name);
-                    let (valid, invalid_reason, invocation) =
-                        validate_skill_file(&skill_md, &folder_name, &name, &description);
-                    let id = format!("{}:{}:{}", spec.provider_id, spec.scope, abs_path);
-                    all_entries.push(build_skill_entry(
-                        &id,
-                        &name,
-                        &description,
-                        &folder_name,
-                        &abs_path,
-                        &skill_md.to_string_lossy(),
-                        &root.to_string_lossy(),
-                        spec,
-                        false,
-                        valid,
-                        invalid_reason,
-                        invocation.as_deref(),
-                        None,
-                        None,
-                    ));
-                }
-            }
-        }
-
-        // Compute `importState` for valid external skills against shared managed skills at the same scope.
-        let external_keys: HashSet<(String, String)> = all_entries
-            .iter()
-            .filter(|entry| {
-                entry["origin"].as_str() == Some("external")
-                    && entry["valid"].as_bool() == Some(true)
-            })
-            .filter_map(|entry| {
-                let scope = entry["scope"].as_str()?.to_owned();
-                let name = entry["name"].as_str()?.to_ascii_lowercase();
-                Some((scope, name))
-            })
-            .collect();
-
-        if !external_keys.is_empty() {
-            let mut managed_digests: HashMap<(String, String), String> = HashMap::new();
-            let mut failed_managed_keys: HashSet<(String, String)> = HashSet::new();
-            for entry in &all_entries {
-                if entry["origin"].as_str() != Some("managed")
-                    || entry["availability"].as_str() == Some("poracode")
-                    || entry["valid"].as_bool() != Some(true)
-                {
-                    continue;
-                }
-                let (Some(scope), Some(name), Some(abs_path)) = (
-                    entry["scope"].as_str(),
-                    entry["name"].as_str(),
-                    entry["absolutePath"].as_str(),
-                ) else {
-                    continue;
-                };
-                let key = (scope.to_owned(), name.to_ascii_lowercase());
-                if !external_keys.contains(&key)
-                    || managed_digests.contains_key(&key)
-                    || failed_managed_keys.contains(&key)
-                {
-                    continue;
-                }
-                match compute_skill_digest(Path::new(abs_path)) {
-                    Ok(digest) => {
-                        managed_digests.insert(key, digest);
-                    }
-                    Err(_) => {
-                        failed_managed_keys.insert(key);
-                    }
-                }
-            }
-
-            for entry in &mut all_entries {
-                if entry["origin"].as_str() != Some("external")
-                    || entry["valid"].as_bool() != Some(true)
-                {
-                    continue;
-                }
-                let (Some(scope), Some(name), Some(abs_path)) = (
-                    entry["scope"].as_str(),
-                    entry["name"].as_str(),
-                    entry["absolutePath"].as_str(),
-                ) else {
-                    continue;
-                };
-                let key = (scope.to_owned(), name.to_ascii_lowercase());
-                let import_state = if failed_managed_keys.contains(&key) {
-                    "conflict"
-                } else if let Some(managed_digest) = managed_digests.get(&key) {
-                    match compute_skill_digest(Path::new(abs_path)) {
-                        Ok(ext_digest) if ext_digest == *managed_digest => "already-imported",
-                        _ => "conflict",
-                    }
-                } else {
-                    "available"
-                };
-                if let Some(obj) = entry.as_object_mut() {
-                    obj.insert("importState".into(), json!(import_state));
-                }
-            }
-        }
-
-        // Also include skills from loaded plugins
-        let plugin_overrides = params["pluginOverrides"].as_object();
-        let loaded_plugins =
-            self.collect_loaded_plugins(project_loc.and_then(extract_project_path).as_deref());
-        for plugin in &loaded_plugins {
-            let plugin_name = plugin["name"].as_str().unwrap_or("");
-            let plugin_enabled = plugin_overrides
-                .and_then(|m| m.get(plugin_name))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            if let Some(skills_arr) = plugin["skills"].as_array() {
-                for ps in skills_arr {
-                    let Some(folder) = ps["folder"].as_str() else {
-                        continue;
-                    };
-                    let Some(dir_str) = ps["path"].as_str() else {
-                        continue;
-                    };
-                    let skill_md = Path::new(dir_str).join(SKILL_FILE_NAME);
-                    let (name, description) = read_skill_frontmatter(&skill_md, folder);
-                    let (valid, invalid_reason, invocation) =
-                        validate_skill_file(&skill_md, folder, &name, &description);
-                    let id = format!("plugin:{plugin_name}:{folder}");
-                    if plugin_enabled && valid && seen_effective_names.insert(name.clone()) {
-                        effective_ids.push(id.clone());
-                    }
-                    let plugin_spec = SkillRootSpec {
-                        provider_id: "plugin",
-                        provider_label: "Plugin",
-                        rel_segments: &[],
-                        scope: "global",
-                        scope_label: "Plugin",
-                        availability: None,
-                        origin: "plugin",
-                        mutable: false,
-                    };
-                    all_entries.push(build_skill_entry(
-                        &id,
-                        &name,
-                        &description,
-                        folder,
-                        dir_str,
-                        &skill_md.to_string_lossy(),
-                        plugin["root"].as_str().unwrap_or(dir_str),
-                        &plugin_spec,
-                        plugin_enabled,
-                        valid,
-                        invalid_reason,
-                        invocation.as_deref(),
-                        Some(plugin_name),
-                        Some(plugin_name),
-                    ));
-                }
-            }
-        }
-
-        Ok(json!({
-            "skills": all_entries,
-            "effectiveSkillIds": effective_ids,
-            "invocation": invocation_mode,
-            "issues": issues,
-            "canLinkToGlobal": true,
-        }))
+                        .is_ok_and(|path| disabled_state.contains(&*path.to_string_lossy()))
+            },
+        );
     }
 
-    fn mutable_skill_entry(&self, path: &Path, params: &Value) -> Option<SkillEntry> {
-        let project = params.get("projectLocation").filter(|v| !v.is_null());
-        self.resolve_skill_roots(project)
-            .iter()
-            .filter(|(_, spec)| spec.mutable)
-            .find_map(|(root, _)| SkillEntry::find(path, root))
-    }
-
-    fn set_skill_enabled(&self, params: &Value) -> Result<Value, String> {
-        let abs_path = params["absolutePath"]
-            .as_str()
-            .ok_or_else(|| "absolutePath is required".to_owned())?;
-        let enabled = params["enabled"]
-            .as_bool()
-            .ok_or_else(|| "enabled is required".to_owned())?;
-        let path = existing_skill_path(abs_path)?;
-        if let Some(entry) = self.mutable_skill_entry(&path, params) {
-            entry.set_enabled(enabled)?;
-            self.events.publish(json!({
-                "type": "skills-changed",
-                "absolutePath": abs_path,
-                "enabled": enabled,
-            }));
-            return Ok(Value::Null);
-        }
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("Cannot resolve skill path: {e}"))?;
-
-        // Fallback for non-relocatable roots: persist disabled state in `<base_dir>/skills-state.json`
-        let mut disabled = self.read_disabled_skill_paths();
-        let canonical_str = canonical.to_string_lossy().into_owned();
-        if enabled {
-            disabled.remove(abs_path);
-            disabled.remove(&canonical_str);
-        } else {
-            disabled.insert(abs_path.to_owned());
-        }
-        self.write_disabled_skill_paths(&disabled)?;
-        self.events.publish(json!({
-            "type": "skills-changed",
-            "absolutePath": abs_path,
-            "enabled": enabled,
-        }));
-        Ok(Value::Null)
+    fn environment(&self, params: &Value) -> Result<Environment, String> {
+        self.hosts
+            .environment(params.get("projectLocation"), params["wslDistro"].as_str())
     }
 
     fn delete_skill(&self, params: &Value) -> Result<Value, String> {
@@ -633,9 +254,7 @@ impl SkillsPluginsService {
             .as_str()
             .ok_or_else(|| "absolutePath is required".to_owned())?;
         let path = existing_skill_path(abs_path)?;
-        let entry = self.mutable_skill_entry(&path, params).ok_or_else(|| {
-            "Refusing to delete skill outside a mutable Poracode skill root".to_owned()
-        })?;
+        let (entry, _) = self.changeable_skill(&self.environment(params)?, &path)?;
         let canonical_str = entry.path().to_string_lossy().into_owned();
         entry.delete()?;
         let mut disabled = self.read_disabled_skill_paths();
@@ -650,264 +269,30 @@ impl SkillsPluginsService {
         Ok(Value::Null)
     }
 
-    fn import_skills(&self, params: &Value) -> Result<Value, String> {
-        let items = params["skills"]
-            .as_array()
-            .ok_or_else(|| "skills array is required".to_owned())?;
-        let mut imported = Vec::new();
-        for item in items {
-            let source_path = PathBuf::from(
-                item["sourcePath"]
-                    .as_str()
-                    .ok_or_else(|| "sourcePath is required".to_owned())?,
-            );
-            if !source_path.is_dir() || !source_path.join(SKILL_FILE_NAME).is_file() {
-                return Err(format!("Invalid skill source: {}", source_path.display()));
-            }
-            let scope = item["destinationScope"].as_str().unwrap_or("global");
-            let availability = item["availability"].as_str().unwrap_or("shared");
-            let mode = item["mode"].as_str().unwrap_or("copy");
-            let replace = item["replace"].as_bool().unwrap_or(false);
-
-            let dest_root = if scope == "project" {
-                let loc = item
-                    .get("projectLocation")
-                    .ok_or_else(|| "projectLocation is required for project scope".to_owned())?;
-                let proj = extract_project_path(loc)
-                    .ok_or_else(|| "Invalid projectLocation".to_owned())?;
-                if availability == "poracode" {
-                    proj.join(".poracode").join("skills")
-                } else {
-                    proj.join(".agents").join("skills")
-                }
-            } else if availability == "poracode" {
-                self.base_dir.join("skills")
-            } else {
-                self.home_dir().join(".agents").join("skills")
-            };
-
-            let folder_name = source_path
-                .file_name()
-                .ok_or_else(|| "Invalid source skill folder".to_owned())?;
-            let destination =
-                super::skill_entries::install(&dest_root, folder_name, replace, |staged| {
-                    if mode != "link" {
-                        return copy_dir_safely(&source_path, staged);
-                    }
-                    #[cfg(unix)]
-                    let linked = std::os::unix::fs::symlink(&source_path, staged);
-                    #[cfg(windows)]
-                    let linked = std::os::windows::fs::symlink_dir(&source_path, staged);
-                    linked.map_err(|e| format!("Failed linking skill: {e}"))
-                })?;
-            imported.push(destination.to_string_lossy().into_owned());
-        }
-        Ok(json!({ "imported": imported }))
-    }
-
-    fn list_skill_marketplace(&self, params: &Value) -> Result<Value, String> {
-        let marketplace = params["marketplace"].as_str().unwrap_or("skills-sh");
-        let query = params["query"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let sort = params["sort"].as_str().unwrap_or("rank");
-
-        let cached_all = {
-            let guard = self
-                .marketplace_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            guard.get(marketplace).and_then(|(at, val)| {
-                (at.elapsed() < Duration::from_secs(MARKETPLACE_CACHE_TTL_SECS))
-                    .then(|| val.clone())
-            })
-        };
-
-        let all_skills: Vec<Value> = if let Some(val) = cached_all {
-            val.as_array().cloned().unwrap_or_default()
-        } else {
-            let url = if marketplace == "skills-directory" {
-                "https://www.skillsdirectory.com/"
-            } else {
-                "https://www.skills.sh/"
-            };
-            let fetched = self.fetch_marketplace_entries(url, marketplace);
-            if let Ok(mut guard) = self.marketplace_cache.lock() {
-                guard.insert(
-                    marketplace.to_owned(),
-                    (Instant::now(), Value::Array(fetched.clone())),
-                );
-            }
-            if let Ok(mut sguard) = self.marketplace_skills.lock() {
-                for s in &fetched {
-                    if let Some(id) = s["id"].as_str() {
-                        sguard.insert(id.to_owned(), s.clone());
-                    }
-                }
-            }
-            fetched
-        };
-
-        let mut filtered: Vec<Value> = all_skills
-            .into_iter()
-            .filter(|s| {
-                if query.is_empty() {
-                    return true;
-                }
-                let name = s["name"].as_str().unwrap_or("").to_ascii_lowercase();
-                let desc = s["description"].as_str().unwrap_or("").to_ascii_lowercase();
-                let src = s["source"].as_str().unwrap_or("").to_ascii_lowercase();
-                name.contains(&query) || desc.contains(&query) || src.contains(&query)
-            })
-            .collect();
-
-        match sort {
-            "stars" => filtered.sort_by(|a, b| {
-                b["stars"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .cmp(&a["stars"].as_u64().unwrap_or(0))
-            }),
-            "votes" => filtered.sort_by(|a, b| {
-                b["votes"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .cmp(&a["votes"].as_u64().unwrap_or(0))
-            }),
-            _ => filtered.sort_by(|a, b| {
-                a["rank"]
-                    .as_u64()
-                    .unwrap_or(u64::MAX)
-                    .cmp(&b["rank"].as_u64().unwrap_or(u64::MAX))
-            }),
-        }
-
-        let total = filtered.len();
-        Ok(json!({
-            "marketplace": marketplace,
-            "skills": filtered,
-            "total": total,
-        }))
-    }
-
-    fn fetch_marketplace_entries(&self, url: &str, marketplace: &str) -> Vec<Value> {
-        let Ok(resp) = self.http_agent.get(url).call() else {
-            return Vec::new();
-        };
-        if resp.status().as_u16() >= 400 {
-            return Vec::new();
-        }
-        let mut raw = Vec::new();
-        if resp
-            .into_body()
-            .as_reader()
-            .take(5 * 1024 * 1024)
-            .read_to_end(&mut raw)
-            .is_err()
-        {
-            return Vec::new();
-        }
-        let body = String::from_utf8_lossy(&raw);
-        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&body) {
-            return arr
-                .into_iter()
-                .enumerate()
-                .filter_map(|(idx, item)| {
-                    let name = item["name"].as_str()?.to_owned();
-                    let source = item["source"].as_str().unwrap_or("unknown/repo").to_owned();
-                    let skill_id = item["skillId"].as_str().unwrap_or(&name).to_owned();
-                    let id = item["id"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("{marketplace}:{source}/{skill_id}"));
-                    Some(json!({
-                        "id": id,
-                        "marketplace": marketplace,
-                        "name": name,
-                        "description": item["description"].as_str(),
-                        "source": source,
-                        "skillId": skill_id,
-                        "official": item["official"].as_bool().unwrap_or(false),
-                        "rank": item["rank"].as_u64().unwrap_or((idx + 1) as u64),
-                    }))
-                })
-                .collect();
-        }
-        Vec::new()
-    }
-
     fn install_marketplace_skill(&self, params: &Value) -> Result<Value, String> {
+        let marketplace = params["marketplace"].as_str().unwrap_or("skills-sh");
         let skill_id = params["marketplaceSkillId"]
             .as_str()
             .ok_or_else(|| "marketplaceSkillId is required".to_owned())?;
         let entry = self
-            .marketplace_skills
-            .lock()
-            .ok()
-            .and_then(|m| m.get(skill_id).cloned())
+            .marketplace
+            .listed(marketplace, skill_id)
             .ok_or_else(|| {
                 "Marketplace skill not found in cache; refresh marketplace first".to_owned()
             })?;
-        let source = entry["source"]
-            .as_str()
-            .ok_or_else(|| "Marketplace skill missing source repository".to_owned())?;
-        let skill_name = entry["skillId"]
-            .as_str()
-            .or_else(|| entry["name"].as_str())
-            .filter(|name| is_valid_skill_name(name))
-            .ok_or_else(|| "Marketplace skill has no usable name".to_owned())?;
+        let skill_name = marketplace::install_name(&entry)?;
         let scope = params["destinationScope"].as_str().unwrap_or("global");
         let availability = params["availability"].as_str().unwrap_or("shared");
         let replace = params["replace"].as_bool().unwrap_or(false);
 
-        let dest_root = if scope == "project" {
-            let loc = params
-                .get("projectLocation")
-                .ok_or_else(|| "projectLocation is required".to_owned())?;
-            let proj =
-                extract_project_path(loc).ok_or_else(|| "Invalid projectLocation".to_owned())?;
-            if availability == "poracode" {
-                proj.join(".poracode").join("skills")
-            } else {
-                proj.join(".agents").join("skills")
-            }
-        } else if availability == "poracode" {
-            self.base_dir.join("skills")
-        } else {
-            self.home_dir().join(".agents").join("skills")
-        };
+        let dest_root = self
+            .environment(params)?
+            .managed_root(scope, availability)?
+            .path;
 
-        // Fetch SKILL.md from raw GitHub if source is owner/repo
-        let raw_url =
-            format!("https://raw.githubusercontent.com/{source}/HEAD/skills/{skill_name}/SKILL.md");
-        let resp = self
-            .http_agent
-            .get(&raw_url)
-            .call()
-            .map_err(|e| format!("Failed downloading skill: {e}"))?;
-        if resp.status().as_u16() >= 400 {
-            return Err(format!(
-                "Marketplace download failed with HTTP {}",
-                resp.status()
-            ));
-        }
-        let mut bytes = Vec::new();
-        resp.into_body()
-            .as_reader()
-            .take(MAX_SKILL_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("Failed reading downloaded skill: {e}"))?;
-        if bytes.len() as u64 > MAX_SKILL_FILE_BYTES {
-            return Err("SKILL.md is too large to install.".to_owned());
-        }
         let destination =
             super::skill_entries::install(&dest_root, skill_name.as_ref(), replace, |staged| {
-                fs::create_dir_all(staged)
-                    .map_err(|e| format!("Failed creating skill dir: {e}"))?;
-                fs::write(staged.join(SKILL_FILE_NAME), &bytes)
-                    .map_err(|e| format!("Failed writing SKILL.md: {e}"))
+                marketplace::download(self.http.as_ref(), &entry, staged)
             })?;
 
         Ok(json!({ "installed": destination.to_string_lossy() }))
@@ -948,7 +333,21 @@ impl SkillsPluginsService {
 
     fn resolve_bundled_plugins_dir(&self) -> Option<PathBuf> {
         let exe = env::current_exe().ok();
-        trusted_bundled_plugins_dir(exe.as_deref(), self.configured_plugins_dir.as_deref())
+        trusted_bundled_dir(
+            exe.as_deref(),
+            self.configured_plugins_dir.as_deref(),
+            "plugins",
+        )
+    }
+
+    /// The skills shipped with the app.
+    fn bundled_skills_dir(&self) -> Option<PathBuf> {
+        let exe = env::current_exe().ok();
+        trusted_bundled_dir(
+            exe.as_deref(),
+            self.configured_skills_dir.as_deref(),
+            "skills",
+        )
     }
 
     pub(super) fn mcp_contributions(
@@ -1221,9 +620,10 @@ impl SkillsPluginsService {
                     .as_str()
                     .ok_or_else(|| "pluginName is required".to_owned())?;
                 let target = self.owned_catalog_plugin(plugin_name)?;
+                // First, so unreadable accounts leave the package in place.
+                self.remove_plugin_accounts(plugin_name)?;
                 fs::remove_dir_all(&target)
                     .map_err(|e| format!("Failed removing plugin package: {e}"))?;
-                self.remove_plugin_accounts(plugin_name);
                 Ok(self.catalog_result(&store.catalogs))
             }
             other => Err(format!("Unsupported pluginCatalog action: {other}")),
@@ -1588,227 +988,66 @@ impl SkillsPluginsService {
     }
 
     // --- Plugin Accounts ---
-
-    fn plugin_accounts(&self, params: &Value) -> Result<Value, String> {
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let plugin_name = params["pluginName"]
-            .as_str()
-            .ok_or_else(|| "pluginName is required".to_owned())?;
-        let _lock = self.accounts_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_account_store();
-        let plugins = self.collect_loaded_plugins(None);
-        let plugin = plugins
-            .iter()
-            .find(|p| p["name"].as_str() == Some(plugin_name))
-            .ok_or_else(|| "Plugin not found.".to_owned())?;
-
-        let list_accounts = |acc_store: &PluginAccountStore| -> Vec<Value> {
-            acc_store
-                .accounts
-                .iter()
-                .filter(|a| a.plugin_name == plugin_name)
-                .map(|a| {
-                    json!({
-                        "id": a.id,
-                        "pluginName": a.plugin_name,
-                        "serverName": a.server_name,
-                        "label": a.label,
-                        "scopes": [],
-                        "status": "disconnected",
-                        "selected": a.selected,
-                    })
-                })
-                .collect()
-        };
-
-        match action {
-            "list" => Ok(json!({ "accounts": list_accounts(&store) })),
-            "begin" => {
-                let server_name = params["serverName"]
-                    .as_str()
-                    .ok_or_else(|| "serverName is required".to_owned())?;
-                let label = params["label"]
-                    .as_str()
-                    .ok_or_else(|| "label is required".to_owned())?;
-                let mcp_entry = plugin["mcpServers"]
-                    .as_array()
-                    .and_then(|arr| arr.iter().find(|s| s["name"].as_str() == Some(server_name)))
-                    .ok_or_else(|| "This service does not support MCP OAuth sign-in.".to_owned())?;
-                let url = mcp_entry["entry"]["url"]
-                    .as_str()
-                    .ok_or_else(|| "This service does not support MCP OAuth sign-in.".to_owned())?
-                    .trim()
-                    .to_owned();
-                let id = params["accountId"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| Uuid::new_v4().to_string());
-                if let Some(existing) = store.accounts.iter_mut().find(|a| a.id == id) {
-                    existing.label = label.to_owned();
-                } else {
-                    let has_selected = store.accounts.iter().any(|a| {
-                        a.plugin_name == plugin_name && a.server_name == server_name && a.selected
-                    });
-                    store.accounts.push(PluginAccountRecord {
-                        id: id.clone(),
-                        plugin_name: plugin_name.to_owned(),
-                        server_name: server_name.to_owned(),
-                        label: label.to_owned(),
-                        selected: !has_selected,
-                        url,
-                    });
-                }
-                self.write_account_store(&store)?;
-                Ok(json!({
-                    "accounts": list_accounts(&store),
-                    "accountId": id,
-                }))
-            }
-            "select" => {
-                let server_name = params["serverName"]
-                    .as_str()
-                    .ok_or_else(|| "serverName is required".to_owned())?;
-                let account_id = params["accountId"]
-                    .as_str()
-                    .ok_or_else(|| "accountId is required".to_owned())?;
-                if !store
-                    .accounts
-                    .iter()
-                    .any(|a| a.id == account_id && a.plugin_name == plugin_name)
-                {
-                    return Err("Plugin account not found.".to_owned());
-                }
-                for acc in &mut store.accounts {
-                    if acc.plugin_name == plugin_name && acc.server_name == server_name {
-                        acc.selected = acc.id == account_id;
-                    }
-                }
-                self.write_account_store(&store)?;
-                Ok(json!({ "accounts": list_accounts(&store) }))
-            }
-            "logout" => {
-                let account_id = params["accountId"]
-                    .as_str()
-                    .ok_or_else(|| "accountId is required".to_owned())?;
-                store.accounts.retain(|a| a.id != account_id);
-                self.write_account_store(&store)?;
-                Ok(json!({ "accounts": list_accounts(&store) }))
-            }
-            other => Err(format!("Unsupported pluginAccounts action: {other}")),
-        }
-    }
-
-    fn remove_plugin_accounts(&self, plugin_name: &str) {
-        let _lock = self.accounts_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_account_store();
-        store.accounts.retain(|a| a.plugin_name != plugin_name);
-        let _ = self.write_account_store(&store);
-    }
-
-    fn read_account_store(&self) -> PluginAccountStore {
-        let path = self.base_dir.join("plugin-accounts.json");
-        let Ok(text) = fs::read_to_string(&path) else {
-            return PluginAccountStore::default();
-        };
-        serde_json::from_str::<PluginAccountStore>(&text)
-            .ok()
-            .filter(|s| s.version == PLUGIN_ACCOUNT_STORE_VERSION)
-            .unwrap_or_default()
-    }
-
-    fn write_account_store(&self, store: &PluginAccountStore) -> Result<(), String> {
-        let path = self.base_dir.join("plugin-accounts.json");
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let encoded = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-        fs::write(&path, encoded).map_err(|e| format!("Failed writing plugin-accounts.json: {e}"))
-    }
 }
 
-// --- Skill & Plugin Helpers ---
+/// The start of a file, up to one byte past the size limit.
+fn read_head(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_SKILL_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 
-#[allow(clippy::too_many_arguments)]
-fn build_skill_entry(
-    id: &str,
-    name: &str,
-    description: &str,
-    folder_name: &str,
-    abs_path: &str,
-    skill_file_path: &str,
-    root_path: &str,
-    spec: &SkillRootSpec,
-    enabled: bool,
-    valid: bool,
-    invalid_reason: Option<&'static str>,
-    invocation: Option<&str>,
-    plugin_id: Option<&str>,
-    plugin_name: Option<&str>,
-) -> Value {
-    let mut obj = Map::new();
-    obj.insert("id".into(), json!(id));
-    obj.insert("name".into(), json!(name));
-    obj.insert("description".into(), json!(description));
-    obj.insert("folderName".into(), json!(folder_name));
-    obj.insert("absolutePath".into(), json!(abs_path));
-    obj.insert("skillFilePath".into(), json!(skill_file_path));
-    obj.insert("rootPath".into(), json!(root_path));
-    obj.insert("providerId".into(), json!(spec.provider_id));
-    obj.insert("providerLabel".into(), json!(spec.provider_label));
-    obj.insert("scope".into(), json!(spec.scope));
-    obj.insert("scopeLabel".into(), json!(spec.scope_label));
-    if let Some(avail) = spec.availability {
-        obj.insert("availability".into(), json!(avail));
+/// Reads a SKILL.md or manifest without buffering one over the size limit, for
+/// which it is `None`.
+pub(crate) fn read_bounded(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let bytes = read_head(path)?;
+    Ok((bytes.len() as u64 <= MAX_SKILL_FILE_BYTES).then_some(bytes))
+}
+
+/// The text frontmatter is read from. The head of an oversized SKILL.md still
+/// names and describes the skill.
+fn read_frontmatter_text(path: &Path) -> Option<String> {
+    let mut bytes = read_head(path).ok()?;
+    if bytes.len() as u64 > MAX_SKILL_FILE_BYTES
+        && let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        // The limit cut the last character in two.
+        bytes.truncate(error.valid_up_to());
     }
-    obj.insert("origin".into(), json!(spec.origin));
-    if let Some(pid) = plugin_id {
-        obj.insert("pluginId".into(), json!(pid));
-    }
-    if let Some(pname) = plugin_name {
-        obj.insert("pluginName".into(), json!(pname));
-    }
-    obj.insert("enabled".into(), json!(enabled));
-    obj.insert("mutable".into(), json!(spec.mutable));
-    obj.insert("valid".into(), json!(valid));
-    obj.insert("linked".into(), json!(false));
-    if let Some(reason) = invalid_reason {
-        obj.insert("invalidReason".into(), json!(reason));
-    }
-    if let Some(inv) = invocation {
-        obj.insert("invocation".into(), json!(inv));
-    }
-    Value::Object(obj)
+    String::from_utf8(bytes).ok()
+}
+
+/// The frontmatter scalars of a SKILL.md, unquoted.
+fn frontmatter(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
+    let opened = lines.next().is_some_and(|line| line.trim() == "---");
+    lines
+        .take_while(move |line| opened && !matches!(line.trim(), "---" | "..."))
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, value)| (key.trim(), value.trim().trim_matches(['"', '\''])))
+}
+
+fn frontmatter_value(path: &Path, key: &str) -> Option<String> {
+    let text = read_frontmatter_text(path)?;
+    frontmatter(&text)
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| value.to_owned())
 }
 
 fn read_skill_frontmatter(path: &Path, fallback_name: &str) -> (String, String) {
-    let Ok(text) = fs::read_to_string(path) else {
-        return (fallback_name.to_owned(), String::new());
-    };
-    let mut name = None;
-    let mut desc = None;
-    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(&text).lines();
-    if lines.next().is_some_and(|l| l.trim() == "---") {
-        for line in lines {
-            let trimmed = line.trim();
-            if trimmed == "---" || trimmed == "..." {
-                break;
-            }
-            if let Some((k, v)) = trimmed.split_once(':') {
-                let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
-                match k.trim() {
-                    "name" if !val.is_empty() => name = Some(val),
-                    "description" => desc = Some(val),
-                    _ => {}
-                }
-            }
+    let text = read_frontmatter_text(path).unwrap_or_default();
+    let (mut name, mut description) = (fallback_name, "");
+    for (key, value) in frontmatter(&text) {
+        match key {
+            "name" if !value.is_empty() => name = value,
+            "description" => description = value,
+            _ => {}
         }
     }
-    (
-        name.unwrap_or_else(|| fallback_name.to_owned()),
-        desc.unwrap_or_default(),
-    )
+    (name.to_owned(), description.to_owned())
 }
 
 fn validate_skill_file(
@@ -1816,29 +1055,29 @@ fn validate_skill_file(
     folder_name: &str,
     name: &str,
     description: &str,
-) -> (bool, Option<&'static str>, Option<String>) {
+) -> (bool, Option<&'static str>) {
     let Ok(meta) = fs::metadata(path) else {
-        return (false, Some("missing-file"), None);
+        return (false, Some("missing-file"));
     };
     if !meta.is_file() {
-        return (false, Some("missing-file"), None);
+        return (false, Some("missing-file"));
     }
     if meta.len() > MAX_SKILL_FILE_BYTES {
-        return (false, Some("too-large"), None);
+        return (false, Some("too-large"));
     }
     if !is_valid_skill_name(name) {
-        return (false, Some("invalid-name"), None);
+        return (false, Some("invalid-name"));
     }
     if name != folder_name {
-        return (false, Some("name-mismatch"), None);
+        return (false, Some("name-mismatch"));
     }
     if description.is_empty() {
-        return (false, Some("missing-description"), None);
+        return (false, Some("missing-description"));
     }
     if description.len() > 1024 {
-        return (false, Some("description-too-long"), None);
+        return (false, Some("description-too-long"));
     }
-    (true, None, None)
+    (true, None)
 }
 
 /// The home directory that holds shared user skills.
@@ -1869,16 +1108,7 @@ fn read_plugin_json(root: &Path, relative: &str) -> Option<Value> {
     if !path.starts_with(root) || !path.is_file() {
         return None;
     }
-    let mut text = String::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_SKILL_FILE_BYTES + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    if text.len() as u64 > MAX_SKILL_FILE_BYTES {
-        return None;
-    }
-    serde_json::from_str(&text).ok()
+    serde_json::from_slice(&read_bounded(&path).ok()??).ok()
 }
 
 fn collect_trusted_plugin_mcp(
@@ -2369,17 +1599,11 @@ fn load_catalog_source(
     if !manifest_file.starts_with(&canonical_root) {
         return Err("Catalog manifest escapes its source.".to_owned());
     }
-    let mut text = String::new();
-    fs::File::open(&manifest_file)
+    let bytes = read_bounded(&manifest_file)
         .map_err(|e| format!("Failed reading marketplace.json: {e}"))?
-        .take(MAX_SKILL_FILE_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("Failed reading marketplace.json: {e}"))?;
-    if text.len() as u64 > MAX_SKILL_FILE_BYTES {
-        return Err("Catalog manifest exceeds the size limit.".to_owned());
-    }
+        .ok_or("Catalog manifest exceeds the size limit.")?;
     let parsed: Value =
-        serde_json::from_str(&text).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
     let name = parsed["name"].as_str().unwrap_or(&default_name).to_owned();
     let entries: Vec<Value> = parsed["plugins"]
         .as_array()
@@ -2453,20 +1677,15 @@ fn resolve_catalog_package_dir(
     Ok(target)
 }
 
-fn skill_invocation_for_agent(agent_kind: Option<&str>) -> &'static str {
-    match agent_kind {
-        Some("codex") => "dollar",
-        Some("pi") => "skill",
-        Some("claude" | "copilot" | "commandcode" | "grok") | None => "slash",
-        Some(_) => "prompt",
-    }
-}
-
-fn trusted_bundled_plugins_dir(exe: Option<&Path>, configured: Option<&Path>) -> Option<PathBuf> {
+fn trusted_bundled_dir(
+    exe: Option<&Path>,
+    configured: Option<&Path>,
+    name: &str,
+) -> Option<PathBuf> {
     let path = if let Some(configured) = configured {
         configured.to_owned()
     } else {
-        crate::packaged_assets::resources_dir(exe?)?.join("plugins")
+        crate::packaged_assets::resources_dir(exe?)?.join(name)
     };
     if !path.is_absolute() {
         return None;

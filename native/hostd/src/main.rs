@@ -10,6 +10,7 @@
 
 mod execd_recovery;
 
+use poracode_hostd::socket::PrivateClone as _;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -1243,7 +1244,7 @@ fn forward_http_request(
     stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     if let Some(control) = control {
-        control.register_socket(stream.try_clone()?)?;
+        control.register_socket(stream.try_clone_private()?)?;
     }
     if let Some(pin) = local_tls {
         let mut secure = poracode_hostd::managed_tls::pinned_local_stream(stream, pin)?;
@@ -1361,7 +1362,7 @@ fn forward_http_stream_request(
     socket.set_nodelay(true)?;
     socket.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     socket.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
-    output.register_socket(socket.try_clone()?)?;
+    output.register_socket(socket.try_clone_private()?)?;
     if let Some(pin) = local_tls {
         let mut secure = poracode_hostd::managed_tls::pinned_local_stream(socket, pin)?;
         write_relay_request(&mut secure, target, &request, hop, true)?;
@@ -2076,24 +2077,27 @@ fn build_app_controls(
     settings: &Arc<SettingsAuthority>,
     app_version: &str,
     durable: &Arc<DurableServices>,
+    desktop: Option<(&Arc<NativeRequestManager>, &Arc<EmbeddedServiceSupport>)>,
 ) -> Arc<poracode_hostd::app_controls::AppControlsMcpServer> {
     let token = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    Arc::new(
-        poracode_hostd::app_controls::AppControlsMcpServer::new(
-            token,
-            app_version.to_owned(),
-            Arc::clone(db),
-            Arc::clone(events),
-            Arc::clone(settings),
-            None,
-        )
-        .with_native_supervisor(Arc::clone(native))
-        .with_durable(durable),
+    let server = poracode_hostd::app_controls::AppControlsMcpServer::new(
+        token,
+        app_version.to_owned(),
+        Arc::clone(db),
+        Arc::clone(events),
+        Arc::clone(settings),
+        None,
     )
+    .with_native_supervisor(Arc::clone(native))
+    .with_durable(durable);
+    Arc::new(match desktop {
+        Some((requests, support)) => server.with_desktop(requests, support),
+        None => server,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2689,6 +2693,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             &settings,
             &app_controls_version,
             &durable,
+            None,
         ));
     }
     let has_supervisor_bridge = supervisor_attachment.is_some();
@@ -2940,8 +2945,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         object.insert("pairingToken".to_owned(), json!(pairing_token));
         object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
     }
-    let standalone_push_id = poracode_hostd::remote_profile::identity(&root, "Poracode")
-        .ok()
+    let identity = poracode_hostd::remote_profile::identity(&root, "Poracode").ok();
+    let mut mdns = poracode_hostd::mdns::MdnsAdvertiser::default();
+    if let (Some((_, fingerprint)), Some(identity)) = (&tls, &identity)
+        && let Some(id) = identity["desktopId"].as_str()
+    {
+        let label = identity["label"].as_str().filter(|label| !label.is_empty());
+        mdns.advertise(
+            (id, label.unwrap_or("Poracode")),
+            poracode_hostd::desktop_remote_access::advertised_lan_ip(&options.host),
+            addr,
+            fingerprint,
+        );
+    }
+    let standalone_push_id = identity
         .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| lease.generation().to_owned());
@@ -2983,6 +3000,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
 
     server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);
+    mdns.stop();
 
     // Upgraded WS handlers poll the shared shutdown flag (1001 Close); wait
     // briefly for them to drain so the WAL checkpoint below cannot race a
@@ -3819,6 +3837,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
         None => None,
     };
+    let native_requests = Arc::new(NativeRequestManager::default());
     let app_controls = build_app_controls(
         &native_supervisor,
         &db,
@@ -3826,6 +3845,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &settings,
         &app_version,
         &durable,
+        Some((&native_requests, &support)),
     );
     native_supervisor.set_app_controls(build_app_controls(
         &native_supervisor,
@@ -3834,6 +3854,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &settings,
         &app_version,
         &durable,
+        Some((&native_requests, &support)),
     ));
     let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
     let (hook_secret, _) = resolve_hook_secret(
@@ -3846,7 +3867,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
     let child_media = Arc::new(Mutex::new(ChildMedia::default()));
-    let native_requests = Arc::new(NativeRequestManager::default());
     let host_capabilities = Arc::new(Mutex::new(None));
     let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
 
@@ -3971,6 +3991,16 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             remote_access_for_init.start_environment_reconnects();
             Ok(())
         }))
+        .with_on_drain({
+            let scrollback = Arc::clone(&scrollback);
+            let auth = Arc::clone(&auth);
+            Arc::new(move || {
+                if let Err(error) = scrollback.drain(None) {
+                    eprintln!("poracode-hostd: terminal output was not saved: {error}");
+                }
+                auth.flush_audit();
+            })
+        })
         .with_on_dispose(Arc::new(request_shutdown)),
     );
 

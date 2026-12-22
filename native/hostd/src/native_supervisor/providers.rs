@@ -14,7 +14,7 @@
 //! - `ClaudeStreamJson` -> [`ClaudeStreamClient`] over [`ExecdPipeIo`] (Decision 9 spike)
 //! - `NodeSidecar` -> [`SidecarManager`]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_supervisor::acp_client::{
-    AcpClient, AcpClientCapabilities, AcpClientHandler, ClientInfo, ContentBlock, EnvVariable,
-    HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError, SessionOpenOutcome,
-    SessionUpdate, SessionUpdateKind,
+    AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
+    EnvVariable, HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError,
+    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
 use poracode_supervisor::antigravity_client::{
@@ -44,7 +44,8 @@ use poracode_supervisor::codex_client::{
     CodexThreadStartParams, CodexTurnStartParams,
 };
 use poracode_supervisor::devin_client::{
-    DevinClient, DevinEvent, DevinStartSession, DevinToolCallPhase, DevinTurnStatus,
+    DevinClient, DevinClientError, DevinEvent, DevinStartSession, DevinToolCallPhase,
+    DevinTurnStatus,
 };
 use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan};
 use poracode_supervisor::grok_client::{GrokClient, GrokLaunchConfig};
@@ -54,10 +55,8 @@ use poracode_supervisor::muse_client::{
     MuseTurnStatus,
 };
 use poracode_supervisor::opencode_client::{OpenCodeClient, OpenCodeCreateSession};
-use poracode_supervisor::pi_client::{PiAssistantMessageEvent, PiClient, PiEvent};
-use poracode_supervisor::sidecar::{
-    SidecarRuntimeEvent, SidecarToolCallStatus, SidecarWslLocation,
-};
+use poracode_supervisor::pi_client::{PiAssistantMessageEvent, PiClient, PiClientError, PiEvent};
+use poracode_supervisor::sidecar::SidecarWslLocation;
 use poracode_supervisor::{OobResponseWaiters, ThreadAttention, ThreadStatus};
 
 use serde_json::{Value, json};
@@ -70,33 +69,54 @@ use super::execd_client::{
 use super::sidecar_host::{SidecarManager, SidecarSessionSink};
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
+mod acp_modes;
+mod acp_profiles;
 mod acp_selection;
-mod claude_terminal;
+mod antigravity_acp;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 mod codex_usage;
 mod codex_voice_transcript;
+mod commandcode_acp;
+mod cursor_sdk;
+mod factory_acp;
+mod fx_acp;
+mod kimi_acp;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
 use codex_voice_transcript::CodexVoiceTranscript;
 
+pub(crate) mod account_support;
 mod acp;
+mod acp_content;
 mod acp_terminals;
 mod canonical_mapper;
+mod claude_account;
 mod claude_stream;
 mod codex;
+mod codex_account;
 mod codex_voice;
 mod deepseek;
+mod deepseek_model_providers;
 mod devin;
+mod fx_account;
+mod gemini_account;
+mod kimi_account;
 mod mcp_config;
+mod mcp_delivery;
 mod muse;
 mod opencode;
+mod opencode_account;
 mod opencode_goals;
+mod opencode_packages;
 mod pi;
 mod pipe_io;
 mod request_broker;
 mod sidecar_bridge;
+mod sidecar_events;
+pub(crate) mod skill_support;
 mod stdio_handle;
+mod terminal;
 mod worker;
 
 use acp::*;
@@ -105,9 +125,11 @@ use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
 use codex_voice::*;
+pub(super) use deepseek::deepseek_home_location as is_home_location;
 use deepseek::*;
 use devin::*;
 pub(crate) use mcp_config::*;
+pub(crate) use mcp_delivery::unreachable_in_wsl;
 use muse::*;
 use opencode::*;
 use opencode_goals::*;
@@ -116,6 +138,26 @@ pub use pipe_io::*;
 use request_broker::*;
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
+/// How a sidecar SDK signs in with an API key from its environment. Such a
+/// runtime also takes the environment of the selected agent instance.
+pub(super) struct SidecarAccount {
+    pub(super) key_env: &'static str,
+    /// Agent settings entries that can hold the key; the first filled one wins.
+    pub(super) key_settings: &'static [&'static str],
+}
+
+/// Providers whose SDK signs in some other way have no entry.
+pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount> {
+    Some(match provider {
+        "cursor" => &cursor_sdk::ACCOUNT,
+        _ => return None,
+    })
+}
+pub(super) use terminal::{
+    Composer, HookCommand, OscStatusFn, SessionIds, SessionScope, SessionStore, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState, is_session_id,
+    terminal_provider,
+};
 use worker::*;
 
 const DEFAULT_PIPE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
@@ -264,6 +306,9 @@ pub struct ProviderSessionConfig {
     pub launch_plan: Option<RuntimeLaunchPlan>,
     /// Working directory for the provider session.
     pub cwd: String,
+    /// Set by [`ProviderExecutor::open_session`] when the agent process runs
+    /// inside a WSL distribution; `cwd` is then its Linux path.
+    pub(crate) wsl: Option<super::wsl_launch::WslTarget>,
     /// Optional model identifier.
     pub model: Option<String>,
     /// Optional vendor session/thread id to resume.
@@ -307,6 +352,7 @@ impl ProviderSessionConfig {
             session_id: Uuid::new_v4().to_string(),
             launch_plan: None,
             cwd: cwd.into(),
+            wsl: None,
             model: None,
             resume_session_id: None,
             command_override: None,
@@ -391,6 +437,12 @@ pub trait ProviderEventSink: Send + Sync {
 
     fn on_voice_event(&self, _event: Value) {}
 
+    /// Whether a user message was painted into the running turn since the last
+    /// call, so the next text belongs in a new item below it.
+    fn take_message_boundary(&self) -> bool {
+        false
+    }
+
     /// Notify host session registry when a resumable provider session id is observed.
     fn on_session_ref(&self, _session_ref: &str) {}
 
@@ -439,6 +491,17 @@ pub trait ProviderSessionHandle: Send + Sync {
         _segments: Option<&Value>,
     ) -> Result<(), String> {
         self.start_turn(turn_id, prompt, config)
+    }
+
+    /// Whether [`Self::steer_turn`] can deliver into a running turn. Callers
+    /// paint the message before steering, so this must not be optimistic.
+    fn supports_native_steer(&self) -> bool {
+        false
+    }
+
+    /// Whether an explicit Stop ends the provider process, not only the turn.
+    fn stop_retires_session(&self) -> bool {
+        false
     }
 
     /// Deliver a native mid-turn steer when the provider runtime supports it.
@@ -500,6 +563,7 @@ pub trait ProviderSessionHandle: Send + Sync {
         _config: &Value,
         _servers: &[UserMcpServer],
         _builtins: &[McpServer],
+        _segments: Option<&Value>,
     ) -> Result<(), String> {
         Err("This provider does not support live MCP updates.".to_owned())
     }
@@ -567,7 +631,7 @@ impl ProviderExecutor {
     /// Open a live structured provider session routed through the dispatcher.
     pub fn open_session(
         &self,
-        config: ProviderSessionConfig,
+        mut config: ProviderSessionConfig,
         sink: Arc<dyn ProviderEventSink>,
     ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
         if self.disposed.load(Ordering::Acquire) {
@@ -584,6 +648,19 @@ impl ProviderExecutor {
             .dispatcher
             .resolve(&config.provider_id)
             .map_err(|err| err.to_string())?;
+
+        let host_cwd = config.cwd.clone();
+        // The sidecar places its own agent processes.
+        if plan.lane != RuntimeLane::NodeSidecar {
+            config.wsl = super::wsl_launch::WslTarget::select(
+                &config.extra["projectLocation"],
+                &config.extra["config"],
+                &config.cwd,
+            )?;
+            if let Some(target) = &config.wsl {
+                config.cwd.clone_from(&target.cwd);
+            }
+        }
 
         let handle: Arc<dyn ProviderSessionHandle> = match plan.lane {
             RuntimeLane::Acp => {
@@ -609,7 +686,7 @@ impl ProviderExecutor {
 
         let mut sessions = lock_unpoisoned(&self.active_sessions);
         sessions.retain(|(_, weak)| weak.strong_count() > 0);
-        sessions.push((config.cwd, Arc::downgrade(&handle)));
+        sessions.push((host_cwd, Arc::downgrade(&handle)));
         Ok(handle)
     }
 
@@ -739,6 +816,8 @@ impl Drop for ProviderExecutor {
 #[derive(Default)]
 struct OneShotState {
     text: String,
+    /// Sub-agent items; their text is not part of the answer.
+    child_items: HashSet<String>,
     completed_state: Option<String>,
     error: Option<String>,
     exited: bool,
@@ -780,6 +859,13 @@ impl ProviderEventSink for OneShotSink {
             return;
         };
         match kind {
+            "item.started" if event.get("parentItemId").is_some() => {
+                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
+                    lock_unpoisoned(&self.state)
+                        .child_items
+                        .insert(id.to_owned());
+                }
+            }
             "content.delta" => {
                 if event.get("stream").and_then(Value::as_str) == Some("assistant_text")
                     && let Some(delta) = event.get("delta").and_then(Value::as_str)
@@ -789,6 +875,12 @@ impl ProviderEventSink for OneShotSink {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     let mut guard = lock_unpoisoned(&self.state);
+                    if event["itemId"]
+                        .as_str()
+                        .is_some_and(|id| guard.child_items.contains(id))
+                    {
+                        return;
+                    }
                     if replace {
                         guard.text.clear();
                     }
@@ -848,24 +940,6 @@ mod codex_voice_tests {
                 "outputModality":"audio", "transport":{"type":"webrtc", "sdp":"synthetic offer"}
             })
         );
-    }
-}
-
-/// Apply provider-specific interactive CLI options before the terminal starts.
-pub(super) fn append_terminal_config(provider: &str, args: &mut Vec<String>, config: &Value) {
-    if provider == "claude" {
-        claude_terminal::append_config(args, config);
-    }
-}
-
-pub(super) fn terminal_waits_for_composer(provider: &str) -> bool {
-    provider == "claude"
-}
-
-pub(super) fn terminal_composer_ready(provider: &str, output: &str) -> bool {
-    match provider {
-        "claude" => claude_terminal::ready(output),
-        _ => false,
     }
 }
 

@@ -274,6 +274,9 @@ pub(super) fn persist_and_prepare_thread_start(
             "Project not found.",
         ));
     }
+    if let Some((code, message)) = db.removals().refused_start(thread_id, project_id.as_str()) {
+        return Err(V3Response::error(409, code, message));
+    }
     let saved = read("read_thread", &json!(thread_id))?;
     refuse_changed_checkout(&project, &saved, body)?;
 

@@ -184,6 +184,22 @@ fn one_shot_result_moves_the_accumulated_stream() {
 }
 
 #[test]
+fn one_shot_answers_leave_sub_agent_text_out() {
+    use super::*;
+
+    let sink = OneShotSink::new();
+    for event in [
+        json!({"type":"item.started","itemId":"child","parentItemId":"agent"}),
+        json!({"type":"content.delta","itemId":"child","stream":"assistant_text","delta":"child prose"}),
+        json!({"type":"item.started","itemId":"answer"}),
+        json!({"type":"content.delta","itemId":"answer","stream":"assistant_text","delta":"answer"}),
+    ] {
+        sink.on_runtime_event(event);
+    }
+    assert_eq!(sink.take_result().expect("one-shot result"), "answer");
+}
+
+#[test]
 fn muse_interrupt_targets_native_turn_with_uuid_v7_command() {
     use super::*;
     let frame = muse_interrupt_frame("session", Some("native-turn"));
@@ -279,6 +295,39 @@ fn muse_session_disables_automatic_updates_in_both_modes() {
             Some(mode.env_value())
         );
     }
+}
+
+#[test]
+fn muse_launch_follows_the_approval_policy() {
+    use super::*;
+    for (policy, mode, sandbox) in [
+        (None, "onRequest", true),
+        (Some("on-request"), "onRequest", true),
+        (Some("untrusted"), "promptUnmatched", true),
+        (Some("read-only"), "promptUnmatched", true),
+        (Some("never"), "allowAll", true),
+        (Some("yolo"), "allowAll", false),
+    ] {
+        assert_eq!(muse_approval_mode(policy).as_str(), mode, "{policy:?}");
+        let args = muse_serve_args(policy);
+        assert_eq!(args[..2], ["serve", "--trust-workspace"]);
+        assert_eq!(args.len() == 2, sandbox, "{policy:?}");
+    }
+}
+
+#[test]
+fn muse_approval_changes_never_cross_read_only() {
+    use super::*;
+    let change =
+        |from, to| muse_approval_change(from, to).map(|mode| mode.map(MuseApprovalMode::as_str));
+    assert_eq!(change(Some("never"), None), Ok(None));
+    assert_eq!(change(Some("never"), Some("never")), Ok(None));
+    assert_eq!(
+        change(Some("never"), Some("untrusted")),
+        Ok(Some("promptUnmatched"))
+    );
+    assert!(change(Some("read-only"), Some("never")).is_err());
+    assert!(change(None, Some("read-only")).is_err());
 }
 
 #[test]
@@ -711,9 +760,7 @@ fn sidecar_wsl_location_preserves_distribution_and_rejects_conflicts() {
 }
 
 #[test]
-fn sidecar_maps_reasoning_usage_context_and_tool_results() {
-    use poracode_supervisor::sidecar::SidecarEvent;
-
+fn sidecar_events_reach_the_host_unchanged_but_for_the_thread() {
     struct Sink(Mutex<Vec<Value>>);
     impl ProviderEventSink for Sink {
         fn on_runtime_event(&self, event: Value) {
@@ -722,63 +769,31 @@ fn sidecar_maps_reasoning_usage_context_and_tool_results() {
     }
     let sink = Arc::new(Sink(Mutex::new(Vec::new())));
     let bridge = SidecarBridgeSink::new("host", sink.clone());
-    for frame in [
-        json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"content.delta","threadId":"foreign","itemId":"r1","stream":"reasoning_text","delta":"first"}}),
-        json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"content.delta","itemId":"r2","stream":"reasoning_text","delta":"second","replace":true}}),
-        json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"usage.spent","usage":{"counterKind":"per-call","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample"}}}),
-        json!({"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"context.updated","usage":{"usedTokens":7,"maxTokens":100}}}),
-    ] {
-        let event: SidecarEvent = serde_json::from_value(frame).expect("decode sidecar event");
-        if let SidecarEvent::RuntimeEvent { event, .. } = event {
-            bridge.on_runtime_event("s", "t", &event);
-        }
+    let events = [
+        json!({"type":"content.delta","threadId":"foreign","itemId":"r","stream":"reasoning_text","delta":"second","replace":true}),
+        json!({"type":"item.updated","itemId":"call","payload":{"result":{"text":"ok"},"status":"success"}}),
+        json!({"type":"usage.spent","usage":{"counterKind":"per-call","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample"}}),
+        json!({"type":"context.updated","usage":{"usedTokens":7,"maxTokens":100}}),
+    ];
+    for event in &events {
+        bridge.on_runtime_event("s", event.clone());
     }
-    bridge.on_tool_call(
-        "s",
-        "t",
-        "call",
-        "read",
-        SidecarToolCallStatus::Running,
-        Some(&json!({"path":"a"})),
-        None,
-    );
-    bridge.on_tool_call(
-        "s",
-        "t",
-        "call",
-        "read",
-        SidecarToolCallStatus::Completed,
-        None,
-        Some(&json!({"text":"ok"})),
-    );
-    let events = lock_unpoisoned(&sink.0);
-    assert!(events.iter().all(|event| event["threadId"] == "host"));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event["type"] == "item.started" && event["itemType"] == "reasoning")
-            .count(),
-        2
-    );
-    assert!(events.iter().any(|event| event["type"] == "item.completed"));
-    assert!(
-        events
-            .iter()
-            .any(|event| event["replace"] == true && event["delta"] == "second")
-    );
-    assert!(
-        events
-            .iter()
-            .any(|event| event["type"] == "usage.spent" && event["usage"]["counter"] == 7)
-    );
-    assert!(
-        events
-            .iter()
-            .any(|event| event["type"] == "context.updated" && event["usage"]["usedTokens"] == 7)
-    );
-    assert!(events.iter().any(
-        |event| event["type"] == "item.completed" && event["payload"]["result"]["text"] == "ok"
-    ));
+    for malformed in [
+        json!({"itemId":"untyped"}),
+        json!({"type":"usage.spent","usage":{"counterKind":"other","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample"}}),
+        json!({"type":"context.updated","usage":{"usedTokens":7,"maxTokens":0}}),
+        json!({"type":"warning","message":""}),
+    ] {
+        bridge.on_runtime_event("s", malformed);
+    }
+    let expected: Vec<Value> = events
+        .into_iter()
+        .map(|mut event| {
+            event["threadId"] = json!("host");
+            event
+        })
+        .collect();
+    assert_eq!(*lock_unpoisoned(&sink.0), expected);
 }
 
 #[test]
@@ -814,6 +829,7 @@ fn restricted_codex_rejects_unverifiable_config() {
 }
 
 use super::*;
+use crate::socket::PrivateClone as _;
 
 #[test]
 fn codex_initial_text_and_mcp_search_payloads_are_preserved() {
@@ -966,9 +982,23 @@ fn codex_typed_items_keep_streams_and_completion_fallbacks_separate() {
         thread_id: "remote".into(),
         turn_id: "turn".into(),
         message: "retry".into(),
+        error: json!({"message":"retry"}),
         will_retry: true,
     });
+    notify(CodexNotification::Error {
+        thread_id: "remote".into(),
+        turn_id: "turn".into(),
+        message: "expired".into(),
+        error: json!({"codexErrorInfo":"unauthorized"}),
+        will_retry: false,
+    });
     let events = lock_unpoisoned(&sink.0);
+    assert_eq!(
+        events.last(),
+        Some(
+            &json!({"type":"error","threadId":"host","message":"expired","reason":"auth_required"})
+        )
+    );
     let starts: Vec<_> = events
         .iter()
         .filter(|e| e["type"] == "item.started")
@@ -1088,48 +1118,49 @@ fn codex_resume_falls_back_only_for_a_missing_thread() {
 }
 
 #[test]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
-fn codex_wsl_command_checks_distribution_before_launch() {
-    let wsl = json!({"kind":"wsl","distro":"Ubuntu"});
+#[allow(clippy::unwrap_used)]
+fn codex_wsl_environment_keeps_host_credentials_out() {
     let env = BTreeMap::from([
+        ("OPENAI_API_KEY".into(), "private-key".into()),
         ("WSLENV".into(), "TOKEN".into()),
         ("TOKEN".into(), "private".into()),
+        ("LANG".into(), "en_US.UTF-8".into()),
     ]);
-    let launch = |location: &Value, config: &Value, cwd: &str| {
-        codex_wsl_command(location, config, cwd, "codex", &[], &env)
-    };
-    assert!(
-        launch(&Value::Null, &Value::Null, "/tmp")
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        codex_wsl_env(&env).unwrap(),
+        BTreeMap::from([("LANG".into(), "en_US.UTF-8".into())])
     );
-    assert!(
-        launch(
-            &wsl,
-            &json!({"executionEnvironment":{"kind":"wsl","distro":"Debian"}}),
-            "/tmp"
-        )
-        .is_err()
-    );
-    assert!(launch(&wsl, &Value::Null, r"\\wsl.localhost\Debian\work").is_err());
-    let result = launch(
-        &Value::Null,
-        &json!({"executionEnvironment":wsl}),
-        r"C:\my project",
-    );
-    #[cfg(not(windows))]
-    assert!(result.is_err());
-    #[cfg(windows)]
-    if super::super::binary_exec::wsl_system_directory().is_ok() {
-        let cmd = result.unwrap().unwrap();
-        assert_eq!(cmd.distro, "Ubuntu");
-        assert_eq!(cmd.linux_cwd, "/mnt/c/my project");
-        assert!(cmd.args.contains(&cmd.linux_cwd));
-        assert_eq!(cmd.host_env.len(), 2);
-        assert!(!cmd.args.iter().any(|arg| arg.contains("private")));
-    } else {
-        assert!(result.is_err());
+    let profile = BTreeMap::from([
+        ("CODEX_HOME".into(), "/home/me/.codex work".into()),
+        ("OPENAI_API_KEY".into(), "private-key".into()),
+        ("CODEX_OAUTH_TOKEN".into(), "private-token".into()),
+    ]);
+    let carried = codex_wsl_env(&profile).unwrap();
+    assert_eq!(carried["CODEX_HOME"], "/home/me/.codex work");
+    for key in [
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "CODEX_OAUTH_TOKEN",
+    ] {
+        assert_eq!(carried[key], "", "{key}");
     }
+    for home in [
+        "",
+        "~/profile",
+        "C:\\Users\\me\\profile",
+        "/mnt/c/profile",
+        "/mnt/C/profile",
+        "/mnt//c/profile",
+        "//server/share",
+        "/home/../profile",
+        "/home/me/\0profile",
+    ] {
+        let env = BTreeMap::from([("CODEX_HOME".into(), home.to_owned())]);
+        assert!(codex_wsl_env(&env).is_err(), "{home:?}");
+    }
+    let locale = BTreeMap::from([("LANG".into(), "en_US;echo bad".into())]);
+    assert!(codex_wsl_env(&locale).is_err());
 }
 
 #[test]
@@ -1351,7 +1382,7 @@ fn opencode_goal_monitor_watches_atomic_replacements_and_stops() {
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .expect("timeout");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut reader = BufReader::new(stream.try_clone_private().expect("clone"));
             let mut line = String::new();
             reader.read_line(&mut line).expect("request");
             let body = if line.starts_with("GET /api/command?") {
@@ -2080,8 +2111,15 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
 }
 
 #[cfg(unix)]
+mod turns;
+
+#[cfg(windows)]
+mod wsl_live;
+
+#[cfg(unix)]
 struct CollectingSink {
     events: Mutex<Vec<Value>>,
+    session_refs: Mutex<Vec<String>>,
     cv: Condvar,
 }
 
@@ -2090,6 +2128,7 @@ impl CollectingSink {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             events: Mutex::new(Vec::new()),
+            session_refs: Mutex::new(Vec::new()),
             cv: Condvar::new(),
         })
     }
@@ -2124,6 +2163,10 @@ impl ProviderEventSink for CollectingSink {
     fn on_runtime_event(&self, event: Value) {
         lock_unpoisoned(&self.events).push(event);
         self.cv.notify_all();
+    }
+
+    fn on_session_ref(&self, session_id: &str) {
+        lock_unpoisoned(&self.session_refs).push(session_id.to_owned());
     }
 }
 
@@ -2265,7 +2308,7 @@ done
     .enumerate()
     {
         session
-            .start_mcp_turn("turn", "fixture prompt", &json!({}), servers, &[])
+            .start_mcp_turn("turn", "fixture prompt", &json!({}), servers, &[], None)
             .expect("enqueue turn");
         assert!(sink.wait_until(Duration::from_secs(5), |events| {
             events
@@ -2282,6 +2325,7 @@ done
             &json!({}),
             &[server("rejected", 1236)],
             &[],
+            None,
         )
         .expect("enqueue rejected turn");
     assert!(sink.wait_until(Duration::from_secs(5), |events| {
@@ -2295,7 +2339,14 @@ done
     session.close().expect("close session");
     assert!(
         session
-            .start_mcp_turn("after-close", "must not be sent", &json!({}), &initial, &[])
+            .start_mcp_turn(
+                "after-close",
+                "must not be sent",
+                &json!({}),
+                &initial,
+                &[],
+                None
+            )
             .is_err()
     );
     let trace = fs::read_to_string(trace).expect("read fixture trace");
@@ -2745,7 +2796,7 @@ set -eu
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{"type":"hello","protocolVersion":4,"sidecarVersion":"test"}'
+      printf '%s\n' '{"type":"hello","protocolVersion":5,"sidecarVersion":"test"}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -2758,7 +2809,11 @@ while IFS= read -r line; do
         *'"mcpServers":[]'*) ;;
         *) exit 1 ;;
       esac
-      printf '{"type":"text_delta","sessionId":"%s","turnId":"%s","delta":"sidecar ok"}\n' "$sid" "$tid"
+      case "$line" in
+        *'"segments":[{"kind":"attachment"'*) ;;
+        *) exit 1 ;;
+      esac
+      printf '{"type":"runtime_event","sessionId":"%s","event":{"type":"content.delta","itemId":"a","stream":"assistant_text","delta":"sidecar ok"}}\n' "$sid"
       printf '{"type":"turn_completed","sessionId":"%s","turnId":"%s","stopReason":"end_turn"}\n' "$sid" "$tid"
       ;;
     *'"type":"shutdown"'*)
@@ -2785,7 +2840,14 @@ done
         .expect("open cursor");
     assert_eq!(session.lane(), RuntimeLane::NodeSidecar);
     session
-        .start_mcp_turn("turn-c1", "hello", &json!({}), &[], &[])
+        .start_mcp_turn(
+            "turn-c1",
+            "hello",
+            &json!({}),
+            &[],
+            &[],
+            Some(&json!([{"kind":"attachment", "path":"/tmp/shot.png"}])),
+        )
         .expect("send_prompt");
     assert!(sink.wait_until(Duration::from_secs(3), |evs| {
         evs.iter().any(|e| e["type"] == "turn.completed")
@@ -2857,26 +2919,21 @@ fn sidecar_bridge_sink_forwards_requests_status_and_session_ref() {
         statuses: Mutex::new(Vec::new()),
     });
     let bridge = SidecarBridgeSink::new("thread-sc", capture.clone());
-    bridge.on_request_opened("s-1", "req-1", "tool_user_input", &json!({ "k": 1 }));
-    bridge.on_request_resolved("s-1", "req-1");
+    let forwarded = [
+        json!({"type":"request.opened","requestId":"req-1","requestType":"tool_user_input","payload":{"k":1}}),
+        json!({"type":"request.resolved","requestId":"req-1","outcome":"accepted"}),
+    ];
+    for event in forwarded.clone() {
+        bridge.on_runtime_event("s-1", event);
+    }
     bridge.on_session_status("s-1", "working", Some("needs_approval"), Some("sdk-ref-1"));
-    bridge.on_session_warning("s-1", "Free space before resuming.");
 
     let events = lock_unpoisoned(&capture.events);
-    assert_eq!(events[0]["type"], "request.opened");
-    assert_eq!(events[0]["threadId"], "thread-sc");
-    assert_eq!(events[0]["requestId"], "req-1");
-    assert_eq!(events[0]["requestType"], "tool_user_input");
-    assert_eq!(events[0]["payload"], json!({ "k": 1 }));
-    assert_eq!(events[1]["type"], "request.resolved");
-    assert_eq!(events[1]["requestId"], "req-1");
-    assert_eq!(
-        events[2],
-        json!({
-            "type":"warning", "threadId":"thread-sc", "message":"Free space before resuming.",
-            "presentation":"notice"
-        })
-    );
+    assert_eq!(events.len(), 2);
+    for (event, mut sent) in events.iter().zip(forwarded) {
+        sent["threadId"] = json!("thread-sc");
+        assert_eq!(*event, sent);
+    }
     assert_eq!(
         *lock_unpoisoned(&capture.session_refs),
         vec!["sdk-ref-1".to_owned()]
@@ -2885,4 +2942,31 @@ fn sidecar_bridge_sink_forwards_requests_status_and_session_ref() {
         *lock_unpoisoned(&capture.statuses),
         vec![(ThreadStatus::Working, ThreadAttention::NeedsApproval)]
     );
+}
+
+#[test]
+fn a_failed_codex_turn_says_why() {
+    use super::*;
+    struct Sink(Mutex<Vec<Value>>);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.0).push(event);
+        }
+    }
+    let sink = Sink(Mutex::new(Vec::new()));
+    let mapper = CanonicalTurnMapper::new("host");
+    let turn = |status: &str, info: Value| poracode_supervisor::codex_client::CodexTurn {
+        id: "turn".into(),
+        status: status.into(),
+        error: Some("no luck".into()),
+        raw: json!({"error": {"message": "no luck", "codexErrorInfo": info}}),
+    };
+    let rejected = json!({"httpConnectionFailed": {"httpStatusCode": 401}});
+    emit_codex_turn_error(&mapper, &sink, &turn("failed", json!("usageLimitExceeded")));
+    emit_codex_turn_error(&mapper, &sink, &turn("failed", rejected));
+    emit_codex_turn_error(&mapper, &sink, &turn("interrupted", Value::Null));
+    let error = json!({"type":"error", "threadId":"host", "message":"no luck"});
+    let mut sign_in = error.clone();
+    sign_in["reason"] = json!("auth_required");
+    assert_eq!(*lock_unpoisoned(&sink.0), [error, sign_in]);
 }

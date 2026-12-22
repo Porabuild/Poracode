@@ -83,13 +83,26 @@ impl DurableServices {
         project: &Value,
         thread_id: &str,
     ) -> Result<(), LaunchError> {
-        let location = &project["location"];
+        self.start_unattended_thread(task, project, thread_id, &json!({}))
+    }
+
+    /// Creates a native chat thread and starts its agent with `task`'s prompt,
+    /// agent and config; removes the thread if the start fails. `link` adds
+    /// thread fields such as the worktree the agent runs in.
+    pub(super) fn start_unattended_thread(
+        &self,
+        task: &Value,
+        project: &Value,
+        thread_id: &str,
+        link: &Value,
+    ) -> Result<(), LaunchError> {
+        let location = &thread_location(project, link);
         let config = self
             .unattended_config(task, location)
             .map_err(LaunchError::launch)?;
         let now = now_ms();
         let now_iso = format_iso_ms(now);
-        let thread = json!({
+        let mut thread = json!({
             "id": thread_id,
             "projectId": project["id"],
             "title": task["name"],
@@ -107,6 +120,9 @@ impl DurableServices {
             "updatedAt": now_iso,
             "activeTurnStartedAt": now_iso,
         });
+        for (key, value) in link.as_object().into_iter().flatten() {
+            thread[key] = value.clone();
+        }
         self.db
             .upsert_thread(&thread, -i64::try_from(now).unwrap_or(0), &self.events)
             .map_err(LaunchError::launch)?;
@@ -174,6 +190,7 @@ impl DurableServices {
         }
         let mut resume = start_payload(task, project, &location, thread_id, &config, &json!(""));
         resume["sessionRef"] = target["sessionRef"].clone();
+        self.set_schedule_run_resuming(run_id, true);
         self.supervisor_request("startThread", resume)
             .map_err(LaunchError::supervisor)?;
         // The target may have changed, or the run been cancelled, while resuming.
@@ -185,9 +202,21 @@ impl DurableServices {
         if !self.is_live_schedule_run(run_id) {
             return Ok(());
         }
+        self.set_schedule_run_resuming(run_id, false);
         self.supervisor_request("sendThreadInput", input)
             .map_err(LaunchError::supervisor)?;
         Ok(())
+    }
+
+    fn set_schedule_run_resuming(&self, run_id: &str, resuming: bool) {
+        let mut state = lock_unpoisoned(&self.schedule_state);
+        if let Some(run) = state
+            .in_flight
+            .values_mut()
+            .find(|run| run.run_id == run_id)
+        {
+            run.resuming = resuming;
+        }
     }
 
     /// The heartbeat conversation, if a run may use it now.

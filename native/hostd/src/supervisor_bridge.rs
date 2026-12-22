@@ -24,6 +24,7 @@
 //! Malformed frames, PTY frames on the JSON channel, a repeated hello, or a
 //! dead peer fail the bridge closed and reject every pending request.
 
+use crate::socket::PrivateClone as _;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
@@ -159,7 +160,7 @@ impl Stream {
 
     fn try_clone(&self) -> io::Result<Self> {
         match self {
-            Self::Tcp(stream) => stream.try_clone().map(Self::Tcp),
+            Self::Tcp(stream) => stream.try_clone_private().map(Self::Tcp),
             #[cfg(unix)]
             Self::Unix(stream) => stream.try_clone().map(Self::Unix),
         }

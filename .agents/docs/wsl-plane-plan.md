@@ -1,5 +1,7 @@
 # WSL plane implementation plan: distro-local containment and execution custody
 
+> Historical record. Paths named below may no longer exist.
+
 This is the implementation plan for the WSL half of rust-migration phase 2
 ("Workspace and WSL"), subordinate to [rust-migration.md](rust-migration.md)
 and following [workspace-plane-plan.md](workspace-plane-plan.md) (the shared

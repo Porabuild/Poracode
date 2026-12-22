@@ -1,6 +1,7 @@
 //! Runs an agent's updater: one package manager at a time, with a fallback for
 //! self-updaters and a check that the updated CLI still starts.
 
+use super::super::agent_cli::wsl_command;
 use super::*;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
@@ -106,29 +107,6 @@ impl UpdateTarget<'_> {
             Err(err) => (false, trim_output(&err, MAX_OUTPUT_CHARS)),
         }
     }
-}
-
-fn wsl_command(distro: &str, binary: &str, args: &[String], env: &[(&str, &str)]) -> Command {
-    let mut command = super::super::binary_exec::hidden_command("wsl.exe");
-    command.args([
-        "-d",
-        distro,
-        "--exec",
-        "sh",
-        "-lc",
-        r#"exec env "$@""#,
-        "sh",
-    ]);
-    // Version managers such as nvm set PATH only in the user's own shell.
-    #[cfg(windows)]
-    command.args(
-        super::super::git_workspace::wsl_login_env(distro)
-            .iter()
-            .map(|(key, value)| format!("{key}={value}")),
-    );
-    command.args(env.iter().map(|(key, value)| format!("{key}={value}")));
-    command.arg(binary).args(args);
-    command
 }
 
 /// Exclusive use of the named installs or package managers, in this process.

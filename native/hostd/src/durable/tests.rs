@@ -12,6 +12,10 @@ pub(crate) fn shared_state(svc: &DurableServices) -> (Arc<EmbeddedDb>, Arc<Event
     (Arc::clone(&svc.db), Arc::clone(&svc.events))
 }
 
+pub(crate) fn bridge_of(svc: &DurableServices) -> Option<Arc<SupervisorBridgeClient>> {
+    svc.supervisor_bridge.clone()
+}
+
 #[test]
 fn idle_pr_watch_loop_wakes_for_shutdown() {
     let tmp = tempfile::tempdir().expect("tempdir");

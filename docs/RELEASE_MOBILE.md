@@ -58,10 +58,10 @@ retaining API 34 as the maintained install floor.
 
 `protocol/remote/v3/generated/manifest.json` is the canonical cross-client
 inventory, generated from the contract registry
-(`src/shared/remote/contract/`). It currently declares protocol version 16 with
+(`src/shared/remote/contract/`). It currently declares protocol version 17 with
 136 HTTP routes, 195 supervisor procedures, 13 client WebSocket messages, 14
 server WebSocket messages (including the admission-gated desktop-event
-stream), and 17 replayable event types. (The `remote/v3` path
+stream), and 18 replayable event types. (The `remote/v3` path
 names the contract family; the protocol version inside the manifest is
 authoritative and has moved past 3.)
 
@@ -92,7 +92,7 @@ intent and confirmation, one-shot candidate fingerprinting and duplicate
 policies, failure-phase recovery, and the scope-request guard — is rendered
 from the single declarative spec
 (`src/shared/remote/contract/pairingMachineSpec.ts`) into
-`native/swift/PairingMachine.swift` and `native/kotlin/PairingMachine.kt` by
+`protocol/remote/v3/generated/native/swift/PairingMachine.swift` and `protocol/remote/v3/generated/native/kotlin/PairingMachine.kt` by
 the same pipeline as the wire contract, byte-stable and CI-gated. The native
 apps keep only thin facades; `native-bindings.json` formatVersion 2 declares
 the machine, and older readers refuse it. The renderer pairing flow now
@@ -108,8 +108,8 @@ baseline/output arbitration rules — stale watches, range validation,
 pre-baseline buffering (units AND frame count), generation changes, gaps,
 overlaps, and the bounded transcript tail — are declared once in
 `terminalCursorMachineSpec.ts` and rendered into
-`native/swift/TerminalCursorMachine.swift` and
-`native/kotlin/TerminalCursorMachine.kt`. The hand-written iOS/Android
+`protocol/remote/v3/generated/native/swift/TerminalCursorMachine.swift` and
+`protocol/remote/v3/generated/native/kotlin/TerminalCursorMachine.kt`. The hand-written iOS/Android
 reconcilers are deleted; only the per-platform JSON frame decoders stay
 hand-written. `native-bindings.json` formatVersion 3 declares both machines
 (`counts.stateMachines: 2`); all four manifest pins moved with the bump
