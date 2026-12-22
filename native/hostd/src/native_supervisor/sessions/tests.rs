@@ -245,6 +245,43 @@ fn saved_secrets_are_opened_before_launch_and_never_passed_on_sealed() {
 }
 
 #[test]
+fn an_sdk_profile_environment_wins_over_the_saved_key() {
+    let h = Harness::new(vec![]);
+    let root = h._dir.path();
+    std::fs::write(
+        root.join("settings.json"),
+        json!({
+            "agentInstances":{"work":{"driver":"cursor",
+                "environment":{"CURSOR_API_KEY":{"value":"profile-key"}}}},
+            "agentSettings":{"cursor":{"sdkApiKey":"saved-key"}},
+        })
+        .to_string(),
+    )
+    .expect("settings");
+    let settings = crate::settings_authority::SettingsAuthority::open(root).expect("settings");
+    let service = ThreadSessionService::with_backend_and_settings(
+        root.to_path_buf(),
+        Arc::clone(&h.db),
+        Some(Arc::new(settings)),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+        Arc::new(HookCoordinator::new()),
+        Arc::clone(&h.backend) as Arc<dyn ProviderBackend>,
+    );
+    for (thread, kind) in [("profile", "cursor:work"), ("base", "cursor")] {
+        service
+            .dispatch("startThread", &gui_start_payload(thread, kind, "hello"))
+            .expect("start");
+    }
+    let opened = h.backend.opened_configs();
+    let key = |index: usize| {
+        opened[index].sidecar_profile_env.as_ref().expect("env")["CURSOR_API_KEY"].clone()
+    };
+    assert_eq!((key(0), key(1)), ("profile-key".into(), "saved-key".into()));
+}
+
+#[test]
 fn managed_profile_home_matches_node_owned_data_root() {
     #[cfg(windows)]
     let (root, namespace) = (r"C:\qa\profile.host-v1", "60834af856e283c1");

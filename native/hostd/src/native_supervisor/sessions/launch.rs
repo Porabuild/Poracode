@@ -435,13 +435,13 @@ impl ThreadSessionService {
         } else {
             Value::Null
         };
-        let saved_sdk_key = if launch_plan
+        let sdk_account = launch_plan
             .as_ref()
-            .is_ok_and(|plan| plan.provider_id == "cursor")
-        {
-            self.saved_sdk_key(&settings, payload, &config, &cwd)?
-        } else {
-            None
+            .ok()
+            .and_then(|plan| super::super::providers::sidecar_account(&plan.provider_id));
+        let saved_sdk_key = match sdk_account {
+            Some(account) => self.saved_sdk_key(account, &settings, payload, &config, &cwd)?,
+            None => None,
         };
         let launch_instructions = (presentation_mode == PresentationMode::Gui)
             .then(|| {
@@ -644,7 +644,9 @@ impl ThreadSessionService {
                     local_profile = inst.codex_local.clone();
                 }
             }
-            if launch_plan.provider_id == "cursor" && !inst.env.is_empty() {
+            if super::super::providers::sidecar_account(&launch_plan.provider_id).is_some()
+                && !inst.env.is_empty()
+            {
                 sidecar_profile_env = Some(inst.env.clone());
             }
             if let Some(profile) = inst.claude {
@@ -674,9 +676,7 @@ impl ThreadSessionService {
             }
             env.extend(inst.env);
         }
-        if launch_plan.provider_id == "cursor" && sidecar_profile_env.is_none() {
-            sidecar_profile_env = saved_sdk_key;
-        }
+        sidecar_profile_env = sidecar_profile_env.or(saved_sdk_key);
         env.extend(parse_env_map(payload.get("env")));
         for (key, value) in profile_env {
             env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));

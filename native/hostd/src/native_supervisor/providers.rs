@@ -78,6 +78,7 @@ mod codex_bundled_sidecars;
 mod codex_usage;
 mod codex_voice_transcript;
 mod commandcode_acp;
+mod cursor_sdk;
 mod factory_acp;
 mod fx_acp;
 mod kimi_acp;
@@ -128,6 +129,21 @@ pub use pipe_io::*;
 use request_broker::*;
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
+/// How a sidecar SDK signs in with an API key from its environment. Such a
+/// runtime also takes the environment of the selected agent instance.
+pub(super) struct SidecarAccount {
+    pub(super) key_env: &'static str,
+    /// Agent settings entries that can hold the key; the first filled one wins.
+    pub(super) key_settings: &'static [&'static str],
+}
+
+/// Providers whose SDK signs in some other way have no entry.
+pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount> {
+    Some(match provider {
+        "cursor" => &cursor_sdk::ACCOUNT,
+        _ => return None,
+    })
+}
 pub(super) use terminal::{
     Composer, HookCommand, OscStatusFn, SessionIds, SessionScope, SessionStore, TerminalAttach,
     TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState, is_session_id,

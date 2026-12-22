@@ -25,6 +25,7 @@ impl ThreadSessionService {
     /// environment and reads the key from the distribution instead.
     pub(super) fn saved_sdk_key(
         &self,
+        account: &super::super::providers::SidecarAccount,
         settings: &Value,
         payload: &Value,
         config: &Value,
@@ -39,14 +40,15 @@ impl ThreadSessionService {
         {
             return Ok(None);
         }
-        let saved = ["grok", "grok-sdk", "cursor"]
+        let saved = account
+            .key_settings
             .iter()
             .filter_map(|kind| settings["agentSettings"][kind]["sdkApiKey"].as_str())
             .find(|key| !key.trim().is_empty());
         let Some(saved) = saved else {
             return Ok(None);
         };
-        let mut env = BTreeMap::from([("CURSOR_API_KEY".to_owned(), saved.to_owned())]);
+        let mut env = BTreeMap::from([(account.key_env.to_owned(), saved.to_owned())]);
         self.inner.secrets.open_all(&mut env)?;
         Ok(Some(env))
     }
