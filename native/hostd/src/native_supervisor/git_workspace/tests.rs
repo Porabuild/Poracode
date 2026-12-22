@@ -1294,10 +1294,11 @@ fn git_index_event_refreshes_search_for_force_added_files() {
     fs::write(repo.join("hidden.txt"), "hidden").unwrap();
     let (svc, bus) = make_service(tmp.path());
     let mut actor = WatcherActor::new(bus, notify::recommended_watcher(|_| {}).unwrap());
+    let (ack, _armed) = mpsc::sync_channel(1);
     actor.handle_command(WatcherCommand::WatchProject {
         project_id: "project".into(),
         location: serde_json::from_value(posix_loc(&repo)).unwrap(),
-        ack: mpsc::sync_channel(1).0,
+        ack,
     });
     let query = json!({"projectLocation": posix_loc(&repo), "query": "hidden.txt"});
     let matches = || {
@@ -1767,6 +1768,26 @@ fn watcher_retries_failed_registration_only_while_referenced() {
     actor.sync_paths();
     assert!(actor.registered.is_empty());
     assert!(actor.retry_at.is_none());
+}
+
+#[test]
+fn a_watch_armed_after_its_caller_gave_up_reports_the_checkout() {
+    let tmp = TempDir::new().unwrap();
+    init_git_repo(tmp.path());
+    for caller_waits in [true, false] {
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let (ack, armed) = mpsc::sync_channel(1);
+        let armed = caller_waits.then_some(armed);
+        actor.handle_command(WatcherCommand::WatchProject {
+            project_id: "project".into(),
+            location: serde_json::from_value(posix_loc(tmp.path())).unwrap(),
+            ack,
+        });
+        let key = WatchTargetKey::Project("project".into());
+        assert_eq!(actor.targets[&key].pending.is_empty(), caller_waits);
+        assert_eq!(armed.is_some_and(|rx| rx.try_recv().is_ok()), caller_waits);
+    }
 }
 
 #[test]

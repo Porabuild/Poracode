@@ -567,7 +567,11 @@ impl WatcherActor {
                 })
             })
         {
-            let _ = ack.send(());
+            // The caller stops waiting after a while and reads its baseline
+            // without the watch. Report again so an edit in between is seen.
+            if ack.send(()).is_err() {
+                self.mark_targets_dirty();
+            }
         }
         false
     }
