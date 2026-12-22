@@ -21,10 +21,10 @@ import { existsSync, mkdirSync, copyFileSync, readFileSync, statSync } from "nod
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { nativeSourceFingerprint } from "./lib/native-helper-prepare.mjs";
 import {
   invalidateStaleWslexecStage,
   validateWslexecHello,
+  wslexecSourceFingerprint,
   wslexecStageIsCurrent,
   writeWslexecManifest,
 } from "./lib/wslexec-prepare.mjs";
@@ -53,15 +53,7 @@ const checkOnly = process.argv.includes("--check");
 const targetDirectory = resolve(crateRoot, process.env.CARGO_TARGET_DIR?.trim() || "target");
 
 function sourceFingerprint() {
-  return nativeSourceFingerprint(
-    crateRoot,
-    [
-      fileURLToPath(import.meta.url),
-      fileURLToPath(new URL("./lib/wslexec-prepare.mjs", import.meta.url)),
-      protocolPath,
-    ],
-    targetDirectory,
-  );
+  return wslexecSourceFingerprint(crateRoot, targetDirectory);
 }
 
 function wslexecProtocolVersion() {

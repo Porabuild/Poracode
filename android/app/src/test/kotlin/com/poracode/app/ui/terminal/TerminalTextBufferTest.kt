@@ -329,6 +329,47 @@ class TerminalTextBufferTest {
     }
 
     @Test
+    fun widthLearnedAfterAnOverlongRowContinuesAtItsEnd() {
+        // A widthless baseline followed by the first width-tagged output: the
+        // PTY had already wrapped the prompt the echo is appended to.
+        val prompt = "user@host:/work/project-directory$ "
+        val echo = "printf ready"
+        val marker = listOf(TerminalCursorColumnChange(prompt.length.toLong(), 20))
+        val incremental = TerminalTextBuffer()
+        incremental.update(prompt)
+        assertEquals(listOf(prompt + echo), incremental.update(prompt + echo, 0, marker).lines)
+        assertEquals(
+            listOf(prompt + echo),
+            TerminalTextBuffer().update(prompt + echo, 0, marker).lines,
+        )
+
+        // A wide glyph on the boundary moves to the next row whole.
+        val wide = "x".repeat(19) + "界" + "y".repeat(5)
+        assertEquals(
+            listOf("x".repeat(19) + "界" + "yy"),
+            TerminalTextBuffer().update(
+                wide + "\r\u001b[4C\u001b[K",
+                0,
+                listOf(TerminalCursorColumnChange(wide.length.toLong(), 20)),
+            ).lines,
+        )
+
+        // Erasing from the start of the cursor's row leaves the rows above it.
+        assertEquals(
+            listOf(prompt.take(20) + "tail"),
+            TerminalTextBuffer().update(prompt + "\r\u001b[Ktail", 0, marker).lines,
+        )
+
+        // A row that exactly fills the width leaves the wrap pending.
+        val full = "x".repeat(40)
+        assertEquals(
+            listOf(full + "ab"),
+            TerminalTextBuffer()
+                .update(full + "ab", 0, listOf(TerminalCursorColumnChange(40, 20))).lines,
+        )
+    }
+
+    @Test
     fun knownWidthTabStopsClampInsideTheWidth() {
         // 18 x's + TAB + Y at width 20: the next stop clamps to column 19.
         val stopped = TerminalTextBuffer().update(

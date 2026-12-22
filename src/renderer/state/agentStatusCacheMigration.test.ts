@@ -5,6 +5,17 @@ import { migrateAgentStatusCache } from "./agentStatusCacheMigration";
 import { makeStatus } from "./agentStatusesStore.testFixtures";
 
 describe("migrateAgentStatusCache", () => {
+  it("refreshes stale login commands and CLI versions without resetting other agents", () => {
+    const login = makeStatus({ kind: "antigravity", loginCommand: "agy", authState: "unknown" });
+    const version = makeStatus({ kind: "copilot", version: "1.0.129." });
+    const other = makeStatus({ kind: "codex" });
+    const state = { agentStatuses: [login, version, other] };
+    expect(migrateAgentStatusCache(state, 89)).toMatchObject({
+      agentStatuses: [other],
+      hasCompletedDiscovery: true,
+    });
+  });
+
   it("re-probes stale runtime profiles from v88 without losing discovery history", () => {
     const stale = makeStatus({ kind: "grok:work" });
     const other = makeStatus();
