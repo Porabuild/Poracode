@@ -166,6 +166,7 @@ export const threadRoutes: readonly RemoteHttpRouteContract[] = [
       "limit",
       "order",
       "mode",
+      "inventoryIds",
       "summaries",
       "maxBytes",
       "maxDecodeBytes",

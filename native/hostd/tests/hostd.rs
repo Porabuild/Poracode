@@ -51,6 +51,26 @@ struct RunningHostd {
     port: u16,
 }
 
+// A failed assertion (including a startup timeout) must not leave a
+// standalone server holding sockets and a deleted test database.
+impl Drop for RunningHostd {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[test]
+fn dropping_unstopped_fixture_releases_host_root() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    drop(spawn_hostd(&root, &[]));
+    stop_on_stdin_eof(spawn_hostd(&root, &["--exit-on-stdin-eof"]));
+}
+
 const FRAMED_IPC_LIMIT: poracode_framing::FrameLimit =
     poracode_framing::FrameLimit::new(16 * 1024 * 1024);
 
@@ -96,23 +116,22 @@ fn spawn_hostd_with_env(root: &Path, extra: &[&str], env: &[(&str, &str)]) -> Ru
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn hostd");
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take().expect("hostd stdout");
-    let ready = line_reader(stdout).recv_timeout(Duration::from_secs(45));
-    if ready.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let ready_line = ready.expect("ready line");
+    let mut running = RunningHostd {
+        stdin: child.stdin.take(),
+        child,
+        ready: Value::Null,
+        port: 0,
+    };
+    let stdout = running.child.stdout.take().expect("hostd stdout");
+    let ready_line = line_reader(stdout)
+        .recv_timeout(Duration::from_secs(45))
+        .expect("ready line");
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_eq!(ready["type"], "ready", "{ready}");
     let port = ready["port"].as_u64().expect("ready port");
-    RunningHostd {
-        child,
-        stdin,
-        ready,
-        port: u16::try_from(port).expect("ready port fits u16"),
-    }
+    running.port = u16::try_from(port).expect("ready port fits u16");
+    running.ready = ready;
+    running
 }
 
 fn wait_success(child: &mut Child) {

@@ -343,6 +343,7 @@ struct LiveConnectionController {
         // snapshot is in flight is replayed into the committed state, not dropped.
         let captured = host.beginReplayInstall(apiEndpoint: endpoint)
         do {
+            async let statuses = try? AgentStatusHydration.fetch(api: api)
             let boundedPage = try await host.catalog.fetchFirstPage()
             // The shell snapshot carries no agent statuses and the host's
             // bounded replay window may have already evicted the per-agent
@@ -350,7 +351,7 @@ struct LiveConnectionController {
             // the install buffer is open: live frames buffered during either
             // fetch reapply on top of the base at commit and can never be
             // masked by it.
-            let agentBase = try? await AgentStatusHydration.fetch(api: api)
+            let agentBase = await statuses
             try Task.checkCancellation()
             if let ownerEpoch {
                 guard host.state.operationOwner.isCurrent(ownerEpoch),

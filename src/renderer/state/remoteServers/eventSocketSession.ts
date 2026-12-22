@@ -254,8 +254,7 @@ export async function startRemoteServerEventStream(
    * threads from authoritative snapshots after resuming from the last APPLIED
    * seq — the resume cursor never advances past a lost frame. */
   let resyncRequired = false;
-  /** Sockets of this session that completed their handshake. A socket that
-   * fails before it ever opened is a failed connection attempt, not a drop. */
+  /** Track successful HTTP upgrades separately from protocol readiness. */
   const activatedSockets = new WeakSet<RemoteSocketLike>();
   /** Consecutive attempts that never became a live socket; spaces out
    * evidence-driven early retries the same way the ladder spaces its own. */
@@ -447,6 +446,7 @@ export async function startRemoteServerEventStream(
       entry.connectTimeout = setTimeout(() => {
         forceReconnect(socket);
       }, REMOTE_SOCKET_POLICY.connectTimeoutMs);
+      let protocolReady = false;
       const ctx: EventSocketConnectionContext = {
         server,
         entry,
@@ -460,10 +460,17 @@ export async function startRemoteServerEventStream(
         isCurrent,
         forceReconnect,
         noteClientDetectedLoss,
+        onReady: () => {
+          if (!isCurrent() || entry.socket !== socket || protocolReady) return;
+          protocolReady = true;
+          failedAttempts = 0;
+          unauthorizedAttempts = 0;
+          entry.reconnectPolicy.reset();
+        },
         decodeFrame: (raw) => decodeLane.decodeRemote(raw),
         renewDecoder: () => decodeLane.renew(),
         decodeInline: !engine.isWorkerSupported(),
-        dispatchForwardEvent: () => {},
+        dispatchForwardEvent: () => false,
         recoverInterestedThreads: async () => false,
       };
       bindEventSocketResync(ctx);
@@ -472,11 +479,8 @@ export async function startRemoteServerEventStream(
         if (!isCurrent() || entry.socket !== socket) return;
         entry.crossHostReadRelay?.restore();
         activatedSockets.add(socket);
-        failedAttempts = 0;
-        unauthorizedAttempts = 0;
-        const prevRuntime = get().runtime[connectionKey];
         clearRemoteServerEventSocketConnectTimeout(entry);
-        entry.reconnectPolicy.reset();
+        const prevRuntime = get().runtime[connectionKey];
         activateRemoteTerminalFeed(connectionKey, socket);
         setAgentVisionSocketSender(connectionKey, (message) => {
           if (!isCurrent() || entry.socket !== socket || socket.readyState !== 1) return false;
@@ -499,12 +503,10 @@ export async function startRemoteServerEventStream(
         notePairedItemInterestCoverage(connectionKey, true);
         startHealthProbe(socket);
         setSocketStatus("online");
-        if (
-          prevRuntime?.status === "offline" ||
-          prevRuntime?.status === "error" ||
-          prevRuntime?.agentStatuses?.detecting === true
-        ) {
+        if (prevRuntime?.status === "offline" || prevRuntime?.status === "error") {
           get().scheduleServerRefresh?.(connectionKey, { includeAgentStatuses: true });
+        } else if (prevRuntime?.agentStatuses?.detecting === true) {
+          get().scheduleServerRefresh?.(connectionKey, { agentStatusesOnly: true });
         }
       };
       socket.onopen = activateSocket;

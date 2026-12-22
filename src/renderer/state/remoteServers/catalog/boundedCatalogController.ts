@@ -136,6 +136,7 @@ export interface BoundedCatalogDeps {
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 interface WalkSlot {
+  readonly inventoryIds?: boolean;
   walk: CatalogInventoryWalk;
   proof: RemoteBoundedReadsProof | null;
 }
@@ -174,6 +175,8 @@ interface BoundedCatalogConnection {
   threadsScheduled: boolean;
   projectsScheduled: boolean;
   pendingThreads: boolean;
+  inventoryWithPaint: boolean;
+  pendingPaintIds: ReadonlySet<string> | null;
   pendingProjects: boolean;
   lastReconcileAt: number;
   reconcileKind: CatalogKind;
@@ -328,6 +331,8 @@ function ensureConnection(connectionKey: string): BoundedCatalogConnection | und
     threadsScheduled: false,
     projectsScheduled: false,
     pendingThreads: true,
+    inventoryWithPaint: false,
+    pendingPaintIds: null,
     pendingProjects: true,
     lastReconcileAt: nowOf(consumer),
     reconcileKind: "threads",
@@ -347,6 +352,8 @@ export function beginBoundedCatalogAttempt(connectionKey: string): void {
   if (!state) return;
   state.attempt += 1;
   state.passesStarted = false;
+  state.inventoryWithPaint = false;
+  state.pendingPaintIds = null;
   state.paintThreads = null;
   state.paintProjects = null;
   state.refreshThreadsPaint = false;
@@ -438,6 +445,7 @@ export function installBoundedCatalogShellPage(
     schedulePaintSegment(connectionKey, "projects");
   if (!state.passesStarted) {
     state.passesStarted = true;
+    state.inventoryWithPaint = !!active.manualOrderConvergence;
     scheduleInventory(connectionKey, "threads", 0);
     scheduleInventory(connectionKey, "projects", 0);
   } else {
@@ -819,9 +827,27 @@ async function runPaintSegment(
     // unscheduled (the slot was taken); hand it over now.
     if (state && paintRunningAttempt(state, kind) === attempt) {
       setPaintRunningAttempt(state, kind, null);
+      if (kind === "threads" && state.attempt === attempt)
+        checkInventoryCoverage(connectionKey, state);
       if (state.attempt !== attempt || paintRefreshRequested(state, kind))
         schedulePaintSegment(connectionKey, kind);
     }
+  }
+}
+
+// Either walk can finish first. If paint failed or missed a concurrent insert,
+// request one repair after both walks settle, never one per inventory page.
+function checkInventoryCoverage(connectionKey: string, state: BoundedCatalogConnection): void {
+  const ids = state.pendingPaintIds;
+  if (!ids || state.threadsPaintRunningAttempt !== null) return;
+  state.pendingPaintIds = null;
+  const rows = stateConsumer(state)?.deps.runtimeThreads(connectionKey);
+  if (!rows) return;
+  const visible = new Set(rows.map((row) => row.id));
+  for (const id of ids) {
+    if (visible.has(id)) continue;
+    requestManualPaintRefresh(connectionKey, "threads");
+    break;
   }
 }
 
@@ -879,6 +905,7 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
   let slot: WalkSlot | null = kind === "threads" ? state.threads : state.projects;
   if (!slot) {
     slot = {
+      inventoryIds: kind === "threads" && state.inventoryWithPaint,
       walk: beginInventoryWalk({
         kind,
         attempt,
@@ -892,8 +919,10 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
     };
     // Events observed before this logical pass are consumed by it; events
     // during the walk set the flag again and force a follow-up pass (R4).
-    if (kind === "threads") state.pendingThreads = false;
-    else state.pendingProjects = false;
+    if (kind === "threads") {
+      state.pendingThreads = false;
+      state.inventoryWithPaint = false;
+    } else state.pendingProjects = false;
   }
   if (slot.walk.attempt !== attempt) {
     if (kind === "threads") state.threads = null;
@@ -921,6 +950,7 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
           const removalMark = state.lastRemovalAt;
           const request = {
             mode: "inventory" as const,
+            inventoryIds: slot.inventoryIds === true,
             limit: BOUNDED_CATALOG_INVENTORY_LIMIT,
             maxBytes: REMOTE_BOUNDED_READ_DEFAULT_MAX_WIRE_BYTES,
             maxDecodeBytes: REMOTE_BOUNDED_READ_DEFAULT_MAX_DECODE_BYTES,
@@ -943,10 +973,11 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
             );
             return;
           }
-          slot = { proof: result.page, walk };
-          commitThreadPage(active, connectionKey, result.page.threads, guardSeq);
+          slot.proof = result.page;
+          if (!result.page.inventoryIds)
+            commitThreadPage(active, connectionKey, result.page.threads, guardSeq);
           advance = advanceInventoryWalk(walk, {
-            ids: result.page.threads.map((row) => row.id),
+            ids: result.page.inventoryIds ?? result.page.threads.map((row) => row.id),
             nextCursor: result.page.nextCursor,
             frontier: result.page.inventoryFrontier,
           });
@@ -1002,18 +1033,22 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
         resetWalk(connectionKey, kind);
         return;
       }
-      slot = { walk: advance.walk, proof: slot.proof };
+      slot.walk = advance.walk;
       if (kind === "threads") state.threads = slot;
       else state.projects = slot;
       pagesInSegment = slot.walk.pagesInSegment;
       if (advance.status === "segment-end") {
-        slot = { walk: { ...slot.walk, pagesInSegment: 0 }, proof: slot.proof };
+        slot.walk = { ...slot.walk, pagesInSegment: 0 };
         if (kind === "threads") state.threads = slot;
         else state.projects = slot;
         reschedule = true;
         return;
       }
       if (advance.status === "complete") {
+        if (slot.inventoryIds && slot.walk.seen.size > 0) {
+          state.pendingPaintIds = slot.walk.seen;
+          checkInventoryCoverage(connectionKey, state);
+        }
         await completeInventoryPass(active, connectionKey, state, kind, slot.walk, attempt);
         return;
       }
@@ -1190,6 +1225,8 @@ function reportIfProtocolError(
 export function noteBoundedCatalogMembershipEvent(connectionKey: string, eventType: string): void {
   const state = connections.get(connectionKey);
   if (!state) return;
+  if (eventType === "remote-projects-changed" || eventType === "remote-threads-changed")
+    state.inventoryWithPaint = !!stateConsumer(state)?.deps.manualOrderConvergence;
   if (eventType === "remote-projects-changed") {
     // A project delete cascades its threads host-side, so the thread catalog
     // is reconciled by the same event.

@@ -177,6 +177,10 @@ internal val schema_5a51ebab1f5d6f1a: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("entry", "name"), properties = mapOf("entry" to schema_52dd882a20f0ac1f, "name" to schema_36fea325bf1aca70), additionalAllowed = false, unknownPolicy = RemoteUnknownFieldPolicy.REJECT)
 }
 
+internal val schema_5a5c14edb225a7dc: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("nextCursor", "runtimeSummariesByThread", "threads"), properties = mapOf("gitSummariesByThread" to schema_a70493f61e4a639a, "inventoryFrontier" to schema_36fea325bf1aca70, "inventoryIds" to schema_39d8d7cbf4384109, "nextCursor" to schema_2d0b6ec9f2b2decf, "reads" to schema_4659e6d395f41e16, "runtimeSummariesByThread" to schema_fc9d6f4c2617a24d, "threads" to schema_0e3f0faf622a804a), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_5a704f7ccb489059: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("code", "message", "scope", "severity"), properties = mapOf("code" to schema_36fea325bf1aca70, "message" to schema_36fea325bf1aca70, "scope" to schema_b414b8c354764ff5, "severity" to schema_b966eed60d2ff4bb, "target" to schema_36fea325bf1aca70), additionalAllowed = false, unknownPolicy = RemoteUnknownFieldPolicy.REJECT)
 }

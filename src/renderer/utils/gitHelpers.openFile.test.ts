@@ -13,7 +13,7 @@ const { editor, layout } = vi.hoisted(() => ({
 }));
 vi.mock("@/renderer/state/fileEditorStore", () => ({
   resolvePathForFileOpen: (_context: unknown, path: string) => path,
-  useFileEditorStore: { getState: () => editor },
+  useFileEditorStore: { getState: () => editor, subscribe: () => () => undefined },
 }));
 
 vi.mock("@/renderer/adaptiveLayout", async (importOriginal) => ({

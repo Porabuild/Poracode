@@ -125,12 +125,27 @@ data class RouteprU2DWatchU2DUpsertRequest_28b6baf71f(
 }
 
 @Serializable
-data class RouteprocedureU2DCallRequest_d566f2fb6a(
+data class RouteprocedureU2DCallRequestU2DFileRevisions_7b8f868a14(
+    @SerialName("paths") val paths: List<String>,
+    @SerialName("version") val version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("paths", "List<String>", true, false, null, null, null, null, 1, 32, null, null, listOf()),
+            RemoteFieldDescriptor("version", "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class RouteprocedureU2DCallRequest_d054d497c1(
+    @SerialName("fileRevisions") val fileRevisions: RemoteField<RouteprocedureU2DCallRequestU2DFileRevisions_7b8f868a14> = RemoteField.Missing,
     @SerialName("payload") val payload: JsonElement,
     @SerialName("procedure") val procedure: String,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("fileRevisions", "RouteprocedureU2DCallRequestU2DFileRevisions_7b8f868a14", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("payload", "JsonElement", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("procedure", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
         ), listOf())

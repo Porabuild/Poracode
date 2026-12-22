@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import { sha256Hex } from "@/shared/remote/contract/sha256";
+import { unprojectProjectLocation } from "@/renderer/remoteProcedureRouter";
 import type {
   ProjectFileReadStatus,
   ProjectLocation,
@@ -281,6 +283,42 @@ function normalizeRootContext(rootContext: FileEditorRootContext): FileEditorRoo
       remoteServerId: rootContext.remoteServerId,
     },
   };
+}
+
+const savedDigests = new WeakMap<FileEditorBuffer, string>();
+
+async function changedBufferPaths(
+  root: FileEditorRootContext,
+  paths: string[],
+  buffers: Record<string, FileEditorBuffer>,
+) {
+  const text = paths.filter((path) => !isExternalPath(path) && !fileMediaType(path));
+  if (text.length < 2) return paths;
+  const owner = root.projectLocation.remoteServerId ?? root.remoteServerId;
+  // The host registry installs editor subscriptions during initialization.
+  const { hostHandle } = await import("./entityHost");
+  if (useFileEditorStore.getState().rootContext !== root) return [];
+  const host = hostHandle(owner);
+  if (!host?.isConnected()) return paths;
+  const unchanged = new Set<string>();
+  const location = unprojectProjectLocation(root.projectLocation);
+  for (let start = 0; start < text.length; start += 32) {
+    const batch = text.slice(start, start + 32);
+    const revisions = await host
+      .withClient((client) => client.projectFileRevisions(location, batch))
+      .catch(() => null);
+    if (!host.isCurrent()) return [];
+    if (!revisions) break;
+    for (const [index, revision] of revisions.entries()) {
+      if (!revision || revision.path !== batch[index]) continue;
+      const buffer = buffers[revision.path];
+      if (!buffer || buffer.modifiedAtMs !== revision.modifiedAtMs) continue;
+      const digest = savedDigests.get(buffer) ?? sha256Hex(buffer.savedContent);
+      savedDigests.set(buffer, digest);
+      if (digest === revision.sha256) unchanged.add(revision.path);
+    }
+  }
+  return paths.filter((path) => !unchanged.has(path));
 }
 
 async function readFileForContext(
@@ -812,11 +850,16 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
 
     if (paths.length === 0) return;
 
-    const reads = Promise.allSettled(
-      paths.map((path) =>
-        readFileForContext(rootContext, path).then((result) => ({ path, result })),
-      ),
-    );
+    const readPaths = (changedPaths: string[]) =>
+      Promise.allSettled(
+        changedPaths.map((path) =>
+          readFileForContext(rootContext, path).then((result) => ({ path, result })),
+        ),
+      );
+    const reads =
+      paths.length === 1
+        ? readPaths(paths)
+        : changedBufferPaths(rootContext, paths, buffers).then(readPaths);
     const refresh: NonNullable<typeof activeRefresh> = { root: rootContext, reads };
     activeRefresh = refresh;
     const results = await reads;
@@ -878,3 +921,12 @@ export const useFileEditorStore = create<FileEditorStoreState>((set, get) => ({
     });
   },
 }));
+
+/** Local watcher events and paired host signals share the editor's dirty-buffer protection. */
+export function refreshWatchedFiles(projectId: string, worktreePath?: string) {
+  const editor = useFileEditorStore.getState();
+  const root = editor.rootContext;
+  if (!root || root.projectId !== projectId || root.worktreePath !== worktreePath) return;
+  editor.bumpRefreshToken();
+  void editor.refreshOpenBuffers();
+}

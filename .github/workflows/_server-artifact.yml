@@ -222,26 +222,6 @@ jobs:
         with:
           registry-cache: ${{ runner.os == 'Windows' && 'none' || 'npm' }}
 
-      - name: Install JavaScript dependencies
-        run: |
-          for attempt in 1 2 3; do
-            if bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "::error::Dependency installation failed after $attempt attempts."
-              exit 1
-            fi
-            echo "::warning::Dependency installation attempt $attempt failed; retrying."
-            sleep $((attempt * 10))
-          done
-
-      - name: Set the release version
-        if: ${{ inputs.version != '' }}
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: node scripts/set-release-version.mjs "$RELEASE_VERSION"
-
       - name: Install Linux helper build tools
         if: runner.os == 'Linux'
         run: |
@@ -276,6 +256,15 @@ jobs:
           # Match warm-ci-caches across source edits. rust-cache already keys
           # dependencies on the toolchain, manifests, Cargo config and lockfile.
           key: ${{ inputs.qualification_mode == 'fast' && 'server-host' || 'release-host' }}
+
+      - name: Install JavaScript dependencies and stage Windows WSL services
+        run: bash scripts/ci-install-build-deps.sh server
+
+      - name: Set the release version
+        if: ${{ inputs.version != '' }}
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node scripts/set-release-version.mjs "$RELEASE_VERSION"
 
       - name: Cache prebuilt server helpers
         id: prebuilt-server-helpers-master
@@ -391,8 +380,6 @@ jobs:
           node scripts/prepare-relay.mjs --host-only --require
           if [ "${RUNNER_OS}" = "Windows" ]; then
             bun run prepare:service-launcher
-            node scripts/prepare-wslfs.mjs --require
-            node scripts/prepare-wslexec.mjs --require
             node --test scripts/prepare-service-launcher.test.mjs
           fi
           if [ "${TUI_MANIFEST}" = "true" ]; then

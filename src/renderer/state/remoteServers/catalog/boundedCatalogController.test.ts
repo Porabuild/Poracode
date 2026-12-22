@@ -966,6 +966,40 @@ describe("boundedCatalogController", () => {
     ]);
   });
 
+  it("repairs one missing row when compact inventory finishes before a short paint pass", async () => {
+    vi.useFakeTimers();
+    const rows = [threadRow("t-0"), threadRow("t-1")];
+    const host = makeBoundedHost({ rows, pageSize: 1, deferFirstListPage: true });
+    const original = host.client.boundedThreadListPage;
+    const reads = vi
+      .spyOn(host.client, "boundedThreadListPage")
+      .mockImplementation(async (options) => {
+        if (!options?.inventoryIds) return original(options);
+        return {
+          negotiation: "bounded",
+          page: {
+            reads: "bounded-v1",
+            threads: [],
+            inventoryIds: rows.map((row) => row.id),
+            inventoryFrontier: "t-1",
+            runtimeSummariesByThread: {},
+            nextCursor: null,
+          },
+        };
+      });
+    installServer(host.client);
+    await useRemoteServersStore.getState().refreshServer("d1");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toHaveBeenCalledTimes(2);
+    host.resolveListPage!({ threads: [], nextCursor: null });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(useRemoteServersStore.getState().runtime.d1?.threads.map((row) => row.id)).toEqual([
+      "t-0",
+      "t-1",
+    ]);
+  });
+
   it("resumes a failed paint walk on the next shell install", async () => {
     vi.useFakeTimers();
     const rows = [threadRow("t-0"), threadRow("t-1"), threadRow("t-2")];

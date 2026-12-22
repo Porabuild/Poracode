@@ -1,3 +1,4 @@
+import { useFileEditorStore } from "../fileEditorStore";
 import type { AppStoreState } from "@/renderer/state/appStore";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
@@ -6,16 +7,32 @@ import {
 } from "@/renderer/state/remoteProjection";
 import type { GitStateInterest } from "@/shared/gitState";
 import { buildRemoteGitTargetInterests } from "@/shared/gitStateInterestPolicy";
-import { setRemoteServerGitStateInterests } from "./eventSocketRegistry";
+import {
+  pairedProjectWatches as watches,
+  setRemoteServerGitStateInterests,
+} from "./eventSocketRegistry";
 
-/**
- * Paired hosts as wire consumers of the renderer's git demand, matching the
- * native clients: the focused thread plus every remote thread mid-turn form a
- * small bounded set of `git-state-interests`. The remote host's authoritative
- * `GitStateService` polls exactly those targets at full detail, so selected and
- * active threads no longer depend on the desktop renderer's supplemental
- * summaries.
- */
+// Combine the desktop's visible checkouts with selected and active threads.
+// Replacing one connection's interests never clears another client's watches.
+
+export function setPairedGitWatch(
+  connectionKey: string,
+  projectId: string,
+  paths: readonly string[] | null,
+): void {
+  const projects = watches.get(connectionKey) ?? new Map<string, readonly string[]>();
+  if (paths === null) projects.delete(projectId);
+  else projects.set(projectId, paths);
+  if (projects.size) watches.set(connectionKey, projects);
+  else watches.delete(connectionKey);
+  if (pending.has(connectionKey)) return;
+  pending.add(connectionKey);
+  queueMicrotask(() => {
+    pending.delete(connectionKey);
+    setRemoteServerGitStateInterests(connectionKey, pairedGitStateInterests(connectionKey));
+  });
+}
+const pending = new Set<string>();
 
 /** Selected thread of the focused thread pane (projected id), mirroring the
  * renderer's own active-chat resolution: focused pane, else the first pane. */
@@ -55,9 +72,39 @@ export function pairedGitStateInterests(connectionKey: string): GitStateInterest
   const unprojected = selectedThreadId
     ? unprojectRemoteThreadId(connectionKey, selectedThreadId)
     : undefined;
-  return buildRemoteGitTargetInterests(hostThreads, {
+  const interests = buildRemoteGitTargetInterests(hostThreads, {
     ...(unprojected ? { selectedThreadId: unprojected } : {}),
   });
+  const seen = new Set(
+    interests.map((item) =>
+      JSON.stringify([item.projectId, item.kind === "target" ? item.worktreePath : undefined]),
+    ),
+  );
+  const root = useFileEditorStore.getState().rootContext;
+  if (root?.remoteServerId === connectionKey) {
+    const projectId =
+      projectsById.get(root.projectId)?.remoteId ??
+      parseProjectedRemoteEntityId(root.projectId, "project")?.remoteId;
+    const key = JSON.stringify([projectId, root.worktreePath]);
+    if (projectId && !seen.has(key) && interests.length < 500) {
+      seen.add(key);
+      interests.push({
+        kind: "target",
+        projectId,
+        ...(root.worktreePath ? { worktreePath: root.worktreePath } : {}),
+      });
+    }
+  }
+  for (const [projectId, paths] of watches.get(connectionKey) ?? []) {
+    for (const worktreePath of [undefined, ...paths]) {
+      if (interests.length >= 500) return interests;
+      const key = JSON.stringify([projectId, worktreePath]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      interests.push({ kind: "target", projectId, ...(worktreePath ? { worktreePath } : {}) });
+    }
+  }
+  return interests;
 }
 
 /** Keeps every paired connection's git interests in step with selection and turns. */
@@ -80,5 +127,18 @@ export function installPairedGitStateInterests(
       setRemoteServerGitStateInterests(connectionKey, pairedGitStateInterests(connectionKey));
     }
   });
-  return typeof unsubscribe === "function" ? unsubscribe : () => {};
+  const stopEditor = useFileEditorStore.subscribe((state, prev) => {
+    if (state.rootContext === prev.rootContext) return;
+    for (const key of new Set([
+      state.rootContext?.remoteServerId,
+      prev.rootContext?.remoteServerId,
+    ])) {
+      if (key && connectionKeys().includes(key))
+        setRemoteServerGitStateInterests(key, pairedGitStateInterests(key));
+    }
+  });
+  return () => {
+    stopEditor();
+    unsubscribe?.();
+  };
 }

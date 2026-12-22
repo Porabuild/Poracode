@@ -214,7 +214,7 @@ final class RemoteIntegrationsUILogicTests: XCTestCase {
     XCTAssertTrue(source.contains("RichChatThreadView("))
   }
 
-  func testScheduleViewPollsActiveRunsQuicklyAndOtherSchedulesPeriodically() throws {
+  func testScheduleViewFollowsHostRevisionOnlyWhileActive() throws {
     let source = try String(
       contentsOf: URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
@@ -225,33 +225,19 @@ final class RemoteIntegrationsUILogicTests: XCTestCase {
       encoding: .utf8
     )
 
-    XCTAssertTrue(source.contains(".task(id: pollingIdentity)"))
-    XCTAssertTrue(source.contains("Task.sleep(for: .seconds(pollingIdentity.intervalSeconds))"))
-    XCTAssertTrue(source.contains("guard pollingIdentity.shouldPoll"))
-
-    XCTAssertTrue(
-      RemoteIntegrationsSchedulePollingIdentity(
-        lease: remoteIntegrationsLease(),
-        isPresentationActive: true,
-        hasRunningSchedule: true,
-        isMutating: false
-      ).shouldPoll
-    )
-    XCTAssertFalse(
-      RemoteIntegrationsSchedulePollingIdentity(
-        lease: remoteIntegrationsLease(),
-        isPresentationActive: true,
-        hasRunningSchedule: true,
-        isMutating: true
-      ).shouldPoll
-    )
-    let idle = RemoteIntegrationsSchedulePollingIdentity(lease: remoteIntegrationsLease(), isPresentationActive: true, hasRunningSchedule: false, isMutating: false)
-    XCTAssertTrue(idle.shouldPoll)
-    XCTAssertEqual(idle.intervalSeconds, 15)
-    let running = RemoteIntegrationsSchedulePollingIdentity(lease: remoteIntegrationsLease(), isPresentationActive: true, hasRunningSchedule: true, isMutating: false)
-    XCTAssertEqual(running.intervalSeconds, 2)
-    XCTAssertFalse(RemoteIntegrationsSchedulePollingIdentity(lease: nil, isPresentationActive: true, hasRunningSchedule: false, isMutating: false).shouldPoll)
-    XCTAssertFalse(RemoteIntegrationsSchedulePollingIdentity(lease: remoteIntegrationsLease(), isPresentationActive: false, hasRunningSchedule: true, isMutating: false).shouldPoll)
+    XCTAssertTrue(source.contains(".task(id: refreshIdentity)"))
+    XCTAssertTrue(source.contains("revision: session.scheduleRevision"))
+    XCTAssertFalse(source.contains("while !Task.isCancelled"))
+    func identity(_ revision: UInt64, active: Bool = true, mutating: Bool = false) -> RemoteIntegrationsScheduleRefreshIdentity {
+      RemoteIntegrationsScheduleRefreshIdentity(
+        load: .init(access: nil, lifecycleGeneration: 1, isPresentationActive: active),
+        revision: revision, isMutating: mutating
+      )
+    }
+    XCTAssertTrue(identity(1).shouldRefresh)
+    XCTAssertNotEqual(identity(1), identity(2))
+    XCTAssertFalse(identity(1, active: false).shouldRefresh)
+    XCTAssertFalse(identity(1, mutating: true).shouldRefresh)
   }
 
   func testSchedulePrimaryActionUsesTheSystemBottomToolbar() throws {

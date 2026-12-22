@@ -141,8 +141,7 @@ function DesktopGitReviewOverlay(props: GitReviewOverlayProps) {
       }
       // Manual refresh runs a full sync: git fetch + project snapshot
       // (status, branches, worktrees, gh check) + per-worktree status +
-      // source-branch info + PR data. Matches the periodic fetchRemotes path
-      // in useGitRefresh so the button surface and background loop converge.
+      // source-branch info + PR data.
       await refreshGitProject({ id: project.id, location: project.location }, "manual", "full", {
         fetchRemote: true,
       });

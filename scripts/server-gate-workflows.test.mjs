@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { matchesGlob } from "node:path/posix";
 import { test } from "node:test";
 import { parse } from "yaml";
 import {
@@ -682,10 +683,7 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
     assemble.run,
     /if \[ "\$\{RUNNER_OS\}" = "Windows" \]; then\s+bun run prepare:service-launcher/u,
   );
-  assert.match(
-    assemble.run,
-    /bun run prepare:service-launcher\s+node scripts\/prepare-wslfs\.mjs --require\s+node scripts\/prepare-wslexec\.mjs --require/u,
-  );
+  assert.doesNotMatch(assemble.run, /prepare-wsl(?:fs|exec)\.mjs/u);
   assert.match(assemble.run, /node --test scripts\/prepare-service-launcher\.test\.mjs/u);
   assert.ok(
     assemble.run.indexOf("prepare:service-launcher") <
@@ -998,15 +996,65 @@ void test("Linux desktop releases build x64 and arm64 natively without colliding
   }
 });
 
-void test("Windows stages both native WSL services before packaging the prebuilt runtime", async () => {
-  const { steps } = (await readWorkflow("_build.yml")).jobs.build;
-  const native = steps.find((step) => step.name === "Prepare native WSL services");
-  assert.equal(native.if, "matrix.platform == 'win'");
-  assert.match(native.run, /prepare-wslfs\.mjs --require/u);
-  assert.match(native.run, /prepare-wslexec\.mjs --require/u);
-  assert.ok(
-    steps.indexOf(native) < steps.findIndex((step) => step.name === "Package Windows/Linux"),
-  );
+void test("server and desktop stage WSL after Rust restore and before the build", async () => {
+  for (const [file, mode, build] of [
+    ["_server-artifact.yml", "server", "Build and assemble the server artifact"],
+    ["_build.yml", "desktop", "Build app"],
+  ]) {
+    const { steps } = (await readWorkflow(file)).jobs.build;
+    const cache = steps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    const install = steps.findIndex(
+      (step) => step.run === `bash scripts/ci-install-build-deps.sh ${mode}`,
+    );
+    assert.ok(
+      cache >= 0 && cache < install && install < steps.findIndex((step) => step.name === build),
+    );
+    assert.equal(steps[install].if, undefined);
+  }
+});
+
+void test("Windows joins both required WSL builds and retries only dependency installation", async () => {
+  const script = await readFile(new URL("./ci-install-build-deps.sh", import.meta.url), "utf8");
+  const run = (os, mode, fail = "") =>
+    spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+      RUNNER_OS=$1
+      fail=$2
+      shift 2
+      bun() { echo "bun $*"; [[ "$fail" != bun ]]; }
+      node() { echo "node $*"; [[ "$fail" != "$1" ]]; }
+      sleep() { :; }
+      ${script}
+    `,
+        "ci-install",
+        os,
+        fail,
+        mode,
+      ],
+      { encoding: "utf8" },
+    );
+  const server = run("Windows", "server");
+  assert.equal(server.status, 0, server.stderr);
+  assert.match(server.stdout, /bun install --frozen-lockfile --ignore-scripts/u);
+  assert.match(server.stdout, /node node_modules\/bun\/install\.js/u);
+  for (const helper of ["scripts/prepare-wslfs.mjs", "scripts/prepare-wslexec.mjs"]) {
+    assert.ok(server.stdout.includes(`node ${helper} --require`));
+    const failed = run("Windows", "desktop", helper);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(failed.stdout.split(helper).length - 1, 1);
+  }
+  for (const fail of ["bun", "node_modules/bun/install.js"]) {
+    const failed = run("Windows", "server", fail);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(failed.stdout.match(/bun install --frozen-lockfile/gu)?.length, 3);
+    assert.equal(failed.stdout.match(/prepare-wsl/gu)?.length, 2);
+  }
+  const linux = run("Linux", "desktop");
+  assert.equal(linux.status, 0, linux.stderr);
+  assert.equal(linux.stdout.trim(), "bun install --frozen-lockfile");
 });
 
 void test("desktop packaging ships the SSH worker and the preassembled archive", async () => {
@@ -1545,6 +1593,18 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   assert.equal(serverRustCache.with["add-job-id-key"], false);
   const warmWorkflow = await readWorkflow("warm-ci-caches.yml");
   assert.ok(!warmWorkflow.on.push.paths.includes("bun.lock"));
+  const warms = (path) => warmWorkflow.on.push.paths.some((pattern) => matchesGlob(path, pattern));
+  for (const path of [
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/hostd/Cargo.toml",
+    "native/crates/poracode-paths/Cargo.toml",
+    "native/hostd/.cargo/config.toml",
+  ]) {
+    assert.ok(warms(path), path);
+  }
+  assert.ok(!warms("native/hostd/src/main.rs"));
   const warmSteps = warmWorkflow.jobs.warm_bun_and_fast_rust.steps;
   assert.equal(warmSteps.find((step) => step.name === "Setup Bun").with["registry-cache"], "none");
   assert.ok(!warmSteps.some((step) => step.run?.includes("bun install")));

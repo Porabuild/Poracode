@@ -1876,10 +1876,14 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
                 return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
             };
             let now = format_iso_ms(now_ms());
-            let _ = db.execute_op(
+            let advanced = db.execute_op(
                 "patch_schedule_runtime",
                 &json!({ "id": id, "patch": { "nextRunAt": now, "updatedAt": now } }),
             );
+            if advanced.is_ok() {
+                ctx.events
+                    .publish(json!({"type":"schedule-updated","scheduleId":id}));
+            }
             if let Some(durable) = ctx.durable {
                 let _ = durable.tick_schedules_once(now_ms());
             }
@@ -1961,12 +1965,15 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
                         }
                     }),
                 );
+                if res.is_ok() {
+                    ctx.events.publish(json!({"type":"schedule-run-updated","kind":"schedule-run-updated","runId":id,"status":"cancelled"}));
+                }
                 V3Response::json(200, json!({ "cancelled": res.is_ok() }))
             }
         }
         Some(_) => {
             let payload = body.get("payload").unwrap_or(&body);
-            match db.execute_op("update_schedule_run_state", payload) {
+            match db.update_schedule_run_state(payload, ctx.events) {
                 Ok(run) => V3Response::json(200, json!({ "run": run })),
                 Err(err) => V3Response::error(400, &err.code, &err.message),
             }
@@ -2505,6 +2512,41 @@ fn authorize_project_procedure_payload(
     }
 }
 
+// Resolve each relative path through the same contained read as readProjectFile.
+// A timestamp alone misses edits from tools that preserve the original mtime.
+fn file_revisions(ctx: &V3DispatchContext<'_>, location: &Value, batch: &Value) -> V3Response {
+    let Some(paths) = batch["paths"].as_array().filter(|paths| {
+        batch["version"] == 1
+            && (1..=32).contains(&paths.len())
+            && paths.iter().all(|v| {
+                v.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 4096
+                        && !s.starts_with(['/', '\\'])
+                        && !s.contains(':')
+                        && !s.contains('\0')
+                        && !s.split(['/', '\\']).any(|segment| segment == "..")
+                })
+            })
+    }) else {
+        return V3Response::error(400, "invalid_request", "Invalid file revision batch.");
+    };
+    let revisions: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let input = json!({"projectLocation":location,"path":path});
+            let result = try_read_local_project_file(&input)
+                .or_else(|| ctx.call_supervisor("readProjectFile", input).ok())?;
+            let content = result["content"].as_str()?;
+            Some(json!({
+                "path":path, "modifiedAtMs":result["modifiedAtMs"],
+                "sha256":crate::auth::sha256_hex(content),
+            }))
+        })
+        .collect();
+    V3Response::json(200, json!({"result":{"version":1,"revisions":revisions}}))
+}
+
 fn handle_procedure_call(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -2570,6 +2612,11 @@ fn handle_procedure_call(
         can_manage_host_files(session),
     ) {
         return resp;
+    }
+    if procedure == "readProjectFile"
+        && let Some(batch) = body.get("fileRevisions")
+    {
+        return file_revisions(ctx, &payload["projectLocation"], batch);
     }
     let cmd_id = match req.command_id() {
         Ok(id) => id,

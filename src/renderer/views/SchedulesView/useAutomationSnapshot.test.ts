@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { notifyScheduleChanges } from "@/renderer/state/remoteServers/scheduleChanges";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -145,4 +146,37 @@ describe("automation snapshot ownership", () => {
     expect(h.result.current.unreadCount).toBe(0);
     h.unmount();
   });
+});
+
+it("reads on matching host signals and reconnect, with no idle requests", async () => {
+  vi.useFakeTimers();
+  try {
+    const load = vi.fn<() => Promise<AutomationsSnapshot>>(async () => empty);
+    const h = renderHook(() =>
+      useAutomationSnapshot("remote", { filter: "unread" }, load, undefined, "peer"),
+    );
+    await act(async () => {
+      notifyScheduleChanges("other", { type: "schedule-updated" });
+      notifyScheduleChanges("peer", { type: "thread-state" });
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      notifyScheduleChanges("peer", { type: "schedule-upserted" });
+      notifyScheduleChanges("peer", { type: "schedule-run-updated" });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      notifyScheduleChanges("peer");
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(load).toHaveBeenCalledTimes(3);
+    notifyScheduleChanges("peer");
+    h.unmount();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(load).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });

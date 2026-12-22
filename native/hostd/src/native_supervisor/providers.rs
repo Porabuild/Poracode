@@ -873,13 +873,15 @@ pub trait ProviderSessionHandle: Send + Sync {
     fn close(&self) -> Result<(), String>;
 }
 
+type ActiveProviderSession = (String, Weak<dyn ProviderSessionHandle>);
+
 /// Unified native executor bridging [`ProviderRuntimeDispatcher`],
 /// [`ExecdClient`], and [`SidecarManager`] across all 10 [`RuntimeLane`]s.
 pub struct ProviderExecutor {
     execd: Arc<ExecdClient>,
     sidecar: Arc<SidecarManager>,
     dispatcher: Arc<ProviderRuntimeDispatcher>,
-    active_sessions: Mutex<Vec<Weak<dyn ProviderSessionHandle>>>,
+    active_sessions: Mutex<Vec<ActiveProviderSession>>,
     disposed: AtomicBool,
 }
 
@@ -961,8 +963,8 @@ impl ProviderExecutor {
         };
 
         let mut sessions = lock_unpoisoned(&self.active_sessions);
-        sessions.retain(|weak| weak.strong_count() > 0);
-        sessions.push(Arc::downgrade(&handle));
+        sessions.retain(|(_, weak)| weak.strong_count() > 0);
+        sessions.push((config.cwd, Arc::downgrade(&handle)));
         Ok(handle)
     }
 
@@ -1046,6 +1048,20 @@ impl ProviderExecutor {
         sink.take_result()
     }
 
+    // One-shot requests and subagents can outlive their parent thread.
+    pub(super) fn close_worktree_providers(&self, path: &str) -> Result<(), String> {
+        let handles: Vec<_> = lock_unpoisoned(&self.active_sessions)
+            .iter()
+            .filter(|(cwd, _)| super::git_workspace::worktree_contains(path, cwd))
+            .filter_map(|(_, handle)| handle.upgrade())
+            .collect();
+        let mut result = Ok(());
+        for handle in handles {
+            result = result.and(handle.close());
+        }
+        result
+    }
+
     /// Close all active provider sessions and cleanly shut down the sidecar.
     /// Idempotent.
     pub fn clean_shutdown(&self) {
@@ -1054,7 +1070,7 @@ impl ProviderExecutor {
         }
         let handles: Vec<Arc<dyn ProviderSessionHandle>> = {
             let mut guard = lock_unpoisoned(&self.active_sessions);
-            guard.drain(..).filter_map(|w| w.upgrade()).collect()
+            guard.drain(..).filter_map(|(_, w)| w.upgrade()).collect()
         };
         for handle in handles {
             let _ = handle.close();
@@ -1067,7 +1083,7 @@ impl Drop for ProviderExecutor {
     fn drop(&mut self) {
         let handles: Vec<Arc<dyn ProviderSessionHandle>> = {
             let mut guard = lock_unpoisoned(&self.active_sessions);
-            guard.drain(..).filter_map(|w| w.upgrade()).collect()
+            guard.drain(..).filter_map(|(_, w)| w.upgrade()).collect()
         };
         for handle in handles {
             let _ = handle.close();

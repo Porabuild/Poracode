@@ -302,7 +302,7 @@ if (process.platform === "win32") {
     });
     return { own, prefix, profile, nonce, child, closed };
   }
-  await test("future manifest refuses before compiler or staged-file replacement", () => {
+  await test("future manifest refuses before compiler or staged-file replacement", (t) => {
     const future = join(root, "future");
     mkdirSync(future);
     const path = join(future, "manifest.json"),
@@ -321,17 +321,22 @@ if (process.platform === "win32") {
     );
     assert.equal(compiled, false);
     assert.equal(readFileSync(path, "utf8"), before);
-    const alias = join(root, "checkout alias");
-    symlinkSync(process.cwd(), alias, "junction");
+    const alias = join(root, "scripts alias");
+    symlinkSync(resolve("scripts"), alias, "junction");
+    t.after(() => unlinkSync(alias));
+    assert(
+      !root.startsWith(realpathSync.native(alias) + sep),
+      "The alias must not loop back to the fixture.",
+    );
     const command = spawnSync(
       process.execPath,
-      [join(alias, "scripts", "prepare-service-launcher.mjs"), "--out-dir", future],
+      [join(alias, "prepare-service-launcher.mjs"), "--out-dir", future],
       { windowsHide: true, encoding: "utf8" },
     );
     assert.notEqual(
       command.status,
       0,
-      "The CLI must execute its refusal through an aliased checkout.",
+      "The CLI must execute its refusal through an aliased scripts directory.",
     );
     assert.match(command.stderr, /formatVersion/);
     assert.equal(readFileSync(path, "utf8"), before);
