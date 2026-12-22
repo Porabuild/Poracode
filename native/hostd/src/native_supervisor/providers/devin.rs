@@ -280,7 +280,6 @@ pub(super) fn open_devin_session(
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
-                                exit_reason = Some(err.to_string());
                                 if !saw_error {
                                     mapper.emit_error(worker_sink.as_ref(), &err.to_string());
                                 }
@@ -289,7 +288,11 @@ pub(super) fn open_devin_session(
                                     &turn_id,
                                     "failed",
                                 );
-                                break;
+                                if matches!(err, DevinClientError::Io(_) | DevinClientError::Closed)
+                                {
+                                    exit_reason = Some(err.to_string());
+                                    break;
+                                }
                             }
                         }
                     }

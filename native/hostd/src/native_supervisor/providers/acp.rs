@@ -494,21 +494,19 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
         on_sent: &mut dyn FnMut(),
-    ) -> Result<PromptResponse, String> {
+    ) -> Result<PromptResponse, AcpClientError> {
         let client = match self {
             Self::Generic(client) => client,
             Self::Antigravity(client) => client.acp_mut(),
             Self::Grok(client) => client.acp_mut(),
         };
-        client
-            .session_prompt_with_handler_on_sent(
-                session_id,
-                &[ContentBlock::text(prompt)],
-                on_update,
-                handler,
-                on_sent,
-            )
-            .map_err(|error| error.to_string())
+        client.session_prompt_with_handler_on_sent(
+            session_id,
+            &[ContentBlock::text(prompt)],
+            on_update,
+            handler,
+            on_sent,
+        )
     }
 
     pub(super) fn oob_waiters(&self) -> Option<OobResponseWaiters> {
@@ -931,14 +929,19 @@ pub(super) fn open_acp_session(
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
-                                exit_reason = Some(err.clone());
-                                mapper.emit_error(worker_sink.as_ref(), &err);
+                                let message = err.to_string();
+                                mapper.emit_error(worker_sink.as_ref(), &message);
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
                                     &turn_id,
                                     "failed",
                                 );
-                                break;
+                                // The agent is still there after a rejected
+                                // prompt; only a lost transport ends the session.
+                                if matches!(err, AcpClientError::Io(_) | AcpClientError::Closed) {
+                                    exit_reason = Some(message);
+                                    break;
+                                }
                             }
                         }
                         worker_terminals.clear_released();

@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_supervisor::acp_client::{
-    AcpClient, AcpClientCapabilities, AcpClientHandler, ClientInfo, ContentBlock, EnvVariable,
-    HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError, SessionOpenOutcome,
-    SessionUpdate, SessionUpdateKind,
+    AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
+    EnvVariable, HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError,
+    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
 use poracode_supervisor::antigravity_client::{
@@ -44,7 +44,8 @@ use poracode_supervisor::codex_client::{
     CodexThreadStartParams, CodexTurnStartParams,
 };
 use poracode_supervisor::devin_client::{
-    DevinClient, DevinEvent, DevinStartSession, DevinToolCallPhase, DevinTurnStatus,
+    DevinClient, DevinClientError, DevinEvent, DevinStartSession, DevinToolCallPhase,
+    DevinTurnStatus,
 };
 use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan};
 use poracode_supervisor::grok_client::{GrokClient, GrokLaunchConfig};
@@ -54,7 +55,7 @@ use poracode_supervisor::muse_client::{
     MuseTurnStatus,
 };
 use poracode_supervisor::opencode_client::{OpenCodeClient, OpenCodeCreateSession};
-use poracode_supervisor::pi_client::{PiAssistantMessageEvent, PiClient, PiEvent};
+use poracode_supervisor::pi_client::{PiAssistantMessageEvent, PiClient, PiClientError, PiEvent};
 use poracode_supervisor::sidecar::{
     SidecarRuntimeEvent, SidecarToolCallStatus, SidecarWslLocation,
 };

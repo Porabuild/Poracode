@@ -123,18 +123,13 @@ pub(super) fn open_pi_session(
                                     if streamed_error.is_none() {
                                         mapper.emit_error(worker_sink.as_ref(), reason);
                                     }
-                                    exit_reason = Some(reason.to_owned());
                                     "failed"
                                 } else {
                                     "completed"
                                 };
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
-                                if exit_reason.is_some() {
-                                    break;
-                                }
                             }
                             Err(err) => {
-                                exit_reason = Some(err.to_string());
                                 if streamed_error.is_none() {
                                     mapper.emit_error(worker_sink.as_ref(), &err.to_string());
                                 }
@@ -143,7 +138,10 @@ pub(super) fn open_pi_session(
                                     &turn_id,
                                     "failed",
                                 );
-                                break;
+                                if matches!(err, PiClientError::Io(_) | PiClientError::Closed) {
+                                    exit_reason = Some(err.to_string());
+                                    break;
+                                }
                             }
                         }
                     }

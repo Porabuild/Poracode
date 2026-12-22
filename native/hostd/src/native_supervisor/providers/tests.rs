@@ -2080,6 +2080,9 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
 }
 
 #[cfg(unix)]
+mod turns;
+
+#[cfg(unix)]
 struct CollectingSink {
     events: Mutex<Vec<Value>>,
     cv: Condvar,
