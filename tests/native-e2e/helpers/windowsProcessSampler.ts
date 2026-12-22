@@ -68,7 +68,8 @@ public static class PoracodeProcessSnapshot {
             if (name == null) throw new InvalidOperationException();
             string lower = name.ToLowerInvariant();
             string stem = lower.EndsWith(".exe", StringComparison.Ordinal) ? lower.Substring(0, lower.Length - 4) : lower;
-            bool known = stem == "poracode-hostd" || stem == "poracode-supervisor" ||
+            bool known = stem == "execd-v1" || stem.StartsWith("poracode-", StringComparison.Ordinal) ||
+              stem == "claude" || stem == "codex" || stem == "gemini" || stem == "opencode" || stem == "cursor-agent" || stem == "agy" || stem == "aider" || stem == "qoder" || stem == "kimi" || stem == "grok" ||
               stem == "node" || stem == "xcodebuild" || stem == "swift-frontend" || stem == "swiftc" ||
               stem == "clang" || stem == "clang++" ||
               stem == "gradle" || stem == "gradlew" || stem == "javac" || stem == "kotlinc" ||

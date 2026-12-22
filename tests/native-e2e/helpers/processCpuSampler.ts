@@ -2,8 +2,7 @@ import { AsyncSamplingLoop, readProcessOutput } from "./asyncSampling.ts";
 import { ProcessCpuAccounting, parseProcessCpuTable } from "./processCpuAccounting.ts";
 import { windowsProcessProbe } from "./windowsProcessSampler.ts";
 
-/** External POSIX observation complements in-process CPU/event-loop traces.
- * No CPU budget is asserted from this partial process-tree observation. */
+/** Samples cumulative CPU. Only matched intervals contribute to the tree budget. */
 export class ProcessCpuSampler {
   private readonly accounting: ProcessCpuAccounting;
   private readonly loop = new AsyncSamplingLoop(() => this.sample());

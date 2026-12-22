@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket as NodeWebSocket } from "ws";
 import "fake-indexeddb/auto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ElectronHostBridge } from "@/shared/clientRuntime";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
 import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
@@ -629,11 +629,15 @@ describe("desktop terminal on terminal-watch (unified loopback path)", () => {
     // The server comes back (fresh port + fresh credential): the intake
     // re-bootstraps through main and the leg resumes serving the same watcher.
     const replacement = await startFixtureServer();
-    repointBootstrap(replacement);
-    await vi.waitFor(() => {
-      expect(isDesktopLoopbackIntakeActive()).toBe(true);
-      expect(isManagedLoopbackRequestRoutingActive()).toBe(true);
+    const resumed = Promise.withResolvers<string>();
+    const stopListening = subscribeManagedLoopbackActivation((activation) => {
+      if (activation) resumed.resolve(activation.endpoint);
     });
+    onTestFinished(stopListening);
+    repointBootstrap(replacement);
+    expect(await resumed.promise).toBe(replacement.getInfo().localHttpBaseUrl);
+    expect(isDesktopLoopbackIntakeActive()).toBe(true);
+    expect(isManagedLoopbackRequestRoutingActive()).toBe(true);
     // A fresh watch arms on the replacement server (fresh baseline): a probe
     // watcher joining mid-session receives the active cache once it exists.
     let probeSnapshots = 0;

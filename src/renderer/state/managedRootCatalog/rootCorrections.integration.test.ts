@@ -275,6 +275,8 @@ describe("F3 centralized root create+launch ownership", () => {
   }, 60_000);
 
   it("carries the worktree launch fields through the SDK start entry", async () => {
+    // The fixture's Git service discovers registered checkouts from existing rows.
+    seedThread("t-wt", "p-1", "/tmp/repo-wt");
     await activate();
     const row = useAppStore.getState().createThread({
       threadId: "t-wt-launch",

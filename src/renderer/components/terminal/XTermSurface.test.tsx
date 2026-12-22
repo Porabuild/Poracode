@@ -227,6 +227,7 @@ vi.mock("@/renderer/state/rendererEventInterests", () => ({
 
 import { useThreadOutputStore } from "@/renderer/state/threadOutputStore";
 import { resetXtermInstanceCacheForTests } from "./xtermInstanceCache";
+import { PTY_RESIZE_DEBOUNCE_MS } from "./xtermSurfaceHelpers";
 import { XTermSurface, type XTermSurfaceHandle } from "./XTermSurface";
 import { useAppStore } from "@/renderer/state/appStore";
 import { AgentTerminalHost } from "./AgentTerminalHost";
@@ -2312,7 +2313,11 @@ describe("XTermSurface", () => {
     expect(state.writeLog.map((entry) => entry.data)).toEqual(["", narrow, wide, "live tail"]);
   });
 
-  it("keeps recorded replay widths away from the PTY and refits after restore", async () => {
+  it("keeps recorded replay widths away from the PTY and refits after restore", async (ctx) => {
+    vi.useFakeTimers();
+    ctx.onTestFinished(() => {
+      vi.useRealTimers();
+    });
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     const onTerminalResize = vi.fn<(size: TerminalSize) => void>();
@@ -2331,15 +2336,20 @@ describe("XTermSurface", () => {
         }}
       />,
     );
-    await flushFrame();
+    act(() => {
+      vi.advanceTimersToNextFrame();
+      vi.advanceTimersToNextFrame();
+    });
     state.bridge.resizeTerminal.mockClear();
     onTerminalResize.mockClear();
 
     // Arm the debounced PTY resize path (large normal buffer), then pause a
     // geometry replay mid-parse at a synthetic width.
     terminal().buffer.normal.length = 250;
-    act(() => ref.current?.refit());
-    await flushFrame();
+    act(() => {
+      ref.current?.refit();
+      vi.advanceTimersToNextFrame();
+    });
     const narrow = "narrow";
     const wide = "wide";
     const data = narrow + wide;
@@ -2363,35 +2373,31 @@ describe("XTermSurface", () => {
 
     // The pending debounce fires mid-replay: the synthetic width must not
     // reach the host.
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    act(() => {
+      vi.advanceTimersByTime(PTY_RESIZE_DEBOUNCE_MS);
     });
     expect(state.bridge.resizeTerminal).not.toHaveBeenCalled();
     expect(onTerminalResize).not.toHaveBeenCalled();
 
     // A manual refit during the pause defers too — fit must not clobber 48.
-    // Wait only for the rAF tick: flushFrame would also drain the replay's
-    // pending parse callbacks and end the paused state being asserted.
-    act(() => ref.current?.refit());
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    act(() => {
+      ref.current?.refit();
+      vi.advanceTimersToNextFrame();
     });
     expect(terminal().cols).toBe(48);
     expect(state.bridge.resizeTerminal).not.toHaveBeenCalled();
 
-    // Finish the replay: the wide span parses at 72, then 100 is restored.
+    // Set the viewport before the final parse releases the deferred fit.
     await runWriteCallbacks(1);
+    expect(terminal().cols).toBe(72);
+    state.fitSize = { cols: 115, rows: 36 };
     await runWriteCallbacks(1);
     expect(terminal().cols).toBe(100);
 
-    // The deferred real fit runs after restore; a changed fit size proves the
-    // PTY saw viewport dimensions, never the recorded ones.
-    state.fitSize = { cols: 115, rows: 36 };
-    await flushFrame();
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    act(() => {
+      vi.advanceTimersToNextFrame();
+      vi.advanceTimersByTime(PTY_RESIZE_DEBOUNCE_MS);
     });
-    await flushFrame();
     expect(state.bridge.resizeTerminal).toHaveBeenLastCalledWith({
       threadId: "test-1",
       cols: 115,

@@ -444,10 +444,24 @@ impl<'a> V3DispatchContext<'a> {
                 "Process launch overrides are not allowed.",
             ));
         }
-        if let Some(native) = self.native_supervisor
-            && let Some(outcome) = native.try_dispatch(method, &payload)
-        {
-            return outcome.map_err(|msg| map_supervisor_reply_error(&msg));
+        if let Some(native) = self.native_supervisor {
+            if matches!(method, "startThread" | "sendThreadInput") {
+                use crate::native_supervisor::sessions::ThreadCommandError;
+                return native.dispatch_thread_command(method, &payload).map_err(
+                    |error| match error {
+                        ThreadCommandError::MissingSession(msg) => {
+                            V3Response::error(422, "unknown_thread_session", &msg)
+                        }
+                        ThreadCommandError::LaunchFailed(msg) => {
+                            V3Response::error(422, "thread_launch_failed", &msg)
+                        }
+                        ThreadCommandError::Other(msg) => map_supervisor_reply_error(&msg),
+                    },
+                );
+            }
+            if let Some(outcome) = native.try_dispatch(method, &payload) {
+                return outcome.map_err(|msg| map_supervisor_reply_error(&msg));
+            }
         }
         let bridge = self.require_supervisor()?;
         bridge
@@ -1924,38 +1938,35 @@ fn hex_nibble(b: u8) -> Option<u8> {
 
 // Match hasExplicitThreadRuntimeSelection on the client. A legacy route must
 // never silently discard a runtime pin, including a pin in a crew binding.
-fn require_runtime_route(launch: Option<&Value>, versioned: bool) -> Result<(), V3Response> {
-    let explicit = launch.is_some_and(|body| {
-        let config = &body["config"];
-        config.get("runtimeVariant").is_some()
-            || matches!(config["crew"]["version"].as_u64(), Some(2 | 3))
-    });
-    if explicit == versioned {
-        return Ok(());
-    }
-    Err(V3Response::error(
-        400,
-        "thread_runtime_selection_unsupported",
-        if versioned {
-            "This launch requires an explicit runtime selection."
-        } else {
-            "Use the versioned thread runtime route for an explicit runtime selection."
-        },
-    ))
+fn explicit_runtime(body: &Value) -> bool {
+    let config = &body["config"];
+    config.get("runtimeVariant").is_some()
+        || matches!(config["crew"]["version"].as_u64(), Some(2 | 3))
 }
 
-fn require_saved_runtime(requested: &Value, saved: &Value) -> Result<(), V3Response> {
-    if !saved.is_null()
-        && requested["agentKind"] == saved["agentKind"]
-        && requested["config"]["runtimeVariant"] == saved["config"]["runtimeVariant"]
-    {
-        return Ok(());
+fn require_runtime_route(launch: Option<&Value>, versioned: bool) -> Result<(), V3Response> {
+    let explicit = launch.is_some_and(explicit_runtime);
+    if versioned != explicit {
+        return Err(V3Response::error(
+            400,
+            "thread_runtime_selection_unsupported",
+            if versioned {
+                "This launch requires an explicit runtime selection."
+            } else {
+                "Use the versioned thread runtime route for an explicit runtime selection."
+            },
+        ));
     }
-    Err(V3Response::error(
-        409,
-        "unsupported_runtime_selection",
-        "The selected runtime does not match the saved thread. Start a new thread to select a runtime.",
-    ))
+    if let Some(variant) = launch.and_then(|body| body["config"].get("runtimeVariant"))
+        && !variant.as_str().is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "Invalid runtime variant.",
+        ));
+    }
+    Ok(())
 }
 
 /// Reject process-launch fields reserved for trusted host callers.
@@ -2256,6 +2267,337 @@ mod tests {
             post(&format!("/api/files/attachment-uploads/{id}/cancel"), &[]),
             json!({"ok":true})
         );
+    }
+
+    #[test]
+    fn paired_worktree_preparation_accepts_only_registered_secondary_checkouts() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            vec!["init", "-b", "main"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "fixture",
+            ],
+            vec!["worktree", "add", "-b", "test", checkout.to_str().unwrap()],
+        ] {
+            let result = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = Arc::new(EventBus::new());
+        let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+            dir.path().join("home"),
+            db.clone(),
+            events.clone(),
+            Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(db.clone())),
+            Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+        );
+        let mut ctx = test_ctx(&db, &auth, &events);
+        ctx.native_supervisor = Some(&supervisor);
+        let kind = if cfg!(windows) { "windows" } else { "posix" };
+        db.upsert_project(
+            &json!({
+                "id":"p","name":"Repo","location":{"kind":kind,"path":repo},
+                "createdAt":"2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .unwrap();
+        let token = mint_token(&auth, &OPERATOR_SCOPES);
+        let prepare = |path: &std::path::Path, command_id: &str| {
+            dispatch_v3_api(
+                &V3Request {
+                    method: "POST",
+                    path: "/api/threads/work/command",
+                    query: &[],
+                    headers: &[
+                        ("authorization".to_owned(), format!("Bearer {token}")),
+                        (
+                            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                        ),
+                        (REMOTE_COMMAND_ID_HEADER.to_owned(), command_id.to_owned()),
+                    ],
+                    body: &serde_json::to_vec(
+                        &json!({"kind":"prepare-worktree","projectId":"p","worktreePath":path}),
+                    )
+                    .unwrap(),
+                },
+                &ctx,
+            )
+            .unwrap()
+            .status
+        };
+        assert_eq!(prepare(&repo, "main"), 400);
+        assert_eq!(prepare(dir.path(), "outside"), 400);
+        assert_eq!(prepare(&checkout, "linked"), 200);
+        assert_eq!(prepare(&checkout, "linked"), 200);
+        assert_eq!(prepare(&repo, "linked"), 409);
+        #[cfg(unix)]
+        {
+            let aliases = tempfile::tempdir().unwrap();
+            let alias = aliases.path().join("via-link");
+            std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+            assert_eq!(prepare(&alias.join("repo"), "alias-main"), 400);
+            assert_eq!(prepare(&alias, "alias-outside"), 400);
+            assert_eq!(prepare(&alias.join("checkout"), "alias-linked"), 200);
+        }
+    }
+
+    #[test]
+    fn runtime_routes_admit_only_explicit_launches_and_reopen_the_saved_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap();
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = EventBus::new();
+        let ctx = test_ctx(&db, &auth, &events);
+        let token = mint_token(&auth, &OPERATOR_SCOPES);
+        let post = |path: &str, body: Value| {
+            let request = V3Request {
+                method: "POST",
+                path,
+                query: &[],
+                headers: &[
+                    ("authorization".to_owned(), format!("Bearer {token}")),
+                    (
+                        REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                        crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                    ),
+                ],
+                body: &serde_json::to_vec(&body).unwrap(),
+            };
+            let response = dispatch_v3_api(&request, &ctx).unwrap();
+            (
+                response.status,
+                serde_json::from_slice::<Value>(&response.body).unwrap(),
+            )
+        };
+        let loc = json!({"kind":"posix","path":dir.path()});
+        db.upsert_project(
+            &json!({"id":"p","name":"Repo","location":loc,"createdAt":"2026-01-01"}),
+            0,
+            &events,
+        )
+        .unwrap();
+        db.execute_op("upsert_thread",&json!({"thread":{"id":"t","projectId":"p","title":"Draft","agentKind":"test","config":{"model":"m","runtimeVariant":"one"},"status":"inactive","attention":"none","presentationMode":"gui","createdAt":"2026-01-01","updatedAt":"2026-01-01"},"sortOrder":1})).unwrap();
+        let request = json!({"threadId":"t","agentKind":"test","config":{"runtimeVariant":"one","model":"m"},"projectLocation":loc,"projectId":"p","prompt":""});
+        for (plain, versioned, op) in [
+            (
+                "/api/threads/start",
+                "/api/v1/thread-runtime/start",
+                "start",
+            ),
+            (
+                "/api/threads/t/command",
+                "/api/v1/thread-runtime/t/command",
+                "command",
+            ),
+            (
+                "/api/git/call",
+                "/api/v1/thread-runtime/procedure",
+                "startThread",
+            ),
+            (
+                "/api/git/call",
+                "/api/v1/thread-runtime/procedure",
+                "ensureThreadRunning",
+            ),
+        ] {
+            let wrap = |mut payload: Value| match op {
+                "start" => payload,
+                "command" => {
+                    payload["kind"] = json!("start");
+                    payload
+                }
+                _ => json!({"procedure":op,"payload":payload}),
+            };
+            for config in [
+                json!({"runtimeVariant":"one"}),
+                json!({"crew":{"version":2}}),
+                json!({"crew":{"version":3}}),
+            ] {
+                let mut explicit = request.clone();
+                explicit["config"] = config;
+                let (status, error) = post(plain, wrap(explicit));
+                assert_eq!(status, 400, "{op}: {error}");
+                assert_eq!(
+                    error["error"]["code"],
+                    "thread_runtime_selection_unsupported"
+                );
+            }
+            for config in [
+                json!({}),
+                json!({"crew":{"version":1}}),
+                json!({"crew":{"version":4}}),
+            ] {
+                let mut legacy = request.clone();
+                legacy["config"] = config;
+                let (status, error) = post(versioned, wrap(legacy));
+                assert_eq!(status, 400, "{op}: {error}");
+                assert_eq!(
+                    error["error"]["code"],
+                    "thread_runtime_selection_unsupported"
+                );
+            }
+            if matches!(op, "start" | "ensureThreadRunning") {
+                let mut other_session = request.clone();
+                other_session["ensureRunning"] = json!(true);
+                other_session["sessionRef"] = json!({"providerSessionId":"not-owned"});
+                let (status, error) = post(versioned, wrap(other_session));
+                assert_eq!(status, 409, "{error}");
+                assert_eq!(error["error"]["code"], "unsupported_runtime_selection");
+                for (agent, variant) in [("test", "other"), ("another", "one")] {
+                    let mut reopen = request.clone();
+                    reopen["ensureRunning"] = json!(true);
+                    reopen["config"]["runtimeVariant"] = json!(variant);
+                    reopen["agentKind"] = json!(agent);
+                    let (status, error) = post(versioned, wrap(reopen));
+                    assert_eq!(status, 409, "{op}: {error}");
+                    assert_eq!(error["error"]["code"], "unsupported_runtime_selection");
+                }
+            }
+            let mut matched = request.clone();
+            if op == "start" {
+                matched["ensureRunning"] = json!(true);
+            }
+            let (status, error) = post(versioned, wrap(matched));
+            if op == "command" {
+                // Combined start has already persisted the thread before it dispatches.
+                assert_eq!(status, 409, "{error}");
+                assert_eq!(error["error"]["code"], "command_outcome_uncertain");
+                let saved = db.execute_op("read_thread", &json!({"id":"t"})).unwrap();
+                assert_eq!(saved["config"]["runtimeVariant"], "one");
+            } else {
+                assert_eq!(
+                    status, 503,
+                    "admitted {op} must reach unattached supervisor: {error}"
+                );
+            }
+        }
+        for (path, other) in [
+            ("/api/v1/thread-runtime/t/command", json!({"kind":"delete"})),
+            (
+                "/api/v1/thread-runtime/procedure",
+                json!({"procedure":"getProviderUsage","payload":request}),
+            ),
+        ] {
+            let (_, error) = post(path, other);
+            assert_eq!(
+                error["error"]["code"],
+                "thread_runtime_selection_unsupported"
+            );
+        }
+        assert!(db.thread_exists("t"));
+    }
+
+    #[test]
+    fn paired_thread_receipts_distinguish_refused_input_from_uncertain_delivery() {
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = Arc::new(EventBus::new());
+        let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+            dir.path().join("home"),
+            db.clone(),
+            events.clone(),
+            Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(db.clone())),
+            Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+        );
+        let token = mint_token(&auth, &OPERATOR_SCOPES);
+        let post = |path: &str, body: Value, id: &str, attached: bool| {
+            let mut ctx = test_ctx(&db, &auth, &events);
+            ctx.native_supervisor = attached.then_some(&supervisor);
+            let request = V3Request {
+                method: "POST",
+                path,
+                query: &[],
+                headers: &[
+                    ("authorization".to_owned(), format!("Bearer {token}")),
+                    (
+                        REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                        crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                    ),
+                    (REMOTE_COMMAND_ID_HEADER.to_owned(), id.to_owned()),
+                ],
+                body: &serde_json::to_vec(&body).unwrap(),
+            };
+            let response = dispatch_v3_api(&request, &ctx).unwrap();
+            (
+                response.status,
+                serde_json::from_slice::<Value>(&response.body).unwrap(),
+            )
+        };
+        let location = json!({"kind":"posix","path":dir.path()});
+        db.upsert_project(
+            &json!({
+                "id":"p","name":"Repo","location":location,"createdAt":"2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .unwrap();
+        let create = json!({"kind":"create","projectId":"p","title":"Draft",
+            "agentKind":"missing-provider","config":{"model":"default"},"presentationMode":"gui"});
+        let (status, created) = post("/api/threads/unloaded/command", create, "draft", true);
+        assert_eq!(status, 200, "{created}");
+        let launch = json!({"threadId":"unloaded","projectLocation":location,
+            "agentKind":"missing-provider","config":{"model":"default"},"presentationMode":"gui","prompt":"hello"});
+        let (status, error) = post("/api/threads/start", launch.clone(), "launch", true);
+        assert_eq!(status, 422, "{error}");
+        assert_eq!(error["error"]["code"], "thread_launch_failed");
+        let (_, replay) = post("/api/threads/start", launch, "launch", true);
+        assert_eq!(replay["error"]["code"], "command_failed");
+
+        let path = "/api/threads/unloaded/send";
+        let body = json!({"prompt":"hello","config":{}});
+        let (status, error) = post(path, body.clone(), "send-1", true);
+        assert_eq!(status, 422);
+        assert_eq!(error["error"]["code"], "unknown_thread_session");
+        assert_eq!(
+            error["error"]["message"],
+            "Unknown thread session: unloaded"
+        );
+        let (status, replay) = post(path, body.clone(), "send-1", true);
+        assert_eq!(status, 409);
+        assert_eq!(replay["error"]["code"], "command_failed");
+        let (_, conflict) = post(path, json!({"prompt":"other","config":{}}), "send-1", true);
+        assert_eq!(conflict["error"]["code"], "command_id_conflict");
+
+        assert!(post(path, body.clone(), "send-2", false).0 >= 500);
+        let (_, unknown) = post(path, body.clone(), "send-2", true);
+        assert_eq!(unknown["error"]["code"], "command_outcome_uncertain");
+
+        // A pre-upgrade send could have completed with a null supervisor reply.
+        db.execute_op(
+            "complete_remote_command",
+            &json!({"commandId":"send-2","response":null}),
+        )
+        .unwrap();
+        assert_eq!(post(path, body, "send-2", true), (200, json!({"ok":true})));
     }
 
     #[test]

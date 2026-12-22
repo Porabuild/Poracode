@@ -21,8 +21,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::http::Connection;
-
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
@@ -30,6 +28,9 @@ use serde_json::{Map, Value, json};
 
 use crate::events::{BusMessage, EventBus, ReplayPlan, V3LiveSink};
 use crate::supervisor_bridge::{SupervisorBridgeClient, SupervisorBridgeError};
+
+mod views;
+pub(crate) use views::{BrowserWatches, NativeRequest};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -564,6 +565,11 @@ pub(crate) struct ReplayCursor {
 /// Per-connection Remote-v3 capability & runtime options negotiated at WS upgrade.
 #[derive(Clone, Default)]
 pub(crate) struct WsConnectionOptions {
+    pub local_admin: bool,
+    pub native_request: Option<NativeRequest>,
+    pub computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
+    pub relay_nonce: Option<String>,
+    pub session_live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     pub desktop_internal: bool,
     pub notices_capable: bool,
     pub notice_db: Option<Arc<crate::db::EmbeddedDb>>,
@@ -617,7 +623,7 @@ struct PendingV2Baseline {
     buffered_live_bytes: usize,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, unix))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_connection(
     stream: TcpStream,
@@ -634,7 +640,7 @@ pub(crate) fn serve_connection(
         .map(|s| (*s).to_owned())
         .collect();
     serve_connection_v3(
-        Connection::from(stream),
+        crate::http::Connection::from(stream),
         leftover,
         key,
         reservation,
@@ -700,6 +706,7 @@ pub(crate) fn serve_connection_v3(
     let closed_flag = Arc::new(AtomicBool::new(false));
     let watched_threads = Arc::new(Mutex::new(HashSet::new()));
     let outbound = Arc::new(Mutex::new(WsOutbound {
+        vision: Default::default(),
         stream: outbound_stream,
         outbound: Vec::new(),
         outbound_pos: 0,
@@ -773,14 +780,28 @@ pub(crate) fn serve_connection_v3(
             };
             let _ = delivery_tx.send(Some(delivery));
         });
-        let sub = bus.subscribe_v3_sink_and_plan(
+        let sub = bus.subscribe_sink_and_plan(
             options.desktop_internal,
+            !options.local_admin,
             cursor.after_seq,
             cursor.declared_epoch.as_deref(),
             cursor.last_desktop_seq,
             sink,
         );
         let connection_id = sub.connection_id;
+        if let Some(nonce) = options.relay_nonce.as_deref()
+            && options.scopes.contains("session:operate")
+            && !bus.relay.connect(
+                &connection_id,
+                &revocation.session_id,
+                nonce,
+                views::sender(&outbound, &options),
+            )
+        {
+            drop(out);
+            bus.unsubscribe(&connection_id);
+            return;
+        }
         // A live-only client may publish as soon as it sees 101. Subscribe
         // first so those events queue behind ready and any replay.
         if stream.write_all(handshake.as_bytes()).is_err()
@@ -1077,6 +1098,7 @@ pub(crate) fn serve_connection_v3(
     let _ = delivery_stop.send(None);
     lock_outbound(&outbound).closed = true;
     bus.unsubscribe(&connection_id);
+    bus.browser.unwatch(&connection_id, &options);
     let _ = delivery_handle.join();
 }
 
@@ -1191,6 +1213,7 @@ impl NoticeGate {
 }
 
 struct WsOutbound {
+    vision: views::VisionWatches,
     stream: crate::http::Connection,
     outbound: Vec<u8>,
     outbound_pos: usize,
@@ -1934,7 +1957,7 @@ fn finish_reliable_terminal_watch(
 }
 
 fn handle_text(
-    outbound: &Mutex<WsOutbound>,
+    outbound: &Arc<Mutex<WsOutbound>>,
     payload: &[u8],
     bus: &EventBus,
     connection_id: &str,
@@ -1945,6 +1968,40 @@ fn handle_text(
         return true;
     };
     match validated {
+        crate::ws_scoping::InboundWsMessage::BrowserWatch => {
+            bus.browser
+                .watch(connection_id, views::sender(outbound, options), options);
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::BrowserUnwatch => {
+            bus.browser.unwatch(connection_id, options);
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::BrowserInput(input) => {
+            if let Some(native) = &options.native_request
+                && views::live(options)
+            {
+                let _ = native("browser-input", input);
+            }
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::VisionWatch {
+            thread_id,
+            watch_id,
+        } => {
+            views::watch_vision(outbound, options, thread_id, watch_id);
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::VisionUnwatch { watch_id } => {
+            lock_outbound(outbound).vision.remove(&watch_id);
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::CrossHostReadResult(message) => {
+            if views::live(options) {
+                bus.relay.respond(connection_id, &message);
+            }
+            true
+        }
         crate::ws_scoping::InboundWsMessage::Ping { id, sent_at } => {
             let mut pong = serde_json::Map::new();
             pong.insert("type".to_owned(), json!("pong"));
@@ -2411,6 +2468,7 @@ mod tests {
         let (server, _) = listener.accept().expect("accept");
         let closed = Arc::new(AtomicBool::new(false));
         let outbound = Mutex::new(WsOutbound {
+            vision: Default::default(),
             stream: server.into(),
             outbound: Vec::new(),
             outbound_pos: 0,
@@ -2466,6 +2524,7 @@ mod tests {
         let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
         let (server, _) = listener.accept().expect("accept");
         let out = WsOutbound {
+            vision: Default::default(),
             stream: server.into(),
             outbound: Vec::new(),
             outbound_pos: 0,
@@ -2498,7 +2557,7 @@ mod tests {
         client
             .set_read_timeout(Some(Duration::from_secs(3)))
             .expect("timeout");
-        let outbound = Mutex::new(out);
+        let outbound = Arc::new(Mutex::new(out));
         let options = WsConnectionOptions {
             scopes: HashSet::from(["terminal:read".to_owned()]),
             ..Default::default()
@@ -2924,6 +2983,29 @@ mod tests {
         after_seq: Option<u64>,
         declared_epoch: Option<String>,
     ) -> TestPair {
+        spawn_pair_options(
+            bus,
+            after_seq,
+            declared_epoch,
+            WsConnectionOptions {
+                scopes: crate::auth::OPERATOR_SCOPES
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+                ..Default::default()
+            },
+        )
+    }
+
+    mod paired;
+
+    fn spawn_pair_options(
+        bus: Arc<EventBus>,
+        after_seq: Option<u64>,
+        declared_epoch: Option<String>,
+        options: WsConnectionOptions,
+    ) -> TestPair {
+        let subscribers = bus.subscriber_count();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");
         let client = TcpStream::connect(addr).expect("connect pair");
@@ -2945,7 +3027,7 @@ mod tests {
                     .expect("reserve ws slot");
             let revocation =
                 WsRevocation::register(&revocations_thread, TEST_SESSION_ID.to_owned());
-            serve_connection(
+            serve_connection_v3(
                 server,
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
@@ -2958,6 +3040,7 @@ mod tests {
                     last_desktop_seq: None,
                 },
                 revocation,
+                options,
             );
         });
         let mut pair = TestPair {
@@ -2989,7 +3072,11 @@ mod tests {
             );
         }
         // Desktop clients can publish immediately in the socket open callback.
-        assert_eq!(pair.bus.subscriber_count(), 1, "101 before subscription");
+        assert_eq!(
+            pair.bus.subscriber_count(),
+            subscribers + 1,
+            "101 before subscription"
+        );
         let _ = pair.read_server_frame();
         pair
     }
@@ -3268,10 +3355,10 @@ mod tests {
     fn delivery_stops_while_publisher_retains_sink() {
         let mut pair = spawn_pair();
         let retained_sink = pair.bus.retain_v3_sink_for_test().expect("live sink");
-        pair.bus.publish(json!({"type": "test-event"}));
+        pair.bus.publish(json!({"type": "remote-threads-changed"}));
         let (opcode, payload) = pair.read_server_frame();
         assert_eq!(opcode, OP_TEXT);
-        assert!(String::from_utf8_lossy(&payload).contains("test-event"));
+        assert!(String::from_utf8_lossy(&payload).contains("remote-threads-changed"));
         pair.client.shutdown(Shutdown::Both).expect("close client");
         let handle = pair.handle.take().expect("server thread");
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
@@ -3313,13 +3400,13 @@ mod tests {
     fn live_bus_events_are_broadcast_to_connected_clients() {
         let mut pair = spawn_pair();
         pair.bus
-            .publish(json!({ "type": "settings-updated", "version": 3 }));
+            .publish(json!({ "type": "remote-threads-changed", "version": 3 }));
         let (opcode, payload) = pair.read_server_frame();
         assert_eq!(opcode, OP_TEXT);
         let frame: serde_json::Value = serde_json::from_slice(&payload).expect("event frame");
         assert_eq!(frame["type"], json!("event"));
         assert_eq!(frame["seq"], json!(1));
-        assert_eq!(frame["event"]["type"], json!("settings-updated"));
+        assert_eq!(frame["event"]["type"], json!("remote-threads-changed"));
         assert_eq!(frame["event"]["version"], json!(3));
         pair.send(&masked_frame(true, OP_CLOSE, b"", true));
         let _ = pair.read_server_frame();
@@ -3329,10 +3416,10 @@ mod tests {
     #[test]
     fn reconnect_replays_missed_events_after_ready() {
         let bus = Arc::new(EventBus::new());
-        bus.publish(json!({ "n": 1 }));
-        bus.publish(json!({ "n": 2 }));
-        bus.publish(json!({ "n": 3 }));
-        let epoch = bus.epoch();
+        bus.publish(json!({ "type":"thread-state","n": 1 }));
+        bus.publish(json!({ "type":"thread-state","n": 2 }));
+        bus.publish(json!({ "type":"thread-state","n": 3 }));
+        let epoch = bus.remote_epoch();
         let mut pair = spawn_pair_with(bus, Some(1), Some(epoch.clone()));
         // spawn_pair drained the ready frame; replay frames follow in order.
         for expected_seq in [2u64, 3] {
@@ -3351,7 +3438,7 @@ mod tests {
     #[test]
     fn reconnect_with_stale_epoch_gets_resync_required() {
         let bus = Arc::new(EventBus::new());
-        bus.publish(json!({ "n": 1 }));
+        bus.publish(json!({ "type":"thread-state","n": 1 }));
         let mut pair = spawn_pair_with(bus, Some(0), Some("stale-epoch".to_owned()));
         let (opcode, payload) = pair.read_server_frame();
         assert_eq!(opcode, OP_TEXT);
@@ -3689,7 +3776,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "slow receiver was not evicted within 10s"
             );
-            bus.publish(json!({ "type": "settings-updated", "idx": i, "pad": big }));
+            bus.publish(json!({ "type": "remote-threads-changed", "idx": i, "pad": big }));
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(
@@ -3788,7 +3875,7 @@ mod tests {
 
         // Large repetitive outbound event must arrive compressed with RSV1.
         let repeated = "repetitive-content-".repeat(40);
-        bus.publish(json!({ "type": "settings-updated", "note": repeated }));
+        bus.publish(json!({ "type": "remote-threads-changed", "note": repeated }));
         let (op_ev, comp_ev, p_ev) = read_raw(&mut client);
         assert_eq!(op_ev, OP_TEXT);
         assert!(comp_ev, "outbound compressible frame must set RSV1");
@@ -3930,6 +4017,7 @@ mod tests {
             }
         });
         let mut out = WsOutbound {
+            vision: Default::default(),
             stream: server.into(),
             outbound: vec![b'x'; MAX_RETAINED_OUTBOUND_CAPACITY + 32_768],
             outbound_pos: 0,
@@ -4083,7 +4171,8 @@ mod tests {
             native_supervisor: Some(supervisor),
             ..Default::default()
         };
-        let outbound = Mutex::new(WsOutbound {
+        let outbound = Arc::new(Mutex::new(WsOutbound {
+            vision: Default::default(),
             stream: server.into(),
             outbound: Vec::new(),
             outbound_pos: 0,
@@ -4106,7 +4195,7 @@ mod tests {
             terminal_watches: HashMap::new(),
             pending_v2_baselines: HashMap::new(),
             watched_threads: Arc::new(Mutex::new(HashSet::new())),
-        });
+        }));
         // `session:read` lacks `terminal:operate` / `session:operate`, so
         // `terminal-input` must be rejected by validation and must not touch
         // the supervisor or crash, and legacy unvalidated `set-interests`

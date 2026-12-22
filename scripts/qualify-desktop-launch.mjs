@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import { _electron as electron } from "playwright";
 import { assertSmokeDesktopUnlocked } from "../.agents/skills/interactive-testing/scripts/smoke-desktop-state.mjs";
 import { stopOwnedProcess } from "../.agents/skills/interactive-testing/scripts/smoke-owned-process.mjs";
@@ -63,6 +65,62 @@ async function checkWindow(page, channel, host, blockedPort) {
   await page.locator(".poracode-shell main").waitFor();
 }
 
+export function hasTerminalResponse(data) {
+  return (
+    typeof data === "string" &&
+    stripVTControlCharacters(data)
+      .split(/[\r\n]+/u)
+      .some((line) => line.trim() === "PORACODE_SMOKE_OK")
+  );
+}
+
+async function checkTerminal(page, root) {
+  const shellId = "release-qualification-shell";
+  await page.evaluate(
+    async ({ id, directory, platform }) => {
+      await window.poracode.startShell({
+        shellId: id,
+        projectLocation: { kind: platform === "win32" ? "windows" : "posix", path: directory },
+        initialSize: { cols: 100, rows: 30 },
+      });
+    },
+    { id: shellId, directory: root, platform: process.platform },
+  );
+  try {
+    await page.evaluate(
+      async (threadId) =>
+        window.poracode.writeTerminal({ threadId, data: "echo PORACODE_SMOKE_OK\r" }),
+      shellId,
+    );
+    const deadline = performance.now() + 15_000;
+    while (performance.now() < deadline) {
+      const snapshot = await page.evaluate(
+        (threadId) => window.poracode.readTerminalSnapshot({ threadId }),
+        shellId,
+      );
+      if (hasTerminalResponse(snapshot?.data)) return;
+      if (snapshot?.processState === "exited") break;
+      await delay(100);
+    }
+    throw new Error("Packaged shell failed to return the expected output");
+  } finally {
+    await page.evaluate(async (threadId) => {
+      const result = await window.poracode.closeThreadConfirmed({ threadId });
+      if (!result.confirmed) throw new Error("Shell retirement was not confirmed");
+    }, shellId);
+  }
+}
+
+export async function checkDiscovery(page) {
+  const result = await page.evaluate(async () => window.poracode.refreshAgentStatuses([]));
+  assert.ok(Array.isArray(result.windows) && Array.isArray(result.wsl), "Invalid agent inventory");
+  assert.ok(result.windows.length > 0, "Packaged host returned no agent inventory");
+  assert.ok(
+    result.windows.every((agent) => typeof agent.kind === "string"),
+    "Invalid agent status",
+  );
+}
+
 async function launch({ executablePath, channel, version, root }, phase, host, blockedPort) {
   const started = performance.now();
   const log = [];
@@ -106,6 +164,10 @@ async function launch({ executablePath, channel, version, root }, phase, host, b
           [true, version],
         );
         await checkWindow(page, channel, host, blockedPort);
+        if (phase === "clean") {
+          await checkDiscovery(page);
+          await checkTerminal(page, root);
+        }
         assert.deepEqual(errors, []);
       })(),
       45_000,

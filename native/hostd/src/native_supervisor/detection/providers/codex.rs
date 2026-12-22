@@ -3,17 +3,14 @@
 //! `thread/realtime/listVoices`).
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::binary::{
-    build_probe_command, kill_and_wait, parse_semver_triplet, run_command_with_timeout,
+    build_probe_command, parse_semver_triplet, run_command_with_timeout, spawn_interactive_probe,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, capitalize_word, make_model_option,
@@ -486,23 +483,10 @@ fn probe_codex_app_server(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<Value>();
-    let _reader = thread::Builder::new()
-        .name("codex-probe-stdout".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                    let _ = tx.send(val);
-                }
-                line.clear();
-            }
-        });
+    let probe = spawn_interactive_probe(cmd, "codex-probe-stdout", |line| {
+        serde_json::from_str::<Value>(line).ok()
+    })?;
+    let rx = &probe.rx;
 
     let deadline = Instant::now() + Duration::from_secs(12);
     let wait_for_id = |target_id: u64| -> Option<Value> {
@@ -528,16 +512,8 @@ fn probe_codex_app_server(
         }
     }))
     .ok()?;
-    if writeln!(stdin, "{init_req}").is_err() || stdin.flush().is_err() {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    }
-    let Some(init_msg) = wait_for_id(1) else {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    };
+    probe.send(&init_req)?;
+    let init_msg = wait_for_id(1)?;
     let user_agent = init_msg["result"]["userAgent"].as_str().map(str::to_owned);
 
     for frame in [
@@ -548,9 +524,8 @@ fn probe_codex_app_server(
         r#"{"jsonrpc":"2.0","id":5,"method":"account/read","params":{"refreshToken":false}}"#,
         r#"{"jsonrpc":"2.0","id":6,"method":"thread/realtime/listVoices","params":{}}"#,
     ] {
-        let _ = writeln!(stdin, "{frame}");
+        probe.send(frame)?;
     }
-    let _ = stdin.flush();
 
     let mut model_msg = None;
     let mut reqs_msg = None;
@@ -594,8 +569,7 @@ fn probe_codex_app_server(
         }
     }
 
-    drop(stdin);
-    kill_and_wait(&mut child);
+    drop(probe);
 
     let mut caps = model_msg
         .and_then(|msg| msg["result"]["data"].as_array().cloned())

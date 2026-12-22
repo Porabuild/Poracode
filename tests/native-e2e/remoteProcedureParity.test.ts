@@ -3,6 +3,7 @@ import { remoteHttpErrorSchema } from "@/shared/remote/protocol/wire";
 import { REMOTE_PROCEDURE_CONTRACTS } from "@/shared/remote/contract/procedures";
 import { REMOTE_PROCEDURE_RESULT_FIXTURES } from "@/shared/remote/contract/goldens/procedureFixtures";
 import { isRemoteProcedure } from "@/shared/remote/procedures";
+import { FIXTURE_THREAD_ID } from "./harness/labFixtures";
 import { PROCEDURE_REQUEST_FIXTURES } from "./harness/procedureFixtures";
 import { resolveProcedureSchemas } from "./harness/schemaValidation";
 import { startProtocolHost } from "./helpers/protocolHost";
@@ -32,7 +33,17 @@ describe.each(["desktop", "helper"])("real %s host procedure envelopes", (mode) 
         for (const key of ["projectLocation", "worktreeLocation", "location"]) {
           if (typeof payload[key] === "object" && payload[key]) payload[key] = fixture.location;
         }
-        const expected = requestSchema.parse(payload);
+        // A reopen needs an existing ID and must use the model and presentation saved by the host.
+        if (name === "ensureThreadRunning") payload.threadId = FIXTURE_THREAD_ID;
+        const requested = requestSchema.parse(payload);
+        const expected =
+          name === "ensureThreadRunning"
+            ? requestSchema.parse({
+                ...payload,
+                config: { model: "sample" },
+                presentationMode: "terminal",
+              })
+            : requested;
         const start = fixture.calls.length;
         const headers =
           scope === "session:read"

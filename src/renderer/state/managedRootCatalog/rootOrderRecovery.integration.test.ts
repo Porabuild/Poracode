@@ -20,9 +20,11 @@ beforeEach(setupManagedRootFixture);
 afterEach(teardownManagedRootFixture);
 
 it("retries failed order recovery when membership removes its anchor during the page walk", async () => {
-  for (let index = 0; index < 250; index += 1) {
-    seedThread(`t-${index.toString(16).padStart(4, "0")}`);
-  }
+  getSqlite().transaction(() => {
+    for (let index = 0; index < 250; index += 1) {
+      seedThread(`t-${index.toString(16).padStart(4, "0")}`);
+    }
+  })();
   const inventory = Promise.withResolvers<void>();
   const recoveryPage = Promise.withResolvers<void>();
   const recoveryHeld = Promise.withResolvers<void>();

@@ -2,17 +2,14 @@
 //! formatting/sorting, CLI version gating, and capability construction.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::binary::{
-    build_probe_command, kill_and_wait, parse_semver_triplet, run_command_with_timeout,
+    build_probe_command, parse_semver_triplet, run_command_with_timeout, spawn_interactive_probe,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, capitalize_word, make_model_option,
@@ -683,41 +680,18 @@ fn probe_claude_stream_init(bin: &Path, env: &BTreeMap<String, String>) -> Optio
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<Value>();
-    let _reader = thread::Builder::new()
-        .name("claude-init-probe".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                let trimmed = line.trim();
-                if trimmed.starts_with('{')
-                    && let Ok(val) = serde_json::from_str::<Value>(trimmed)
-                    && val["type"].as_str() == Some("control_response")
-                {
-                    let _ = tx.send(val);
-                    break;
-                }
-                line.clear();
-            }
-        });
+    let probe = spawn_interactive_probe(cmd, "claude-init-probe", |line| {
+        serde_json::from_str::<Value>(line)
+            .ok()
+            .filter(|val| val["type"].as_str() == Some("control_response"))
+    })?;
+    let rx = &probe.rx;
 
     let init_frame =
         r#"{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}"#;
-    if writeln!(stdin, "{init_frame}").is_err() || stdin.flush().is_err() {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    }
+    probe.send(init_frame)?;
 
-    let resp = rx.recv_timeout(Duration::from_secs(15)).ok();
-    drop(stdin);
-    kill_and_wait(&mut child);
-    resp
+    rx.recv_timeout(Duration::from_secs(15)).ok()
 }
 
 fn probe_claude_auth_status(

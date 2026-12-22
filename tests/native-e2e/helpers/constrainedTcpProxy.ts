@@ -15,8 +15,7 @@ import {
  * a transparent userspace proxy in front of the real headless host. The
  * transport approximation (one-way delay + per-byte serialization per slice,
  * bounded backpressure, loopback-only, no OS network changes) is documented on
- * `constrainedShaper.ts` — it models bandwidth and latency only, not loss,
- * congestion windows, reordering, or TCP connect latency.
+ * `constrainedShaper.ts`, including optional first-response segment loss.
  *
  * Half-close semantics: both sockets use `allowHalfOpen: true`, so a client
  * that ends its request side (FIN) does not auto-close its response side. FIN
@@ -55,6 +54,7 @@ export interface ShaperConfig {
   readonly softBufferBytes?: number;
   readonly hardBufferBytes?: number;
   readonly sliceBytes?: number;
+  readonly loseFirstResponseSegment?: boolean;
 }
 
 export interface ProxyStats {
@@ -97,6 +97,7 @@ export class ConstrainedTcpProxy {
       readonly softBufferBytes: number;
       readonly hardBufferBytes: number;
       readonly sliceBytes: number;
+      readonly loseFirstResponseSegment: boolean;
     },
     private readonly server: Server,
     private readonly portValue: number,
@@ -122,6 +123,7 @@ export class ConstrainedTcpProxy {
       softBufferBytes,
       hardBufferBytes,
       sliceBytes: config.sliceBytes ?? defaultSliceBytes(config.bytesPerSecond),
+      loseFirstResponseSegment: config.loseFirstResponseSegment ?? false,
     };
 
     let proxy: ConstrainedTcpProxy | undefined;
@@ -188,7 +190,7 @@ export class ConstrainedTcpProxy {
     relayRef.value = relay;
     this.relays.push(relay);
     relay.clientToServer.attach("clientToServer");
-    relay.serverToClient.attach("serverToClient");
+    relay.serverToClient.attach("serverToClient", this.config.loseFirstResponseSegment);
     for (const [socket, side] of [
       [clientSocket, "client"] as const,
       [upstream, "server"] as const,

@@ -11,8 +11,9 @@ import type { Socket } from "node:net";
  * `end = max(readAt + oneWayDelayMs, previousEnd) + sliceBytes / rate`,
  * so propagation delay AND per-byte serialization both apply — a 64KiB chunk
  * at 32kbps takes ~16s, not one burst after the base delay. It models
- * bandwidth and latency only: no packet loss, congestion windows, reordering,
- * or TCP connect latency.
+ * bandwidth and latency. Optional first-segment loss holds the ordered stream
+ * until a modeled retransmission one RTT later. No kernel packet drops,
+ * congestion windows, reordering, or TCP connect latency.
  *
  * Backpressure is real and bounded: queued slice bytes over the soft cap pause
  * the source socket (the writer sees ordinary TCP backpressure); over the hard
@@ -27,6 +28,7 @@ import type { Socket } from "node:net";
 export interface DirectionStats {
   readonly bytesForwarded: number;
   readonly chunksForwarded: number;
+  readonly lostSegments: number;
   readonly peakBufferedBytes: number;
   readonly backpressurePauses: number;
   readonly overflowTeardowns: number;
@@ -56,6 +58,7 @@ export function defaultSliceBytes(bytesPerSecond: number): number {
 export class DirectionAccounting {
   bytesForwarded = 0;
   chunksForwarded = 0;
+  lostSegments = 0;
   peakBufferedBytes = 0;
   backpressurePauses = 0;
   overflowTeardowns = 0;
@@ -73,6 +76,7 @@ export class DirectionAccounting {
     return {
       bytesForwarded: this.bytesForwarded,
       chunksForwarded: this.chunksForwarded,
+      lostSegments: this.lostSegments,
       peakBufferedBytes: this.peakBufferedBytes,
       backpressurePauses: this.backpressurePauses,
       overflowTeardowns: this.overflowTeardowns,
@@ -114,6 +118,7 @@ export class ShapedDirection {
   private drainPaused = false;
   private endedPeer = false;
   private halted = false;
+  private loseFirstSegment = false;
   sourceEndedGracefully = false;
   sourceClosed = false;
 
@@ -126,7 +131,8 @@ export class ShapedDirection {
     private readonly onProgress: () => void,
   ) {}
 
-  attach(direction: DirectionName): void {
+  attach(direction: DirectionName, loseFirstSegment = false): void {
+    this.loseFirstSegment = loseFirstSegment;
     this.source.on("data", (chunk: Buffer) => {
       if (this.halted) return;
       this.enqueue(chunk);
@@ -190,6 +196,16 @@ export class ShapedDirection {
     for (;;) {
       const head = this.queue[0];
       if (!head || head.dueAtMs > Date.now()) break;
+      if (this.loseFirstSegment) {
+        this.loseFirstSegment = false;
+        this.accounting.lostSegments += 1;
+        // TCP withholds following bytes until the missing segment arrives.
+        const retryMs =
+          2 * this.config.oneWayDelayMs +
+          Math.ceil((head.data.length * 1000) / this.config.bytesPerSecond);
+        this.queue[0] = { ...head, dueAtMs: Date.now() + retryMs };
+        break;
+      }
       this.queue.shift();
       this.queueBytes -= head.data.length;
       if (this.peer.destroyed) {

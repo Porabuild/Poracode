@@ -1824,6 +1824,20 @@ impl AppControlsMcpServer {
             }
             "read_thread" | "read_thread_history" => {
                 let id = req_str(args, "threadId")?;
+                if id.starts_with("xhost-thread-read:v2.") && !self.db.thread_exists(id) {
+                    if identity
+                        .disabled_tools
+                        .iter()
+                        .any(|tool| tool == "read_thread")
+                    {
+                        return Err("Tool disabled: read_thread".into());
+                    }
+                    let target = identity
+                        .thread_id
+                        .as_deref()
+                        .ok_or("Cross-host reads require a receiving thread.")?;
+                    return self.events.relay.read(&self.db, target, args);
+                }
                 if let Some(native) = self.native_supervisor.as_ref().and_then(Weak::upgrade) {
                     native.flush_runtime_events(id);
                 }
@@ -2202,10 +2216,10 @@ fn build_tool_catalog() -> Vec<ToolSpec> {
         tool(
             "read_thread",
             "threads",
-            "Read full thread history.",
+            "Read local history or a bounded page from a granted cross-host thread mention.",
             true,
             true,
-            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"}}}),
+            json!({"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"before":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":500,"maximum":10000}}}),
         ),
         tool(
             "create_thread",

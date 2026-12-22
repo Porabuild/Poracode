@@ -1182,7 +1182,8 @@ pub fn project_git_event_for_interests(event: &Value, interests: &[GitStateInter
         return event.clone();
     };
 
-    let wanted_bundles: Vec<(&str, u64)> = interests
+    // Match the length-prefixed project and PR suffix of gitState.ts pullRequestKey.
+    let wanted_bundles: Vec<String> = interests
         .iter()
         .filter_map(|interest| match interest {
             GitStateInterest::PullRequest {
@@ -1190,7 +1191,11 @@ pub fn project_git_event_for_interests(event: &Value, interests: &[GitStateInter
                 pr_number,
                 include_review_bundle: Some(true),
                 ..
-            } => Some((project_id.as_str(), *pr_number)),
+            } => Some(format!(
+                "\0{}:{project_id}\0{}:{pr_number}",
+                project_id.encode_utf16().count(),
+                pr_number.to_string().len()
+            )),
             _ => None,
         })
         .collect();
@@ -1198,9 +1203,7 @@ pub fn project_git_event_for_interests(event: &Value, interests: &[GitStateInter
     let mut changed = false;
     let mut next_prs = Map::with_capacity(pull_requests.len());
     for (key, state_val) in pull_requests {
-        let keep_bundle = wanted_bundles.iter().any(|(project_id, pr_number)| {
-            key.contains(project_id) && key.contains(&pr_number.to_string())
-        });
+        let keep_bundle = wanted_bundles.iter().any(|suffix| key.ends_with(suffix));
         if keep_bundle {
             next_prs.insert(key.clone(), state_val.clone());
             continue;
@@ -1806,6 +1809,17 @@ impl ReplayWindow {
 /// Validated inbound client WebSocket message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InboundWsMessage {
+    BrowserWatch,
+    BrowserUnwatch,
+    BrowserInput(Value),
+    VisionWatch {
+        thread_id: String,
+        watch_id: String,
+    },
+    VisionUnwatch {
+        watch_id: String,
+    },
+    CrossHostReadResult(Value),
     Ping {
         id: Option<String>,
         sent_at: Option<Value>,
@@ -1942,6 +1956,42 @@ pub fn validate_inbound_ws_message(
                 }
             };
             Ok(InboundWsMessage::Ping { id, sent_at })
+        }
+        "browser-watch"
+        | "browser-unwatch"
+        | "browser-input"
+        | "agent-vision-watch"
+        | "agent-vision-unwatch"
+        | "cross-host-read-result" => {
+            let (required, action) = match kind {
+                "browser-input" => ("session:operate", "browser-input"),
+                "cross-host-read-result" => ("session:operate", "cross-host-read-result"),
+                "browser-watch" => ("session:read", "browser-watch"),
+                "browser-unwatch" => ("session:read", "browser-unwatch"),
+                "agent-vision-watch" => ("session:read", "agent-vision-watch"),
+                _ => ("session:read", "agent-vision-unwatch"),
+            };
+            if !scopes.contains(required) {
+                return Err(InboundValidationError::ForbiddenScope { required, action });
+            }
+            if !crate::managed_listener::ws::valid_message(kind, &parsed) {
+                return Err(InboundValidationError::InvalidMessage {
+                    message: format!("Invalid {kind} payload."),
+                });
+            }
+            Ok(match kind {
+                "browser-watch" => InboundWsMessage::BrowserWatch,
+                "browser-unwatch" => InboundWsMessage::BrowserUnwatch,
+                "browser-input" => InboundWsMessage::BrowserInput(parsed["input"].clone()),
+                "agent-vision-watch" => InboundWsMessage::VisionWatch {
+                    thread_id: non_empty_str(obj, "threadId")?,
+                    watch_id: non_empty_str(obj, "watchId")?,
+                },
+                "agent-vision-unwatch" => InboundWsMessage::VisionUnwatch {
+                    watch_id: non_empty_str(obj, "watchId")?,
+                },
+                _ => InboundWsMessage::CrossHostReadResult(parsed),
+            })
         }
         "thread-item-interests" => validate_thread_item_interests(obj, scopes),
         "git-state-interests" => validate_git_state_interests(obj, scopes),
@@ -2246,23 +2296,26 @@ mod tests {
             .expect("git interests");
         assert!(scope.git_project_ids().contains("proj-1"));
 
+        let wanted = ["pr", "2:h1", "6:proj-1", "2:42"].join("\0");
+        let other = ["pr", "2:h1", "6:proj-2", "2:99"].join("\0");
         let git_event = json!({
             "type": "remote-git-state",
             "patch": {
                 "revision": 2,
                 "pullRequests": {
-                    "pr:h1:proj-1:42": { "freshness": {}, "diff": "keep-me", "files": [1] },
-                    "pr:h1:proj-2:99": { "freshness": {}, "diff": "strip-me", "files": [2], "reviewThreads": [3] }
+                    (wanted.clone()): { "freshness": {}, "diff": "keep-me", "files": [1] },
+                    (other.clone()): { "freshness": {}, "diff": "strip-me", "files": [2], "reviewThreads": [3] }
                 }
             }
         });
         let scoped = scope.scope_event(&git_event).expect("allowed");
         let prs = &scoped.event["patch"]["pullRequests"];
-        assert_eq!(prs["pr:h1:proj-1:42"]["diff"], json!("keep-me"));
-        assert!(prs["pr:h1:proj-2:99"].get("diff").is_none());
-        assert!(prs["pr:h1:proj-2:99"].get("files").is_none());
-        assert!(prs["pr:h1:proj-2:99"].get("reviewThreads").is_none());
-        assert!(prs["pr:h1:proj-2:99"].get("freshness").is_some());
+        assert_eq!(prs[&wanted]["diff"], json!("keep-me"));
+        let stripped = &prs[&other];
+        assert!(stripped.get("diff").is_none());
+        assert!(stripped.get("files").is_none());
+        assert!(stripped.get("reviewThreads").is_none());
+        assert!(stripped.get("freshness").is_some());
     }
 
     #[test]
