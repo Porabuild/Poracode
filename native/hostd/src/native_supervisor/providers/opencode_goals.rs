@@ -377,23 +377,35 @@ pub(super) fn opencode_watch_goal_parent(
 ) {
     use notify::Watcher as _;
 
-    for previous in watched.drain(..) {
-        let _ = watcher.unwatch(&previous);
-    }
-    let Some(parent) = path
-        .parent()
-        .and_then(|p| p.ancestors().find(|p| p.is_dir()))
-    else {
-        return;
+    let nearest = || {
+        path.parent()
+            .and_then(|p| p.ancestors().find(|p| p.is_dir()))
     };
-    for directory in [parent, parent.parent().unwrap_or(parent)] {
-        if !watched.iter().any(|entry| entry == directory)
-            && watcher
-                .watch(directory, notify::RecursiveMode::NonRecursive)
-                .is_ok()
-        {
-            watched.push(directory.to_path_buf());
+    let mut directory = nearest();
+    loop {
+        for previous in watched.drain(..) {
+            let _ = watcher.unwatch(&previous);
         }
+        let Some(current) = directory else {
+            return;
+        };
+        // Watch the outer directory first. It then reports a replacement of the
+        // inner one from before the inner watch is added.
+        for entry in [current.parent().unwrap_or(current), current] {
+            if !watched.iter().any(|watched| watched == entry)
+                && watcher
+                    .watch(entry, notify::RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                watched.push(entry.to_path_buf());
+            }
+        }
+        // A directory created or removed while nothing was watched sent no event.
+        let latest = nearest();
+        if latest == directory {
+            return;
+        }
+        directory = latest;
     }
 }
 
