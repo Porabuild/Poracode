@@ -704,6 +704,24 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         )
     }
 
+    /// Switch the session to one of its advertised modes (`session/set_mode`),
+    /// serving agent requests made while it does.
+    pub fn session_set_mode_with_handler(
+        &mut self,
+        session_id: &str,
+        mode_id: &str,
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<(), AcpClientError> {
+        ensure_session_id(session_id)?;
+        self.request_streaming_with_handler(
+            "session/set_mode",
+            json!({"sessionId":session_id, "modeId":mode_id}),
+            &mut |_| {},
+            handler,
+        )?;
+        Ok(())
+    }
+
     /// Set the model for agents using the legacy ACP model method.
     pub fn session_set_model(
         &mut self,

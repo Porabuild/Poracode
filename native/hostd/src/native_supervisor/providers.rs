@@ -71,11 +71,16 @@ use super::execd_client::{
 use super::sidecar_host::{SidecarManager, SidecarSessionSink};
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
+mod acp_modes;
+mod acp_profiles;
 mod acp_selection;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 mod codex_usage;
 mod codex_voice_transcript;
+mod commandcode_acp;
+mod fx_acp;
+mod kimi_acp;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
 use codex_voice_transcript::CodexVoiceTranscript;

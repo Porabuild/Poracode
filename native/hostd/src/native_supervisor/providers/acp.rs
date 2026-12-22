@@ -5,10 +5,17 @@ use super::*;
 pub(super) struct HostAcpHandler {
     pub(super) broker: Arc<PendingRequestBroker>,
     pub(super) terminals: Arc<AcpTerminalRegistry>,
+    /// Set per turn: answer plain permission requests without asking.
+    pub(super) auto_approve: bool,
 }
 
 impl AcpClientHandler for HostAcpHandler {
     fn request_permission(&mut self, params: Value) -> Result<Value, RpcError> {
+        if self.auto_approve
+            && let Some(option_id) = acp_modes::auto_approval(&params)
+        {
+            return Ok(json!({ "outcome": { "outcome": "selected", "optionId": option_id } }));
+        }
         let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
         let title = tool_call
             .get("title")
@@ -509,6 +516,29 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         )
     }
 
+    /// Selects a mode through its config option when the agent has one.
+    /// Returns the refreshed options in that case.
+    pub(super) fn set_mode(
+        &mut self,
+        session_id: &str,
+        config_id: Option<&str>,
+        mode_id: &str,
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Option<Value>, AcpClientError> {
+        let client = match self {
+            Self::Generic(client) => client,
+            Self::Antigravity(client) => client.acp_mut(),
+            Self::Grok(client) => client.acp_mut(),
+        };
+        let Some(config_id) = config_id else {
+            client.session_set_mode_with_handler(session_id, mode_id, handler)?;
+            return Ok(None);
+        };
+        let mut result = client
+            .session_set_config_option_with_handler(session_id, config_id, mode_id, handler)?;
+        Ok(Some(result["configOptions"].take()).filter(Value::is_array))
+    }
+
     pub(super) fn oob_waiters(&self) -> Option<OobResponseWaiters> {
         match self {
             Self::Generic(c) => Some(c.oob_waiters()),
@@ -632,9 +662,6 @@ pub(super) fn open_acp_session(
             if let Some(effort) = &config.reasoning_effort {
                 launch = launch.with_reasoning_effort(effort);
             }
-            if config.approval_mode.as_deref() == Some("never") {
-                launch = launch.with_always_approve(true);
-            }
             let args = config
                 .args_override
                 .clone()
@@ -682,6 +709,7 @@ pub(super) fn open_acp_session(
     let mut handler = HostAcpHandler {
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
+        auto_approve: false,
     };
 
     let init = backend
@@ -730,6 +758,10 @@ pub(super) fn open_acp_session(
     }
     sink.on_session_ref(&acp_session_id);
     let deepseek_approval = config.approval_mode.clone();
+    let mode_profile = manifest.map_or(acp_modes::STANDARD, |m| acp_profiles::modes(&m.id));
+    let mut session_modes =
+        acp_modes::SessionModes::new(opened.modes.as_ref(), opened.config_options.as_ref());
+    let launch_policy = config.approval_mode.clone();
     let mut acp_options = opened.config_options;
     let mut active_selection = acp_selection::Selection::from_session(config);
     let model_id = manifest
@@ -814,6 +846,32 @@ pub(super) fn open_acp_session(
                                 );
                                 continue;
                             }
+                        }
+                        let posture = acp_modes::Posture::of_turn(
+                            turn_config.as_deref(),
+                            launch_policy.as_deref(),
+                        );
+                        handler.auto_approve = (mode_profile.host_approves)(
+                            &posture,
+                            &session_modes.available(acp_options.as_ref()),
+                        );
+                        if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
+                            continue;
+                        }
+                        // Before the model: a mode can change which ones exist.
+                        if let Err(error) = session_modes.apply(
+                            mode_profile,
+                            &posture,
+                            &mut acp_options,
+                            &worker_sid,
+                            &mut backend,
+                            &mut handler,
+                        ) {
+                            lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
+                            mapper.emit_error(worker_sink.as_ref(), &error);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
+                            continue;
                         }
                         if model_id.is_some()
                             || selected_model.as_deref() != model
@@ -907,6 +965,12 @@ pub(super) fn open_acp_session(
                         let mut dispatch = Some(gate);
                         let mut on_sent = || drop(dispatch.take());
                         let mut on_update = |update: &SessionUpdate| {
+                            if update.kind
+                                == SessionUpdateKind::Other("current_mode_update".to_owned())
+                                && let Some(mode) = update.payload["currentModeId"].as_str()
+                            {
+                                session_modes.current = Some(mode.to_owned());
+                            }
                             map_acp_session_update(
                                 update,
                                 &mut mapper,

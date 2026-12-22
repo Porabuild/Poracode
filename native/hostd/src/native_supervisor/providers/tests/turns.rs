@@ -7,6 +7,8 @@ const WAIT: Duration = Duration::from_secs(20);
 struct Agent {
     session: Arc<dyn ProviderSessionHandle>,
     sink: Arc<CollectingSink>,
+    /// Every line the agent received.
+    trace: std::path::PathBuf,
     /// Dropping the executor stops its agent processes.
     _executor: ProviderExecutor,
     _dir: TempDir,
@@ -16,17 +18,21 @@ struct Agent {
 /// line each, with the request id in `$id`.
 fn agent(provider: &str, cases: &str, configure: impl FnOnce(&mut ProviderSessionConfig)) -> Agent {
     let dir = TempDir::new().expect("tempdir");
+    let trace = dir.path().join("trace");
     let body = format!(
         r#"#!/bin/sh
+trace='{}'
 prompts=0
 reply() {{ printf '{{"jsonrpc":"2.0","id":%s,%s}}\n' "$id" "$1"; }}
 while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$trace"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\("\{{0,1\}}[^",}}]*"\{{0,1\}}\).*/\1/p')
   case "$line" in
 {cases}
   esac
 done
-"#
+"#,
+        trace.display()
     );
     let script = write_exec_script(&dir, "agent.sh", &body);
     let executor = make_executor(&dir, SidecarHostConfig::new(), false);
@@ -42,6 +48,7 @@ done
     Agent {
         session,
         sink,
+        trace,
         _executor: executor,
         _dir: dir,
     }
@@ -50,7 +57,13 @@ done
 impl Agent {
     /// Runs one turn and returns how it ended.
     fn turn(&self, turn_id: &str) -> String {
-        self.session.send_prompt(turn_id, "hello").expect("enqueue");
+        self.turn_with(turn_id, &json!({}))
+    }
+
+    fn turn_with(&self, turn_id: &str, config: &Value) -> String {
+        self.session
+            .start_turn(turn_id, "hello", Some(config))
+            .expect("enqueue");
         let ended = |event: &Value| event["type"] == "turn.completed" && event["turnId"] == turn_id;
         assert!(
             self.sink
@@ -65,6 +78,14 @@ impl Agent {
             .and_then(|event| event["state"].as_str())
             .unwrap_or_default()
             .to_owned()
+    }
+
+    fn received(&self) -> Vec<Value> {
+        fs::read_to_string(&self.trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
     }
 }
 
@@ -118,4 +139,68 @@ fn a_rejected_prompt_keeps_the_devin_session() {
     let agent = agent("devin", &cases, |_| {});
     assert_eq!(agent.turn("one"), "failed");
     assert_eq!(agent.turn("two"), "completed");
+}
+
+const ACP_WITH_MODES: &str = r#"
+    *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
+    *'"method":"session/new"'*) reply '"result":{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"},{"id":"yolo","name":"Yolo"}]}}' ;;
+    *'"method":"session/set_mode"'*) reply '"result":{}' ;;
+    *'"method":"session/prompt"'*) reply '"result":{"stopReason":"end_turn"}' ;;
+"#;
+
+#[test]
+fn acp_modes_follow_the_thread_before_each_prompt() {
+    let agent = agent("qwen", ACP_WITH_MODES, |_| {});
+    for (turn_id, config) in [
+        ("one", json!({"approvalPolicy":"default"})),
+        ("two", json!({"approvalPolicy":"never"})),
+        ("three", json!({"approvalPolicy":"never"})),
+        ("four", json!({"approvalPolicy":"never","mode":"plan"})),
+    ] {
+        assert_eq!(agent.turn_with(turn_id, &config), "completed");
+    }
+    let sent: Vec<String> = agent
+        .received()
+        .iter()
+        .filter_map(|request| match request["method"].as_str()? {
+            "session/set_mode" => request["params"]["modeId"].as_str().map(str::to_owned),
+            "session/prompt" => Some("prompt".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        ["prompt", "yolo", "prompt", "prompt", "plan", "prompt"]
+    );
+}
+
+#[test]
+fn a_bypass_the_agent_has_no_mode_for_is_approved_by_the_host() {
+    let cases = format!(
+        r#"{ACP_HANDSHAKE}
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t","title":"Run"}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Deny","kind":"reject_once"}}]}}}}'
+      IFS= read -r answer
+      printf '%s\n' "$answer" >> "$trace"
+      reply '"result":{{"stopReason":"end_turn"}}' ;;
+"#
+    );
+    let agent = agent("qwen", &cases, |_| {});
+    assert_eq!(
+        agent.turn_with("one", &json!({"approvalPolicy":"never"})),
+        "completed"
+    );
+    assert!(
+        agent
+            .received()
+            .iter()
+            .any(|line| line["id"] == 99 && line["result"]["outcome"]["optionId"] == "yes")
+    );
+    assert!(
+        !agent
+            .sink
+            .snapshot()
+            .iter()
+            .any(|event| event["type"] == "request.opened")
+    );
 }
