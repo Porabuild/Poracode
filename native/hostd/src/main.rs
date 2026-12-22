@@ -3934,6 +3934,16 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             remote_access_for_init.start_environment_reconnects();
             Ok(())
         }))
+        .with_on_drain({
+            let scrollback = Arc::clone(&scrollback);
+            let auth = Arc::clone(&auth);
+            Arc::new(move || {
+                if let Err(error) = scrollback.drain(None) {
+                    eprintln!("poracode-hostd: terminal output was not saved: {error}");
+                }
+                auth.flush_audit();
+            })
+        })
         .with_on_dispose(Arc::new(request_shutdown)),
     );
 

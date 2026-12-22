@@ -113,6 +113,7 @@ pub struct DesktopHostRouter {
     memory_hook: Option<Arc<dyn MemoryCommandHook>>,
     browser_sink: Option<Arc<dyn BrowserEventSink>>,
     on_initialize: Option<OnInitializeHook>,
+    on_drain: Option<Arc<dyn Fn() + Send + Sync>>,
     on_dispose: Option<Arc<dyn Fn() + Send + Sync>>,
     enable_event_bridge: bool,
     event_bridge: Mutex<Option<EventBridgeHandle>>,
@@ -142,6 +143,7 @@ impl DesktopHostRouter {
             memory_hook: None,
             browser_sink: None,
             on_initialize: None,
+            on_drain: None,
             on_dispose: None,
             enable_event_bridge: false,
             event_bridge: Mutex::new(None),
@@ -158,6 +160,14 @@ impl DesktopHostRouter {
     /// Forward `EventBus` native events and native thread-activity deltas over desktop IPC.
     pub fn with_event_bridge(mut self) -> Self {
         self.enable_event_bridge = true;
+        self
+    }
+
+    /// Register a callback that saves buffered data once the sessions have
+    /// ended. The app may kill this process as soon as `dispose` is answered,
+    /// so nothing that must survive can wait until after the reply.
+    pub fn with_on_drain(mut self, callback: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_drain = Some(callback);
         self
     }
 
@@ -544,6 +554,9 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
         self.supervisor.clean_shutdown();
         self.computer_use.dispose();
         self.managed_ssh.clean_shutdown();
+        if let Some(callback) = &self.on_drain {
+            callback();
+        }
         self.db.clean_shutdown();
         if let Some(callback) = &self.on_dispose {
             callback();
@@ -814,17 +827,24 @@ mod tests {
         let supervisor = Arc::new(SupervisorLauncher::new(Arc::clone(&events), None));
         let native_requests = Arc::new(NativeRequestManager::new());
 
-        let router = Arc::new(DesktopHostRouter::new(
-            db,
-            events,
-            service_ctx,
-            supervisor,
-            native_requests,
-            DesktopRouterOptions {
-                expected_owner_pid: Some(1001),
-                ..DesktopRouterOptions::default()
-            },
-        ));
+        let drained = Arc::new(AtomicBool::new(false));
+        let router = Arc::new(
+            DesktopHostRouter::new(
+                db,
+                events,
+                service_ctx,
+                supervisor,
+                native_requests,
+                DesktopRouterOptions {
+                    expected_owner_pid: Some(1001),
+                    ..DesktopRouterOptions::default()
+                },
+            )
+            .with_on_drain({
+                let drained = Arc::clone(&drained);
+                Arc::new(move || drained.store(true, Ordering::SeqCst))
+            }),
+        );
 
         let mut listener =
             bind_desktop_tcp_listener(router, "desktop-ipc-token").expect("bind listener");
@@ -1090,6 +1110,8 @@ mod tests {
             BackendHostOutboundMessage::Reply { reply_to, outcome } => {
                 assert_eq!(reply_to, "disp-1");
                 assert_eq!(outcome.expect("dispose ok"), Value::Null);
+                // The app may kill this process once it has the reply.
+                assert!(drained.load(Ordering::SeqCst));
             }
             other => panic!("expected dispose reply, got {other:?}"),
         }
