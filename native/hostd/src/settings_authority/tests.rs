@@ -670,3 +670,67 @@ fn remote_patches_cannot_reach_host_only_settings() {
         })
     );
 }
+
+#[test]
+fn a_write_builds_on_an_edit_made_to_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let theme = || SettingsSubject::Field {
+        field: "themeMode".to_owned(),
+    };
+    let set_theme = |value: &str, revision: Option<&str>| {
+        auth.update_subject(theme(), Some(json!(value)), revision, false)
+    };
+    set_theme("dark", None).expect("first write");
+    let seen = auth.read_subject(&theme()).expect("subject").revision;
+    let on_disk = || -> Value {
+        serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("read"))
+            .expect("json")
+    };
+    let edit_file = |change: &dyn Fn(&mut Value)| {
+        let mut document = on_disk();
+        change(&mut document);
+        fs::write(auth.settings_path(), document.to_string()).expect("edit");
+    };
+
+    // An unrelated edit survives, and clients are told about it.
+    edit_file(&|document| document["remoteAccessEnabled"] = json!(true));
+    let sequence = auth.sequence();
+    let committed = set_theme("light", Some(&seen)).expect("write after edit");
+    assert!(committed.sequence > sequence);
+    assert!(
+        committed
+            .revisions
+            .keys()
+            .any(|id| id.contains("remoteAccessEnabled"))
+    );
+    assert_eq!(on_disk()["remoteAccessEnabled"], true);
+    assert_eq!(on_disk()["themeMode"], "light");
+
+    // An edit to the same setting wins over a client that has not seen it.
+    let seen = auth.read_subject(&theme()).expect("subject").revision;
+    edit_file(&|document| document["themeMode"] = json!("dark"));
+    let error = set_theme("system", Some(&seen)).expect_err("stale revision");
+    assert!(matches!(
+        error,
+        SettingsAuthorityError::Conflict {
+            reason: "revision-changed",
+            ..
+        }
+    ));
+    assert_eq!(on_disk()["themeMode"], "dark");
+
+    // A damaged file is never replaced.
+    fs::write(auth.settings_path(), "{\"themeMode\":").expect("damage");
+    set_theme("light", None).expect_err("damaged file");
+    assert_eq!(
+        fs::read_to_string(auth.settings_path()).expect("read"),
+        "{\"themeMode\":"
+    );
+
+    // A deleted file is written again.
+    fs::remove_file(auth.settings_path()).expect("delete");
+    set_theme("light", None).expect("write after delete");
+    assert_eq!(on_disk()["themeMode"], "light");
+    assert_eq!(on_disk()["remoteAccessEnabled"], true);
+}

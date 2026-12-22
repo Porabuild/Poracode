@@ -434,6 +434,8 @@ struct AuthorityState {
     sequence: u64,
     document_version: u64,
     subject_counters: HashMap<String, u64>,
+    /// Subjects changed on disk by something else, not yet reported.
+    adopted_subjects: Vec<SettingsSubject>,
 }
 
 /// Listener callback invoked after a settings commit with the authority mutex released.
@@ -507,6 +509,7 @@ impl SettingsAuthority {
                 sequence: 0,
                 document_version,
                 subject_counters: HashMap::new(),
+                adopted_subjects: Vec::new(),
             }),
             commit_listeners: Mutex::new(Vec::new()),
         })
@@ -644,7 +647,7 @@ impl SettingsAuthority {
             check_transaction_size(val)?;
         }
 
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         let current = build_subject_state(&state.settings, &state.subject_counters, &subject);
         if let Some(expected) = expected_revision
             && current.revision != expected
@@ -722,7 +725,7 @@ impl SettingsAuthority {
         }
 
         incoming.remove(SETTINGS_DOCUMENT_VERSION_KEY);
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_sequence
             && state.sequence != expected
         {
@@ -811,7 +814,7 @@ impl SettingsAuthority {
         expected_sequence: Option<u64>,
         options: SettingsWriteOptions,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_sequence
             && state.sequence != expected
         {
@@ -887,7 +890,7 @@ impl SettingsAuthority {
         let next_raw = parse_raw_settings_json(contents)?;
         let next_settings = decode_settings_update(&next_raw)?;
 
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_contents
             && state.persisted_contents.as_deref() != expected
         {
@@ -954,7 +957,7 @@ impl SettingsAuthority {
         }
 
         let (result, commit_for_bus) = {
-            let mut state = self.lock_state();
+            let mut state = self.lock_state_for_write()?;
             let declared_subjects: Vec<SettingsSubject> =
                 parsed.edits.iter().map(|e| e.subject.clone()).collect();
             let mut conflict_revisions = build_snapshot(&self.authority_id, &state).revisions;
@@ -1056,6 +1059,48 @@ impl SettingsAuthority {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Locks the state and takes in an edit made to the file since the last
+    /// commit, by the user or a sync tool. The write then builds on that edit,
+    /// and its revision checks see it. A file that cannot be read as settings
+    /// stays as it is and fails the write.
+    fn lock_state_for_write(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, AuthorityState>, SettingsAuthorityError> {
+        let mut state = self.lock_state();
+        let contents = read_settings_file(&self.settings_path)?;
+        if contents == state.persisted_contents {
+            return Ok(state);
+        }
+        let Some(contents) = contents else {
+            // The next commit writes a deleted file again.
+            state.persisted_contents = None;
+            return Ok(state);
+        };
+        let raw = parse_raw_settings_json(&contents)?;
+        let settings = decode_settings_map(&raw)?;
+        let affected = collect_affected_subjects(
+            &diff_top_level_fields(&state.settings, &settings),
+            &collect_all_subjects(&state.settings)?,
+            &collect_all_subjects(&settings)?,
+        );
+        if !affected.is_empty() {
+            state.sequence += 1;
+        }
+        for subject in affected {
+            if settings_subject_revision(&state.settings, &subject)
+                != settings_subject_revision(&settings, &subject)
+            {
+                *state.subject_counters.entry(subject.id()).or_insert(0) += 1;
+                state.adopted_subjects.push(subject);
+            }
+        }
+        state.document_version = settings_document_version_for(&settings);
+        state.raw = raw;
+        state.settings = settings;
+        state.persisted_contents = Some(contents);
+        Ok(state)
+    }
+
     fn commit_state(
         &self,
         state: &mut AuthorityState,
@@ -1118,6 +1163,10 @@ impl SettingsAuthority {
 
         // Increment monotonic per-subject counters for subjects whose revision changed.
         let mut revisions = BTreeMap::new();
+        for subject in std::mem::take(&mut state.adopted_subjects) {
+            let revision = settings_subject_revision(&next_settings, &subject);
+            revisions.insert(subject.id(), revision);
+        }
         for subject in &affected_subjects {
             let id = subject.id();
             let old_rev = settings_subject_revision(&state.settings, subject);
