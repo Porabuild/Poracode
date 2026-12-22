@@ -450,7 +450,12 @@ jobs:
 
       - name: Verify CLI provisioning on Windows
         if: ${{ runner.os == 'Windows' }}
-        run: node scripts/setup-bun.mjs --run run vitest run src/server/cli.test.ts src/server/cliServiceInstall.test.ts src/server/cliServiceProfileAdmission.test.ts src/server/cliProfileNamespace.test.ts src/server/cliUp.test.ts src/server/cliInstallCommand.test.ts src/server/cliInstallMigration.windows.test.ts
+        # Keep the migration's bounded PowerShell probes out of the concurrent
+        # service installs. Report a first failure directly.
+        run: |
+          set -euo pipefail
+          node scripts/setup-bun.mjs --run run vitest run --retry=0 src/server/cliInstallMigration.windows.test.ts
+          node scripts/setup-bun.mjs --run run vitest run src/server/cli.test.ts src/server/cliServiceInstall.test.ts src/server/cliServiceProfileAdmission.test.ts src/server/cliProfileNamespace.test.ts src/server/cliUp.test.ts src/server/cliInstallCommand.test.ts
 
       - name: Build the standalone container
         if: runner.os == 'Linux'

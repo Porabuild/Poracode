@@ -96,6 +96,12 @@ interface PacedSlice {
 
 export type DirectionName = "clientToServer" | "serverToClient";
 
+// Keep epoch milliseconds in the evidence without letting wall-clock
+// adjustments change pacing or the measured throughput window.
+function shaperTimeMs(): number {
+  return Math.floor(performance.timeOrigin + performance.now());
+}
+
 export interface ShapedSocketsConfig {
   readonly oneWayDelayMs: number;
   readonly bytesPerSecond: number;
@@ -154,7 +160,7 @@ export class ShapedDirection {
   /** Slices a chunk and schedules every slice: propagation delay on the first
    * byte, serialization time for every byte. */
   private enqueue(chunk: Buffer): void {
-    const readAtMs = Date.now();
+    const readAtMs = shaperTimeMs();
     if (this.accounting.firstReadAtMs === null) this.accounting.firstReadAtMs = readAtMs;
     for (let offset = 0; offset < chunk.length; offset += this.config.sliceBytes) {
       const slice = chunk.subarray(offset, Math.min(offset + this.config.sliceBytes, chunk.length));
@@ -180,7 +186,7 @@ export class ShapedDirection {
         this.headTimer = null;
         this.flush();
       },
-      Math.max(0, head.dueAtMs - Date.now()),
+      Math.max(0, head.dueAtMs - shaperTimeMs()),
     );
   }
 
@@ -189,14 +195,14 @@ export class ShapedDirection {
     if (this.drainPaused || this.halted) return;
     for (;;) {
       const head = this.queue[0];
-      if (!head || head.dueAtMs > Date.now()) break;
+      if (!head || head.dueAtMs > shaperTimeMs()) break;
       this.queue.shift();
       this.queueBytes -= head.data.length;
       if (this.peer.destroyed) {
         this.onProgress();
         return;
       }
-      const forwardedAtMs = Date.now();
+      const forwardedAtMs = shaperTimeMs();
       const imposed = forwardedAtMs - head.readAtMs;
       this.accounting.imposedDelayMinMs = Math.min(this.accounting.imposedDelayMinMs, imposed);
       this.accounting.imposedDelaySumMs += imposed;
