@@ -101,7 +101,7 @@ impl HostAdminService {
                 }
                 let initial_state = catalog_install_state(plugin)?;
                 is_active()?;
-                let result = self.call_bridge(
+                let mut result = self.call_bridge(
                     "pluginCatalog",
                     json!({
                         "action": if action == "package-install" { "install" } else { "update" },
@@ -125,6 +125,9 @@ impl HostAdminService {
                         Ok(Value::Object(installed))
                     }).map_err(|err| format!("Package files were installed, but activation policy was not saved: {err}"))?;
                 }
+                // The receipt above carries the reviewed digest, so the review
+                // describes the installed package. The CLI requires it back.
+                result["inspection"] = inspection["inspection"].clone();
                 let settings = self.read_settings_map()?;
                 Ok(native_catalog_result(
                     Value::Object(command.clone()),

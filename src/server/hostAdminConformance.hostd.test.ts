@@ -25,6 +25,7 @@ import {
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { connectHostAdministration } from "./cliAdmin";
 import { renderAdminResult } from "./cliAdminOutput";
+import { parsePluginCatalogCli, runPluginCatalogCli } from "./cliPluginCatalog";
 import { parseRunCli, runRunCli } from "./cliRun";
 import { parseSessionExportCli, runSessionExportCli } from "./cliSessionExport";
 import { createHeadlessRemoteHost, type HeadlessRemoteHost } from "./createHeadlessRemoteHost";
@@ -337,26 +338,39 @@ describe.skipIf(!tryResolveHostdBinary())("host administration replies (real hos
         "---\nname: contract\ndescription: Contract skill\n---\nBody.\n",
       );
 
-      const run_ = async (command: HostAdminCommand) =>
-        hostAdminCatalogResultSchema.parse(await checked(command));
+      // The CLI's own command path checks more than the reply schema.
+      const cli = async (args: string[]) => {
+        const input = parsePluginCatalogCli(["plugins", ...args, "--json"]);
+        const printed = vi.spyOn(process.stdout, "write").mockImplementation((chunk, ...rest) => {
+          rest.find((value) => typeof value === "function")?.();
+          output.push(String(chunk));
+          return true;
+        });
+        const output: string[] = [];
+        try {
+          await runPluginCatalogCli(input!, async () => request);
+        } finally {
+          printed.mockRestore();
+        }
+        return hostAdminCatalogResultSchema.parse(JSON.parse(output.join("")));
+      };
       await checked({ action: "plugins-list" });
       await checked({ action: "plugins-refresh" });
-      const added = await run_({
-        action: "catalogs-add",
-        source: { type: "local", path: catalog },
-      });
+      const added = await cli(["catalogs", "add", "--path", catalog, "--yes"]);
       const catalogId = added.catalogs[0]!.id;
-      await run_({ action: "catalogs-list" });
-      await run_({ action: "catalogs-inspect", catalogId });
-      await run_({ action: "catalogs-refresh", catalogId });
-      const target = { catalogId, entryName: "contract-plugin" };
-      const { inspection } = await run_({ action: "package-inspect", ...target });
-      await run_({ action: "package-install", ...target, reviewDigest: inspection!.digest });
+      await cli(["catalogs", "list"]);
+      await cli(["catalogs", "inspect", catalogId]);
+      await cli(["catalogs", "refresh", catalogId]);
+      const target = [catalogId, "contract-plugin"];
+      const { inspection } = await cli(["inspect", ...target]);
+      const reviewed = ["--review-digest", inspection!.digest, "--yes"];
+      await cli(["install", ...target, ...reviewed]);
       await checked({ action: "plugins-list" });
-      await run_({ action: "plugin-enabled", pluginName: "contract-plugin", enabled: false });
-      await run_({ action: "package-update", ...target, reviewDigest: inspection!.digest });
-      await run_({ action: "package-remove", pluginName: "contract-plugin" });
-      const removed = await run_({ action: "catalogs-remove", catalogId });
+      await cli(["enable", "contract-plugin", "--yes"]);
+      await cli(["disable", "contract-plugin", "--yes"]);
+      await cli(["update", ...target, ...reviewed]);
+      await cli(["remove", "contract-plugin", "--yes"]);
+      const removed = await cli(["catalogs", "remove", catalogId, "--yes"]);
       expect(removed.catalogs).toEqual([]);
     },
     TEST_TIMEOUT_MS,
