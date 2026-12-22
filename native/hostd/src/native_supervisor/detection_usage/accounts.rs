@@ -341,14 +341,14 @@ impl DetectionUsageService {
     }
 
     /// The next status read must not repeat a sign-in state from before.
-    fn forget_account_status(&self) {
+    pub(super) fn forget_account_status(&self) {
         if let Ok(mut cache) = self.account_cache.lock() {
             cache.clear();
         }
     }
 
     /// Mock agents never sign in or out of a real account.
-    fn refuse_account_change_in_mock_mode() -> Result<(), String> {
+    pub(super) fn refuse_account_change_in_mock_mode() -> Result<(), String> {
         if Self::is_mock_agents_mode() {
             return Err(
                 "Sign-in changes are unavailable while mock agents are enabled.".to_owned(),

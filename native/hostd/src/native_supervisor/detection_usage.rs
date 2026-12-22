@@ -35,6 +35,7 @@ use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 
 mod accounts;
+mod model_providers;
 mod update_run;
 use update_run::UpdateTarget;
 
@@ -2503,80 +2504,6 @@ impl DetectionUsageService {
         Ok(json!({ "packages": packages }))
     }
 
-    fn manage_model_providers(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let spec = find_detection_spec(agent_kind).ok_or_else(|| {
-            "This provider does not support model provider management.".to_owned()
-        })?;
-        let store_path = self
-            .base_dir
-            .join(format!("model-providers-{}.json", spec.kind));
-        let mut providers: Vec<Value> = fs::read_to_string(&store_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["providers"].as_array().cloned())
-            .unwrap_or_default();
-        let current_rev = sha256_hex_str(&serde_json::to_string(&providers).unwrap_or_default());
-
-        match action {
-            "list" => {}
-            "save" => {
-                if params["revision"].as_str() != Some(current_rev.as_str()) {
-                    return Ok(json!({ "ok": false, "reason": "conflict" }));
-                }
-                let mut prov = params["provider"].clone();
-                let id = prov["id"].as_str().unwrap_or("").to_owned();
-                if id.is_empty() {
-                    return Ok(json!({ "ok": false, "reason": "rejected" }));
-                }
-                if let Some(obj) = prov.as_object_mut() {
-                    obj.insert("custom".into(), json!(true));
-                    obj.insert("removable".into(), json!(true));
-                    let has_key = params["apiKey"]
-                        .as_str()
-                        .is_some_and(|k| !k.trim().is_empty());
-                    obj.insert("credentialConfigured".into(), json!(has_key));
-                }
-                providers.retain(|p| p["id"].as_str() != Some(id.as_str()));
-                providers.push(prov);
-                if let Some(parent) = store_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "providers": providers }))
-                        .unwrap_or_default(),
-                );
-            }
-            "remove" => {
-                if params["revision"].as_str() != Some(current_rev.as_str()) {
-                    return Ok(json!({ "ok": false, "reason": "conflict" }));
-                }
-                let id = params["providerId"].as_str().unwrap_or("");
-                providers.retain(|p| p["id"].as_str() != Some(id));
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "providers": providers }))
-                        .unwrap_or_default(),
-                );
-            }
-            other => return Err(format!("Unsupported manageModelProviders action: {other}")),
-        }
-
-        let new_rev = sha256_hex_str(&serde_json::to_string(&providers).unwrap_or_default());
-        Ok(json!({
-            "ok": true,
-            "revision": new_rev,
-            "catalog": [],
-            "providers": providers,
-        }))
-    }
-
     // --- CLI Hook Plugins ---
 
     fn get_agent_hook_plugin_statuses(&self, params: &Value) -> Result<Value, String> {
@@ -4770,18 +4697,6 @@ pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {
         && &audio[36..40] == b"data"
         && data_size > 0
         && data_size as usize == audio.len() - 44
-}
-
-fn sha256_hex_str(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
 }
 
 pub(super) fn now_ms() -> u128 {

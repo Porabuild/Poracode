@@ -8,7 +8,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::{
-    claude_account, codex_account, fx_account, gemini_account, kimi_account, opencode_account,
+    claude_account, codex_account, deepseek_model_providers, fx_account, gemini_account,
+    kimi_account, opencode_account,
 };
 use crate::native_supervisor::agent_cli::AgentTarget;
 use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
@@ -119,4 +120,19 @@ const SIGN_IN: &[SignInSupport] = &[
 /// Support for a base kind. A profile (`name:profile`) asks for its name.
 pub(crate) fn sign_in_support(kind: &str) -> Option<&'static SignInSupport> {
     SIGN_IN.iter().find(|support| support.kind == kind)
+}
+
+/// Runs one validated model route operation against the store the provider's
+/// launches read.
+pub(crate) type ManageModelProviders =
+    fn(target: &AgentTarget, request: &Value) -> Result<Value, String>;
+
+const MODEL_PROVIDERS: &[(&str, ManageModelProviders)] =
+    &[("deepseek", deepseek_model_providers::manage)];
+
+pub(crate) fn model_provider_support(agent_kind: &str) -> Option<ManageModelProviders> {
+    MODEL_PROVIDERS
+        .iter()
+        .find(|(kind, _)| *kind == agent_kind)
+        .map(|&(_, manage)| manage)
 }

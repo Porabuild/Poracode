@@ -97,6 +97,7 @@ mod codex;
 mod codex_account;
 mod codex_voice;
 mod deepseek;
+mod deepseek_model_providers;
 mod devin;
 mod fx_account;
 mod gemini_account;
