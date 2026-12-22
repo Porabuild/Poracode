@@ -117,3 +117,30 @@ fn bad_requests_are_refused_before_any_effect() {
     assert!(wrong.contains("list_worktrees"), "{wrong}");
     assert_eq!(methods(&calls), ["gitListWorktrees"]);
 }
+
+#[test]
+fn a_runtime_variant_carried_over_from_the_caller_is_a_chosen_setup() {
+    let (_dir, mcp, calls) = fake_mcp(|method, _| {
+        Ok(match method {
+            "getAgentStatuses" => json!({ "windows": [{ "kind": "sample",
+                "capabilities": { "presentationModes": ["gui"] },
+                "runtimeVariants": { "alt": { "presentationMode": "gui", "installed": true,
+                    "capabilities": {
+                        "approvalPolicies": [{ "id": "never" }],
+                        "defaultApprovalPolicy": "ask",
+                    } } },
+            }], "wsl": [] }),
+            _ => Value::Null,
+        })
+    });
+    seed_thread(
+        &mcp,
+        "me",
+        json!({"config": {"model": "m", "runtimeVariant": "alt"}}),
+    );
+    create(&mcp, json!({})).unwrap();
+    assert_eq!(
+        call_named(&calls, "startThread")["config"],
+        json!({"model": "m", "runtimeVariant": "alt", "approvalPolicy": "ask"})
+    );
+}

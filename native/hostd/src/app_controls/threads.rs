@@ -3,6 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::host::{arg, object, refuse_self, text, truncate};
+use super::thread_launch::launch_segments;
 use super::*;
 use crate::db::HOME_PROJECT_ID;
 use crate::thread_commands::worktree_key;
@@ -309,10 +310,11 @@ impl AppControlsMcpServer {
             return Err("arguments.config.importedFrom is not a recognized argument.".to_owned());
         }
         let mut input = json!({ "threadId": id, "prompt": prompt, "config": config });
-        for key in ["segments", "questionAnswer"] {
-            if let Some(value) = args.get(key) {
-                input[key] = value.clone();
-            }
+        if let Some(segments) = args.get("segments") {
+            input["segments"] = json!(launch_segments(segments, prompt.trim())?);
+        }
+        if let Some(answer) = args.get("questionAnswer") {
+            input["questionAnswer"] = answer.clone();
         }
         if interrupt {
             self.guarded("interruptThread", json!({ "threadId": id }))?;

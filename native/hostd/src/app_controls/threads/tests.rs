@@ -264,3 +264,53 @@ fn only_terminals_of_the_callers_checkout_are_readable() {
         .is_err()
     );
 }
+
+#[test]
+fn a_prompt_sent_with_segments_reaches_the_runtime() {
+    let (dir, mcp, calls) = fake_mcp(|_, _| Ok(Value::Null));
+    seed_thread(&mcp, "me", json!({}));
+    seed_thread(&mcp, "t", json!({}));
+    let file = dir.path().join("shot.png");
+    std::fs::write(&file, "png").unwrap();
+    let attached = json!([{ "kind": "attachment", "path": file }]);
+    let relative = json!([{ "kind": "attachment", "path": "shot.png" }]);
+    let missing = json!([{ "kind": "attachment", "path": dir.path().join("none.png") }]);
+    let sends = [
+        (
+            "send_to_thread",
+            json!({ "threadId": "t", "interruptFirst": true }),
+        ),
+        (
+            "thread_follow_ups",
+            json!({ "threadId": "t", "action": "enqueue" }),
+        ),
+        (
+            "thread_follow_ups",
+            json!({ "threadId": "t", "action": "edit", "id": "f" }),
+        ),
+    ];
+    for (name, args) in &sends {
+        let mut args = args.clone();
+        args["prompt"] = json!("look");
+        for bad in [&relative, &missing] {
+            args["segments"] = bad.clone();
+            let error = call(&mcp, name, args.clone(), &caller("me")).unwrap_err();
+            assert!(error.contains("absolute path"), "{name}: {error}");
+        }
+        // A refused attachment leaves the running turn alone.
+        assert!(calls.lock().unwrap().is_empty(), "{name}");
+        args["segments"] = attached.clone();
+        call(&mcp, name, args, &caller("me")).unwrap();
+        let sent = calls.lock().unwrap().pop().unwrap().1;
+        assert_eq!(
+            sent["segments"][0]["mimeType"], "image/png",
+            "{name}: {sent}"
+        );
+        assert_eq!(
+            sent["segments"][1],
+            json!({ "kind": "text", "content": "look" }),
+            "{name}: {sent}"
+        );
+        calls.lock().unwrap().clear();
+    }
+}

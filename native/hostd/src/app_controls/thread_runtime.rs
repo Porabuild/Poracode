@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use super::host::{arg, object, refuse_self, text};
+use super::thread_launch::launch_segments;
 use super::*;
 
 /// `MAX_GOAL_OBJECTIVE_LENGTH` and the checkpoint key limit of `thread.ts`.
@@ -133,6 +134,11 @@ impl AppControlsMcpServer {
             && args["segments"].as_array().is_none_or(Vec::is_empty)
         {
             return Err("Provide a prompt or sendable segments.".to_owned());
+        }
+        if matches!(action, "enqueue" | "edit")
+            && let Some(segments) = args.get("segments")
+        {
+            payload["segments"] = json!(launch_segments(segments, arg(args, "prompt").trim())?);
         }
         if action == "enqueue" && args.get("config").is_none() {
             payload["config"] = thread["config"].clone();

@@ -612,3 +612,16 @@ fn a_provider_switch_without_read_thread_says_the_context_is_lost() {
         .any(|event| event.to_string().contains("without transferring context"));
     assert!(warned);
 }
+
+#[test]
+fn text_after_an_attachment_is_not_part_of_its_path() {
+    let segments = json!([
+        { "kind": "attachment", "path": "/tmp/a.png" },
+        { "kind": "attachment", "path": "/tmp/b.png" },
+        { "kind": "text", "content": "compare these" },
+    ]);
+    assert_eq!(
+        super::super::input::format_prompt_from_segments(Some(&segments), "compare these"),
+        "@/tmp/a.png @/tmp/b.png compare these"
+    );
+}

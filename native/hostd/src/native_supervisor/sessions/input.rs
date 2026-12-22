@@ -895,11 +895,17 @@ pub(crate) fn format_prompt_from_segments(
         return fallback_prompt.to_owned();
     }
     let mut out = String::new();
+    let mut after_attachment = false;
     for seg in arr {
         let kind = seg.get("kind").and_then(Value::as_str).unwrap_or("");
+        let follows_attachment = std::mem::replace(&mut after_attachment, kind == "attachment");
         match kind {
             "text" => {
                 if let Some(content) = seg.get("content").and_then(Value::as_str) {
+                    // Without a space the text would become part of the path.
+                    if follows_attachment && !content.starts_with(char::is_whitespace) {
+                        out.push(' ');
+                    }
                     out.push_str(content);
                 }
             }

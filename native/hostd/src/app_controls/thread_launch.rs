@@ -107,6 +107,10 @@ impl AppControlsMcpServer {
             selection.insert("runtimeVariant".to_owned(), json!(variant));
         }
 
+        // A config, or a runtime variant carried over from the caller, is a
+        // chosen setup. Without either nobody has chosen how approvals are
+        // answered, so the turn must not stop to ask.
+        let unattended = requested.is_null() && !selection.contains_key("runtimeVariant");
         let project = if home {
             self.db.ensure_home_project(&self.events)?
         } else {
@@ -116,9 +120,7 @@ impl AppControlsMcpServer {
         let request = LaunchRequest {
             agent_kind: &agent_kind,
             mode,
-            // Without an explicit config nobody has chosen how approvals are
-            // answered, so the turn must not stop to ask.
-            unattended: requested.is_null(),
+            unattended,
             selection,
         };
         let plugin_defaults = self.check_overrides(&project, &settings, requested)?;
@@ -360,8 +362,8 @@ enum LaunchFailure {
 }
 
 /// Attachments must name files on this host. The runtime sends the segments as
-/// the message, so the prompt joins them when they carry no text of their own.
-fn launch_segments(input: &Value, prompt: &str) -> Result<Vec<Value>, String> {
+/// the message, so the prompt follows them when they carry no text of their own.
+pub(super) fn launch_segments(input: &Value, prompt: &str) -> Result<Vec<Value>, String> {
     let mut segments = Vec::new();
     for segment in input.as_array().into_iter().flatten() {
         let mut segment = segment.clone();
@@ -385,7 +387,7 @@ fn launch_segments(input: &Value, prompt: &str) -> Result<Vec<Value>, String> {
         .iter()
         .any(|segment| segment["kind"] == "text" && !arg(segment, "content").trim().is_empty());
     if !segments.is_empty() && !prompt.is_empty() && !has_text {
-        segments.insert(0, json!({ "kind": "text", "content": prompt }));
+        segments.push(json!({ "kind": "text", "content": prompt }));
     }
     Ok(segments)
 }
