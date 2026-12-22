@@ -2,8 +2,8 @@ name: Prune superseded Rust caches
 
 on:
   workflow_run:
-    # Full server builds are normally the last master caches to finish saving.
-    workflows: [Native clients]
+    # Each producer saves independently. A later device failure does not invalidate a saved cache.
+    workflows: [CI, Warm CI caches, Native clients]
     branches: [master]
     types: [completed]
 
@@ -17,7 +17,7 @@ jobs:
     if: >-
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.conclusion == 'success'
+      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
     permissions:
       contents: read
       actions: write
