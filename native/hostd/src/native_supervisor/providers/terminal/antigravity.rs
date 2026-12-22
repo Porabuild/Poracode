@@ -1,8 +1,8 @@
 use super::session::{entries, name, read_prefix};
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule, status::approval,
-    status::idle, status::reply, status::working,
+    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule,
+    status::approval, status::idle, status::reply, status::working,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -20,6 +20,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
+    composer: Composer::DEFAULT,
 };
 
 /// Display names saved by older builds, with the slug `--model` expects.

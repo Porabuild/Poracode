@@ -1,14 +1,16 @@
 use super::session::{entries_at_depth, is_uuid, name, read_text_prefix};
+use regex::Regex;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::json;
 
 use super::attach::env_references;
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalAttach,
-    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
+    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
+    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
     attach::TerminalAttachment, status::StatusRule, status::approval, status::idle, status::reply,
     status::working,
 };
@@ -29,7 +31,23 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Typed,
+    composer: Composer {
+        ready: Some(ready),
+        pause_ms: 200,
+        enter: ENTER,
+        ..Composer::DEFAULT
+    },
 };
+
+fn ready(output: &str) -> bool {
+    static READY: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)\bMuse\s+Code\b|Voice\s+input|⟩").ok());
+    READY.as_ref().is_some_and(|re| re.is_match(output))
+}
+
+/// Outside Windows the composer only submits the Kitty-protocol Enter.
+const ENTER: &str = if cfg!(windows) { "\r" } else { "\x1b[13;1u" };
 
 /// Models with a verified contributor (training-data) variant. The TUI cannot
 /// retry a rejected turn, so any other model stays Standard.

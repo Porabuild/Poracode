@@ -1,6 +1,6 @@
 use super::{
-    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
-    TerminalStatus, attach::TerminalAttachment,
+    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
+    TerminalProvider, TerminalStatus, attach::TerminalAttachment,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -11,6 +11,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     executable: None,
     status: TerminalStatus::NONE,
     takes_hooks: true,
+    launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
+    composer: Composer::DEFAULT,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

@@ -2,8 +2,8 @@ use super::session::{entries, is_uuid, name};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalAttach,
-    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
+    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
+    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
     attach::TerminalAttachment, status::StatusRule, status::approval, status::idle, status::reply,
     status::working,
 };
@@ -30,6 +30,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Argument(&[]),
+    composer: Composer::DEFAULT,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

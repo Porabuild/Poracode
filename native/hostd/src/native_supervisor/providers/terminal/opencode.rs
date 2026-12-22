@@ -1,10 +1,13 @@
 use serde_json::Value;
 
 use super::{
-    SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession,
-    TerminalState, TerminalStatus, status::NEEDS_APPROVAL, status::StatusRule, status::approval,
-    status::idle, status::iterm2_progress, status::spinner_title, status::working,
+    Composer, LaunchPrompt, Paste, SessionIds, TerminalArgv, TerminalLaunchRequest,
+    TerminalProvider, TerminalSession, TerminalState, TerminalStatus, status::NEEDS_APPROVAL,
+    status::StatusRule, status::approval, status::idle, status::iterm2_progress,
+    status::spinner_title, status::working,
 };
+use regex::Regex;
+use std::sync::LazyLock;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -18,7 +21,20 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Typed,
+    composer: Composer {
+        ready: Some(ready),
+        paste: Paste::Multiline,
+        pause_ms: 60,
+        ..Composer::DEFAULT
+    },
 };
+
+fn ready(output: &str) -> bool {
+    static READY: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)\btab\s*agents|\bctrl\+p\s*commands").ok());
+    READY.as_ref().is_some_and(|re| re.is_match(output))
+}
 
 /// The TUI takes no model, agent or permission flags.
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

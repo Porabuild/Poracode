@@ -74,12 +74,13 @@ pub(super) fn answer_terminal_prompt(
             })
     };
     if let Some((instance_id, input)) = answer {
-        dispatch_initial_terminal_input(
+        dispatch_terminal_input(
             inner,
             thread_id,
             generation,
             &instance_id,
             Some((input, response.to_owned())),
+            |input, response| input.write_input(response.as_bytes()),
         );
     }
 }

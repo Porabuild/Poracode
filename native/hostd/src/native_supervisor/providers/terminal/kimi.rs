@@ -1,9 +1,11 @@
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule, status::approval,
-    status::idle, status::reply, status::rule, status::working,
+    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule,
+    status::approval, status::idle, status::reply, status::rule, status::working,
 };
+use regex::Regex;
+use std::sync::LazyLock;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -16,7 +18,28 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Typed,
+    composer: Composer {
+        ready: Some(ready),
+        dialog: Some(dialog),
+        pause_ms: 200,
+        ..Composer::DEFAULT
+    },
 };
+
+fn ready(output: &str) -> bool {
+    static READY: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)kimi|\?\s+for shortcuts|/\s+for commands").ok());
+    READY.as_ref().is_some_and(|re| re.is_match(output))
+}
+
+/// The folder-trust and expired-cache dialogs.
+fn dialog(output: &str) -> bool {
+    static DIALOG: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"(?i)Trust this folder\?|Cache expired|This session has been idle for").ok()
+    });
+    DIALOG.as_ref().is_some_and(|re| re.is_match(output))
+}
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();

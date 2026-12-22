@@ -1,8 +1,11 @@
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule, status::approval,
-    status::idle, status::working,
+    Composer, LaunchPrompt, Paste, SessionIds, SessionScope, SessionStore, StoredSession,
+    TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
+    status::StatusRule, status::approval, status::idle, status::working,
 };
+use regex::Regex;
+use serde_json::Value;
+use std::sync::LazyLock;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -15,7 +18,27 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Argument(&["--"]),
+    composer: Composer {
+        ready: Some(ready),
+        paste: Paste::Always,
+        pause_ms: 500,
+        setup: Some(plan_command),
+        ..Composer::DEFAULT
+    },
 };
+
+fn ready(output: &str) -> bool {
+    static READY: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"(?i)\?\s+for shortcuts|/\s+for commands|Ask Devin to build features, fix bugs, or work on your code|Alt\+Enter for multiline prompts|Use /help to see all available slash commands").ok()
+    });
+    READY.as_ref().is_some_and(|re| re.is_match(output))
+}
+
+/// `plan` has no launch flag.
+fn plan_command(config: &Value) -> Option<&'static str> {
+    (config["mode"] == "plan").then_some("/plan")
+}
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();

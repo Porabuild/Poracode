@@ -4,10 +4,10 @@ use serde_json::{Value, json};
 
 use super::attach::env_references;
 use super::{
-    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
-    TerminalSession, TerminalState, TerminalStatus, attach::TerminalAttachment, status::IDLE,
-    status::StatusRule, status::WORKING, status::approval, status::idle, status::iterm2_progress,
-    status::reply, status::working,
+    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
+    TerminalProvider, TerminalSession, TerminalState, TerminalStatus, attach::TerminalAttachment,
+    status::IDLE, status::StatusRule, status::WORKING, status::approval, status::idle,
+    status::iterm2_progress, status::reply, status::working,
 };
 use crate::native_supervisor::user_mcp::UserMcpTransport;
 
@@ -24,6 +24,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Argument(&["-i"]),
+    composer: Composer::DEFAULT,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

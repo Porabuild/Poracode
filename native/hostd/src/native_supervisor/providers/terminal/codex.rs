@@ -2,10 +2,10 @@ use super::session::{entries_at_depth, name, read_text_prefix};
 use serde_json::Value;
 
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalAttach,
-    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState, TerminalStatus,
-    attach::TerminalAttachment, status::AutoResponse, status::IDLE, status::NEEDS_APPROVAL,
-    status::spinner_title,
+    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
+    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState,
+    TerminalStatus, attach::TerminalAttachment, status::AutoResponse, status::IDLE,
+    status::NEEDS_APPROVAL, status::spinner_title,
 };
 use crate::native_supervisor::providers::codex_context_tokens;
 use crate::native_supervisor::terminal_mcp;
@@ -26,6 +26,11 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Argument(&[]),
+    composer: Composer {
+        pause_ms: 160,
+        ..Composer::DEFAULT
+    },
 };
 
 const DEFAULT_CONTEXT_WINDOW: u32 = 400_000;

@@ -596,6 +596,21 @@ pub fn resolve_launch_command(command: &str, args: &[String]) -> (String, Vec<St
     (prog.to_string_lossy().into_owned(), final_args)
 }
 
+/// Whether launching `command` goes through a Windows shell, which re-parses
+/// the arguments.
+pub fn launches_through_shell(command: &str) -> bool {
+    let (program, _) = resolve_launch_command(command, &[]);
+    cfg!(windows)
+        && Path::new(&program)
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .is_some_and(|stem| {
+                ["cmd", "powershell", "pwsh"]
+                    .iter()
+                    .any(|shell| stem.eq_ignore_ascii_case(shell))
+            })
+}
+
 pub fn hidden_command(program: impl AsRef<OsStr>) -> Command {
     let command = Command::new(program);
     #[cfg(windows)]

@@ -1,5 +1,6 @@
 //! Turns, prompts and attachments.
 
+use super::super::providers::Composer;
 use super::*;
 
 impl ThreadSessionService {
@@ -30,6 +31,7 @@ impl ThreadSessionService {
             has_pending_steer,
             pty_handle,
             structured_handle,
+            provider_id,
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let starting = guard.pending_starts.contains_key(thread_id);
@@ -62,6 +64,7 @@ impl ThreadSessionService {
                     .as_ref()
                     .and_then(TerminalRuntimeState::input),
                 session.structured_handle.clone(),
+                session.provider_id.clone(),
             )
         };
 
@@ -70,11 +73,11 @@ impl ThreadSessionService {
         if presentation == PresentationMode::Terminal {
             let pty = pty_handle
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?;
-            let mut to_send = formatted;
-            if !to_send.ends_with('\r') && !to_send.ends_with('\n') {
-                to_send.push('\r');
-            }
-            return pty.write_input(to_send.as_bytes()).map_err(Into::into);
+            let composer = super::super::providers::terminal_provider(&provider_id)
+                .map_or(&Composer::DEFAULT, |terminal| &terminal.composer);
+            return pty
+                .submit(composer, &formatted, attachment_count(segments.as_ref()))
+                .map_err(Into::into);
         }
 
         let handle = structured_handle
@@ -810,6 +813,14 @@ pub(super) fn has_attachment_segment(segments: Option<&Value>) -> bool {
     segments.and_then(Value::as_array).is_some_and(|arr| {
         arr.iter()
             .any(|seg| seg.get("kind").and_then(Value::as_str) == Some("attachment"))
+    })
+}
+
+pub(super) fn attachment_count(segments: Option<&Value>) -> usize {
+    segments.and_then(Value::as_array).map_or(0, |arr| {
+        arr.iter()
+            .filter(|seg| seg.get("kind").and_then(Value::as_str) == Some("attachment"))
+            .count()
     })
 }
 

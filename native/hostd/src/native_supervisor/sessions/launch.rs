@@ -1,6 +1,8 @@
 //! Starting and restoring thread sessions.
 
-use super::super::providers::{SessionIds, SessionScope, TerminalLaunchRequest, TerminalSession};
+use super::super::providers::{
+    Composer, SessionIds, SessionScope, TerminalLaunchRequest, TerminalSession,
+};
 use super::*;
 
 impl ThreadSessionService {
@@ -984,6 +986,21 @@ impl ThreadSessionService {
             override_args
         });
         profile_args.extend(provider_launch.trailing);
+        if let Some(substitute) = terminal.and_then(|terminal| terminal.executable) {
+            let resolved = super::super::binary_exec::resolve_binary(&command)
+                .unwrap_or_else(|| command.clone().into());
+            command = substitute(resolved).to_string_lossy().into_owned();
+        }
+        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        // A setup command has to run first, and a shell shim would re-parse
+        // the text.
+        let prompt_args = terminal
+            .filter(|_| !formatted.is_empty())
+            .filter(|terminal| terminal.composer.setup.and_then(|f| f(&config)).is_none())
+            .filter(|_| !super::super::binary_exec::launches_through_shell(&command))
+            .and_then(|terminal| terminal.launch_prompt.arguments(&formatted));
+        let prompt_on_command_line = prompt_args.is_some();
+        profile_args.extend(prompt_args.into_iter().flatten());
         env.extend(provider_launch.env);
         for (key, value) in profile_env {
             env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
@@ -998,11 +1015,6 @@ impl ThreadSessionService {
             .or_insert_with(|| "xterm-256color".to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
-        if let Some(substitute) = terminal.and_then(|terminal| terminal.executable) {
-            let resolved = super::super::binary_exec::resolve_binary(&command)
-                .unwrap_or_else(|| command.clone().into());
-            command = substitute(resolved).to_string_lossy().into_owned();
-        }
         let wsl_command = if provider_id == "codex" {
             super::super::providers::codex_wsl_command(
                 &payload["projectLocation"],
@@ -1067,25 +1079,30 @@ impl ThreadSessionService {
             .or(initial_session_ref);
         let provider_sid = assigned_session_id.clone().or(saved_session_id);
 
-        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
-        let wait_for_composer = payload
-            .get("commandOverride")
-            .and_then(Value::as_str)
-            .is_none()
-            && super::super::providers::terminal_waits_for_composer(&provider_id);
-        let initial_submission = if wait_for_composer && !formatted.is_empty() {
-            let mut input = formatted.clone();
-            if !input.ends_with(['\r', '\n']) {
-                input.push('\r');
-            }
-            Some(PendingTerminalSubmission {
-                provider: provider_id.clone(),
-                output: String::new(),
-                input,
-                ready: false,
-            })
+        let composer = terminal.map_or(&Composer::DEFAULT, |terminal| &terminal.composer);
+        let typed = if prompt_on_command_line {
+            String::new()
         } else {
-            None
+            formatted
+        };
+        let setup = composer.setup.and_then(|setup| setup(&config));
+        let initial_prompt = (!typed.is_empty() || setup.is_some()).then(|| TerminalPrompt {
+            composer,
+            setup,
+            text: typed,
+            attachments: attachment_count(segments.as_ref()),
+        });
+        let (initial_submission, immediate_prompt) = match initial_prompt {
+            Some(prompt) if composer.ready.is_some() => (
+                Some(PendingTerminalSubmission {
+                    composer,
+                    output: String::new(),
+                    prompt,
+                    ready: false,
+                }),
+                None,
+            ),
+            prompt => (None, prompt),
         };
         let record = LiveThreadSession {
             cwd: cwd.clone(),
@@ -1217,29 +1234,35 @@ impl ThreadSessionService {
             let _ = stale.close();
             return Err("Terminal session was replaced before startup completed.".to_owned());
         }
-        dispatch_initial_terminal_input(
+        dispatch_terminal_input(
             &self.inner,
             &thread_id,
             generation,
             &term_instance_id,
             submission,
+            TerminalInput::type_prompt,
         );
         if let Some(ev) = state_event {
             self.inner.publish_thread_state(&ev);
         }
 
-        if !formatted.is_empty() && !wait_for_composer {
-            let mut to_send = formatted;
-            if !to_send.ends_with('\r') && !to_send.ends_with('\n') {
-                to_send.push('\r');
-            }
-            TerminalInput {
-                handle,
-                serial: input_serial,
-                goal_pending,
-            }
-            .write_input(to_send.as_bytes())?;
-        }
+        dispatch_terminal_input(
+            &self.inner,
+            &thread_id,
+            generation,
+            &term_instance_id,
+            immediate_prompt.map(|prompt| {
+                (
+                    TerminalInput {
+                        handle,
+                        serial: input_serial,
+                        goal_pending,
+                    },
+                    prompt,
+                )
+            }),
+            TerminalInput::type_prompt,
+        );
 
         Ok(json!({ "threadId": thread_id }))
     }
@@ -1308,19 +1331,7 @@ impl ThreadSessionService {
                     return;
                 }
                 if let Some(pending) = term.initial_submission.as_mut() {
-                    pending.output.push_str(&text);
-                    if pending.output.len() > 32768 {
-                        let start = pending
-                            .output
-                            .char_indices()
-                            .find(|(i, _)| *i >= pending.output.len() - 16384)
-                            .map_or(0, |(i, _)| i);
-                        pending.output.drain(..start);
-                    }
-                    pending.ready |= super::super::providers::terminal_composer_ready(
-                        &pending.provider,
-                        &pending.output,
-                    );
+                    pending.observe(&text);
                 }
                 if let Some(watch) = &term.session_watch {
                     // A full channel already holds the signal.
@@ -1347,7 +1358,14 @@ impl ThreadSessionService {
                 }
                 (text, to, from, col_opt, state_ev, submission)
             };
-            dispatch_initial_terminal_input(&inner, &tid_out, generation, &inst_out, submission);
+            dispatch_terminal_input(
+                &inner,
+                &tid_out,
+                generation,
+                &inst_out,
+                submission,
+                TerminalInput::type_prompt,
+            );
             if let Some(ev) = state_event {
                 inner.publish_thread_state(&ev);
             }

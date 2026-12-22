@@ -1,7 +1,7 @@
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
-    SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv, TerminalAttach,
-    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
+    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
+    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
     attach::TerminalAttachment, status::StatusRule, status::idle, status::working,
 };
 use crate::native_supervisor::pi_mcp::pi_mcp_launch;
@@ -17,6 +17,11 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Argument(&[]),
+    composer: Composer {
+        pause_ms: 150,
+        ..Composer::DEFAULT
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

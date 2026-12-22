@@ -1,9 +1,10 @@
 use serde_json::{Value, json};
 
 use super::{
-    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
-    TerminalState, TerminalStatus, attach::TerminalAttachment, attach::gemini_servers,
-    status::IDLE, status::NEEDS_REPLY, status::WORKING, status::iterm2_progress,
+    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
+    TerminalProvider, TerminalState, TerminalStatus, attach::TerminalAttachment,
+    attach::gemini_servers, status::IDLE, status::NEEDS_REPLY, status::WORKING,
+    status::iterm2_progress,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -18,6 +19,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: true,
+    launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
+    composer: Composer::DEFAULT,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

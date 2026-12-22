@@ -12,6 +12,7 @@ mod attach;
 mod claude;
 mod codex;
 mod commandcode;
+mod composer;
 mod copilot;
 mod devin;
 mod fx;
@@ -27,6 +28,7 @@ mod session;
 mod status;
 
 pub(crate) use attach::{HookCommand, TerminalAttach, TerminalAttachFn};
+pub(crate) use composer::{Composer, LaunchPrompt, Paste};
 pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
 
 pub(crate) use status::{OscStatusFn, TerminalState, TerminalStatus};
@@ -125,6 +127,8 @@ pub(crate) struct TerminalProvider {
     pub(crate) status: TerminalStatus,
     /// The CLI accepts status hooks for one launch.
     pub(crate) takes_hooks: bool,
+    pub(crate) launch_prompt: LaunchPrompt,
+    pub(crate) composer: Composer,
 }
 
 impl TerminalProvider {
@@ -161,17 +165,6 @@ pub(crate) fn terminal_provider(provider: &str) -> Option<&'static TerminalProvi
         "qwen" => &qwen::TERMINAL,
         _ => return None,
     })
-}
-
-pub(crate) fn waits_for_composer(provider: &str) -> bool {
-    provider == "claude"
-}
-
-pub(crate) fn composer_ready(provider: &str, output: &str) -> bool {
-    match provider {
-        "claude" => claude::ready(output),
-        _ => false,
-    }
 }
 
 /// Whether a saved id is safe on a command line: a Windows shim can hand it to

@@ -368,3 +368,36 @@ fn a_hooked_cli_reports_its_state_to_the_host() {
         .expect("stop");
     server.stop();
 }
+
+/// The fake CLI is a batch file on Windows, which a shell would re-parse.
+#[test]
+fn a_launch_prompt_is_an_argument_unless_a_shell_would_reparse_it() {
+    let (h, cli) = fake_provider("gemini");
+    create_thread(&h, "argv", "gemini");
+    let mut payload = start_payload("argv", "gemini", json!({}));
+    payload["prompt"] = json!("explain this");
+    h.run_terminal(&payload);
+    let args = cli.args().replace('"', "");
+    assert_eq!(
+        args.contains("--prompt-interactive explain this"),
+        cfg!(unix),
+        "{args}"
+    );
+}
+
+#[test]
+fn a_typed_prompt_is_submitted_once_the_composer_is_up() {
+    let (h, cli) = scripted_provider(
+        "kimi",
+        "echo ? for shortcuts\r\nset /p LINE=\r\ncall echo %%LINE%%>\"%~f0.typed\"\r\necho done",
+        "echo '? for shortcuts'; read LINE; echo \"$LINE\" > \"$0.typed\"; echo done",
+    );
+    create_thread(&h, "typed", "kimi");
+    let mut payload = start_payload("typed", "kimi", json!({}));
+    payload["prompt"] = json!("explain this");
+    h.run_terminal(&payload);
+    let mut typed = cli.path.clone().into_os_string();
+    typed.push(".typed");
+    let typed = std::fs::read_to_string(typed).expect("typed line");
+    assert_eq!(typed.trim(), "explain this");
+}

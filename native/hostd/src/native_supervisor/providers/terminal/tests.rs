@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 use super::{
     HookCommand, SessionIds, SessionScope, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalSession, composer_ready, is_session_id, terminal_provider,
+    TerminalSession, is_session_id, terminal_provider,
 };
 
 fn scope_at(home: &Path) -> SessionScope {
@@ -315,7 +315,11 @@ fn provider_specific_model_spellings_and_defaults() {
 
 #[test]
 fn composer_readiness_excludes_trust_dialog() {
-    let ready = |output| composer_ready("claude", output);
+    let ready = terminal_provider("claude")
+        .expect("claude")
+        .composer
+        .ready
+        .expect("claude waits for its composer");
     assert!(!ready("Do you trust the files in this folder?"));
     assert!(ready("❯ ─── ? for shortcuts"));
     assert!(ready("low · /effort ─── ❯ ─── ⏵⏵ auto mode on"));
@@ -698,4 +702,71 @@ fn gemini_reads_hooks_and_servers_from_a_private_settings_file() {
         settings["mcpServers"]["poracode"]["httpUrl"],
         "http://127.0.0.1/mcp"
     );
+}
+
+#[test]
+fn a_launch_prompt_goes_on_the_command_line_where_the_cli_takes_one() {
+    let arguments = |provider: &str, prompt: &str| {
+        terminal_provider(provider)
+            .expect("provider")
+            .launch_prompt
+            .arguments(prompt)
+    };
+    let text = "first line\n\nsecond \"line\"";
+    for (provider, before) in [
+        ("antigravity", &["--prompt-interactive"][..]),
+        ("codex", &[]),
+        ("commandcode", &[]),
+        ("copilot", &["-i"]),
+        ("devin", &["--"]),
+        ("gemini", &["--prompt-interactive"]),
+        ("pi", &[]),
+        ("qoder", &["--prompt-interactive"]),
+        ("qwen", &["--prompt-interactive"]),
+    ] {
+        let mut expected = before.to_vec();
+        expected.push(text);
+        assert_eq!(arguments(provider, text).expect(provider), expected);
+    }
+    for typed in ["claude", "fx", "grok", "kimi", "muse", "opencode"] {
+        assert_eq!(arguments(typed, text), None, "{typed}");
+    }
+    assert_eq!(
+        arguments("codex", "--yolo"),
+        None,
+        "a bare flag-like prompt"
+    );
+    assert!(arguments("gemini", "--yolo").is_some());
+    assert_eq!(arguments("gemini", &"x".repeat(20_000)), None);
+}
+
+#[test]
+fn typed_prompts_keep_their_lines_and_wait_for_the_composer() {
+    let composer = |provider: &str| &terminal_provider(provider).expect("provider").composer;
+    let ready = |provider: &str, screen: &str| composer(provider).ready.expect(provider)(screen);
+    for (provider, screen) in [
+        ("devin", "? for shortcuts"),
+        ("fx", "full access \u{b7} model"),
+        ("grok", "Shift+Tab:mode"),
+        ("kimi", "? for shortcuts"),
+        ("muse", "Muse Code"),
+        ("opencode", "ctrl+p commands"),
+    ] {
+        assert!(ready(provider, screen), "{provider}");
+        assert!(!ready(provider, "Loading..."), "{provider}");
+    }
+    let dialog = composer("kimi").dialog.expect("kimi dialogs");
+    assert!(dialog("Trust this folder?"));
+
+    assert_eq!(composer("grok").typed("a\nb\r\n"), "a\nb");
+    assert_eq!(composer("opencode").typed("a"), "a");
+    assert_eq!(composer("opencode").typed("a\nb"), "\x1b[200~a\nb\x1b[201~");
+    assert_eq!(composer("devin").typed("a"), "\x1b[200~a\x1b[201~");
+    assert_eq!(composer("claude").pause(0).as_millis(), 60);
+    assert_eq!(composer("claude").pause(2).as_millis(), 950);
+    assert_eq!(composer("kimi").pause(2).as_millis(), 200);
+
+    let setup = composer("devin").setup.expect("devin setup");
+    assert_eq!(setup(&json!({"mode":"plan"})), Some("/plan"));
+    assert_eq!(setup(&json!({})), None);
 }

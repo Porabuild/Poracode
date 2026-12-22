@@ -1,8 +1,9 @@
 use serde_json::json;
 
 use super::{
-    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
-    TerminalStatus, attach::TerminalAttachment, attach::gemini_servers, status::iterm2_progress,
+    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
+    TerminalProvider, TerminalStatus, attach::TerminalAttachment, attach::gemini_servers,
+    status::iterm2_progress,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -17,6 +18,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
+    composer: Composer::DEFAULT,
 };
 
 const DEFAULT_MODEL: &str = "qwen3.8-max";

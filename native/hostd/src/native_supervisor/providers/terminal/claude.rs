@@ -1,8 +1,8 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
-    TerminalStatus, attach::TerminalAttachment, status::progress_or_spinner,
+    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
+    TerminalProvider, TerminalStatus, attach::TerminalAttachment, status::progress_or_spinner,
 };
 use crate::native_supervisor::claude_mcp::ClaudeMcpConfig;
 use crate::native_supervisor::detection::providers::claude::{
@@ -22,6 +22,13 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: true,
+    launch_prompt: LaunchPrompt::Typed,
+    composer: Composer {
+        ready: Some(ready),
+        pause_ms: 60,
+        attachment_pause_ms: 800,
+        ..Composer::DEFAULT
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
