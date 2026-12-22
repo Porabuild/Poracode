@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -26,6 +26,7 @@ use crate::events::EventBus;
 
 mod accounts;
 mod actions;
+mod attachments;
 mod capabilities;
 mod credentials;
 mod gh;

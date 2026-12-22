@@ -569,60 +569,6 @@ impl ForgeService {
         Ok(Value::Null)
     }
 
-    pub(super) fn attach_pr_files(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
-        if repo.forge != ForgeKind::GitHub {
-            return Err("Attaching files is only supported on GitHub".to_owned());
-        }
-        let pr_number = params["prNumber"]
-            .as_u64()
-            .ok_or_else(|| "prNumber is required".to_owned())?;
-        let attachments = params["attachments"]
-            .as_array()
-            .ok_or_else(|| "attachments array is required".to_owned())?;
-        let canonical_cwd = repo
-            .place
-            .fs_path()
-            .canonicalize()
-            .map_err(|e| format!("Cannot resolve repo root: {e}"))?;
-        let mut lines = Vec::new();
-        for item in attachments {
-            let rel_path = item["path"]
-                .as_str()
-                .ok_or_else(|| "Attachment path is required".to_owned())?;
-            if Path::new(rel_path).is_absolute()
-                || Path::new(rel_path)
-                    .components()
-                    .any(|c| matches!(c, Component::ParentDir))
-            {
-                return Err("Attachment path escapes repository".to_owned());
-            }
-            let target = canonical_cwd.join(rel_path);
-            let canonical_target = target
-                .canonicalize()
-                .map_err(|e| format!("Attachment not found: {e}"))?;
-            if !canonical_target.starts_with(&canonical_cwd) || !canonical_target.is_file() {
-                return Err("Attachment path is not a contained regular file".to_owned());
-            }
-            let alt = item["alt"].as_str().unwrap_or(rel_path);
-            lines.push(format!("![{alt}]({rel_path})"));
-        }
-        let num_str = pr_number.to_string();
-        let existing = self
-            .run_gh(&repo, &["pr", "view", &num_str, "--json", "body"])
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["body"].as_str().map(str::to_owned))
-            .unwrap_or_default();
-        let new_body = if existing.trim().is_empty() {
-            lines.join("\n")
-        } else {
-            format!("{existing}\n\n{}", lines.join("\n"))
-        };
-        self.run_gh(&repo, &["pr", "edit", &num_str, "--body", &new_body])?;
-        Ok(Value::Null)
-    }
-
     pub(super) fn set_pr_auto_merge(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
         if repo.forge != ForgeKind::GitHub {

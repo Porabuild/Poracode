@@ -1,6 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
+use std::fs;
 
 use super::*;
 
@@ -427,4 +428,63 @@ fn a_clone_uses_the_account_that_listed_the_repository() {
             .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
     );
     assert!(matches!(place, Place::Wsl { .. }));
+}
+
+#[test]
+fn attachments_are_uploaded_only_from_inside_the_checkout() {
+    let outside = tempfile::tempdir().unwrap();
+    let checkout = outside.path().join("repo");
+    fs::create_dir_all(checkout.join("shots")).unwrap();
+    fs::write(checkout.join("shots/after.PNG"), b"image").unwrap();
+    fs::write(checkout.join("notes.txt"), b"text").unwrap();
+    fs::write(outside.path().join("secret.png"), b"image").unwrap();
+    let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
+    let attach = |path: &str| {
+        service.dispatch(
+            "forgeAttachPrFiles",
+            &json!({
+                "projectLocation": { "kind": "posix", "path": checkout.to_string_lossy() },
+                "prNumber": 4,
+                "attachments": [{ "path": path, "alt": "After" }],
+            }),
+        )
+    };
+
+    attach("shots/after.PNG").unwrap();
+    assert_eq!(
+        pr_calls(&runtime)[0].args,
+        ["pr", "edit", "4", "--attach", "./shots/after.PNG#After"]
+    );
+
+    for refused in [
+        "../secret.png",
+        "shots/../../secret.png",
+        "/etc/passwd.png",
+        "C:secret.png",
+        "notes.txt",
+        "shots",
+        "missing.png",
+    ] {
+        attach(refused).unwrap_err();
+    }
+    assert_eq!(pr_calls(&runtime).len(), 1);
+}
+
+#[test]
+fn a_wsl_attachment_that_links_outside_the_checkout_is_refused() {
+    let (service, runtime, _dir) = fake(|_, invocation| match invocation.program.as_str() {
+        "/bin/sh" => ok("/home/me/repo\n/home/me/.ssh/key.png\n"),
+        _ => two_accounts(invocation),
+    });
+    service
+        .dispatch(
+            "forgeAttachPrFiles",
+            &json!({
+                "projectLocation": wsl_project(),
+                "prNumber": 4,
+                "attachments": [{ "path": "link.png" }],
+            }),
+        )
+        .unwrap_err();
+    assert!(pr_calls(&runtime).is_empty());
 }
