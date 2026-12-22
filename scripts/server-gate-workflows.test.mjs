@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { matchesGlob } from "node:path/posix";
 import { test } from "node:test";
+import { parse as parseToml } from "smol-toml";
 import { parse } from "yaml";
+import { supersededRustCaches } from "./prune-rust-caches.mjs";
 import {
   assertOutOfCheckoutCapabilities,
   terminalTurnInput,
@@ -1170,16 +1172,41 @@ void test("server and desktop stage WSL after Rust restore and before the build"
     caches.push(save.with);
   }
   assert.deepEqual(caches[0], caches[1]);
+  assert.ok(caches[0].key.startsWith("wsl-services-v2-"));
+  const patterns = [...caches[0].key.matchAll(/'([^']+)'/gu)].map((match) => match[1]);
+  const covered = (file) => patterns.some((pattern) => matchesGlob(file, pattern));
+  assert.equal(covered("native/hostd/src/main.rs"), false);
+  assert.equal(covered("native/target/release/example"), false);
+  const lock = parseToml(await readFile(new URL("../native/Cargo.lock", import.meta.url), "utf8"));
+  const local = new Map(lock.package.filter((pkg) => !pkg.source).map((pkg) => [pkg.name, pkg]));
+  const services = new Set(["poracode-wslexec", "poracode-wslfs"]);
+  for (const name of services) {
+    for (const dependency of local.get(name).dependencies ?? []) {
+      const [crate] = dependency.split(" ");
+      if (local.has(crate)) services.add(crate);
+    }
+  }
+  assert.deepEqual(
+    services,
+    new Set(["poracode-wslexec", "poracode-wslfs", "poracode-paths", "poracode-hook-contract"]),
+  );
+  assert.ok(caches[0].key.includes("PORACODE_RELEASE_CHANNEL"));
   for (const input of [
-    "native/**",
-    "PORACODE_RELEASE_CHANNEL",
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/.cargo/config.toml",
+    "native/wslexec/src/main.rs",
+    "native/wslfs/src/main.rs",
+    "native/crates/poracode-paths/src/lib.rs",
+    "native/crates/poracode-hook-contract/src/lib.rs",
     "scripts/prepare-wslfs.mjs",
     "scripts/prepare-wslexec.mjs",
     "scripts/lib/wslexec-prepare.mjs",
     "scripts/lib/native-helper-prepare.mjs",
     "scripts/ci-install-build-deps.sh",
   ])
-    assert.ok(caches[0].key.includes(input), input);
+    assert.ok(covered(input), input);
 });
 
 void test("Windows joins both required WSL builds and retries only dependency installation", async (t) => {
@@ -1687,6 +1714,55 @@ void test("release helpers are complete and signed before build manifests freeze
     build.run,
     /CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc[\s\S]*bun run build:web/u,
   );
+});
+
+void test("Rust cleanup only runs after a successful same-repository master push", async () => {
+  const workflow = await readWorkflow("prune-rust-caches.yml");
+  assert.deepEqual(workflow.on, {
+    workflow_run: {
+      workflows: [(await readWorkflow("native-ci.yml")).name],
+      branches: ["master"],
+      types: ["completed"],
+    },
+  });
+  const job = workflow.jobs.prune;
+  assert.match(job.if, /workflow_run\.event == 'push'/u);
+  assert.match(job.if, /workflow_run\.head_repository\.full_name == github\.repository/u);
+  assert.match(job.if, /workflow_run\.conclusion == 'success'/u);
+  assert.deepEqual(job.permissions, { contents: "read", actions: "write" });
+  assert.equal(job.steps[0].with.ref, undefined);
+  assert.equal(job.steps[0].with["persist-credentials"], false);
+});
+
+void test("only fully superseded Rust dependency generations are pruned", () => {
+  const previous = {
+    id: 1,
+    ref: "refs/heads/master",
+    key: "v0-rust-release-host-Windows_NT-x64-40524fec-3e757b65",
+    version: "format",
+    size_in_bytes: 123,
+    created_at: "2026-12-21T20:00:00Z",
+    last_accessed_at: "2026-12-22T11:48:00Z",
+  };
+  const latest = {
+    ...previous,
+    id: 2,
+    key: previous.key.replace("3e757b65", "994680aa"),
+    created_at: "2026-12-22T12:13:00Z",
+    last_accessed_at: "2026-12-22T12:13:00Z",
+  };
+  const keep = [
+    { version: "other" },
+    { ref: "refs/pull/42/merge" },
+    { key: previous.key.replace("40524fec", "deadbeef") },
+    { key: previous.key.replace("x64", "arm64") },
+    { key: previous.key.replace("Windows_NT", "Linux") },
+    { key: previous.key.replace("v0-rust-release-host", "wsl-services-v2") },
+    { last_accessed_at: "2026-12-22T12:14:00Z" },
+    { created_at: latest.created_at },
+  ].map((extra, i) => ({ ...previous, id: i + 3, ...extra }));
+  assert.deepEqual(supersededRustCaches([latest, ...keep, previous]), [previous]);
+  assert.deepEqual(supersededRustCaches([previous, { ...latest, size_in_bytes: 0 }]), []);
 });
 
 void test("CI caches write only on master, destroyed/doomed merge groups cancel fast, and Android uses Google Maven mirror", async () => {
