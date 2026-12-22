@@ -469,6 +469,12 @@ fn projects_and_sessions_and_export_lifecycle() {
     );
     assert_eq!(added["created"], json!(true));
     let project_id = added["project"]["id"].as_str().expect("pid").to_owned();
+    let saved = fix
+        .db
+        .execute_op("read_project", &json!({ "id": project_id }))
+        .expect("saved project");
+    let path = saved["location"]["path"].as_str().expect("path");
+    assert!(!path.starts_with(r"\\?\"), "{path}");
 
     let listed = exec_ok(
         &fix.service,

@@ -399,6 +399,7 @@ mod status;
 mod sync;
 mod transfer;
 mod watcher;
+pub(crate) use watcher::strip_windows_verbatim;
 mod worktrees;
 
 use exec::*;
