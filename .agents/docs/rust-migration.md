@@ -1,5 +1,7 @@
 # Rust migration architecture contract
 
+> Historical record. Paths named below may no longer exist.
+
 This document defines the target boundaries and gates for a multi-year,
 incremental migration. It is not a description of a currently implemented
 Rust execution service. Phase 0 is substrate, security, and documentation;

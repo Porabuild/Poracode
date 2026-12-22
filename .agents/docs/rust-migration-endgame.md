@@ -1,5 +1,7 @@
 # Rust migration endgame — the finalized plan
 
+> Historical record. Paths named below may no longer exist.
+
 This document is the definitive close-out of the migration program started in
 [rust-migration.md](rust-migration.md). It records what the program actually
 delivered (with evidence pointers), binds the decisions the control-plane

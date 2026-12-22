@@ -1,5 +1,7 @@
 # Devin CLI Provider — Implementation Plan (Terminal + Structured Chat + Lifecycle)
 
+> Historical record. Paths named below may no longer exist.
+
 Status: implementation and qualification in progress against Devin 3000.11.3
 (2026-10-08). The earlier plan below is retained as a historical design record;
 its deferred scope and older version claims do not define the current request.
