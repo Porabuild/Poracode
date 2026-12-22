@@ -113,31 +113,20 @@ impl HostAdminService {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
 
-        let mut location = derive_location_from_path(input_path);
-        let loc_kind = location.get("kind").and_then(Value::as_str);
-        if matches!(loc_kind, Some("posix" | "windows")) {
-            let native_path = location
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(input_path);
-            if !Path::new(native_path).is_absolute() {
+        let location = derive_location_from_path(input_path);
+        if location["kind"] != "wsl" {
+            // The path is saved as given: the CLI matches the reply against the
+            // directory it asked for, so a link must not be replaced.
+            if !Path::new(input_path).is_absolute() {
                 return Err(
                     "Project paths must be absolute paths on this host. No project was registered."
                         .to_owned(),
                 );
             }
-            let canonical = fs::canonicalize(native_path)
-                .ok()
-                .filter(|path| path.is_dir())
-                .ok_or_else(|| {
+            if !Path::new(input_path).is_dir() {
+                return Err(
                     "Choose an existing directory on this host. No project was registered."
-                        .to_owned()
-                })?;
-            let canonical = strip_windows_verbatim(&canonical);
-            if let Some(obj) = location.as_object_mut() {
-                obj.insert(
-                    "path".to_owned(),
-                    json!(canonical.to_string_lossy().into_owned()),
+                        .to_owned(),
                 );
             }
         }
@@ -170,7 +159,8 @@ impl HostAdminService {
                         "location": location,
                         "createdAt": now_iso,
                     },
-                    "sortOrder": 0,
+                    // New projects sort above the existing ones.
+                    "sortOrder": -i64::try_from(current_unix_ms()).unwrap_or(0),
                 }),
             )
             .map_err(|err| err.message)?;

@@ -27,7 +27,6 @@ use uuid::Uuid;
 use crate::auth::{ALL_SCOPES, AuthError, AuthStore, OPERATOR_SCOPES, PairingOptions};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
-use crate::native_supervisor::git_workspace::strip_windows_verbatim;
 use crate::settings_authority::{SettingsAuthority, SettingsAuthorityError, SettingsWriteOptions};
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
