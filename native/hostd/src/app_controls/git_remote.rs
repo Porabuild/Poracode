@@ -19,10 +19,10 @@ impl AppControlsMcpServer {
             "git_sync" => Self::git_sync,
             _ => return None,
         };
-        Some(self.check_args(name, args).and_then(|()| {
-            positional(args, &["branch", "remote", "url"])?;
-            with_git_retry(name, false, || run(self, args, identity))
-        }))
+        Some(
+            positional(args, &["branch", "remote", "url"])
+                .and_then(|()| with_git_retry(name, false, || run(self, args, identity))),
+        )
     }
 
     fn git_repository(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {

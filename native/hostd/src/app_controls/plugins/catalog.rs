@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::{MAX_QUERY, Plugin, plugin_name};
-use crate::app_controls::arg_values::{choice, only, opt_int, opt_str};
+use crate::app_controls::arg_values::opt_str;
 use crate::app_controls::{AppControlsMcpServer, ToolSpec, req_str, tool};
 
 const DEFAULT_LIMIT: u64 = 40;
@@ -180,7 +180,6 @@ impl AppControlsMcpServer {
     }
 
     pub(super) fn list_plugin_catalogs(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["catalogId", "query", "offset", "limit"])?;
         let catalog_id = opt_str(args, "catalogId")?;
         let query = opt_str(args, "query")?.map(|query| query.trim().to_lowercase());
         if query
@@ -189,8 +188,8 @@ impl AppControlsMcpServer {
         {
             return Err(format!("query must be 1 to {MAX_QUERY} characters."));
         }
-        let offset = opt_int(args, "offset", 0, u64::MAX)?.unwrap_or(0);
-        let limit = opt_int(args, "limit", 1, MAX_LIMIT)?.unwrap_or(DEFAULT_LIMIT);
+        let offset = args["offset"].as_u64().unwrap_or(0);
+        let limit = args["limit"].as_u64().unwrap_or(DEFAULT_LIMIT);
         let result = self.plugin_catalog(json!({ "action": "list" }))?;
         let catalogs: Vec<&Value> = list(&result, "catalogs")
             .filter(|catalog| catalog_id.is_none_or(|id| catalog["id"] == id))
@@ -249,11 +248,7 @@ impl AppControlsMcpServer {
     }
 
     pub(super) fn manage_plugin_catalog(&self, args: &Value) -> Result<Value, String> {
-        only(
-            args,
-            &["action", "catalogId", "repository", "ref", "localPath"],
-        )?;
-        let action = choice(args, "action", &["add", "refresh", "remove"])?;
+        let action = req_str(args, "action")?;
         let catalog_id = opt_str(args, "catalogId")?;
         let repository = opt_str(args, "repository")?;
         let reference = opt_str(args, "ref")?;
@@ -311,7 +306,6 @@ impl AppControlsMcpServer {
     }
 
     pub(super) fn inspect_plugin_package(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["catalogId", "entryName"])?;
         let catalog_id = req_str(args, "catalogId")?;
         let entry_name = plugin_name(args, "entryName")?;
         let result = self.plugin_catalog(
@@ -330,15 +324,10 @@ impl AppControlsMcpServer {
     }
 
     pub(super) fn install_plugin(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["catalogId", "entryName", "action", "reviewDigest"])?;
         let catalog_id = req_str(args, "catalogId")?;
         let entry_name = plugin_name(args, "entryName")?;
         let digest = req_str(args, "reviewDigest")?;
-        let action = if args["action"].is_null() {
-            "install"
-        } else {
-            choice(args, "action", &["install", "update"])?
-        };
+        let action = args["action"].as_str().unwrap_or("install");
         let before = self.plugin_catalog(
             json!({ "action": "inspect", "catalogId": catalog_id, "entryName": entry_name }),
         )?;
@@ -398,7 +387,6 @@ impl AppControlsMcpServer {
     }
 
     pub(super) fn remove_plugin_package(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["pluginName"])?;
         let name = plugin_name(args, "pluginName")?;
         self.plugin_catalog(json!({ "action": "remove-package", "pluginName": name }))?;
         let saved = self.edit_installed_plugins(|installed| {

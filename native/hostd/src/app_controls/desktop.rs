@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::arg_values::{only, opt_choice, opt_int, opt_str, page};
-use super::{AppControlsMcpServer, ToolSpec, req_str, tool};
+use super::arg_values::page;
+use super::{AppControlsMcpServer, ToolSpec, tool};
 use crate::desktop_ipc::protocol::NativeRequestManager;
 use crate::desktop_ipc::service_rpc::EmbeddedServiceSupport;
 
@@ -82,7 +82,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 json!({
                     "port": port,
                     "address": text,
-                    "pid": { "type": "integer", "minimum": 5 },
+                    "pid": { "type": "integer", "minimum": 5, "maximum": u32::MAX },
                     "processStartedAt": text,
                 }),
             ),
@@ -114,7 +114,7 @@ impl AppControlsMcpServer {
 
     pub(super) fn desktop_tool(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
         Some(match name {
-            "check_for_update" => self.check_for_update(args),
+            "check_for_update" => self.check_for_update(),
             "list_local_ports" => self.list_local_ports(args),
             "open_local_port" => self.open_local_port(args),
             "close_local_port" => self.close_local_port(args),
@@ -122,8 +122,7 @@ impl AppControlsMcpServer {
         })
     }
 
-    fn check_for_update(&self, args: &Value) -> Result<Value, String> {
-        only(args, &[])?;
+    fn check_for_update(&self) -> Result<Value, String> {
         let Some(desktop) = &self.desktop else {
             return Ok(json!({
                 "supported": false,
@@ -150,8 +149,7 @@ impl AppControlsMcpServer {
     }
 
     fn list_local_ports(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["port", "offset", "limit"])?;
-        let port = opt_int(args, "port", 1, 65_535)?;
+        let port = args["port"].as_u64();
         let result = self.local_ports(json!({ "action": "list" }))?;
         let rows = result["ports"]
             .as_array()
@@ -164,33 +162,25 @@ impl AppControlsMcpServer {
     }
 
     fn open_local_port(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["port", "address", "target"])?;
         self.local_ports(json!({
             "action": "open",
-            "port": required_port(args)?,
-            "address": req_str(args, "address")?,
-            "target": opt_choice(args, "target", &PORT_TARGETS)?.unwrap_or("app"),
+            "port": args["port"],
+            "address": args["address"],
+            "target": args["target"].as_str().unwrap_or("app"),
         }))
     }
 
     fn close_local_port(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["port", "address", "pid", "processStartedAt"])?;
-        let pid = opt_int(args, "pid", 5, u64::from(u32::MAX))?.ok_or("pid is required")?;
-        let started = opt_str(args, "processStartedAt")?.ok_or("processStartedAt is required")?;
         let result = self.local_ports(json!({
             "action": "close",
-            "port": required_port(args)?,
-            "address": req_str(args, "address")?,
-            "pid": pid,
-            "processStartedAt": started,
+            "port": args["port"],
+            "address": args["address"],
+            "pid": args["pid"],
+            "processStartedAt": args["processStartedAt"],
         }))?;
         let closed = result["closed"]
             .as_bool()
             .ok_or("The desktop did not confirm a close result.")?;
         Ok(json!({ "closed": closed }))
     }
-}
-
-fn required_port(args: &Value) -> Result<u64, String> {
-    opt_int(args, "port", 1, 65_535)?.ok_or_else(|| "port is required".to_owned())
 }

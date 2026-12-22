@@ -1,6 +1,5 @@
 //! `pr_watch`, through the same commands the PR Watch panel uses.
 
-use super::args::check_args;
 use super::*;
 
 const UNAVAILABLE: &str = "This host cannot manage PR watches.";
@@ -71,11 +70,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 
 impl AppControlsMcpServer {
     pub(super) fn pr_watch_tool(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
-        let spec = &self.tools[*self.tools_by_name.get(name)?];
-        (spec.name == "pr_watch").then(|| {
-            check_args(&spec.input_schema, args)?;
-            self.manage_pr_watch(args)
-        })
+        (name == "pr_watch").then(|| self.manage_pr_watch(args))
     }
 
     fn pr_watch_host(&self) -> Result<Arc<crate::durable::DurableServices>, String> {

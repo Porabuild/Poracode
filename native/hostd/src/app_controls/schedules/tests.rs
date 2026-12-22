@@ -29,9 +29,7 @@ fn mcp() -> (
 }
 
 fn call(server: &AppControlsMcpServer, name: &str, args: Value) -> Result<Value, String> {
-    server
-        .schedule_tool(name, &args, &McpThreadIdentity::default())
-        .expect("schedule tool")
+    server.dispatch_tool(name, &args, &McpThreadIdentity::default())
 }
 
 #[test]
@@ -86,9 +84,13 @@ fn mistyped_and_unsupported_input_is_reported() {
     let unknown = call(
         &server,
         "create_schedule",
-        json!({ "name": "n", "prompt": "p", "schedule": "daily" }),
+        json!({ "name": "n", "prompt": "p", "schedule": "daily",
+                "recurrence": { "kind": "hourly", "minute": 1 } }),
     );
-    assert_eq!(unknown, Err("Unknown schedule field: schedule".to_owned()));
+    assert_eq!(
+        unknown,
+        Err("arguments.schedule is not a recognized argument.".to_owned())
+    );
     let no_defaults = call(
         &server,
         "create_schedule",

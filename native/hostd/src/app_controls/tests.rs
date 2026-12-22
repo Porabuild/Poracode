@@ -617,7 +617,8 @@ fn mcp_rejects_process_launch_overrides() {
     let reply = mcp
         .handle_jsonrpc_message(
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":"create_thread","arguments":{"commandOverride":"sh"}}}),
+                "params":{"name":"create_thread","arguments":{
+                    "projectId":"project","prompt":"go","commandOverride":"sh"}}}),
             &McpThreadIdentity::default(),
         )
         .expect("tool reply");
@@ -626,7 +627,7 @@ fn mcp_rejects_process_launch_overrides() {
         reply["result"]["content"][0]["text"]
             .as_str()
             .expect("error text")
-            .contains("Process launch overrides")
+            .contains("arguments.commandOverride is not a recognized argument")
     );
 }
 

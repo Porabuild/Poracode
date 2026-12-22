@@ -1,17 +1,7 @@
-//! Reads single argument values for the tool groups.
+//! Reads argument values for the tool groups. `args.rs` has already held them
+//! to the tool's schema.
 
 use serde_json::{Value, json};
-
-/// Refuses arguments a tool does not take.
-pub(super) fn only(args: &Value, allowed: &[&str]) -> Result<(), String> {
-    let unknown = args
-        .as_object()
-        .and_then(|args| args.keys().find(|key| !allowed.contains(&key.as_str())));
-    match unknown {
-        Some(key) => Err(format!("Unknown argument: {key}")),
-        None => Ok(()),
-    }
-}
 
 /// An absent or null argument is `None`.
 pub(super) fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
@@ -22,39 +12,9 @@ pub(super) fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>,
     }
 }
 
-pub(super) fn opt_choice<'a>(
-    args: &'a Value,
-    key: &str,
-    choices: &[&str],
-) -> Result<Option<&'a str>, String> {
-    let value = opt_str(args, key)?;
-    if value.is_some_and(|value| !choices.contains(&value)) {
-        return Err(format!("{key} must be one of: {}.", choices.join(", ")));
-    }
-    Ok(value)
-}
-
-pub(super) fn choice<'a>(args: &'a Value, key: &str, choices: &[&str]) -> Result<&'a str, String> {
-    opt_choice(args, key, choices)?.ok_or_else(|| format!("{key} is required"))
-}
-
-pub(super) fn opt_bool(args: &Value, key: &str) -> Result<Option<bool>, String> {
-    match &args[key] {
-        Value::Null => Ok(None),
-        Value::Bool(flag) => Ok(Some(*flag)),
-        _ => Err(format!("{key} must be a boolean.")),
-    }
-}
-
-pub(super) fn opt_int(args: &Value, key: &str, min: u64, max: u64) -> Result<Option<u64>, String> {
-    match &args[key] {
-        Value::Null => Ok(None),
-        value => value
-            .as_u64()
-            .filter(|number| (min..=max).contains(number))
-            .map(Some)
-            .ok_or_else(|| format!("{key} must be an integer between {min} and {max}.")),
-    }
+/// An argument the tool cannot run without.
+pub(super) fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    opt_str(args, key)?.ok_or_else(|| format!("{key} is required"))
 }
 
 /// One page of `rows` under `key`, chosen by the `offset` and `limit` arguments.
@@ -64,8 +24,8 @@ pub(super) fn page(
     rows: Vec<Value>,
     default_limit: u64,
 ) -> Result<Value, String> {
-    let offset = opt_int(args, "offset", 0, u64::from(u32::MAX))?.unwrap_or(0);
-    let limit = opt_int(args, "limit", 1, 200)?.unwrap_or(default_limit);
+    let offset = args["offset"].as_u64().unwrap_or(0);
+    let limit = args["limit"].as_u64().unwrap_or(default_limit);
     let count = rows.len();
     let offset = usize::try_from(offset).unwrap_or(usize::MAX);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);

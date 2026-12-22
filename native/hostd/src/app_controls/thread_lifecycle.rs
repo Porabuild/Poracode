@@ -27,10 +27,7 @@ impl AppControlsMcpServer {
             "import_session" => Self::import_session,
             _ => return None,
         };
-        Some(
-            self.check_args(name, args)
-                .and_then(|()| run(self, args, identity)),
-        )
+        Some(run(self, args, identity))
     }
 
     fn fork_thread(&self, args: &Value, _: &McpThreadIdentity) -> Result<Value, String> {

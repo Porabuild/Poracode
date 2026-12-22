@@ -30,7 +30,7 @@ impl AppControlsMcpServer {
             "remove_workspace" => Self::remove_workspace,
             _ => return None,
         };
-        Some(self.check_args(name, args).and_then(|()| run(self, args)))
+        Some(run(self, args))
     }
 
     fn list_workspaces(&self, _: &Value) -> Result<Value, String> {

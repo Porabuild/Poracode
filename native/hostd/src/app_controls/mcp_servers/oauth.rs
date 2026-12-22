@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{Scope, summary};
-use crate::app_controls::arg_values::{choice, opt_int, opt_str};
+use crate::app_controls::arg_values::opt_str;
 use crate::app_controls::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, tool};
 
 /// Stays under common MCP client tool timeouts; a flow itself lasts 5 minutes.
@@ -73,12 +73,8 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
-        let action = if args["action"].is_null() {
-            "begin"
-        } else {
-            choice(args, "action", &["begin", "wait", "sign-out"])?
-        };
-        let wait = opt_int(args, "waitSeconds", 1, MAX_WAIT_SECONDS)?;
+        let action = args["action"].as_str().unwrap_or("begin");
+        let wait = args["waitSeconds"].as_u64();
         let scope = self.scope_arg(args, identity)?;
         if action == "wait" {
             let flow_id = opt_str(args, "flowId")?

@@ -21,7 +21,7 @@ impl AppControlsMcpServer {
             "set_project_draft_config" => Self::set_project_draft_config,
             _ => return None,
         };
-        Some(self.check_args(name, args).and_then(|()| run(self, args)))
+        Some(run(self, args))
     }
 
     /// Applies one edit per `operationKey`: a retry gets the first answer

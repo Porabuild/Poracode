@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{Scope, check_name, parse, summary};
-use crate::app_controls::arg_values::{only, opt_choice, opt_str};
+use crate::app_controls::arg_values::opt_str;
 use crate::app_controls::{
     AppControlsMcpServer, McpThreadIdentity, ToolSpec, redact_mcp_server, req_str, tool,
 };
@@ -83,7 +83,7 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Vec<Value>, String> {
-        let source = opt_choice(args, "sourceScope", &SOURCES)?.unwrap_or("user");
+        let source = args["sourceScope"].as_str().unwrap_or("user");
         let project_id = opt_str(args, "sourceProjectId")?;
         let payload = if source == "user" {
             if project_id.is_some() {
@@ -119,7 +119,6 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
-        only(args, &["sourceScope", "sourceProjectId"])?;
         let mut groups = self.external_mcp_groups(args, identity)?;
         for group in &mut groups {
             if let Some(servers) = group["servers"].as_array_mut() {
@@ -136,18 +135,6 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
-        only(
-            args,
-            &[
-                "sourceScope",
-                "sourceProjectId",
-                "candidateId",
-                "reviewDigest",
-                "name",
-                "scope",
-                "projectId",
-            ],
-        )?;
         let id = req_str(args, "candidateId")?;
         let digest = req_str(args, "reviewDigest")?;
         let name = opt_str(args, "name")?;

@@ -34,13 +34,7 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Option<Result<Value, String>> {
-        (name == "create_thread").then(|| {
-            if crate::http_v3::has_untrusted_launch_overrides("startThread", args) {
-                return Err("Process launch overrides are not allowed.".to_owned());
-            }
-            self.check_args(name, args)
-                .and_then(|()| self.create_thread(args, identity))
-        })
+        (name == "create_thread").then(|| self.create_thread(args, identity))
     }
 
     fn create_thread(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {

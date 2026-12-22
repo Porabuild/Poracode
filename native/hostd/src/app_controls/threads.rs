@@ -46,10 +46,7 @@ impl AppControlsMcpServer {
             "read_terminal" => Self::read_terminal,
             _ => return None,
         };
-        Some(
-            self.check_args(name, args)
-                .and_then(|()| run(self, args, identity)),
-        )
+        Some(run(self, args, identity))
     }
 
     fn get_current_thread(

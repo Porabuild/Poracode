@@ -13,10 +13,7 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Option<Result<Value, String>> {
-        (name == "manage_terminal").then(|| {
-            self.check_args(name, args)
-                .and_then(|()| self.manage_terminal(args, identity))
-        })
+        (name == "manage_terminal").then(|| self.manage_terminal(args, identity))
     }
 
     fn manage_terminal(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {

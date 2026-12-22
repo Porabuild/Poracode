@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use self::state::Plugin;
 pub(super) use self::state::merged_overrides;
-use super::arg_values::{choice, only, opt_bool, opt_str};
+use super::arg_values::opt_str;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
 use crate::native_supervisor::skills_plugins::is_valid_plugin_name;
@@ -157,7 +157,6 @@ impl AppControlsMcpServer {
     }
 
     fn list_plugins(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
-        only(args, &["projectId", "query"])?;
         let query = opt_str(args, "query")?.map(|query| query.trim().to_lowercase());
         if query
             .as_ref()
@@ -196,23 +195,9 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
-        only(
-            args,
-            &[
-                "pluginName",
-                "projectId",
-                "enabled",
-                "target",
-                "contributionId",
-            ],
-        )?;
         let name = plugin_name(args, "pluginName")?;
-        let enabled = opt_bool(args, "enabled")?.ok_or_else(|| "enabled is required".to_owned())?;
-        let target = if args["target"].is_null() {
-            "plugin"
-        } else {
-            choice(args, "target", &["plugin", "skill", "mcp-server"])?
-        };
+        let enabled = args["enabled"] == true;
+        let target = args["target"].as_str().unwrap_or("plugin");
         let contribution = opt_str(args, "contributionId")?;
         let project_id = opt_str(args, "projectId")?;
         // Without projectId the switch is resolved against host packages only.

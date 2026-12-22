@@ -19,8 +19,7 @@ impl AppControlsMcpServer {
             _ => return None,
         };
         Some(
-            self.check_args(name, args)
-                .and_then(|()| positional(args, &["branch", "baseBranch"]))
+            positional(args, &["branch", "baseBranch"])
                 .and_then(|()| self.generate_git_text(method, args, identity)),
         )
     }

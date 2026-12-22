@@ -6,7 +6,7 @@ mod tests;
 
 use serde_json::{Map, Value, json};
 
-use super::arg_values::{choice, only, opt_str, page};
+use super::arg_values::{opt_str, page};
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 
 const ACTIONS: [&str; 7] = [
@@ -88,7 +88,7 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
-        match choice(args, "action", &ACTIONS)? {
+        match req_str(args, "action")? {
             "registry" => {
                 only(args, &["action", "query", "offset", "limit"])?;
                 let query = opt_str(args, "query")?.map(|query| query.trim().to_lowercase());
@@ -168,6 +168,17 @@ impl AppControlsMcpServer {
             Value::Object(installed) => Ok(installed),
             _ => Ok(Map::new()),
         }
+    }
+}
+
+/// The schema lists the arguments of every action; each takes only its own.
+fn only(args: &Value, allowed: &[&str]) -> Result<(), String> {
+    let unknown = args
+        .as_object()
+        .and_then(|args| args.keys().find(|key| !allowed.contains(&key.as_str())));
+    match unknown {
+        Some(key) => Err(format!("Unknown argument: {key}")),
+        None => Ok(()),
     }
 }
 

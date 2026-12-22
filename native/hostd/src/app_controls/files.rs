@@ -26,10 +26,10 @@ impl AppControlsMcpServer {
             "manage_project_file" => Self::manage_project_file,
             _ => return None,
         };
-        Some(self.check_args(name, args).and_then(|()| {
-            let checkout = self.checkout(args, identity)?;
-            run(self, args, &checkout)
-        }))
+        Some(
+            self.checkout(args, identity)
+                .and_then(|checkout| run(self, args, &checkout)),
+        )
     }
 
     fn list_project_files(&self, args: &Value, checkout: &Checkout) -> Result<Value, String> {

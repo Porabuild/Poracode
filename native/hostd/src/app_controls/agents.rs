@@ -6,7 +6,7 @@ mod tests;
 
 use serde_json::{Map, Value, json};
 
-use super::arg_values::{only, opt_bool, opt_choice, opt_str};
+use super::arg_values::opt_str;
 use super::{AppControlsMcpServer, ToolSpec, tool};
 
 const PRESENTATIONS: [&str; 2] = ["terminal", "gui"];
@@ -91,23 +91,11 @@ impl AppControlsMcpServer {
     }
 
     fn list_installed_agents(&self, args: &Value) -> Result<Value, String> {
-        only(
-            args,
-            &[
-                "refresh",
-                "projectId",
-                "agentKind",
-                "includeComposerOptions",
-                "presentationMode",
-                "runtimeVariant",
-            ],
-        )?;
-        let refresh = opt_bool(args, "refresh")?.unwrap_or(false);
-        let presentation = opt_choice(args, "presentationMode", &PRESENTATIONS)?;
+        let refresh = args["refresh"] == true;
+        let presentation = args["presentationMode"].as_str();
         let variant = opt_str(args, "runtimeVariant")?;
-        let composer_options = opt_bool(args, "includeComposerOptions")?.unwrap_or(false)
-            || presentation.is_some()
-            || variant.is_some();
+        let composer_options =
+            args["includeComposerOptions"] == true || presentation.is_some() || variant.is_some();
         let query = Query {
             kind: opt_str(args, "agentKind")?,
             presentation,

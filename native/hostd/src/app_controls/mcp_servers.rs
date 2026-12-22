@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 pub(super) use self::oauth::OauthWaits;
-use super::arg_values::{opt_bool, opt_choice, opt_str};
+use super::arg_values::opt_str;
 use super::{
     AppControlsMcpServer, McpThreadIdentity, ToolSpec, contains_mcp_redaction, redact_mcp_server,
     req_str, restore_redacted_mcp_transport, tool,
@@ -260,8 +260,11 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Option<Scope>, String> {
-        let scope = opt_choice(args, "scope", &["global", "project"])?;
-        self.named_scope(scope, opt_str(args, "projectId")?, identity)
+        self.named_scope(
+            args["scope"].as_str(),
+            opt_str(args, "projectId")?,
+            identity,
+        )
     }
 
     fn mcp_servers_in(&self, scope: &Scope) -> Result<Vec<Value>, String> {
@@ -432,7 +435,6 @@ impl AppControlsMcpServer {
 
     fn add_mcp_server(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
         let scope = self.scope_arg(args, identity)?.unwrap_or(Scope::Global);
-        opt_bool(args, "reloadCallingThread")?;
         let mut candidate = args["server"]
             .as_object()
             .cloned()
@@ -500,7 +502,6 @@ impl AppControlsMcpServer {
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
         let id = req_str(args, "id")?;
-        opt_bool(args, "reloadCallingThread")?;
         let patch = args["patch"]
             .as_object()
             .ok_or_else(|| "patch must be an object.".to_owned())?;
@@ -566,7 +567,6 @@ impl AppControlsMcpServer {
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
         let id = req_str(args, "id")?;
-        opt_bool(args, "reloadCallingThread")?;
         let explicit = self.scope_arg(args, identity)?;
         let (_, scope) = self.locate_mcp_server(id, explicit, identity)?;
         self.edit_mcp_servers(&scope, |mut servers| {
@@ -587,13 +587,11 @@ impl AppControlsMcpServer {
 
     fn move_mcp_server(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
         let id = req_str(args, "id")?;
-        opt_bool(args, "reloadCallingThread")?;
-        req_str(args, "scope")?;
         let destination = self
             .scope_arg(args, identity)?
             .ok_or_else(|| "scope is required".to_owned())?;
         let from = self.named_scope(
-            opt_choice(args, "fromScope", &["global", "project"])?,
+            args["fromScope"].as_str(),
             opt_str(args, "fromProjectId")?,
             identity,
         )?;

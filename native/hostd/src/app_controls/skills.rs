@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use super::arg_values::{choice, only, opt_bool, opt_choice, opt_int, opt_str};
+use super::arg_values::opt_str;
 use super::plugins::merged_overrides;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
@@ -208,7 +208,7 @@ impl AppControlsMcpServer {
     }
 
     fn skill_destination(&self, args: &Value) -> Result<Map<String, Value>, String> {
-        let scope = choice(args, "destinationScope", &SCOPES)?;
+        let scope = args["destinationScope"].as_str().unwrap_or_default();
         let project_id = opt_str(args, "projectId")?;
         if scope == "project" && project_id.is_none() {
             return Err(
@@ -217,13 +217,10 @@ impl AppControlsMcpServer {
         }
         let mut payload = self.writable_skill_location(project_id)?;
         payload.insert("destinationScope".to_owned(), json!(scope));
-        if let Some(availability) = opt_choice(args, "availability", &AVAILABILITY)? {
+        if let Some(availability) = args["availability"].as_str() {
             payload.insert("availability".to_owned(), json!(availability));
         }
-        payload.insert(
-            "replace".to_owned(),
-            json!(opt_bool(args, "replace")?.unwrap_or(false)),
-        );
+        payload.insert("replace".to_owned(), json!(args["replace"] == true));
         Ok(payload)
     }
 
@@ -313,7 +310,7 @@ impl AppControlsMcpServer {
 
     fn set_skill_enabled(&self, args: &Value) -> Result<Value, String> {
         let path = req_str(args, "absolutePath")?;
-        let enabled = opt_bool(args, "enabled")?.ok_or_else(|| "enabled is required".to_owned())?;
+        let enabled = args["enabled"] == true;
         let mut payload = self.skill_location(opt_str(args, "projectId")?)?;
         payload.insert("absolutePath".to_owned(), json!(path));
         payload.insert("enabled".to_owned(), json!(enabled));
@@ -322,19 +319,14 @@ impl AppControlsMcpServer {
     }
 
     fn list_skill_marketplace(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["marketplace", "query", "sort", "limit"])?;
         let mut payload = json!({
-            "marketplace": choice(args, "marketplace", &MARKETPLACES)?,
-            "sort": opt_choice(args, "sort", &SORTS)?.unwrap_or("rank"),
+            "marketplace": args["marketplace"],
+            "sort": args["sort"].as_str().unwrap_or("rank"),
         });
-        match &args["query"] {
-            Value::Null => {}
-            Value::String(query) if query.trim().chars().count() <= 200 => {
-                payload["query"] = json!(query.trim());
-            }
-            _ => return Err("query must be a string of at most 200 characters.".to_owned()),
+        if let Some(query) = args["query"].as_str() {
+            payload["query"] = json!(query.trim());
         }
-        let limit = opt_int(args, "limit", 1, MAX_LIMIT)?.unwrap_or(DEFAULT_LIMIT);
+        let limit = args["limit"].as_u64().unwrap_or(DEFAULT_LIMIT);
         let mut result = self.call_supervisor("listSkillMarketplace", payload)?;
         if let Some(skills) = result["skills"].as_array_mut() {
             skills.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
@@ -343,44 +335,19 @@ impl AppControlsMcpServer {
     }
 
     fn install_marketplace_skill(&self, args: &Value) -> Result<Value, String> {
-        only(
-            args,
-            &[
-                "marketplace",
-                "marketplaceSkillId",
-                "destinationScope",
-                "availability",
-                "replace",
-                "projectId",
-            ],
-        )?;
-        let marketplace = choice(args, "marketplace", &MARKETPLACES)?;
         let skill_id = req_str(args, "marketplaceSkillId")?;
         let mut payload = self.skill_destination(args)?;
-        payload.insert("marketplace".to_owned(), json!(marketplace));
+        payload.insert("marketplace".to_owned(), args["marketplace"].clone());
         payload.insert("marketplaceSkillId".to_owned(), json!(skill_id));
         self.call_supervisor("installMarketplaceSkill", Value::Object(payload))
     }
 
     fn import_skill(&self, args: &Value) -> Result<Value, String> {
-        only(
-            args,
-            &[
-                "sourcePath",
-                "destinationScope",
-                "availability",
-                "mode",
-                "replace",
-                "projectId",
-                "sourceProjectId",
-            ],
-        )?;
         let source_path = req_str(args, "sourcePath")?;
-        let mode = choice(args, "mode", &MODES)?;
         let source = self.writable_skill_location(opt_str(args, "sourceProjectId")?)?;
         let mut item = self.skill_destination(args)?;
         item.insert("sourcePath".to_owned(), json!(source_path));
-        item.insert("mode".to_owned(), json!(mode));
+        item.insert("mode".to_owned(), args["mode"].clone());
         for (from, to) in [
             ("projectLocation", "sourceProjectLocation"),
             ("wslDistro", "sourceWslDistro"),
@@ -393,7 +360,6 @@ impl AppControlsMcpServer {
     }
 
     fn remove_skill(&self, args: &Value) -> Result<Value, String> {
-        only(args, &["skillId", "projectId"])?;
         let id = req_str(args, "skillId")?;
         let scope = self.writable_skill_location(opt_str(args, "projectId")?)?;
         let scanned = self.call_supervisor("scanSkills", Value::Object(scope.clone()))?;

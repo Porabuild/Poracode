@@ -17,10 +17,10 @@ impl AppControlsMcpServer {
             "merge_worktree" => Self::merge_worktree,
             _ => return None,
         };
-        Some(self.check_args(name, args).and_then(|()| {
-            positional(args, &["branch", "startPoint", "sourceBranch"])?;
-            with_git_retry(name, name == "list_worktrees", || run(self, args))
-        }))
+        Some(
+            positional(args, &["branch", "startPoint", "sourceBranch"])
+                .and_then(|()| with_git_retry(name, name == "list_worktrees", || run(self, args))),
+        )
     }
 
     fn list_worktrees(&self, args: &Value) -> Result<Value, String> {

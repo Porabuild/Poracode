@@ -32,10 +32,9 @@ impl AppControlsMcpServer {
         };
         // Reads and staging can run again after a busy Git queue refused a step.
         let repeatable = !matches!(name, "git_commit" | "git_discard");
-        Some(
-            self.check_args(name, args)
-                .and_then(|()| with_git_retry(name, repeatable, || run(self, args, identity))),
-        )
+        Some(with_git_retry(name, repeatable, || {
+            run(self, args, identity)
+        }))
     }
 
     fn git_status(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {

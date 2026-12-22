@@ -4,47 +4,23 @@
 use serde_json::{Value, json};
 
 use super::AppControlsMcpServer;
+use super::arg_values::opt_str;
 
 const FILE_RESULTS: usize = 50;
-const SCOPES: [&str; 5] = ["threads", "messages", "projects", "files", "all"];
 
 impl AppControlsMcpServer {
     pub(super) fn search_tool(&self, args: &Value) -> Result<Value, String> {
-        let object = args
-            .as_object()
-            .ok_or_else(|| "Expected an object.".to_owned())?;
-        if let Some(key) = object.keys().find(|key| {
-            !["query", "scope", "projectId", "cursor", "includeArchived"].contains(&key.as_str())
-        }) {
-            return Err(format!("Unrecognized key: {key}"));
-        }
-        let text = |key: &str| match &args[key] {
-            Value::Null => Ok(None),
-            value => value
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .map(Some)
-                .ok_or_else(|| format!("{key} must be a non-empty string.")),
-        };
-        let query = text("query")?.map(str::trim).unwrap_or("");
+        let query = args["query"].as_str().unwrap_or("").trim();
         if query.is_empty() || query.encode_utf16().count() > 500 {
             return Err("query must be between 1 and 500 characters.".to_owned());
         }
-        let scope = text("scope")?;
-        if scope.is_some_and(|scope| !SCOPES.contains(&scope)) {
-            return Err(format!("scope must be one of: {}", SCOPES.join(", ")));
-        }
-        let project_id = text("projectId")?;
-        let cursor = text("cursor")?;
+        let scope = args["scope"].as_str();
+        let project_id = opt_str(args, "projectId")?;
+        let cursor = opt_str(args, "cursor")?;
         if cursor.is_some() && !matches!(scope, None | Some("messages" | "all")) {
             return Err("Search cursors require scope 'messages' or 'all'.".to_owned());
         }
-        let include_archived = match &args["includeArchived"] {
-            Value::Null => true,
-            value => value
-                .as_bool()
-                .ok_or_else(|| "includeArchived must be a boolean.".to_owned())?,
-        };
+        let include_archived = args["includeArchived"] != false;
         // A cursor continues the message page without repeating other results.
         let scope = if cursor.is_some() {
             "messages"

@@ -16,10 +16,7 @@ impl AppControlsMcpServer {
         name: &str,
         args: &Value,
     ) -> Option<Result<Value, String>> {
-        (name == "manage_experiment").then(|| {
-            self.check_args(name, args)
-                .and_then(|()| self.manage_experiment(args))
-        })
+        (name == "manage_experiment").then(|| self.manage_experiment(args))
     }
 
     fn manage_experiment(&self, args: &Value) -> Result<Value, String> {

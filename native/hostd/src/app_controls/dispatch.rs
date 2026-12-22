@@ -149,6 +149,18 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
+        // Both come before the check: review tools fill in the caller's
+        // project first and then check the result themselves, and a paired
+        // host's thread takes the relay's arguments, not this schema's.
+        if let Some(result) = self.review_tool(name, args, identity) {
+            return result;
+        }
+        if name == "read_thread_history"
+            && let Some(result) = self.cross_host_read(args, identity)
+        {
+            return result;
+        }
+        self.check_args(name, args)?;
         if let Some(result) = self.thread_tool(name, args, identity) {
             return result;
         }
@@ -213,9 +225,6 @@ impl AppControlsMcpServer {
             return result;
         }
         if let Some(result) = self.memory_tool(name, args, identity) {
-            return result;
-        }
-        if let Some(result) = self.review_tool(name, args, identity) {
             return result;
         }
         if let Some(result) = self.pr_watch_tool(name, args) {
@@ -323,13 +332,6 @@ impl AppControlsMcpServer {
         )
         .map_err(|e| e.to_string())
     }
-}
-
-pub(super) fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("{key} is required"))
 }
 
 fn unknown_section(section: &str, settings: &Value) -> String {
