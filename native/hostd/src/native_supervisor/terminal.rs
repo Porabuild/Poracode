@@ -1747,12 +1747,10 @@ impl TerminalAndCoreService {
         if !url.starts_with("https://") && !url.starts_with("http://") {
             return Ok(json!({ "title": Value::Null, "description": Value::Null }));
         }
-        let html_result = fetch_link_preview_html(url);
-        let Ok(fetched) = html_result else {
+        let Ok(html) = crate::managed_supervisor::link_preview::fetch_blocking(url) else {
             return Ok(json!({ "title": Value::Null, "description": Value::Null }));
         };
-        let html = fetched.get("html").and_then(Value::as_str).unwrap_or("");
-        let (title, description) = parse_link_metadata(html);
+        let (title, description) = parse_link_metadata(&html);
         Ok(json!({ "title": title, "description": description }))
     }
 
@@ -2275,30 +2273,6 @@ fn decode_utf16le_base64(b64: &str) -> Option<String> {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     Some(String::from_utf16_lossy(&units))
-}
-
-fn fetch_link_preview_html(url: &str) -> Result<Value, String> {
-    let (_tx, rx) = tokio::sync::watch::channel(());
-    if tokio::runtime::Handle::try_current().is_ok() {
-        let url_owned = url.to_owned();
-        let join = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| format!("Failed to build link preview runtime: {e}"))?;
-            let _guard = rt.enter();
-            crate::managed_supervisor::link_preview::fetch(&url_owned, rx)
-        });
-        join.join()
-            .map_err(|_| "Link preview worker thread failed".to_owned())?
-    } else {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("Failed to build link preview runtime: {e}"))?;
-        let _guard = rt.enter();
-        crate::managed_supervisor::link_preview::fetch(url, rx)
-    }
 }
 
 /// Extract `og:title` / `<title>` and `og:description` / `description` from HTML.
