@@ -375,10 +375,19 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         cwd: &str,
         mcp_servers: &[McpServer],
         resume_session_id: Option<&str>,
+        check: Option<acp_errors::SignInCheck>,
         handler: &mut dyn AcpClientHandler,
     ) -> Result<SessionOpenOutcome, String> {
         if let Some(sid) = resume_session_id {
             let mut ignore = |_: &SessionUpdate| {};
+            let failed = |error: AcpClientError| {
+                let found = acp_errors::failure(&error, check);
+                if found.auth_required {
+                    found.message
+                } else {
+                    acp_errors::resume_failure(&error)
+                }
+            };
             return if init
                 .agent_capabilities
                 .session_capabilities
@@ -387,25 +396,31 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                 match self {
                     Self::Generic(c) => c
                         .session_resume_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(failed),
                     Self::Antigravity(c) => c
                         .resume_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|e| match e {
+                            AntigravityClientError::Acp(e) => failed(e),
+                            other => other.to_string(),
+                        }),
                     Self::Grok(c) => c
                         .resume_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|GrokClientError::Acp(e)| failed(e)),
                 }
             } else {
                 match self {
                     Self::Generic(c) => c
                         .session_load_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(failed),
                     Self::Antigravity(c) => c
                         .load_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|e| match e {
+                            AntigravityClientError::Acp(e) => failed(e),
+                            other => other.to_string(),
+                        }),
                     Self::Grok(c) => c
                         .load_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|GrokClientError::Acp(e)| failed(e)),
                 }
             };
         }
@@ -416,7 +431,7 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         };
         client
             .session_new_outcome(cwd, mcp_servers)
-            .map_err(|e| e.to_string())
+            .map_err(|e| acp_errors::failure(&e, check).message)
     }
 
     pub(super) fn sync_selection(
@@ -747,6 +762,8 @@ pub(super) fn open_acp_session(
         .inspect_err(|_| {
             let _ = writer_for_handle.close();
         })?;
+    let sign_in_check =
+        acp_profiles::sign_in_check(manifest.map_or(&config.provider_id, |m| &m.id));
     let requested_mcp: Vec<_> = config.mcp_servers.iter().chain(user_mcp.iter()).collect();
     let advertised = &init.agent_capabilities.mcp_capabilities;
     let (opened, sent_mcp) = mcp_delivery::open_with_servers(
@@ -760,6 +777,7 @@ pub(super) fn open_acp_session(
                 &config.cwd,
                 servers,
                 config.resume_session_id.as_deref(),
+                sign_in_check,
                 &mut handler,
             )
         },
@@ -1070,8 +1088,13 @@ pub(super) fn open_acp_session(
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
-                                let message = err.to_string();
-                                mapper.emit_error(worker_sink.as_ref(), &message);
+                                let failure = acp_errors::failure(&err, sign_in_check);
+                                let message = failure.message;
+                                if failure.auth_required {
+                                    mapper.emit_auth_error(worker_sink.as_ref(), &message);
+                                } else {
+                                    mapper.emit_error(worker_sink.as_ref(), &message);
+                                }
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
                                     &turn_id,

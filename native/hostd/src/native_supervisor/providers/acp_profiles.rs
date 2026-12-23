@@ -1,6 +1,7 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
 use super::acp_config_options::FastBinding;
+use super::acp_errors::SignInCheck;
 use super::acp_modes::{ModeProfile, STANDARD};
 use super::acp_steering::SteeringProfile;
 use super::mcp_delivery::McpAssumption;
@@ -45,6 +46,13 @@ pub(super) fn fast_binding(provider_id: &str) -> Option<FastBinding> {
             disabled: "false",
             enabled: "true",
         }),
+        _ => None,
+    }
+}
+
+pub(super) fn sign_in_check(provider_id: &str) -> Option<SignInCheck> {
+    match provider_id {
+        "gemini" => Some(super::gemini_acp::rejected_sign_in),
         _ => None,
     }
 }

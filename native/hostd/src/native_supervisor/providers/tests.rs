@@ -232,7 +232,7 @@ fn acp_explicit_resume_failure_never_creates_a_new_session() {
             AcpBackend::Generic(AcpClient::new(std::io::Cursor::new(response), Vec::new()));
         assert!(
             backend
-                .open_or_resume_session(&init, "/workspace", &[], Some("old"), &mut Handler)
+                .open_or_resume_session(&init, "/workspace", &[], Some("old"), None, &mut Handler)
                 .is_err()
         );
         let AcpBackend::Generic(client) = backend else {
@@ -2252,6 +2252,7 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
 
 mod codex_app_server;
 mod acp_config_options;
+mod acp_errors;
 mod acp_files;
 mod acp_questions;
 mod acp_terminals;

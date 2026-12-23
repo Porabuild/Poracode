@@ -31,7 +31,9 @@ use poracode_supervisor::acp_client::{
     SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
-use poracode_supervisor::antigravity_client::{AntigravityClient, AntigravityLaunchConfig};
+use poracode_supervisor::antigravity_client::{
+    AntigravityClient, AntigravityClientError, AntigravityLaunchConfig,
+};
 use poracode_supervisor::claude_stream_client::{
     CLAUDE_STREAM_PROTOCOL_ARGS, ClaudeContentBlock, ClaudeControlHandler,
     ClaudePermissionDecision, ClaudePermissionRequest, ClaudeStreamClient, ClaudeStreamFrame,
@@ -46,7 +48,7 @@ use poracode_supervisor::devin_client::{
     DevinTurnStatus,
 };
 use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan};
-use poracode_supervisor::grok_client::{GrokClient, GrokLaunchConfig};
+use poracode_supervisor::grok_client::{GrokClient, GrokClientError, GrokLaunchConfig};
 use poracode_supervisor::muse_client::{
     MUSE_CONTRIBUTOR_MODE_ENV, MuseApprovalMode, MuseClient, MuseClientError, MuseDeltaStream,
     MuseEvent, MuseItemPhase, MuseMode, MuseResumeSession, MuseStartSession, MuseToolStatus,
@@ -80,6 +82,7 @@ mod commandcode_acp;
 mod cursor_sdk;
 mod factory_acp;
 mod fx_acp;
+mod gemini_acp;
 mod kimi_acp;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
@@ -89,6 +92,7 @@ pub(crate) mod account_support;
 mod acp;
 mod acp_config_options;
 mod acp_content;
+mod acp_errors;
 mod acp_paths;
 mod acp_questions;
 mod acp_steering;
