@@ -1,6 +1,6 @@
 //! What `agy` says that the shared mapping cannot show as it stands: hidden goal
-//! markers in the reply, and file reads that are reported done only at the end
-//! of the reply.
+//! markers and background-task reports in the reply, and file reads that are
+//! reported done only at the end of the reply.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use super::ProviderEventSink;
 use super::acp_meta_tools::{self, GOAL_META, PARENT_CALL_META};
 use super::acp_profiles::UpdateReader;
+use super::antigravity_background::Tasks;
+use super::antigravity_task_reports::{Piece as Streamed, Scanner};
 use super::canonical_mapper::CanonicalTurnMapper;
 
 const COMPLETE: &str = "<!-- GOAL_COMPLETE -->";
@@ -196,6 +198,8 @@ pub(super) struct Reader {
     launches: Vec<String>,
     /// The row each sub-agent conversation belongs to.
     children: HashMap<String, String>,
+    reports: Scanner,
+    tasks: Tasks,
 }
 
 impl Reader {
@@ -204,6 +208,31 @@ impl Reader {
         for id in self.reads.drain(..) {
             if mapper.finish_call(&id, sink) {
                 self.finished.insert(id);
+            }
+        }
+    }
+
+    /// Shows reply text and applies the task reports taken out of it.
+    fn show(
+        &mut self,
+        pieces: Vec<Streamed>,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        for piece in pieces {
+            match piece {
+                Streamed::Text(text) => {
+                    for piece in self.markers.push(&text) {
+                        match piece {
+                            Piece::Text(text) => mapper.emit_text_delta(sink, &text),
+                            Piece::Goal(status) => end_goal(status, mapper, sink),
+                        }
+                    }
+                }
+                Streamed::Report(report) => {
+                    self.release(mapper, sink);
+                    self.tasks.apply(&report, mapper, sink);
+                }
             }
         }
     }
@@ -294,12 +323,8 @@ impl UpdateReader for Reader {
                 if !text.is_empty() {
                     self.finish_reads(mapper, sink);
                 }
-                for piece in self.markers.push(text) {
-                    match piece {
-                        Piece::Text(text) => mapper.emit_text_delta(sink, &text),
-                        Piece::Goal(status) => end_goal(status, mapper, sink),
-                    }
-                }
+                let pieces = self.reports.push(text);
+                self.show(pieces, mapper, sink);
                 true
             }
             SessionUpdateKind::AgentThoughtChunk(_) => {
@@ -309,9 +334,11 @@ impl UpdateReader for Reader {
             }
             SessionUpdateKind::ToolCall { tool_call_id } => {
                 self.release(mapper, sink);
+                self.tasks.observe(tool_call_id, &update.payload, mapper);
                 self.track(tool_call_id, true, &update.payload)
             }
             SessionUpdateKind::ToolCallUpdate { tool_call_id } => {
+                self.tasks.observe(tool_call_id, &update.payload, mapper);
                 self.track(tool_call_id, false, &update.payload)
             }
             SessionUpdateKind::Other(kind) => {
@@ -327,7 +354,25 @@ impl UpdateReader for Reader {
         }
     }
 
+    /// A task can finish after a Stop; its report still ends its row.
+    fn read_muted(
+        &mut self,
+        update: &SessionUpdate,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        if let SessionUpdateKind::AgentMessageChunk(ContentBlock::Text { text }) = &update.kind {
+            for piece in self.reports.push(text) {
+                if let Streamed::Report(report) = piece {
+                    self.tasks.apply(&report, mapper, sink);
+                }
+            }
+        }
+    }
+
     fn turn_ended(&mut self, mapper: &mut CanonicalTurnMapper, sink: &dyn ProviderEventSink) {
+        let pieces = self.reports.flush();
+        self.show(pieces, mapper, sink);
         self.release(mapper, sink);
         self.markers = Markers::default();
         // Whatever is still open is closed with the turn.

@@ -2346,6 +2346,7 @@ mod acp_sessions;
 mod acp_terminals;
 mod acp_tool_calls;
 mod acp_turn_hold;
+mod antigravity_reports;
 mod codex_app_server;
 mod commandcode_steps;
 mod fx_acp;

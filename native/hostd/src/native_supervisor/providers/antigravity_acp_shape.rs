@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use super::acp_meta_tools::{EXIT_CODE_META, TOOL_NAME_META};
+use super::acp_meta_tools::{BACKGROUND_META, EXIT_CODE_META, TOOL_NAME_META};
+use super::antigravity_background;
 
 /// Poracode's own MCP servers, which `agy` names `mcp_<server>_<tool>`.
 const MCP_SERVERS: [&str; 5] = [
@@ -298,6 +299,11 @@ impl ToolNames {
                 || lower.as_deref() == Some("run_command")
                 || (!opening && kind.is_none() && lower.is_none()));
         if command {
+            // A receipt ends the call on the wire while the command runs on.
+            if antigravity_background::keeps_running(update) {
+                update["status"] = json!("in_progress");
+                update["_meta"][BACKGROUND_META] = json!(true);
+            }
             command_output(update);
         }
         self.remember(update, given);

@@ -381,6 +381,15 @@ pub(super) trait UpdateReader: Send {
     ) {
     }
 
+    /// Text of a stopped turn, which is not shown.
+    fn read_muted(
+        &mut self,
+        _update: &SessionUpdate,
+        _mapper: &mut CanonicalTurnMapper,
+        _sink: &dyn ProviderEventSink,
+    ) {
+    }
+
     /// A turn is about to complete.
     fn turn_ended(&mut self, _mapper: &mut CanonicalTurnMapper, _sink: &dyn ProviderEventSink) {}
 }
