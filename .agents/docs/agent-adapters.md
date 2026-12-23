@@ -69,7 +69,9 @@ agents whose goal is only visible in the `/goal` prompts. `update_shape` and
 `permission_normalizer` rewrite a whole session update or permission request
 before the shared code reads it, and `prepare_workspace` readies the project
 folder before the agent starts. An `update_shape` hook nests a sub-agent's own updates under the
-call that runs it by setting `_meta.poracodeParentCall`. `bypass_launch_args`
+call that runs it by setting `_meta.poracodeParentCall`. It keeps a call whose
+work reports after the turn open with `_meta.poracodeBackground`, and ends it
+from any later update with `_meta.poracodeFinishCall`. `bypass_launch_args`
 declares launch flags that make the agent approve every tool request itself: a
 session started with them gets no answer from the host, and a turn that crosses
 the full-bypass line starts the process again and resumes the conversation
@@ -85,7 +87,10 @@ late answer is dropped.
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering
 profiles) were deleted with the Node supervisor, and
-the Rust host has no general form of them beyond the ones above. Check the
+the Rust host has no general form of them beyond the ones above. Still missing:
+Factory's sub-agent transcripts, Kimi's session-file reports for detached agents
+(their rows end with the turn) and Qwen's task-status and end-of-turn extension
+notifications, which the ACP client drops. Check the
 provider module before relying on a behavior one of them used to provide.
 
 If none of the three fits, add a new hook with a capability-shaped name and

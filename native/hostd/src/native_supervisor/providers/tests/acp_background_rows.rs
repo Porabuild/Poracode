@@ -66,6 +66,37 @@ lines.on('line', (line) => {
 });
 "#;
 
+/// Kimi names its `Agent` calls in the title and streams the arguments as text.
+const KIMI: &str = r#"
+const lines = require('readline').createInterface({ input: process.stdin });
+const send = (message) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+const update = (update) =>
+  send({ method: 'session/update', params: { sessionId: 's1', update } });
+const text = (value) => [{ type: 'content', content: { type: 'text', text: value } }];
+const agent = (toolCallId, title, args, more) => {
+  update({ sessionUpdate: 'tool_call', toolCallId, title: 'Agent', status: 'pending',
+    content: text('{"descr') });
+  update({ sessionUpdate: 'tool_call_update', toolCallId, title, status: 'in_progress',
+    content: text(JSON.stringify(args)) });
+  update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...more });
+};
+lines.on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1 } });
+  } else if (method === 'session/new') {
+    send({ id, result: { sessionId: 's1' } });
+  } else if (method === 'session/prompt') {
+    agent('a', 'Launching coder agent: Build', { prompt: 'build' },
+      { rawOutput: 'agent_id: x\n\n[summary]\nBuilt it' });
+    agent('b', 'Launching background explore agent: Scout', { prompt: 'look' },
+      { content: text('task_id: t1\nstatus: running\nautomatic_notification: true') });
+    send({ id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#;
+
 /// One turn against `agent` on `provider`, returning once it has ended.
 fn turn(
     agent: &str,
@@ -158,5 +189,36 @@ fn a_qwen_background_agent_row_ends_with_its_task() {
         at(&|event| event["type"] == "turn.completed")
             < at(&|event| event["type"] == "item.completed" && event["itemId"] == scout["itemId"]),
         "the row outlives the turn: {events:?}"
+    );
+}
+
+#[test]
+fn kimi_agent_calls_are_sub_agent_rows() {
+    let (sink, _session, _dir) = turn(KIMI, "kimi", RuntimeLane::Acp);
+    let build = sink.wait("first row", "item.started", 1);
+    let scout = sink.wait("second row", "item.started", 2);
+    for row in [&build, &scout] {
+        assert_eq!(row["payload"]["isSubAgent"], true, "{row}");
+    }
+    let events = sink.events();
+    let args = |row: &Value| {
+        events
+            .iter()
+            .filter(|event| event["itemId"] == row["itemId"])
+            .rfind(|event| event["payload"]["args"].is_object())
+            .map(|event| event["payload"]["args"].clone())
+            .expect("arguments")
+    };
+    assert_eq!(args(&build)["subagent_type"], "coder");
+    assert_eq!(args(&build)["description"], "Build");
+    assert_eq!(args(&scout)["background"], true);
+    assert_eq!(ends(&sink, &build, 2)[0]["payload"]["result"], "Built it");
+    assert!(
+        !sink
+            .events()
+            .iter()
+            .any(|event| event.to_string().contains("automatic_notification")),
+        "the launch receipt is not a result: {:?}",
+        sink.events()
     );
 }

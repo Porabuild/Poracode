@@ -112,6 +112,10 @@ pub(super) fn update_shape(
                 true
             }))
         }
+        "kimi" => {
+            let mut shape = super::kimi_acp::Shape::default();
+            Some(Box::new(move |update| shape.update(&mut update.payload)))
+        }
         "qwen" => {
             let mut shape = super::qwen_acp_shape::Shape::default();
             Some(Box::new(move |update| shape.update(&mut update.payload)))

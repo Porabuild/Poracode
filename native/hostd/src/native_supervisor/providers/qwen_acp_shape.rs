@@ -12,6 +12,8 @@ use super::acp_meta_tools::{BACKGROUND_META, FINISH_CALL_META, GOAL_META, PARENT
 #[derive(Default)]
 pub(super) struct Shape {
     agents: HashMap<String, Map<String, Value>>,
+    /// The running goal, for the notice that pauses its loop.
+    goal: Option<String>,
     /// The launching call of each background task.
     tasks: HashMap<String, String>,
 }
@@ -79,9 +81,19 @@ fn goal_of(meta: &Value) -> Option<Value> {
 impl Shape {
     pub(super) fn update(&mut self, update: &mut Value) -> bool {
         if let Some(goal) = goal_of(&update["_meta"]) {
+            let over = goal["action"] == "cleared"
+                || matches!(
+                    goal["status"].as_str(),
+                    Some("complete" | "failed" | "cancelled")
+                );
+            self.goal = goal["objective"]
+                .as_str()
+                .filter(|_| !over)
+                .map(str::to_owned);
             update["_meta"][GOAL_META] = goal;
             return true;
         }
+        self.paused_goal(update);
         self.finished_task(update);
         if let Some(parent) = update["_meta"]["parentToolCallId"].as_str() {
             let parent = parent.to_owned();
@@ -94,6 +106,22 @@ impl Shape {
             self.agent_call(update);
         }
         true
+    }
+
+    /// Qwen only says in prose that it stopped driving the goal.
+    fn paused_goal(&self, update: &mut Value) {
+        let Some(objective) = &self.goal else {
+            return;
+        };
+        let paused = update["sessionUpdate"] == "agent_message_chunk"
+            && update["content"]["text"].as_str().is_some_and(|text| {
+                text.to_ascii_lowercase()
+                    .contains("automatic /goal loop paused")
+            });
+        if paused {
+            update["_meta"][GOAL_META] =
+                json!({ "action": "updated", "objective": objective, "status": "paused" });
+        }
     }
 
     /// A background task's end is reported on the messages about it, never on
@@ -177,6 +205,25 @@ impl Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_goal_loop_shows_the_goal_paused() {
+        let mut shape = Shape::default();
+        let notice = || {
+            json!({"sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text", "text":"Automatic /goal loop paused: too many turns."}})
+        };
+        let mut before = notice();
+        shape.update(&mut before);
+        assert!(before["_meta"][GOAL_META].is_null());
+
+        shape.update(&mut json!({"sessionUpdate":"agent_message_chunk",
+            "_meta":{"goalStatus":{"kind":"set", "condition":"Ship"}}}));
+        let mut paused = notice();
+        shape.update(&mut paused);
+        assert_eq!(paused["_meta"][GOAL_META]["status"], "paused");
+        assert_eq!(paused["_meta"][GOAL_META]["objective"], "Ship");
+    }
 
     #[test]
     fn agent_calls_goals_and_child_updates_are_named_for_the_shared_mapping() {
