@@ -20,11 +20,15 @@ const NO_AGENT: &str = "No one-shot agent is available for memory.";
 const RUN_FAILED: &str = "The memory model call failed.";
 const INVALID_DREAM: &str = "Dream model returned an invalid response.";
 
+/// How long the schedule waits after a Dream that failed.
+const DREAM_RETRY_MS: u64 = 15 * 60_000;
+
 /// One Dream at a time; callers that arrive meanwhile share its result.
 #[derive(Default)]
 pub(super) struct DreamFlight {
     finished: AtomicU64,
     last: Mutex<Option<Result<Value, String>>>,
+    retry_at_ms: AtomicU64,
 }
 
 impl DurableServices {
@@ -150,6 +154,10 @@ impl DurableServices {
     /// Consolidate the pending notes, with the Dream model's help when there is
     /// something for it to weigh. A failed or unreadable run changes nothing.
     pub(crate) fn run_memory_dream(&self, manual: bool) -> Result<Value, String> {
+        self.dream_at(manual, now_ms())
+    }
+
+    fn dream_at(&self, manual: bool, now_ms_val: u64) -> Result<Value, String> {
         let seen = self.memory_dream.finished.load(Ordering::Acquire);
         let mut last = lock_unpoisoned(&self.memory_dream.last);
         if self.memory_dream.finished.load(Ordering::Acquire) != seen
@@ -157,11 +165,53 @@ impl DurableServices {
         {
             return result.clone();
         }
-        let result = self.dream_once(manual);
+        let result = self.dream_once(manual, now_ms_val);
         *last = Some(result.clone());
         self.memory_dream.finished.fetch_add(1, Ordering::Release);
         result
     }
+
+    /// The cadence's Dream, once it is due and notes are waiting. The time of
+    /// the last run is stored with the notes, so a restarted host, or the other
+    /// kind of host taking over the data, keeps the same schedule.
+    pub(super) fn run_scheduled_dream(&self, now_ms_val: u64) {
+        let flight = &self.memory_dream;
+        if now_ms_val < flight.retry_at_ms.load(Ordering::Acquire) {
+            return;
+        }
+        let ran = self.dream_due(now_ms_val).and_then(|due| {
+            if due {
+                self.dream_at(false, now_ms_val)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = ran {
+            let retry_at = now_ms_val.saturating_add(DREAM_RETRY_MS);
+            flight.retry_at_ms.store(retry_at, Ordering::Release);
+            eprintln!("poracode-hostd: scheduled memory dream failed: {error}");
+        }
+    }
+
+    fn dream_due(&self, now_ms_val: u64) -> Result<bool, String> {
+        let settings = MemorySettings::from_shared(&self.memory_shared_settings()?);
+        let Some(interval) = settings
+            .dream_interval_ms()
+            .filter(|_| settings.enabled && settings.learning)
+        else {
+            return Ok(false);
+        };
+        // `false` while nothing is pending, else when the last Dream ran.
+        let last = self
+            .db
+            .execute_op("read_memory_dream_schedule", &json!({}))
+            .map_err(|error| error.message)?;
+        Ok(last != false
+            && last
+                .as_str()
+                .and_then(parse_iso_ms)
+                .is_none_or(|last| now_ms_val.saturating_sub(last) >= interval))
+    }
+
 
     pub(crate) fn memory_dream_running(&self) -> bool {
         matches!(
@@ -170,7 +220,7 @@ impl DurableServices {
         )
     }
 
-    fn dream_once(&self, manual: bool) -> Result<Value, String> {
+    fn dream_once(&self, manual: bool, now_ms_val: u64) -> Result<Value, String> {
         let op = |name: &str, params: &Value| {
             self.db
                 .execute_op(name, params)
@@ -241,6 +291,7 @@ impl DurableServices {
             &self.db,
             &settings,
             &json!({
+                "now": format_iso_ms(now_ms_val),
                 "revision": context["revision"],
                 "consolidated": parsed["observations"],
                 "retireIds": retire,

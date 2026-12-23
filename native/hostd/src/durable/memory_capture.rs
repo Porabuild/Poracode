@@ -300,8 +300,11 @@ pub(super) fn spawn_memory_capture_loop(
                 let legacy = settings.is_none();
                 let enabled = settings.as_ref().is_some_and(memory_capture_enabled);
                 if legacy || enabled {
-                    if let Err(error) = svc.run_memory_capture_pass(now_ms()) {
-                        eprintln!("poracode-hostd: memory capture stopped early: {error}");
+                    match svc.run_memory_capture_pass(now_ms()) {
+                        Ok(_) => svc.run_scheduled_dream(now_ms()),
+                        Err(error) => {
+                            eprintln!("poracode-hostd: memory capture stopped early: {error}");
+                        }
                     }
                 } else {
                     // Re-enabling must start a fresh admission boundary.

@@ -20,6 +20,7 @@ pub(crate) struct MemorySettings {
     pub sync_enabled: bool,
     pub capture_timing: String,
     pub capture_custom_minutes: u64,
+    pub dream_cadence: String,
     pub suggest_skills: bool,
     pub skill_threshold: u64,
     pub archive_unused_days: i64,
@@ -45,6 +46,11 @@ impl MemorySettings {
                 .as_u64()
                 .filter(|value| (1..=240).contains(value))
                 .unwrap_or(10),
+            dream_cadence: memory["dreamCadence"]
+                .as_str()
+                .filter(|value| matches!(*value, "3d" | "weekly" | "manual"))
+                .unwrap_or("daily")
+                .to_owned(),
             suggest_skills: flag("suggestSkills", true),
             skill_threshold: memory["skillThreshold"]
                 .as_u64()
@@ -71,6 +77,17 @@ impl MemorySettings {
             "settle-90s" => Some(90_000),
             "custom" => Some(self.capture_custom_minutes * 60_000),
             _ => Some(120_000),
+        }
+    }
+
+    /// The least time between scheduled Dreams. `None` is manual only.
+    pub(crate) fn dream_interval_ms(&self) -> Option<u64> {
+        const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+        match self.dream_cadence.as_str() {
+            "manual" => None,
+            "3d" => Some(3 * DAY_MS),
+            "weekly" => Some(7 * DAY_MS),
+            _ => Some(DAY_MS),
         }
     }
 }

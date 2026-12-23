@@ -330,3 +330,66 @@ fn lifecycle_timing_captures_only_finished_chats() {
 
     assert_eq!(host.pass(NOW + 86_400_000).captured, 1);
 }
+
+const DAY: u64 = 86_400_000;
+
+fn pending_note(host: &Host, id: &str) {
+    let note = json!({"id": id, "threadId": null, "projectId": null, "scope": "global",
+        "category": "user", "statement": format!("Note {id} about reviews"), "quote": null,
+        "polarity": "fact", "confidence": 0.5, "explicit": false, "status": "pending",
+        "createdAt": format_iso_ms(NOW)});
+    host.op("insert_memory_candidate", json!({ "candidate": note }));
+}
+
+#[test]
+fn a_scheduled_dream_runs_once_per_cadence_even_after_a_restart() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = Host::new(tmp.path(), json!({"enabled": true, "dreamCadence": "3d"}));
+    host.answer(Ok(json!({"observations": []})));
+    host.svc.run_scheduled_dream(NOW);
+    assert!(host.runs().is_empty(), "nothing is waiting");
+
+    pending_note(&host, "a");
+    host.svc.run_scheduled_dream(NOW);
+    assert_eq!(host.runs().len(), 1);
+
+    pending_note(&host, "b");
+    drop(host);
+    let host = Host::new(tmp.path(), json!({"enabled": true, "dreamCadence": "3d"}));
+    host.answer(Ok(json!({"observations": []})));
+    host.svc.run_scheduled_dream(NOW + 3 * DAY - 1_000);
+    assert!(host.runs().is_empty(), "not due yet");
+    host.svc.run_scheduled_dream(NOW + 3 * DAY);
+    assert_eq!(host.runs().len(), 1);
+}
+
+#[test]
+fn a_failed_scheduled_dream_waits_before_trying_again() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = Host::new(tmp.path(), json!({"enabled": true}));
+    pending_note(&host, "a");
+    host.answer(Err("no"));
+
+    host.svc.run_scheduled_dream(NOW);
+    let tried = host.runs().len();
+    assert!(tried > 0);
+    host.svc.run_scheduled_dream(NOW + 14 * 60_000);
+    assert!(host.runs().is_empty());
+    host.svc.run_scheduled_dream(NOW + 15 * 60_000);
+    assert_eq!(host.runs().len(), tried);
+}
+
+#[test]
+fn no_dream_is_scheduled_when_it_is_manual_or_memory_stopped_learning() {
+    for memory in [
+        json!({"enabled": true, "dreamCadence": "manual"}),
+        json!({"enabled": true, "learning": false}),
+        json!({"enabled": false}),
+    ] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let host = Host::new(tmp.path(), memory.clone());
+        pending_note(&host, "a");
+        host.svc.run_scheduled_dream(NOW + 30 * DAY);
+        assert!(host.runs().is_empty(), "{memory}");
+    }
+}
