@@ -80,6 +80,7 @@ mod terminal_io;
 mod terminal_session_ref;
 mod terminal_state;
 mod terminal_status;
+mod terminal_term;
 mod thread_started;
 mod turn_prep;
 mod user_message;

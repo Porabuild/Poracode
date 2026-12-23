@@ -6,16 +6,19 @@ use super::session::{entries_at_depth, name, read_text_prefix};
 use serde_json::Value;
 
 use super::{
-    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
-    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState,
-    TerminalStatus, attach::TerminalAttachment, status::AutoResponse, status::IDLE,
-    status::NEEDS_APPROVAL, status::spinner_title,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalSession, TerminalState, TerminalStatus, WslMcp, attach::TerminalAttachment,
+    distro_command, status::AutoResponse, status::IDLE, status::NEEDS_APPROVAL,
+    status::spinner_title,
 };
 use crate::native_supervisor::binary_exec;
 use crate::native_supervisor::providers::{
     browser_skill_args, codex_agent_setting_args, codex_context_tokens, codex_supports_goals,
+    codex_wsl_env,
 };
 use crate::native_supervisor::terminal_mcp;
+use crate::native_supervisor::wsl_launch::WslTarget;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -25,6 +28,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: Some(crate::native_supervisor::providers::codex_wsl_env),
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::AllRelayed,
     status: TerminalStatus {
         osc: Some(osc_status),
         auto_response: Some(AutoResponse {
@@ -129,9 +134,12 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
 
 fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     let own = (!launch.users.is_empty() || !launch.builtins.is_empty())
-        .then(|| own_servers(launch.command, launch.cwd, launch.env))
+        .then(|| own_servers(launch.command, launch.cwd, launch.env, launch.wsl))
         .flatten();
-    terminal_mcp::prepare(launch.users, launch.builtins, launch.files, own.as_ref())
+    match launch.wsl {
+        Some(_) => terminal_mcp::prepare_relayed(launch.users, own.as_ref()),
+        None => terminal_mcp::prepare(launch.users, launch.builtins, launch.files, own.as_ref()),
+    }
 }
 
 /// The servers Codex would start by itself, by its own account: it knows the
@@ -141,11 +149,20 @@ fn own_servers(
     command: &str,
     cwd: &str,
     env: &BTreeMap<String, String>,
+    wsl: Option<&WslTarget>,
 ) -> Option<BTreeSet<String>> {
-    let args = ["mcp", "list", "--json"].map(str::to_owned);
-    let (program, args) = binary_exec::resolve_launch_command(command, &args);
-    let mut list = binary_exec::hidden_command(program);
-    list.args(args).envs(env).current_dir(cwd);
+    let args = ["mcp", "list", "--json"];
+    let list = match wsl {
+        // Host credentials stay out of the distribution here too.
+        Some(wsl) => distro_command(wsl, command, &args, &codex_wsl_env(env).ok()?).ok()?,
+        None => {
+            let (program, args) =
+                binary_exec::resolve_launch_command(command, &args.map(str::to_owned));
+            let mut list = binary_exec::hidden_command(program);
+            list.args(args).envs(env).current_dir(cwd);
+            list
+        }
+    };
     let output = binary_exec::run_command_with_timeout(list, Duration::from_secs(10)).ok()?;
     let servers: Vec<Value> = output
         .status

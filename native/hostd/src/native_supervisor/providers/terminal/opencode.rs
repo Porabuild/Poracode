@@ -2,10 +2,11 @@ use poracode_supervisor::opencode_client::{OpenCodeClient, OpenCodeCreateSession
 use serde_json::Value;
 
 use super::{
-    Composer, LaunchPrompt, Paste, PreparedTerminal, SessionIds, TerminalArgv, TerminalCompanion,
-    TerminalLaunchRequest, TerminalPreparation, TerminalProvider, TerminalSession, TerminalState,
-    TerminalStatus, status::NEEDS_APPROVAL, status::StatusRule, status::approval, status::idle,
-    status::iterm2_progress, status::spinner_title, status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, Paste, PreparedTerminal, SessionIds, TerminalArgv,
+    TerminalCompanion, TerminalLaunchRequest, TerminalPreparation, TerminalProvider,
+    TerminalSession, TerminalState, TerminalStatus, WslMcp, status::NEEDS_APPROVAL,
+    status::StatusRule, status::approval, status::idle, status::iterm2_progress,
+    status::spinner_title, status::working,
 };
 use crate::native_supervisor::detection::providers::opencode::OpenCodeApi;
 use crate::native_supervisor::providers::{
@@ -24,6 +25,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: Some(prepare),
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
         osc: Some(osc_status),

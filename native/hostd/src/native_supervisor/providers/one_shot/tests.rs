@@ -204,4 +204,47 @@ fn agents_without_a_protocol_model_list_run_their_own_print_command() {
             "prompt"
         ]
     );
+    // fx's composer default is no model at all: it keeps its own.
+    assert_eq!(call("fx", ""), ["ask", "--no-save"]);
+}
+
+/// Titles the host generates run on the same model as the composer's defaults.
+/// An agent left out here has no default and takes its own.
+#[test]
+fn title_models_match_the_renderer_registrations() {
+    const DECLARED: [(&str, &str, &str, &str); 11] = [
+        ("claude", "claude", "haiku", "low"),
+        ("codex", "codex", "gpt-5.6-luna", "low"),
+        (
+            "deepseek",
+            "deepseek",
+            "DEEPSEEK_ACCOUNT_FLASH_MODEL_ID",
+            "low",
+        ),
+        ("devin", "devin", "swe-1-6-fast", ""),
+        ("factory", "factory", "auto", ""),
+        ("gemini", "gemini", "gemini-3.1-flash-lite", ""),
+        ("grok", "grok", "grok-4.5", ""),
+        ("kimi", "kimi", "kimi-code/kimi-for-coding", ""),
+        ("muse", "muse", "muse-spark-1.3", "high"),
+        ("opencode", "opencode", "opencode/big-pickle", ""),
+        ("qoder", "qoder", "auto", ""),
+    ];
+    let renderer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src/renderer/components/providers");
+    let qwen = ("qwen", "qwen", "qwen3.8-flash", "");
+    for (kind, folder, model, effort) in DECLARED.into_iter().chain([qwen]) {
+        let registered = std::fs::read_to_string(renderer.join(folder).join("index.tsx"))
+            .expect("renderer plugin");
+        assert!(registered.contains(model), "{kind} registers {model}");
+        let title = title_model(kind).unwrap_or_else(|| panic!("{kind} has a title model"));
+        // DeepSeek's id is a shared constant in the renderer.
+        if model != "DEEPSEEK_ACCOUNT_FLASH_MODEL_ID" {
+            assert_eq!(title.model, model, "{kind}");
+        }
+        assert_eq!(title.effort, effort, "{kind}");
+    }
+    for kind in ["antigravity", "commandcode", "copilot", "fx", "pi"] {
+        assert!(title_model(kind).is_none(), "{kind}");
+    }
 }

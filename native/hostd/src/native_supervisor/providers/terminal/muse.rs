@@ -9,10 +9,10 @@ use serde_json::json;
 
 use super::attach::env_references;
 use super::{
-    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
-    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
-    attach::TerminalAttachment, status::StatusRule, status::approval, status::idle, status::reply,
-    status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalSession, TerminalStatus, WslMcp, attach::TerminalAttachment, distro_command,
+    status::StatusRule, status::approval, status::idle, status::reply, status::working,
 };
 use crate::native_supervisor::binary_exec::{
     command_for_binary, resolve_binary, run_command_with_timeout,
@@ -28,6 +28,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: Some(executable),
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
@@ -148,15 +150,27 @@ fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     if servers.is_empty() {
         return Ok(Default::default());
     }
-    let binary =
-        executable(resolve_binary(launch.command).unwrap_or_else(|| PathBuf::from(launch.command)));
-    let help = run_command_with_timeout(
-        command_for_binary(&binary, &["--help".to_owned()]),
-        Duration::from_secs(8),
-    )?;
-    let help = strip_ansi(&String::from_utf8_lossy(
-        &[help.stdout, help.stderr].concat(),
-    ));
+    let help = match launch.wsl {
+        // A distribution that cannot be asked must not stop the terminal.
+        Some(wsl) => distro_command(wsl, launch.command, &["--help"], &BTreeMap::new())
+            .and_then(|command| run_command_with_timeout(command, Duration::from_secs(10)))
+            .inspect_err(|error| eprintln!("Muse in WSL could not be asked for its help: {error}"))
+            .ok(),
+        None => {
+            let binary = executable(
+                resolve_binary(launch.command).unwrap_or_else(|| PathBuf::from(launch.command)),
+            );
+            Some(run_command_with_timeout(
+                command_for_binary(&binary, &["--help".to_owned()]),
+                Duration::from_secs(8),
+            )?)
+        }
+    };
+    let help = help.map_or_else(String::new, |help| {
+        strip_ansi(&String::from_utf8_lossy(
+            &[help.stdout, help.stderr].concat(),
+        ))
+    });
     if !help.contains("--config <KEY=VALUE>") {
         eprintln!("This Muse version takes no MCP servers at launch.");
         return Ok(Default::default());
@@ -296,6 +310,7 @@ mod tests {
                 env: &BTreeMap::new(),
                 config: &Value::Null,
                 hooks: None,
+                wsl: None,
             })
             .expect("MCP launch");
             assert_eq!(args.len(), expected, "{help}: {args:?}");

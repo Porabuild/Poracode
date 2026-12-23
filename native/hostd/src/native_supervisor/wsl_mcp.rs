@@ -88,15 +88,17 @@ pub(super) fn relay_as_stdio(
     builtins: &[McpServer],
     users: &[UserMcpServer],
     default_cwd: &str,
+    every: bool,
 ) -> Result<(Vec<UserMcpServer>, Vec<PrivateMcpFile>), String> {
     let mut servers = with_builtins(builtins, users);
     // Only the relay can start a server in a directory of its own.
-    let force_stdio = servers.iter().any(|server| {
-        matches!(
-            server.transport,
-            super::user_mcp::UserMcpTransport::Stdio { cwd: Some(_), .. }
-        )
-    });
+    let force_stdio = every
+        || servers.iter().any(|server| {
+            matches!(
+                server.transport,
+                super::user_mcp::UserMcpTransport::Stdio { cwd: Some(_), .. }
+            )
+        });
     let mut files = Vec::new();
     prepare(
         distro,

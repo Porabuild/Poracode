@@ -4,10 +4,10 @@ use serde_json::{Value, json};
 
 use super::attach::env_references;
 use super::{
-    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalProvider, TerminalSession, TerminalState, TerminalStatus, attach::TerminalAttachment,
-    status::IDLE, status::StatusRule, status::WORKING, status::approval, status::idle,
-    status::iterm2_progress, status::reply, status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState, TerminalStatus,
+    WslMcp, attach::TerminalAttachment, status::IDLE, status::StatusRule, status::WORKING,
+    status::approval, status::idle, status::iterm2_progress, status::reply, status::working,
 };
 use crate::native_supervisor::user_mcp::UserMcpTransport;
 
@@ -19,6 +19,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
         osc: Some(osc_status),

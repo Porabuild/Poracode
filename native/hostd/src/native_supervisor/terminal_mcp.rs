@@ -52,8 +52,26 @@ fn prepare_with_relay(
     let (builtin, builtin_env) =
         super::providers::codex_builtin_mcp_config(builtins, relay, files)?;
     env.extend(builtin_env);
+    Ok((overrides([users, builtin], servers, own)?, env))
+}
+
+/// Servers that are already stdio servers the CLI can start, as its `-c`
+/// overrides.
+pub(super) fn prepare_relayed(
+    servers: &[UserMcpServer],
+    own: Option<&BTreeSet<String>>,
+) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
+    let (users, env) = super::providers::codex_user_mcp_config(servers)?;
+    Ok((overrides([users], servers, own)?, env))
+}
+
+fn overrides<const N: usize>(
+    configs: [Option<Value>; N],
+    servers: &[UserMcpServer],
+    own: Option<&BTreeSet<String>>,
+) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
-    for mut config in [users, builtin] {
+    for mut config in configs {
         if let Some(own) = own {
             super::providers::use_codex_names(&mut config, servers, own);
         }
@@ -104,7 +122,7 @@ fn prepare_with_relay(
             }
         }
     }
-    Ok((args, env))
+    Ok(args)
 }
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]

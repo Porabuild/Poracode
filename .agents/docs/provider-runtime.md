@@ -122,6 +122,19 @@ verified.
 
 The `native-mcp-owned-<kind>.json` record lists the entries the host installed.
 
+### Terminals in WSL
+
+A terminal CLI that runs in a distribution gets the built-in and saved servers
+through the same Windows relay as a chat. Each terminal provider declares
+`wsl_mcp` (`providers/terminal/<kind>.rs`): `Relayed` keeps plain stdio servers
+for the CLI to start in the distribution, `AllRelayed` puts every server in a
+private launch file, for a CLI whose configuration goes on its command line.
+Secrets travel in launch files or in the environment block, never on the
+`wsl.exe` command line. When the relay cannot be prepared, the terminal starts
+without the servers and names them in a notice. A CLI in the distribution reads
+its staged configuration files through `/mnt`, which has not been verified
+against a live distribution.
+
 ## Hook Runtime Resolution
 
 Terminal CLIs that accept hooks for one launch (`takes_hooks` in

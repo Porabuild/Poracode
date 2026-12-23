@@ -146,15 +146,20 @@ mod line_diff;
 mod mcp_config;
 mod mcp_delivery;
 mod muse;
+mod muse_child_rows;
 mod muse_commands;
 mod muse_items;
 mod muse_requests;
+mod muse_subagent_log;
+mod muse_subagent_monitor;
+mod muse_subagents;
 pub(crate) mod one_shot;
 mod opencode;
 mod opencode_account;
 mod opencode_children;
 mod opencode_context;
 mod opencode_goals;
+mod opencode_native_plugins;
 mod opencode_packages;
 mod opencode_profile;
 mod opencode_rows;
@@ -283,7 +288,7 @@ pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount>
 pub(super) use terminal::{
     Composer, Distro, HookCommand, OscStatusFn, ScreenConfigFn, SessionIds, SessionScope,
     SessionStore, TerminalAttach, TerminalCompanion, TerminalLaunchRequest, TerminalPreparation,
-    TerminalProvider, TerminalSession, TerminalState, TerminalStatus, is_project_directory,
+    TerminalProvider, TerminalSession, TerminalState, TerminalStatus, WslMcp, is_project_directory,
     is_session_id, terminal_provider,
 };
 use worker::*;

@@ -57,6 +57,7 @@ pub(crate) struct SessionScope {
 
 /// A WSL distribution's filesystem as the host opens it.
 pub(crate) struct Distro {
+    pub(crate) name: String,
     /// Its `/`.
     pub(crate) root: PathBuf,
     /// The user's home, as a path inside it.
@@ -66,6 +67,7 @@ pub(crate) struct Distro {
 impl Distro {
     pub(crate) fn resolve(name: &str) -> Option<Self> {
         Some(Self {
+            name: name.to_owned(),
             root: location_unc_path(name, "/").into(),
             home: resolve_wsl_home(name)?,
         })

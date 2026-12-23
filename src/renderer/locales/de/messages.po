@@ -20462,6 +20462,10 @@ msgid "The goal can't do that in its current state."
 msgstr "Das Ziel kann das in seinem aktuellen Zustand nicht."
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY."
+msgstr "Das Grok Build SDK benötigt einen API-Schlüssel. Konfiguriere ihn in Poracode oder setze CURSOR_API_KEY."
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide."
 msgstr "Der Leitfaden deckt nicht alle geänderten Dateien ab oder enthält einen ungültigen Auszug. Schreibe ihn neu."
 
@@ -20754,6 +20758,10 @@ msgid "The selected repository no longer matches this project's source remote. R
 msgstr "Das gewählte Repository passt nicht mehr zum Quell-Remote dieses Projekts. Aktualisiere, bevor du fortfährst."
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The selected SDK profile requires {variable}."
+msgstr "Das ausgewählte SDK-Profil benötigt {variable}."
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The selected source account does not match the project's remote."
 msgstr "Das gewählte Quellkonto passt nicht zum Remote des Projekts."
 
@@ -20995,6 +21003,10 @@ msgstr "Diese Server stammen von Plugins. Aktiviere oder deaktiviere sie unter P
 #: src/renderer/components/thread/ThreadComposer.tsx
 msgid "Thinking"
 msgstr "Denkt …"
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "Diese Version von {agent} kann keine MCP-Server verwenden, daher wurde dieser Chat ohne sie gestartet: {servers}."
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."

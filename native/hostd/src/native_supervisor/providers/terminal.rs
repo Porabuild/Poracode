@@ -7,6 +7,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::native_supervisor::binary_exec::hidden_command;
+use crate::native_supervisor::wsl_launch::WslTarget;
+
 mod antigravity;
 pub(super) use antigravity::antigravity_model_args;
 pub(crate) use commandcode::is_project_directory;
@@ -175,6 +178,9 @@ pub(crate) struct TerminalProvider {
     /// Narrows what the CLI may receive inside a WSL distribution; `None`
     /// passes everything the launch adds.
     pub(crate) wsl_env: Option<WslEnvFn>,
+    /// Variables the CLI gets only inside a WSL distribution.
+    pub(crate) wsl_defaults: &'static [(&'static str, &'static str)],
+    pub(crate) wsl_mcp: WslMcp,
     pub(crate) status: TerminalStatus,
     /// The CLI accepts status hooks for one launch.
     pub(crate) takes_hooks: bool,
@@ -182,7 +188,51 @@ pub(crate) struct TerminalProvider {
     pub(crate) composer: Composer,
 }
 
+/// How a CLI inside a WSL distribution is handed MCP servers. Those on the
+/// host's side reach it through the Windows relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WslMcp {
+    /// It takes none at launch.
+    None,
+    /// Stdio servers it starts itself; the others are relayed.
+    Relayed,
+    /// Every server is relayed, so that nothing a server needs is written where
+    /// another program can read it, such as a command line.
+    AllRelayed,
+}
+
+/// A hidden `wsl.exe` command that runs `command` in the distribution, for
+/// asking the CLI there about itself.
+pub(crate) fn distro_command(
+    wsl: &WslTarget,
+    command: &str,
+    args: &[&str],
+    env: &BTreeMap<String, String>,
+) -> Result<std::process::Command, String> {
+    let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+    let launch = wsl.process(command, &args, env)?;
+    let mut process = hidden_command(launch.program);
+    process
+        .env_clear()
+        .args(launch.args)
+        .envs(launch.env)
+        .current_dir(launch.cwd);
+    Ok(process)
+}
+
+/// Signing in from a distribution prints the address; without this the CLI
+/// would try to open a browser there.
+pub(crate) const NO_DISTRO_BROWSER: &[(&str, &str)] = &[("BROWSER", "/bin/true")];
+
 impl TerminalProvider {
+    /// Adds the distribution-only variables. A value the launch already has wins.
+    pub(crate) fn add_wsl_defaults(&self, env: &mut BTreeMap<String, String>) {
+        for &(key, value) in self.wsl_defaults {
+            env.entry(key.to_owned())
+                .or_insert_with(|| value.to_owned());
+        }
+    }
+
     /// Whether `output` of a resume launch says the conversation is gone.
     pub(crate) fn rejected_resume(&self, output: &str) -> bool {
         let text: String = output
