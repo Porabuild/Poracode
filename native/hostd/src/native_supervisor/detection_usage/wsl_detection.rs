@@ -4,7 +4,12 @@
 use super::*;
 
 /// A stopped distro boots before its first command answers.
+#[cfg(windows)]
 const WSL_START_ALLOWANCE: Duration = Duration::from_secs(15);
+
+/// The user's login shell environment in a distribution. A CLI installed by a
+/// version or package manager is only on that `PATH`.
+pub(super) type LoginEnv = BTreeMap<String, String>;
 
 /// Runs a POSIX script in a distribution and returns what it printed.
 pub(super) type ScriptRunner<'a> = dyn Fn(&str, &str) -> Option<String> + 'a;
@@ -215,16 +220,42 @@ fn parse_batch(text: &str) -> HashMap<usize, Found> {
     rows
 }
 
+/// Put the login shell's Linux directories ahead of the fixed fallbacks. Windows
+/// drive entries hold Windows shims, which would hide a Linux install.
+fn login_path_prefix(login_env: &LoginEnv) -> String {
+    let linux: Vec<&str> = login_env.get("PATH").map_or_else(Vec::new, |path| {
+        path.split(':')
+            .filter(|dir| dir.starts_with('/') && !dir.starts_with("/mnt/"))
+            .collect()
+    });
+    if linux.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "PATH={}:\"$PATH\"\nexport PATH\n",
+            quote_posix_sh(&linux.join(":"))
+        )
+    }
+}
+
+/// Read once per detection: an install can change what the shell exports.
+#[cfg(windows)]
+pub(super) fn read_login_env(distro: &str) -> LoginEnv {
+    super::super::git_workspace::wsl_full_login_env(distro).unwrap_or_default()
+}
+
 pub(super) fn probe_wsl_distro_batch(
     distro: &str,
     agents: &[WslAgent],
     disabled_agents: &BTreeSet<String>,
+    login_env: &LoginEnv,
     run: &ScriptRunner<'_>,
 ) -> Vec<Value> {
     if agents.is_empty() || super::super::wsl::validate_distro_name(distro).is_err() {
         return Vec::new();
     }
     let mut script = String::from(super::super::wsl::WSL_PROVIDER_PATH);
+    script.push_str(&login_path_prefix(login_env));
     let mut searched = false;
     for (idx, agent) in agents.iter().enumerate() {
         if !disabled_agents.contains(agent.kind()) {
@@ -256,7 +287,20 @@ pub(super) fn probe_wsl_distro_batch(
                 }
                 status
             } else {
-                found_status(agent, found.remove(&idx))
+                let mut found = found.remove(&idx);
+                if let (Some(found), Some(spec)) = (&mut found, agent.spec)
+                    && agent.instance.is_none()
+                    && found.path.is_some()
+                    && spec.auth_env_vars.iter().any(|var| {
+                        login_env
+                            .get(*var)
+                            .is_some_and(|value| !value.trim().is_empty())
+                    })
+                {
+                    // The value stays on this side of the command line.
+                    "authenticated".clone_into(&mut found.auth_state);
+                }
+                found_status(agent, found)
             };
             status["envKind"] = json!("wsl");
             status["envDistro"] = json!(distro);

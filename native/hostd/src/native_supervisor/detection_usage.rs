@@ -2103,6 +2103,7 @@ impl DetectionUsageService {
                         distro,
                         &[wsl_detection::WslAgent::builtin(spec)],
                         &BTreeSet::new(),
+                        &wsl_detection::read_login_env(distro),
                         &wsl_detection::run_wsl_script,
                     );
                     return batch
@@ -2193,6 +2194,7 @@ impl DetectionUsageService {
                     distro,
                     &[wsl_detection::WslAgent::builtin(spec)],
                     &BTreeSet::new(),
+                    &wsl_detection::read_login_env(distro),
                     &wsl_detection::run_wsl_script,
                 )
                 .into_iter()
@@ -3687,10 +3689,12 @@ fn run_native_discovery_sweep(
                 configured_agent_instances_in(base_dir, &shared_settings, Some(distro)),
                 scope_kinds.as_ref(),
             );
+            let login_env = wsl_detection::read_login_env(distro);
             let batch = wsl_detection::probe_wsl_distro_batch(
                 distro,
                 &agents,
                 &disabled_agents,
+                &login_env,
                 &wsl_detection::run_wsl_script,
             );
             for status in batch {

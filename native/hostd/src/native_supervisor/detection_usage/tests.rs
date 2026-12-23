@@ -1459,10 +1459,11 @@ fn probe_wsl_distro_batch_emits_env_distro_and_rejects_invalid_distro() {
     let disabled: BTreeSet<String> = ["claude".to_owned()].into_iter().collect();
     let no_wsl = |_: &str, _: &str| panic!("a disabled agent is not looked for");
 
-    let invalid = probe_wsl_distro_batch("-invalid", &claude, &disabled, &no_wsl);
+    let env = BTreeMap::new();
+    let invalid = probe_wsl_distro_batch("-invalid", &claude, &disabled, &env, &no_wsl);
     assert!(invalid.is_empty());
 
-    let valid = probe_wsl_distro_batch("Ubuntu", &claude, &disabled, &no_wsl);
+    let valid = probe_wsl_distro_batch("Ubuntu", &claude, &disabled, &env, &no_wsl);
     assert_eq!(valid.len(), 1);
     assert_eq!(valid[0]["envKind"], json!("wsl"));
     assert_eq!(valid[0]["envDistro"], json!("Ubuntu"));
@@ -1626,7 +1627,7 @@ fn wsl_detection_covers_profiles_and_custom_agents_as_the_distro_runs_them() {
         ))
     };
 
-    let rows = probe_wsl_distro_batch("Ubuntu", &agents, &BTreeSet::new(), &run);
+    let rows = probe_wsl_distro_batch("Ubuntu", &agents, &BTreeSet::new(), &BTreeMap::new(), &run);
 
     let row = |kind: &str| rows.iter().find(|row| row["kind"] == kind);
     let work = row("codex:work").expect("codex profile row");
@@ -1646,4 +1647,32 @@ fn wsl_detection_covers_profiles_and_custom_agents_as_the_distro_runs_them() {
     let script = script.into_inner();
     assert!(!script.contains("C:/agents"), "{script}");
     assert!(!script.contains("auth.json"), "{script}");
+}
+
+#[test]
+fn wsl_detection_searches_the_login_shell_path_and_sees_its_keys() {
+    let spec = find_detection_spec("codex").expect("codex spec");
+    let agents = [WslAgent::builtin(spec)];
+    let login_env = BTreeMap::from([
+        (
+            "PATH".to_owned(),
+            "/home/u/.linuxbrew/bin:/mnt/c/npm:/home/u/.local/share/pnpm".to_owned(),
+        ),
+        (spec.auth_env_vars[0].to_owned(), "secret-key".to_owned()),
+    ]);
+    let script = std::cell::RefCell::new(String::new());
+    let run = |_: &str, text: &str| {
+        text.clone_into(&mut script.borrow_mut());
+        Some("__PORA_0|1|/home/u/.linuxbrew/bin/codex|0.150.0|unknown\n".to_owned())
+    };
+
+    let rows = probe_wsl_distro_batch("Ubuntu", &agents, &BTreeSet::new(), &login_env, &run);
+
+    let script = script.into_inner();
+    assert!(
+        script.contains("PATH='/home/u/.linuxbrew/bin:/home/u/.local/share/pnpm':\"$PATH\""),
+        "{script}"
+    );
+    assert!(!script.contains("secret-key"), "{script}");
+    assert_eq!(rows[0]["authState"], "authenticated");
 }
