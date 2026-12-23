@@ -1326,7 +1326,19 @@ fn codex_local_profile_pins_settings_across_context_changes() {
     assert_eq!(settings.turn["approvalPolicy"], "never");
     assert!(settings.turn.get("effort").is_none());
     assert!(settings.turn["serviceTier"].is_null());
-    assert_eq!(settings.window, 32768);
+    assert_eq!(settings.window, Some(32768));
+}
+
+#[test]
+fn codex_local_profile_without_a_context_length_keeps_the_server_window() {
+    let mut settings = CodexPromptSettings::new(&json!({"model":"cloud", "contextSize":"1m"}));
+    settings.pin_local(&json!({"model":"alias"}));
+    let overrides = settings
+        .resume_params("thread", "/repo")
+        .config
+        .expect("overrides");
+    assert!(overrides.get("model_context_window").is_none());
+    assert!(overrides.get("model_auto_compact_token_limit").is_none());
 }
 
 #[test]

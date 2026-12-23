@@ -133,7 +133,8 @@ pub(super) fn codex_context_tokens(raw: &str) -> Option<u32> {
 
 pub(super) struct CodexPromptSettings {
     pub(super) turn: Value,
-    pub(super) window: u32,
+    /// `None` leaves the window to the app-server.
+    pub(super) window: Option<u32>,
     pub(super) sandbox: Option<String>,
 }
 
@@ -141,10 +142,12 @@ impl CodexPromptSettings {
     pub(super) fn new(config: &Value) -> Self {
         Self {
             turn: codex_turn_settings(config),
-            window: config["contextSize"]
-                .as_str()
-                .and_then(codex_context_tokens)
-                .unwrap_or(400_000),
+            window: Some(
+                config["contextSize"]
+                    .as_str()
+                    .and_then(codex_context_tokens)
+                    .unwrap_or(400_000),
+            ),
             sandbox: config["sandboxMode"].as_str().map(str::to_owned),
         }
     }
@@ -153,10 +156,10 @@ impl CodexPromptSettings {
         let Some(model) = profile["model"].as_str() else {
             return;
         };
+        // A local model's window is unknown unless its profile states it.
         self.window = profile["contextLength"]
             .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or(400_000);
+            .and_then(|n| u32::try_from(n).ok());
         self.turn["model"] = json!(model);
         self.turn["serviceTier"] = Value::Null;
         if let Some(fields) = self.turn.as_object_mut() {
@@ -169,11 +172,11 @@ impl CodexPromptSettings {
     }
 
     pub(super) fn resume_params(&self, thread_id: &str, cwd: &str) -> CodexThreadResumeParams {
-        let mut overrides = json!({
-            "model_reasoning_summary": "auto",
-            "model_context_window": self.window,
-            "model_auto_compact_token_limit": self.window * 95 / 100,
-        });
+        let mut overrides = json!({"model_reasoning_summary": "auto"});
+        if let Some(window) = self.window {
+            overrides["model_context_window"] = json!(window);
+            overrides["model_auto_compact_token_limit"] = json!(u64::from(window) * 95 / 100);
+        }
         if let Some(effort) = self.turn.get("effort") {
             overrides["model_reasoning_effort"] = effort.clone();
         }
