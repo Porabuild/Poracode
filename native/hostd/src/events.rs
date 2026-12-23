@@ -23,9 +23,9 @@ use crate::event_size::ClientEvent;
 pub(crate) const OVERSIZED_EVENT: &str = "$oversized";
 
 /// Maximum retained events in the replay ring buffer.
-pub const EVENT_LOG_CAPACITY: usize = 256;
-/// Maximum retained serialized bytes in the replay ring buffer (4 MiB).
-pub const EVENT_LOG_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const EVENT_LOG_CAPACITY: usize = crate::ws_scoping::DEFAULT_REPLAY_EVENT_LIMIT;
+/// Maximum retained serialized bytes in the replay ring buffer (8 MiB).
+pub const EVENT_LOG_MAX_BYTES: usize = crate::ws_scoping::DEFAULT_REPLAY_BUFFER_MAX_BYTES;
 /// Per-subscriber bounded channel capacity before evicting stalled readers.
 pub const SUBSCRIBER_CHANNEL_CAPACITY: usize = 1024;
 /// Maximum observed WebSocket session IDs retained for same-process epoch inference.
@@ -1577,16 +1577,16 @@ mod tests {
     }
 
     #[test]
-    fn event_log_enforces_4_mib_byte_cap_below_entry_capacity() {
+    fn event_log_enforces_its_byte_cap_below_entry_capacity() {
         let bus = EventBus::new();
         let epoch = bus.epoch();
-        // ~1.1 MiB each; 4 events exceed 4 MiB even though 4 < EVENT_LOG_CAPACITY (256).
+        // ~1.1 MiB each; 8 events exceed 8 MiB far below the entry capacity.
         let big_text = "x".repeat(1_100_000);
-        for i in 0..4 {
+        for i in 0..8 {
             bus.publish(json!({ "type": "big-event", "idx": i, "blob": &big_text }));
         }
         assert!(bus.retained_bytes() <= EVENT_LOG_MAX_BYTES);
-        assert_eq!(bus.retained(), 3);
+        assert_eq!(bus.retained(), 7);
         assert_eq!(bus.oldest_seq(), 2);
         assert!(matches!(
             bus.replay_plan(Some(0), Some(&epoch)),
