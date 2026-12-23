@@ -310,8 +310,9 @@ function handle({ method, params }, io) {
     const item = { itemId: 'c1', kind: 'compaction', status: 'completed', trigger: 'manual' };
     io.notify('item/started', { item });
     setTimeout(() => {
-      io.notify('item/completed', { item });
+      // Recorded first: the turn can end as soon as the notification lands.
       fs.appendFileSync(trace, JSON.stringify({ compacted: true }) + '\n');
+      io.notify('item/completed', { item });
     }, 200);
     return true;
   }
