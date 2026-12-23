@@ -1285,7 +1285,7 @@ impl ThreadSessionService {
             terminal: Some(TerminalRuntimeState {
                 initial_submission,
                 auto_answered: false,
-                clock: Default::default(),
+                clock: TerminalClock::new(!prompt.trim().is_empty()),
                 session_watch,
                 resume,
                 instance_id: term_instance_id.clone(),
@@ -1592,7 +1592,14 @@ impl ThreadSessionService {
                 return;
             }
             if let (Some(status), Some(attention)) = (parsed_status, parsed_attention) {
-                apply_terminal_state(&inner, &tid_status, generation, (status, attention));
+                let corroborated = frame["corroborated"] != false;
+                apply_screen_state(
+                    &inner,
+                    &tid_status,
+                    generation,
+                    (status, attention),
+                    corroborated,
+                );
             }
             let mut event = Map::new();
             event.insert("type".to_owned(), json!("terminal-status"));

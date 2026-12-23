@@ -17,9 +17,21 @@ pub(super) struct TerminalClock {
     quiet_at: Option<Instant>,
     /// A thread is waiting for the deadline.
     waiting: bool,
+    /// A screen reading that applies unless a contrary one arrives first.
+    pending: Option<(TerminalState, Instant)>,
+    changed_at: Option<Instant>,
+    /// The launch carried a prompt, so the CLI may start out busy.
+    prompted: bool,
 }
 
 impl TerminalClock {
+    pub(super) fn new(prompted: bool) -> Self {
+        Self {
+            prompted,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn note_screen_state(&mut self, (status, _): TerminalState) {
         self.screen_busy |= status != ThreadStatus::Idle;
     }
@@ -163,11 +175,41 @@ impl ThreadSessionInner {
         None
     }
 
+    /// Apply the screen reading that was due at `at`, unless it was dropped.
+    fn settle_screen_state(&self, thread_id: &str, generation: ExecutionGeneration, at: Instant) {
+        let event = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let Some(session) = guard
+                .sessions
+                .get_mut(thread_id)
+                .filter(|session| session.generation == generation)
+            else {
+                return;
+            };
+            let Some(term) = session.terminal.as_mut() else {
+                return;
+            };
+            let Some((state, _)) = term.clock.pending.filter(|(_, due)| *due == at) else {
+                return;
+            };
+            if session.has_cli_hook_plugin_activity {
+                return;
+            }
+            self.set_terminal_state(session, state)
+        };
+        self.publish_thread_state(&event);
+    }
+
     fn set_terminal_state(
         &self,
         session: &mut LiveThreadSession,
         (status, attention): TerminalState,
     ) -> Value {
+        if let Some(term) = session.terminal.as_mut() {
+            // A newer report outranks a screen reading that is still waiting.
+            term.clock.pending = None;
+            term.clock.changed_at = Some(Instant::now());
+        }
         session.status = status;
         session.attention = attention;
         let _ = self.sessions_registry.update_state(
@@ -181,8 +223,57 @@ impl ThreadSessionInner {
     }
 }
 
-/// Show `state` for the thread. A CLI that reports through hooks is believed
-/// over anything read from its screen.
+/// How long a screen reading waits for a contrary one. A CLI that redraws part
+/// of its screen mid-turn must not end the turn.
+fn screen_delay(
+    current: ThreadStatus,
+    changed_at: Option<Instant>,
+    status: ThreadStatus,
+    corroborated: bool,
+) -> Duration {
+    let millis = match status {
+        // A CLI that just finished repaints its last busy row.
+        ThreadStatus::Working
+            if current == ThreadStatus::Idle
+                && changed_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) =>
+        {
+            800
+        }
+        ThreadStatus::Working => 150,
+        ThreadStatus::Idle if corroborated => 300,
+        ThreadStatus::Idle => 500,
+        _ => 0,
+    };
+    Duration::from_millis(millis)
+}
+
+/// The session a status report may still change. A CLI that reports through
+/// hooks is believed over anything read from its terminal, and one launched
+/// without a prompt is not working while it starts.
+fn reporting_session<'a>(
+    sessions: &'a mut BTreeMap<String, LiveThreadSession>,
+    thread_id: &str,
+    generation: ExecutionGeneration,
+    (status, _): TerminalState,
+) -> Option<&'a mut LiveThreadSession> {
+    let session = sessions.get_mut(thread_id)?;
+    if session.generation != generation || session.has_cli_hook_plugin_activity {
+        return None;
+    }
+    let starting = session.status == ThreadStatus::Launching
+        && status == ThreadStatus::Working
+        && session
+            .terminal
+            .as_ref()
+            .is_some_and(|term| !term.clock.prompted);
+    if starting {
+        return None;
+    }
+    session.terminal_interrupt.screen_read_at = Some(Instant::now());
+    Some(session)
+}
+
+/// Show a state the CLI announced.
 pub(super) fn apply_terminal_state(
     inner: &Arc<ThreadSessionInner>,
     thread_id: &str,
@@ -191,19 +282,72 @@ pub(super) fn apply_terminal_state(
 ) {
     let event = {
         let mut guard = lock_unpoisoned(&inner.state);
-        let Some(session) = guard.sessions.get_mut(thread_id) else {
+        let Some(session) = reporting_session(&mut guard.sessions, thread_id, generation, state)
+        else {
             return;
         };
-        if session.generation != generation || session.has_cli_hook_plugin_activity {
-            return;
-        }
-        session.terminal_interrupt.screen_read_at = Some(Instant::now());
         if (session.status, session.attention) == state {
             return;
         }
         inner.set_terminal_state(session, state)
     };
     inner.publish_thread_state(&event);
+}
+
+/// Show a state read from the screen, once nothing contradicts it.
+pub(super) fn apply_screen_state(
+    inner: &Arc<ThreadSessionInner>,
+    thread_id: &str,
+    generation: ExecutionGeneration,
+    state: TerminalState,
+    corroborated: bool,
+) {
+    let (delay, at) = {
+        let mut guard = lock_unpoisoned(&inner.state);
+        let Some(session) = reporting_session(&mut guard.sessions, thread_id, generation, state)
+        else {
+            return;
+        };
+        let current = (session.status, session.attention);
+        let Some(term) = session.terminal.as_mut() else {
+            return;
+        };
+        // The screen is not the turn's until the first prompt was typed into it.
+        let unprompted = term.initial_submission.is_some() && state.0 != ThreadStatus::Idle;
+        let clock = &mut term.clock;
+        if state == current || unprompted {
+            if clock
+                .pending
+                .is_some_and(|(pending, _)| pending.0 != state.0)
+            {
+                clock.pending = None;
+            }
+            return;
+        }
+        if clock.pending.is_some_and(|(pending, _)| {
+            pending == state || (pending.0 != current.0 && state.0 == current.0)
+        }) {
+            return;
+        }
+        let delay = screen_delay(current.0, clock.changed_at, state.0, corroborated);
+        if delay.is_zero() {
+            let event = inner.set_terminal_state(session, state);
+            drop(guard);
+            inner.publish_thread_state(&event);
+            return;
+        }
+        let at = Instant::now() + delay;
+        clock.pending = Some((state, at));
+        (delay, at)
+    };
+    let inner = Arc::downgrade(inner);
+    let thread_id = thread_id.to_owned();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        if let Some(inner) = inner.upgrade() {
+            inner.settle_screen_state(&thread_id, generation, at);
+        }
+    });
 }
 
 /// Apply a `terminal-osc` frame through the provider's reading of it.

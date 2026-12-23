@@ -119,6 +119,38 @@ fn clis_that_work_in_silence_declare_no_fallback() {
 }
 
 #[test]
+fn a_footer_redrawn_mid_turn_does_not_end_the_turn() {
+    let terminal = Terminal::start("kimi");
+    terminal.matched("working", "esc to interrupt");
+    assert!(terminal.wait_for(ThreadStatus::Working, Duration::from_secs(5)));
+    terminal.h.drain_events();
+    terminal.matched("idle", "? for shortcuts");
+    terminal.matched("working", "esc to interrupt");
+    assert!(!terminal.wait_for(ThreadStatus::Idle, Duration::from_millis(900)));
+    assert!(
+        !terminal
+            .h
+            .drain_events()
+            .iter()
+            .any(|event| event["type"] == "thread-state" && event["status"] == "idle")
+    );
+    terminal.matched("idle", "? for shortcuts");
+    assert!(terminal.wait_for(ThreadStatus::Idle, Duration::from_secs(5)));
+}
+
+#[test]
+fn a_launch_without_a_prompt_does_not_start_out_working() {
+    let terminal = Terminal::start("kimi");
+    lock_unpoisoned(&terminal.h.service.inner.state)
+        .sessions
+        .get_mut("t")
+        .expect("session")
+        .status = ThreadStatus::Launching;
+    terminal.matched("working", "esc to interrupt");
+    assert!(!terminal.wait_for(ThreadStatus::Working, Duration::from_millis(900)));
+}
+
+#[test]
 fn a_cli_that_draws_progress_only_for_known_terminals_is_told_it_runs_in_one() {
     let cli = FakeCli::new(
         "echo term=%TERM_PROGRAM% >> \"%~f0.args\"",
