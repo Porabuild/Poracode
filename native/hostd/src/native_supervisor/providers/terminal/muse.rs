@@ -51,15 +51,6 @@ fn ready(output: &str) -> bool {
 /// Outside Windows the composer only submits the Kitty-protocol Enter.
 const ENTER: &str = if cfg!(windows) { "\r" } else { "\x1b[13;1u" };
 
-/// Models with a verified contributor (training-data) variant. The TUI cannot
-/// retry a rejected turn, so any other model stays Standard.
-const CONTRIBUTOR_MODELS: [&str; 4] = [
-    "muse-spark-1.3",
-    "muse-spark-1.2",
-    "muse-wonder-1.0",
-    "muse-wonder-full-1.0",
-];
-
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
     let opted_in = request.agent_settings["allowModelTraining"] == true;
@@ -68,7 +59,8 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         .strip_suffix("-contributor")
         .filter(|_| model.starts_with("muse-"))
         .unwrap_or(model);
-    let contributor = opted_in && CONTRIBUTOR_MODELS.contains(&standard);
+    let contributor =
+        opted_in && poracode_supervisor::muse_client::MUSE_CONTRIBUTOR_MODELS.contains(&standard);
     // Without consent a saved contributor alias is downgraded.
     let model = if contributor { model } else { standard };
     if let TerminalSession::Resume(id) = request.session {

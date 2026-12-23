@@ -192,16 +192,9 @@ pub(super) fn open_muse_session(
         .args_override
         .clone()
         .unwrap_or_else(|| muse_serve_args(config.approval_mode.as_deref()));
-    let mode = if config
-        .env
-        .get(MUSE_CONTRIBUTOR_MODE_ENV)
-        .map(String::as_str)
-        == Some("1")
-    {
-        MuseMode::Contributor
-    } else {
-        MuseMode::Standard
-    };
+    // Only the consent setting opts a thread in, never an inherited variable.
+    let opted_in = config.extra["agentSettings"]["allowModelTraining"] == true;
+    let mode = MuseMode::for_model(config.model.as_deref().unwrap_or_default(), opted_in);
     let extra_env = muse_session_env(mode);
 
     let pipe = spawn_pipe_for_config(execd, "muse", command, args, config, extra_env)?;
@@ -357,9 +350,16 @@ pub(super) fn open_muse_session(
                         if let Some(turn_config) = turn_config {
                             let model = turn_config["model"].as_str().filter(|v| !v.is_empty());
                             let next = turn_config["approvalPolicy"].as_str();
+                            // The mode is fixed for the life of the process.
                             let applied = model
-                                .map_or(Ok(()), |model| client.set_model(&worker_sid, model))
-                                .map_err(|err| err.to_string())
+                                .map_or(Ok(()), |model| {
+                                    if MuseMode::for_model(model, opted_in) != mode {
+                                        return Err("Muse contributor mode changed for this model. Restart the thread to apply it.".to_owned());
+                                    }
+                                    client
+                                        .set_model(&worker_sid, model)
+                                        .map_err(|err| err.to_string())
+                                })
                                 .and_then(|()| muse_approval_change(policy.as_deref(), next))
                                 .and_then(|mode| {
                                     let Some(mode) = mode else { return Ok(()) };

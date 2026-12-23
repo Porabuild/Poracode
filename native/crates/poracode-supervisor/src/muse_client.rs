@@ -69,6 +69,14 @@ pub const MSP_SCHEMA_FINGERPRINT: &str =
 /// Per-process contributor-mode variable read by `muse serve`.
 pub const MUSE_CONTRIBUTOR_MODE_ENV: &str = "MUSE_CONTRIBUTOR_MODE";
 
+/// Official models with a verified contributor (training-data) variant.
+pub const MUSE_CONTRIBUTOR_MODELS: [&str; 4] = [
+    "muse-spark-1.3",
+    "muse-spark-1.2",
+    "muse-wonder-1.0",
+    "muse-wonder-full-1.0",
+];
+
 /// Contributor posture a Muse host process was launched with.
 ///
 /// Muse fixes the posture per process, so a client never switches modes on a
@@ -82,6 +90,17 @@ pub enum MuseMode {
 }
 
 impl MuseMode {
+    /// The mode for a model under the user's training consent. A model without
+    /// a verified contributor variant stays Standard.
+    pub fn for_model(model: &str, opted_in: bool) -> Self {
+        let base = muse_standard_base_model_id(model);
+        if opted_in && MUSE_CONTRIBUTOR_MODELS.contains(&base.as_str()) {
+            Self::Contributor
+        } else {
+            Self::Standard
+        }
+    }
+
     /// Value the host reads from [`MUSE_CONTRIBUTOR_MODE_ENV`].
     pub const fn env_value(self) -> &'static str {
         match self {

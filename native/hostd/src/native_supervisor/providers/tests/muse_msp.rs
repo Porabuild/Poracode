@@ -449,3 +449,47 @@ fn todos_sub_agents_shell_and_new_item_kinds_are_shown() {
             .all(|event| event["payload"]["name"] != "reminder")
     );
 }
+
+const TURNS: &str = r#"
+function handle({ method }, io) {
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  completeTurn(io);
+  return true;
+}
+"#;
+
+fn launched(muse: &MuseHost) -> (Value, String) {
+    let start = muse.wait_received("session/start", |line| line["method"] == "session/start");
+    (muse.received()[0]["env"].clone(), start.to_string())
+}
+
+#[test]
+fn contributor_mode_follows_the_consent_setting() {
+    let opted_in = muse_host(TURNS, |config| {
+        config.model = Some("muse-spark-1.3-contributor".to_owned());
+        config.extra = json!({"agentSettings":{"allowModelTraining":true}});
+    });
+    let (mode, start) = launched(&opted_in);
+    assert_eq!(mode, "1");
+    assert!(start.contains("muse-spark-1.3-contributor"), "{start}");
+    opted_in
+        .session
+        .start_turn("one", "hi", Some(&json!({"model":"muse-ember-1.0"})))
+        .expect("enqueue");
+    assert_eq!(opted_in.events.turn_ended("one"), "failed");
+    assert_eq!(
+        opted_in.events.of_type("error")["message"],
+        "Muse contributor mode changed for this model. Restart the thread to apply it."
+    );
+
+    let declined = muse_host(TURNS, |config| {
+        config.model = Some("muse-spark-1.3-contributor".to_owned());
+        config
+            .env
+            .insert("MUSE_CONTRIBUTOR_MODE".to_owned(), "1".to_owned());
+    });
+    let (mode, start) = launched(&declined);
+    assert_eq!(mode, "0");
+    assert!(!start.contains("-contributor"), "{start}");
+}
