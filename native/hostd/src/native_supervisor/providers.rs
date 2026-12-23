@@ -89,6 +89,7 @@ mod codex_voice_transcript;
 mod commandcode_acp;
 mod cursor_sdk;
 mod factory_acp;
+mod factory_transcripts;
 mod fx_acp;
 mod fx_acp_shape;
 mod gemini_acp;

@@ -96,8 +96,8 @@ Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering
 profiles) were deleted with the Node supervisor, and
 the Rust host has no general form of them beyond the ones above. Still missing:
-Factory's sub-agent transcripts and Qwen's task-status and end-of-turn extension
-notifications, which the ACP client drops. Check the
+Qwen's task-status and end-of-turn extension notifications, which the ACP client
+drops. Check the
 provider module before relying on a behavior one of them used to provide.
 
 If none of the three fits, add a new hook with a capability-shaped name and

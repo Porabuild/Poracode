@@ -315,6 +315,7 @@ pub(super) trait ReplyWatch: Send {
 pub(super) fn reply_poll(provider_id: &str) -> Option<Duration> {
     match provider_id {
         "antigravity" | "kimi" => Some(Duration::from_millis(500)),
+        "factory" => Some(Duration::from_millis(250)),
         _ => None,
     }
 }
@@ -330,6 +331,10 @@ pub(super) fn followed(
     let outbox = Arc::new(Outbox::default());
     let reader: Box<dyn UpdateReader> = match manifest_id {
         "kimi" => Box::new(super::kimi_background::Reader::new(
+            config,
+            Arc::clone(&outbox),
+        )),
+        "factory" => Box::new(super::factory_transcripts::Reader::new(
             config,
             Arc::clone(&outbox),
         )),
@@ -432,6 +437,11 @@ pub(super) trait UpdateReader: Send {
         _mapper: &mut CanonicalTurnMapper,
         _sink: &dyn ProviderEventSink,
     ) {
+    }
+
+    /// `session/update` parameters that belong before `update`.
+    fn before(&mut self, _update: &SessionUpdate) -> Vec<Value> {
+        Vec::new()
     }
 
     /// A turn is about to complete.

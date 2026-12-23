@@ -291,6 +291,24 @@ impl SessionActivity {
             }
             None => update,
         };
+        let earlier = self
+            .reader
+            .as_mut()
+            .map_or_else(Vec::new, |reader| reader.before(update));
+        for params in &earlier {
+            if let Ok(earlier) = parse_session_update(params) {
+                self.apply(
+                    &earlier,
+                    SessionView {
+                        modes: &mut *view.modes,
+                        options: &mut *view.options,
+                        mapper: &mut *view.mapper,
+                        sink: view.sink,
+                        terminals: view.terminals,
+                    },
+                );
+            }
+        }
         if self
             .reader
             .as_mut()

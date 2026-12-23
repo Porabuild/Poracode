@@ -38,6 +38,70 @@ lines.on('line', (line) => {
 });
 "#;
 
+/// A foreground `Task` whose child launches a sub-agent of its own, a child id
+/// that points out of the sessions folder, and a background `Task`.
+const FACTORY: &str = r#"
+const fs = require('fs');
+const path = require('path');
+const lines = require('readline').createInterface({ input: process.stdin });
+const send = (message) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+const update = (update) =>
+  send({ method: 'session/update', params: { sessionId: 's1', update } });
+const task = (toolCallId, description) => update({ sessionUpdate: 'tool_call', toolCallId,
+  title: 'Task', kind: 'other', status: 'in_progress',
+  rawInput: { subagent_type: 'explore', description, prompt: 'look' } });
+const home = path.join(__dirname, '.factory');
+const sessions = path.join(home, 'sessions', 'group');
+const record = (role, ...content) =>
+  JSON.stringify({ type: 'message', message: { role, content } }) + '\n';
+const invocation = (parentSessionId, parentToolUseId, childSessionId, more) =>
+  ({ parentSessionId, parentToolUseId, childSessionId, status: 'running', ...more });
+lines.on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1 } });
+  } else if (method === 'session/new') {
+    send({ id, result: { sessionId: 's1' } });
+  } else if (method === 'session/prompt') {
+    fs.mkdirSync(path.join(home, 'state'), { recursive: true });
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(__dirname, 'outside.jsonl'),
+      record('assistant', { type: 'text', text: 'SECRET' }));
+    fs.writeFileSync(path.join(home, 'state', 'task-invocations.json'),
+      JSON.stringify({ invocations: [
+        invocation('s1', 'fg', 'c1'),
+        invocation('c1', 'nested', 'c3'),
+        invocation('s1', 'evil', '../../../outside'),
+        invocation('s1', 'bg', 'c2', { runInBackground: true }),
+      ] }));
+    fs.writeFileSync(path.join(sessions, 'c3.jsonl'),
+      record('assistant', { type: 'text', text: 'From the grandchild' }));
+    const last = record('assistant', { type: 'text', text: 'Done looking' }).trim();
+    fs.writeFileSync(path.join(sessions, 'c1.jsonl'),
+      record('assistant', { type: 'thinking', thinking: 'Plan' },
+        { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'a.rs' } }) +
+      record('user', { type: 'tool_result', tool_use_id: 'r1', content: 'source' }) +
+      record('assistant', { type: 'tool_use', id: 'nested', name: 'Task',
+        input: { subagent_type: 'worker', description: 'Dig' } }) +
+      last.slice(0, 20));
+    task('fg', 'Scout');
+    task('evil', 'Escape');
+    task('bg', 'Watch');
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg', status: 'in_progress',
+      content: [{ type: 'content', content: { type: 'text', text: 'Running in background' } }] });
+    setTimeout(() => {
+      fs.appendFileSync(path.join(sessions, 'c1.jsonl'), last.slice(20));
+      for (const toolCallId of ['fg', 'evil']) {
+        update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+          rawOutput: 'finished ' + toolCallId });
+      }
+      send({ id, result: { stopReason: 'end_turn' } });
+    }, 1500);
+  }
+});
+"#;
+
 struct Scripted {
     sink: Arc<Sink>,
     session: Arc<dyn ProviderSessionHandle>,
@@ -219,4 +283,63 @@ fn a_session_closed_while_a_task_runs_stops_following_it() {
     agent.write(&tasks.join("t1.json"), r#"{"status":"completed"}"#);
     thread::sleep(SEVERAL_LOOKS);
     assert_eq!(agent.sink.events().len(), shown);
+}
+
+#[test]
+fn factory_sub_agent_transcripts_show_under_their_task_rows() {
+    let agent = Scripted::turn("factory", FACTORY);
+    let (scout, watch) = (agent.row("Scout"), agent.row("Watch"));
+    let events = agent.sink.events();
+    let position = |found: &dyn Fn(&Value) -> bool| events.iter().position(found);
+    let ended = position(&|event| event["type"] == "item.completed" && event["itemId"] == scout)
+        .expect("the foreground row");
+    assert_eq!(events[ended]["payload"]["result"], "finished fg");
+    let read = events
+        .iter()
+        .find(|event| event["payload"]["title"] == "Read a.rs")
+        .expect("the child's step");
+    assert_eq!(read["parentItemId"], scout);
+    let last = position(&|event| event["delta"] == "Done looking").expect("the last line");
+    assert!(last < ended, "{events:?}");
+    let dig = agent.row("Dig");
+    assert_eq!(Scripted::said(&events, &dig), "From the grandchild");
+    assert!(events.iter().any(|event| {
+        event["itemId"] == scout && event["payload"]["progress"]["lastToolName"] == "Task"
+    }));
+    let whole = json!(events).to_string();
+    assert!(!whole.contains("SECRET"), "{whole}");
+    assert!(!whole.contains("Running in background"), "{whole}");
+
+    // The background task outlives the prompt and ends by the registry.
+    assert!(agent.completion(&watch).is_none());
+    let home = agent.dir.path().join(".factory");
+    let transcript = home.join("sessions/group/c2.jsonl");
+    let line = json!({ "type": "message", "message": { "role": "assistant",
+        "content": [{ "type": "text", "text": "Watched" }] } })
+    .to_string();
+    agent.write(&transcript, &line[..25]);
+    thread::sleep(SEVERAL_LOOKS);
+    assert_eq!(Scripted::said(&agent.sink.events(), &watch), "");
+    agent.write(&transcript, &format!("{}\n", &line[25..]));
+    agent.until("the background step", |events| {
+        Scripted::said(events, &watch) == "Watched"
+    });
+    assert!(agent.completion(&watch).is_none());
+    std::fs::write(
+        home.join("state/task-invocations.json"),
+        json!({ "invocations": [{ "parentSessionId": "s1", "parentToolUseId": "bg",
+            "childSessionId": "c2", "status": "failed", "runInBackground": true }] })
+        .to_string(),
+    )
+    .expect("registry");
+    agent.until("the background row's end", |events| {
+        events
+            .iter()
+            .any(|event| event["type"] == "item.completed" && event["itemId"] == watch)
+    });
+    let done = agent.completion(&watch).expect("row");
+    assert_eq!(done["payload"]["status"], "error");
+    assert_eq!(done["payload"]["subAgentStatus"], "failed");
+    assert_eq!(agent.sink.count("turn.started"), 1);
+    assert_eq!(agent.sink.count("error"), 0);
 }
