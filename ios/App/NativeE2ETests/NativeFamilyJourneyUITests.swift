@@ -1400,7 +1400,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     try await tapNativeToolbarActionAfterDisplayTransition(generalSettings)
     XCTAssertTrue(app.buttons["native-e2e.projects.general.save"].waitForExistence(timeout: 8))
     utilityProof("project-general-settings")
-    tapNativeSettingsBack(from: "General", to: "Project Settings")
+    tapNativeSettingsBack(from: "General", to: "Fixture Project")
 
     let advanced = app.buttons["native-e2e.settings.project-advanced"].firstMatch
     for _ in 0..<4 where !advanced.exists || !advanced.isHittable {
