@@ -1764,3 +1764,45 @@ fn codex_config_defaults_come_from_the_profile_config_toml() {
         })
     );
 }
+
+#[test]
+fn an_update_detects_every_agent_on_the_same_executable_again() {
+    let (_root, service) = test_service();
+    service
+        .db
+        .update_shared_settings(
+            &json!({"agentInstances": {"work": {"id": "work", "driver": "codex"}}}),
+            None,
+            &service.events,
+        )
+        .expect("settings");
+    let row = |kind: &str, path: &str| json!({"kind": kind, "installed": true, "executablePath": path, "version": "1.0.0"});
+    service.accepted_statuses.lock().expect("statuses").0 = vec![
+        row("codex", "/bin/codex"),
+        row("codex:work", "/bin/codex"),
+        row("claude", "/bin/claude"),
+    ];
+
+    service.reprobe_installation("codex:work", "posix", None);
+
+    let rows = service
+        .accepted_statuses
+        .lock()
+        .expect("statuses")
+        .0
+        .clone();
+    let of = |kind: &str| {
+        rows.iter()
+            .find(|row| row["kind"] == kind)
+            .expect("row")
+            .clone()
+    };
+    // Nothing is on the test's empty search path, so a fresh probe says so.
+    assert_eq!(of("codex")["installed"], false);
+    assert_eq!(of("codex:work")["installed"], false);
+    assert_eq!(of("claude"), row("claude", "/bin/claude"));
+    assert_eq!(
+        base_detection_spec("codex:work").map(|spec| spec.kind),
+        Some("codex")
+    );
+}

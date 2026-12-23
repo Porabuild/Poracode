@@ -492,27 +492,23 @@ fn merge_custom_probe(row: &mut Value, mut probed: Value) {
     *row = probed;
 }
 
-/// Detect one agent again, after an update.
+/// Detect these agents again, after an update.
 #[cfg(windows)]
-pub(super) fn reprobe(
-    distro: &str,
-    spec: &'static AgentDetectionSpec,
-    base_dir: &Path,
-) -> Option<Value> {
-    let agents = [WslAgent::builtin(spec)];
+pub(super) fn reprobe(distro: &str, agents: &[WslAgent], base_dir: &Path) -> Vec<Value> {
     let login_env = read_login_env(distro);
-    let mut row = probe_wsl_distro_batch(
+    let mut rows = probe_wsl_distro_batch(
         distro,
-        &agents,
+        agents,
         &BTreeSet::new(),
         &login_env,
         &run_wsl_script,
-    )
-    .pop()?;
-    if row["installed"] == true
-        && let Some(in_distro) = probe_distro(distro, login_env)
-    {
-        probe_installed(&agents[0], &mut row, &in_distro, base_dir, false);
+    );
+    if let Some(in_distro) = probe_distro(distro, login_env) {
+        for (agent, row) in agents.iter().zip(&mut rows) {
+            if row["installed"] == true {
+                probe_installed(agent, row, &in_distro, base_dir, false);
+            }
+        }
     }
-    Some(row)
+    rows
 }

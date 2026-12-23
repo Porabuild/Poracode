@@ -1989,7 +1989,7 @@ impl DetectionUsageService {
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
-        let Some(spec) = find_detection_spec(agent_kind) else {
+        let Some(spec) = base_detection_spec(agent_kind) else {
             return Ok(build_unsupported_update_result());
         };
         let env_kind =
@@ -2176,37 +2176,51 @@ impl DetectionUsageService {
         // A CLI that no longer starts was changed too.
         if result["ok"].as_bool() == Some(true) || spec.verify_install_after_update {
             invalidate_binary_caches();
-            self.reprobe_and_publish_single(spec, env_kind, wsl_distro.as_deref());
+            self.reprobe_installation(agent_kind, env_kind, wsl_distro.as_deref());
         }
 
         Ok(result)
     }
 
-    fn reprobe_and_publish_single(
-        &self,
-        spec: &'static AgentDetectionSpec,
-        env_kind: &str,
-        wsl_distro: Option<&str>,
-    ) {
-        let updated_status = if env_kind == "wsl" {
-            #[cfg(windows)]
-            if let Some(distro) = wsl_distro {
-                wsl_detection::reprobe(distro, spec, &self.base_dir)
-            } else {
-                None
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = wsl_distro;
-                None
-            }
-        } else {
-            Some(self.probe_remembering(spec, None))
+    /// Detect again every agent the updated executable runs: a provider and its
+    /// profiles share one install.
+    fn reprobe_installation(&self, agent_kind: &str, env_kind: &str, wsl_distro: Option<&str>) {
+        let in_wsl = env_kind == "wsl";
+        let same_distro =
+            |row: &Value| wsl_distro.is_none() || status_wsl_distro(row) == wsl_distro;
+        let kinds = {
+            let guard = self
+                .accepted_statuses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let rows = if in_wsl { &guard.1 } else { &guard.0 };
+            kinds_sharing_install(rows.iter().filter(|row| same_distro(row)), agent_kind)
         };
-
-        let Some(status) = updated_status else {
+        let Ok((shared_settings, _)) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        ) else {
             return;
         };
+        let updated = if in_wsl {
+            self.reprobe_in_distro(&shared_settings, &kinds, wsl_distro)
+        } else {
+            let instances = configured_agent_instances(&self.base_dir, &shared_settings);
+            kinds
+                .iter()
+                .filter_map(|kind| {
+                    let instance = instances.iter().find(|instance| &instance.kind == kind);
+                    let spec = instance.map_or_else(
+                        || base_detection_spec(kind),
+                        |instance| find_detection_spec(&instance.driver),
+                    )?;
+                    Some(self.probe_remembering(spec, instance))
+                })
+                .collect()
+        };
+        if updated.is_empty() {
+            return;
+        }
 
         let _commit = self
             .sweep_commit_lock
@@ -2217,15 +2231,10 @@ impl DetectionUsageService {
                 .accepted_statuses
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if env_kind == "wsl" {
-                guard.1.retain(|s| {
-                    !(s["kind"].as_str() == Some(spec.kind)
-                        && (wsl_distro.is_none() || status_wsl_distro(s) == wsl_distro))
-                });
-                guard.1.push(status.clone());
-            } else {
-                guard.0.retain(|s| s["kind"].as_str() != Some(spec.kind));
-                guard.0.push(status.clone());
+            let rows = if in_wsl { &mut guard.1 } else { &mut guard.0 };
+            for status in &updated {
+                rows.retain(|row| !(row["kind"] == status["kind"] && same_distro(row)));
+                rows.push(status.clone());
             }
             (guard.0.clone(), guard.1.clone())
         };
@@ -2233,14 +2242,47 @@ impl DetectionUsageService {
         if self.status_cache_complete.load(Ordering::Acquire) {
             write_status_cache_with_versions(&self.base_dir, &windows_out, &wsl_out, None);
         }
+        for status in updated {
+            self.events.publish(json!({
+                "type": "agent-status-updated",
+                "status": status,
+            }));
+        }
         self.events.publish(json!({
-            "type": "agent-status-updated",
-            "status": status,
+            "type": if in_wsl { "wsl-agent-statuses" } else { "windows-agent-statuses" },
+            "statuses": if in_wsl { &wsl_out } else { &windows_out },
         }));
-        self.events.publish(json!({
-            "type": if env_kind == "wsl" { "wsl-agent-statuses" } else { "windows-agent-statuses" },
-            "statuses": if env_kind == "wsl" { &wsl_out } else { &windows_out },
-        }));
+    }
+
+    #[cfg(windows)]
+    fn reprobe_in_distro(
+        &self,
+        shared_settings: &Value,
+        kinds: &BTreeSet<String>,
+        wsl_distro: Option<&str>,
+    ) -> Vec<Value> {
+        let Some(distro) = wsl_distro else {
+            return Vec::new();
+        };
+        let specs: Vec<&AgentDetectionSpec> = AGENT_DETECTION_SPECS
+            .iter()
+            .filter(|spec| kinds.contains(spec.kind))
+            .collect();
+        let instances =
+            configured_agent_instances_in(&self.base_dir, shared_settings, Some(distro));
+        let agents = wsl_detection::wsl_agents(&specs, instances, Some(kinds));
+        wsl_detection::reprobe(distro, &agents, &self.base_dir)
+    }
+
+    #[cfg(not(windows))]
+    #[allow(clippy::unused_self)]
+    fn reprobe_in_distro(
+        &self,
+        _shared_settings: &Value,
+        _kinds: &BTreeSet<String>,
+        _wsl_distro: Option<&str>,
+    ) -> Vec<Value> {
+        Vec::new()
     }
 
     fn fetch_text_with_limit(&self, url: &str, accept: &str, max_bytes: usize) -> Option<String> {
@@ -2323,7 +2365,7 @@ impl DetectionUsageService {
             return Ok(result);
         }
 
-        let Some(spec) = find_detection_spec(agent_kind) else {
+        let Some(spec) = base_detection_spec(agent_kind) else {
             return Ok(json!({ "source": "unknown" }));
         };
 
@@ -3809,9 +3851,31 @@ pub fn find_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
     AGENT_DETECTION_SPECS.iter().find(|s| s.kind == kind)
 }
 
+/// `kind` and every other agent in `rows` that runs the same executable.
+fn kinds_sharing_install<'a>(
+    rows: impl Iterator<Item = &'a Value> + Clone,
+    kind: &str,
+) -> BTreeSet<String> {
+    let path = rows
+        .clone()
+        .find(|row| row["kind"] == kind)
+        .and_then(|row| row["executablePath"].as_str());
+    rows.filter(|row| {
+        path.is_some() && row["installed"] == true && row["executablePath"].as_str() == path
+    })
+    .filter_map(|row| row["kind"].as_str())
+    .chain(std::iter::once(kind))
+    .map(str::to_owned)
+    .collect()
+}
+
+/// The spec an agent runs on: a profile's (`driver:id`) is its provider's.
+fn base_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
+    find_detection_spec(kind.split_once(':').map_or(kind, |(base, _)| base))
+}
+
 fn base_spawn_env(kind: &str) -> &'static [(&'static str, &'static str)] {
-    let base = kind.split_once(':').map_or(kind, |(base, _)| base);
-    find_detection_spec(base).map_or(&[], |spec| spec.base_spawn_env)
+    base_detection_spec(kind).map_or(&[], |spec| spec.base_spawn_env)
 }
 
 // Detached self-updaters can escape even a hidden Windows console. Explicit
