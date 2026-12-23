@@ -168,6 +168,9 @@ controls live in Settings → Privacy and the first-run choice (see
 
 These tools are not registered until the host command behind them works. A tool
 that reports success for an action the host does not perform is worse than none.
+Keep them out of the bundled skills and `BUILT_IN_MCP_SERVER_TOOL_NAMES` too.
+The Devices plugin's in-app description still says agents can control devices;
+rewording or porting the tools is open.
 
 - `manage_provider_hooks`: the host cannot install or remove CLI hook plugins;
   the commands report them as unsupported.

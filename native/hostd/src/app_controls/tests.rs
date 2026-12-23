@@ -992,3 +992,52 @@ fn initialize_carries_the_safety_and_usage_rules() {
     // Clients truncate long server instructions.
     assert!(instructions.len() < 2_600, "{}", instructions.len());
 }
+
+/// Agents and the Settings tool toggles must not be offered an operation this
+/// host does not register.
+#[test]
+fn shipped_skills_and_tool_lists_name_only_registered_operations() {
+    let catalog = catalog::build_tool_catalog();
+    let registered: std::collections::HashSet<&str> =
+        catalog.iter().map(|spec| spec.name).collect();
+    let listed = include_str!("../../../../src/shared/contracts/mcpServer.ts")
+        .split_once("\"app-controls\": [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .expect("app-controls tool list")
+        .0;
+    let missing: Vec<&str> = listed
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|name| !registered.contains(name))
+        .collect();
+    assert!(missing.is_empty(), "listed but not registered: {missing:?}");
+
+    let skills = [
+        include_str!("../../../../resources/plugins/app-controls/skills/app-controls/SKILL.md"),
+        include_str!("../../../../resources/plugins/devices/skills/device-control/SKILL.md"),
+    ];
+    for name in [
+        "handoff_thread",
+        "thread_transfer",
+        "project_action",
+        "manage_provider_hooks",
+        "open_thread",
+        "notify_user",
+        "list_devices",
+        "open_device",
+        "inspect_device",
+        "control_device",
+        "screenshot_device",
+    ] {
+        if !registered.contains(name) {
+            assert!(
+                !skills
+                    .iter()
+                    .flat_map(|skill| skill.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+                    .any(|word| word == name),
+                "a skill tells agents to call {name}"
+            );
+        }
+    }
+}

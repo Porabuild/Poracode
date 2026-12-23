@@ -125,26 +125,9 @@ If `changesTransferred` is false, inspect the checkout and git stash before
 working there. If reopening is unconfirmed, inspect `get_thread` before
 reopening again.
 
-Use `handoff_thread` for Continue in another provider. Pass the target
-provider, presentation and composer `config`. Choose `intent: "fork"` to
-keep the source open or `intent: "switch"` to continue it. A Chat-to-Chat
-switch keeps the same thread. A switch involving Terminal opens a replacement
-and marks the source done after the new launch and source exit are confirmed.
-The host chooses transcript access or transfers context using the app's
-handoff rules. If context preparation fails, ask before continuing with
-`withoutContext: true`. Reuse the same `operationKey` after a lost response.
-
-Use `thread_transfer` for Move to another machine from the desktop that owns
-the source thread. List `destinations` for its paired projects, then
-`preview` the selected project. Confirm the destination and any interruption
-with the user before `move`. Choose a provider and model from the preview and
-pass the target provider's composer settings
-and an optional `continuePrompt`. Use `stopFirst: true` only when the user
-authorized interrupting the current run. Reuse the same `operationKey` after
-a lost response. The retry checks the original destination for the saved
-thread and returns its ID when confirmed. A recovered result reports
-whether the source is archived. Check the destination conversation before
-repeating any follow-up prompt.
+Continue in another provider, Move to another machine, running a project's
+saved scripts, and installing CLI hooks are done in the app. There is no tool
+for them.
 
 Use `reorder_project` and `reorder_thread` for the sidebar's manual order.
 Pass the row to move, the reference row and where to place it, `before` or
@@ -195,12 +178,6 @@ Use `git_repository` to initialize Git or add a remote to a registered
 project. Use `git_branch` with `delete` to remove an exact local or remote
 branch after authorization. A local deletion uses Git's non-forcing
 behavior unless the user chooses `force: true`.
-
-Use `project_action` to list or invoke a project's saved scripts. Select the
-checkout and action ID, and reuse the run's operation key after an uncertain
-reply. Use the returned terminal ID to inspect status or output, or to stop
-the run. An exit code of zero means the script succeeded. The owning host
-tracks these runs without depending on an open terminal panel.
 
 Use `create_worktree` to create a checkout before starting a thread. An
 explicit `path` overrides the host's placement. Confirm with the user
@@ -309,23 +286,15 @@ request. Incognito threads stay private. Dream consolidates across the host.
 Run `dream` at the user's request and pass the latest `runId` to `undo`.
 Use `suggestions` with `includeBody: true` to review a proposed skill before
 using `suggestion` to approve it. Approval writes the skill to disk.
-Use `manage_memory` with `action: "sync"` for the desktop's **Sync now**.
-It requires the owning desktop window and enabled memory sync, and uses the
-desktop's existing permissions for its online paired hosts.
+Memory **Sync now** is done in the desktop app.
 
-Use `manage_experiment` on the experiment's owning desktop. List by
+Use `manage_experiment` to read and label experiments on this host. List by
 `projectId` or get an exact `experimentId` to see candidates and the current
 `revision`. Pass that revision to `rename` or `select_winner`. Winner
 selection records a manual crown for review. Use `candidate_stats` with a
-candidate's thread ID to compare its owned checkout against the experiment base.
-Use `launch` with the composer prompt, local base branch and candidate
-configurations. Use `judge` to compare changes or responses, and
-`cancel_judge` to stop a judge. `merge_winner`, `create_pr`,
-`retry_cleanup`, and `discard` mirror the desktop's actions. Obtain the
-user's authorization before publishing, merging, or discarding. Supply a fresh
-`operationKey` for each workflow and reuse it for a retry. If a workflow
-reports failure or uncertainty, check the experiment and its Git state before
-starting another operation.
+candidate's thread ID to compare its owned checkout against the experiment base,
+and `cancel_judge` to stop a judge. Launching, judging, merging, publishing and
+discarding are done in the desktop app.
 
 Use `list_local_ports` for the desktop's listening sockets. Pass the row's
 address and port to `open_local_port`. At the user's request,
@@ -345,9 +314,8 @@ sign out at the user's request. Complete desktop terminal sign-in in the
 app's private login panel. Use `status` to check the result.
 Use `manage_provider_installation` to search the ACP Registry, inspect saved
 installations, or use the app's provider updater. Registry removal applies
-across environments and stops the provider's threads. Use
-`manage_provider_hooks` to inspect the bundled hooks or install or uninstall
-them in a specific native or WSL environment.
+across environments and leaves the provider's running threads alone, so
+confirm they are finished first.
 Use `manage_provider_profiles` to manage saved profiles. List or get a
 profile before making changes and pass its current revision. Environment
 edits take only changed values and names to remove.
