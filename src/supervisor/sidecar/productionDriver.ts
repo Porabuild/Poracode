@@ -35,10 +35,11 @@ import { parseWslUncPath, toWslUncPath } from "@/shared/wsl";
 import type { CreateStructuredSessionInput, StructuredSessionHandle } from "../agents/base";
 import {
   createHostEventState,
-  redactProfileDiagnostics,
+  redactDiagnosticEvent,
   toHostEvent,
   type HostEventState,
 } from "./hostRuntimeEvents";
+import { diagnosticSecrets, redactDiagnosticText } from "./redactDiagnostics";
 
 const CLAUDE_MODULE_SPECIFIER = "@/supervisor/agents/claude/sdkSession";
 const CURSOR_MODULE_SPECIFIER = "@/supervisor/agents/cursor";
@@ -71,7 +72,8 @@ interface ActiveTurnState {
 }
 
 interface ManagedSession {
-  readonly hasProfileEnv: boolean;
+  /** Set when the session's diagnostics can repeat launch credentials. */
+  secrets: string[] | undefined;
   readonly isWsl: boolean;
   readonly supportsWslMcp: boolean;
   relayPath?: string;
@@ -178,6 +180,9 @@ export function createProductionSidecarDriver(
 
   // The turn context stops emitting once the loop settles a cancelled turn, while
   // the provider still has items to close, so prefer the session-wide emitter.
+  const diagnosticText = (session: ManagedSession | undefined, message: string): string =>
+    session?.secrets ? redactDiagnosticText(message, session.secrets) : message;
+
   const emitSessionEvent = (session: ManagedSession, event: SidecarEvent): void => {
     (globalEmit ?? session.activeTurn?.context.emit)?.(event);
   };
@@ -256,7 +261,9 @@ export function createProductionSidecarDriver(
     emitSessionEvent(session, {
       type: "runtime_event",
       sessionId: session.sessionId,
-      event: session.hasProfileEnv ? redactProfileDiagnostics(forwarded.event) : forwarded.event,
+      event: session.secrets
+        ? redactDiagnosticEvent(forwarded.event, session.secrets)
+        : forwarded.event,
     });
     if (!turn || !forwarded.completesHostTurn || event.type !== "turn.completed") return;
     if (event.state === "interrupted" || turn.context.signal.aborted) {
@@ -321,7 +328,10 @@ export function createProductionSidecarDriver(
         ...(request.contextSize !== undefined ? { contextSize: request.contextSize } : {}),
       };
       const session: ManagedSession = {
-        hasProfileEnv: request.profileEnv !== undefined,
+        secrets:
+          request.profileEnv !== undefined
+            ? diagnosticSecrets(request.profileEnv, request.mcpServers)
+            : undefined,
         isWsl: wslLocation !== undefined,
         supportsWslMcp: factory?.supportsWslMcp === true,
         ...(wslLocation?.relayPath ? { relayPath: wslLocation.relayPath } : {}),
@@ -400,10 +410,7 @@ export function createProductionSidecarDriver(
             // after that event so the failure reaches the host once.
             queueMicrotask(() => {
               if (!failed || session.activeTurn !== failed) return;
-              settleFailedTurn(
-                session,
-                new Error(session.hasProfileEnv ? "Sidecar provider turn failed." : errorMessage),
-              );
+              settleFailedTurn(session, new Error(diagnosticText(session, errorMessage)));
             });
           },
           onClose: () => {
@@ -536,8 +543,13 @@ export function createProductionSidecarDriver(
               }
             }
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
-            if (request.mcpServers !== undefined)
+            if (request.mcpServers !== undefined) {
+              session.secrets &&= [
+                ...session.secrets,
+                ...diagnosticSecrets(undefined, request.mcpServers),
+              ];
               await handle.updateMcpServers!(request.mcpServers);
+            }
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
             activeTurn.started = true;
             session.config = request.config ?? session.launchConfig;
@@ -551,13 +563,10 @@ export function createProductionSidecarDriver(
           })
           .catch((error: unknown) => {
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
+            const message = error instanceof Error ? error.message : String(error);
             settleFailedTurn(
               session,
-              session.hasProfileEnv
-                ? new Error("Sidecar provider turn failed.")
-                : error instanceof Error
-                  ? error
-                  : new Error(String(error)),
+              new Error(diagnosticText(session, message), { cause: error }),
             );
           });
       });
@@ -677,7 +686,7 @@ export function createProductionSidecarDriver(
         throw new Error(
           attachErrorDetails(
             msg("thread.sessionActionFailed"),
-            error instanceof Error ? error.message : String(error),
+            diagnosticText(session, error instanceof Error ? error.message : String(error)),
           ),
           { cause: error },
         );

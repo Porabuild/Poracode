@@ -26,6 +26,7 @@ import {
   mcpServerSchema,
   type McpServer,
 } from "@/shared/contracts/mcpServer";
+import { diagnosticSecrets, redactDiagnosticText } from "./redactDiagnostics";
 import { runtimeEventLines } from "./runtimeEventFrames";
 
 /**
@@ -828,12 +829,16 @@ export async function runSidecarLoop(
         if (sessions.get(sessionId) !== session) return;
         sessions.delete(sessionId);
         session.activeTurn = null;
+        const { profileEnv: launchEnv, mcpServers: launchServers } = request;
         emitError({
           sessionId,
           code: "session_start_failed",
           message:
-            request.mcpServers?.length || request.profileEnv !== undefined
-              ? "Sidecar provider session failed to start."
+            launchEnv !== undefined || launchServers?.length
+              ? redactDiagnosticText(
+                  errorMessage(error),
+                  diagnosticSecrets(launchEnv, launchServers),
+                )
               : errorMessage(error),
           fatal: false,
         });

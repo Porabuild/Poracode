@@ -356,9 +356,9 @@ describe("runSidecarLoop", () => {
     harness.dispose();
   });
 
-  it("does not return profile secrets in startup errors", async () => {
+  it("explains startup errors without repeating profile values", async () => {
     const { driver, startSession } = createDriver();
-    startSession.mockRejectedValue(new Error("synthetic secret"));
+    startSession.mockRejectedValue(new Error("Model not found for synthetic secret"));
     const harness = createHarness(driver);
     await harness.nextEvent();
     harness.send(HELLO_REQUEST);
@@ -372,7 +372,7 @@ describe("runSidecarLoop", () => {
     });
     await expect(harness.nextEvent()).resolves.toMatchObject({
       code: "session_start_failed",
-      message: "Sidecar provider session failed to start.",
+      message: "Model not found for <redacted>",
     });
     harness.close();
     await harness.loop;

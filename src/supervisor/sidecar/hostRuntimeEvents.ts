@@ -5,6 +5,7 @@
  * starts itself.
  */
 import type { RuntimeEvent } from "@/shared/contracts";
+import { redactDiagnosticText } from "./redactDiagnostics";
 
 export interface HostEventState {
   /** Provider id of the turn announced by `turn.started` and not completed. */
@@ -81,11 +82,10 @@ function hostTurnIdFor(state: HostEventState, providerTurnId: string): string {
 }
 
 /** Profile environments can hold credentials that provider diagnostics echo. */
-export function redactProfileDiagnostics(event: RuntimeEvent): RuntimeEvent {
-  if (event.type === "warning") {
-    return { ...event, message: "Sidecar provider reported a warning." };
-  }
-  if (event.type !== "error") return event;
-  const { reason: _reason, ...rest } = event;
-  return { ...rest, message: "Sidecar provider turn failed." };
+export function redactDiagnosticEvent(
+  event: RuntimeEvent,
+  secrets: readonly string[],
+): RuntimeEvent {
+  if (event.type !== "warning" && event.type !== "error") return event;
+  return { ...event, message: redactDiagnosticText(event.message, secrets) };
 }

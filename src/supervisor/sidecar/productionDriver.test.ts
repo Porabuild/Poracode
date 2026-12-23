@@ -801,6 +801,50 @@ describe("createProductionSidecarDriver", () => {
     await driver.shutdown?.();
   });
 
+  it("keeps a profile session's error reasons and drops its launch values", async () => {
+    const startTurn = vi
+      .fn<NonNullable<StructuredSessionHandle["startTurn"]>>()
+      .mockRejectedValue(new Error("Usage limit reached for /profiles/work (key fixture-key)"));
+    const fake = makeFakeHandle({ startTurn });
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      profileEnv: { CLAUDE_CONFIG_DIR: "/profiles/work", API_KEY: "fixture-key" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+
+    fake.getListener()!.onRuntimeEvent!({
+      type: "warning",
+      threadId: "t",
+      message: "Retrying after a rate limit in /profiles/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      event: { message: "Retrying after a rate limit in <redacted>" },
+    });
+    fake.getListener()!.onRuntimeEvent!({
+      type: "error",
+      threadId: "t",
+      message: "Please sign in again: fixture-key",
+      reason: "auth_required",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      event: { message: "Please sign in again: <redacted>", reason: "auth_required" },
+    });
+    harness.send({ type: "send_prompt", sessionId: "s", turnId: "one", prompt: "hello" });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      message: "Usage limit reached for <redacted> (key <redacted>)",
+    });
+    harness.close();
+    await harness.loop;
+  });
+
   it("reports a session's slash commands when they change", async () => {
     const fake = makeFakeHandle();
     claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
