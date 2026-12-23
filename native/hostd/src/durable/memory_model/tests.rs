@@ -6,7 +6,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use super::super::*;
-use crate::desktop_ipc::db_rpc::MemoryCommandHook as _;
+use crate::desktop_ipc::db_rpc::{DbRpcError, MemoryCommandHook as _};
 use crate::durable::schedule_launch::tests::launching;
 
 const NOW: u64 = 2_000_000_000_000;
@@ -428,4 +428,16 @@ fn learned_project_notes_follow_the_repository() {
     for entry in entries {
         assert_eq!(entry["repoKey"].as_str(), bound.as_deref(), "{entry}");
     }
+}
+
+#[test]
+fn the_desktop_cannot_undo_while_a_dream_runs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease) = crate::durable::tests::test_services(tmp.path());
+    let undo = || svc.handle_memory_command("undo", &json!({ "id": "run" }));
+    let dream = svc.hold_memory_dream();
+    assert!(matches!(undo(), Some(Err(DbRpcError::InvalidPayload(_)))));
+    drop(dream);
+    // Left to the database once nothing rewrites the notes.
+    assert!(undo().is_none());
 }

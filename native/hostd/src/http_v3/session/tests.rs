@@ -1127,13 +1127,12 @@ fn memory_catalog_reads_include_the_same_repository_from_another_clone() {
 }
 
 #[test]
-fn memory_catalog_refuses_an_undo_while_a_dream_runs() {
+fn memory_catalog_refuses_actions_its_contract_does_not_list() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let auth = AuthStore::open(&tmp.path().join("auth.json"));
     let (svc, _lease) = crate::durable::tests::test_services(&tmp.path().join("host"));
     let (db, events) = crate::durable::tests::shared_state(&svc);
-    let (mut ctx, token) = test_ctx(&db, &auth, &events, "desktop");
-    ctx.durable = Some(&svc);
+    let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
     let headers = [
         ("authorization".to_owned(), format!("Bearer {token}")),
         (
@@ -1141,22 +1140,19 @@ fn memory_catalog_refuses_an_undo_while_a_dream_runs() {
             crate::REMOTE_PROTOCOL_VERSION.to_string(),
         ),
     ];
-    let undo = || {
+    for body in [
+        json!({"action": "undo", "id": "run", "now": "2026-01-01T00:00:00.000Z"}),
+        json!({"action": "thread-mode", "threadId": "t", "mode": "off"}),
+        json!({"action": "suggestions"}),
+    ] {
         let request = V3Request {
             method: "POST",
             path: "/api/memory/catalog",
             query: &[],
             headers: &headers,
-            body: br#"{"action":"undo","id":"missing","now":"2026-01-01T00:00:00.000Z"}"#,
+            body: &serde_json::to_vec(&body).expect("body"),
         };
-        dispatch_v3_api(&request, &ctx).expect("matched")
-    };
-
-    let dream = svc.hold_memory_dream();
-    let refused = undo();
-    assert_eq!(refused.status, 409);
-    let body: Value = serde_json::from_slice(&refused.body).expect("body");
-    assert_eq!(body["error"]["code"], "memory_dream_running");
-    drop(dream);
-    assert_eq!(undo().status, 200);
+        let response = dispatch_v3_api(&request, &ctx).expect("matched");
+        assert_eq!(response.status, 400, "{body}");
+    }
 }

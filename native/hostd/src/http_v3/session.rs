@@ -11,7 +11,6 @@ use crate::app_controls::{
 };
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
-use crate::durable::DurableServices;
 use crate::host_memory::MemorySettings;
 use crate::http::launch_plan_json;
 use crate::managed_upload::{MAX_CHUNK_BYTES, MAX_PARALLEL_CHUNKS, MAX_UPLOAD_BYTES};
@@ -2168,20 +2167,8 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             },
             Err(err) => Err(err),
         },
-        "thread-mode" => db.execute_op("set_memory_thread_state", &body),
-        "suggestions" => db.execute_op("read_memory_suggestions", &body),
-        "undo"
-            if ctx
-                .durable
-                .is_some_and(DurableServices::memory_dream_running) =>
-        {
-            return V3Response::error(
-                409,
-                "memory_dream_running",
-                "Wait for the current Dream run to finish before undoing.",
-            );
-        }
-        "undo" => db.execute_op("undo_memory_dream", &body),
+        // The contract offers clients nothing else: undo, thread modes and
+        // suggestions belong to the desktop and to agents.
         _ => {
             return V3Response::error(
                 400,
