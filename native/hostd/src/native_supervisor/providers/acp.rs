@@ -577,6 +577,8 @@ pub(super) struct AcpDispatch {
     pub(super) running: Option<String>,
     /// A turn the agent started itself, with no prompt in flight.
     pub(super) self_started: Option<String>,
+    /// The running turn the user last stopped.
+    pub(super) interrupted: Option<String>,
 }
 
 impl AcpDispatch {
@@ -590,7 +592,11 @@ impl AcpDispatch {
 
     pub(super) fn cancel(&mut self, turn_id: &str) -> bool {
         self.queued.remove(turn_id);
-        self.running.as_deref() == Some(turn_id) || self.self_started.as_deref() == Some(turn_id)
+        if self.running.as_deref() == Some(turn_id) {
+            self.interrupted = Some(turn_id.to_owned());
+            return true;
+        }
+        self.self_started.as_deref() == Some(turn_id)
     }
 }
 
@@ -1138,6 +1144,18 @@ pub(super) fn open_acp_session(
                                 let state = acp_stop_reason_to_turn_state(&resp.stop_reason);
                                 activity.muted = matches!(state, "cancelled" | "interrupted");
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                            }
+                            Err(err)
+                                if lock_unpoisoned(&worker_gate).interrupted.as_deref()
+                                    == Some(turn_id.as_str())
+                                    && acp_errors::is_abort(&err) =>
+                            {
+                                activity.muted = true;
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "cancelled",
+                                );
                             }
                             Err(err) => {
                                 let failure = acp_errors::failure(&err, sign_in_check);

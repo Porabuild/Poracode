@@ -11,8 +11,9 @@ const update = (update) =>
   send({ method: 'session/update', params: { sessionId: 's1', update } });
 process.stdout.write('Agent is starting\n');
 let prompts = 0;
+let held;
 lines.on('line', (line) => {
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') {
     send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
   } else if (method === 'session/load') {
@@ -21,7 +22,10 @@ lines.on('line', (line) => {
     update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'init' }] });
     const modes = { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'plan' }] };
     send({ id, result: { sessionId: 's1', modes } });
+  } else if (method === 'session/cancel') {
+    send({ id: held, error: { code: -32603, message: 'Request was aborted.' } });
   } else if (method === 'session/prompt') {
+    if (params.prompt[0].text === 'hold') return void (held = id);
     const answer = { type: 'text', text: 'answer' };
     update({ sessionUpdate: 'agent_message_chunk', content: answer });
     send({ id, result: { stopReason: 'end_turn' } });
@@ -198,4 +202,22 @@ fn a_prompt_sent_right_after_resuming_is_answered() {
     });
     let seen = lock_unpoisoned(&sink.0);
     assert!(of_type(&seen, "content.delta").any(|event| event["delta"] == "answer"));
+}
+
+#[test]
+fn a_prompt_the_agent_aborts_after_stop_is_cancelled() {
+    let (session, sink, _dir) = open(None);
+    session
+        .start_turn("one", "hold", Some(&json!({})))
+        .expect("enqueue");
+    sink.wait("turn start", |seen| {
+        of_type(seen, "turn.started").next().is_some()
+    });
+    session.interrupt(Some("one")).expect("interrupt");
+    sink.wait("turn end", |seen| {
+        of_type(seen, "turn.completed").next().is_some()
+    });
+    let seen = lock_unpoisoned(&sink.0);
+    assert_eq!(of_type(&seen, "error").count(), 0, "{:?}", seen.events);
+    assert!(of_type(&seen, "turn.completed").all(|event| event["state"] == "cancelled"));
 }

@@ -85,6 +85,19 @@ pub(super) fn failure(error: &AcpClientError, check: Option<SignInCheck>) -> Fai
     }
 }
 
+/// Whether a rejected prompt only says it was aborted, which some agents
+/// answer a cancel with.
+pub(super) fn is_abort(error: &AcpClientError) -> bool {
+    let message = failure(error, None).message.trim().to_lowercase();
+    let message = message.strip_suffix('.').unwrap_or(&message);
+    let message = message
+        .strip_prefix("the ")
+        .unwrap_or(message)
+        .trim_start_matches("request was ")
+        .trim_start_matches("operation was ");
+    matches!(message, "abort" | "aborted")
+}
+
 /// The message for a conversation the agent would not load or resume.
 pub(super) fn resume_failure(error: &AcpClientError) -> String {
     let (message, reported) = match error {
