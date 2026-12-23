@@ -10,12 +10,82 @@ pub(super) mod devin_models;
 pub mod opencode;
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::native_supervisor::detection::binary::resolve_binary_with_search;
 use crate::native_supervisor::detection::capabilities::ProviderStatusOverlay;
+use crate::native_supervisor::detection_usage::{AgentDetectionSpec, find_detection_spec};
+use crate::native_supervisor::wsl_launch::WslTarget;
+
+/// A CLI that is not simply the first matching command on `PATH`.
+pub(crate) struct ManagedInstall {
+    /// Picks among the installs on this machine.
+    pub(crate) resolve: fn(Option<&[PathBuf]>) -> Option<InstalledExecutable>,
+    /// Install locations under a WSL distribution's home that win over `PATH`.
+    pub(crate) wsl_home: &'static [&'static str],
+}
+
+pub(crate) struct InstalledExecutable {
+    pub(crate) path: PathBuf,
+    /// Why a launch must not run it. Detection still reports the install.
+    pub(crate) refusal: Option<&'static str>,
+}
+
+pub(crate) fn managed_install(kind: &str) -> Option<&'static ManagedInstall> {
+    match kind {
+        "opencode" => Some(&opencode::INSTALL),
+        _ => None,
+    }
+}
+
+/// The executable detection reports for a provider on this machine.
+pub(crate) fn detected_executable(
+    spec: &AgentDetectionSpec,
+    custom_dirs: Option<&[PathBuf]>,
+) -> Option<PathBuf> {
+    match managed_install(spec.kind) {
+        Some(install) => (install.resolve)(custom_dirs).map(|found| found.path),
+        None => spec
+            .binaries
+            .iter()
+            .find_map(|name| resolve_binary_with_search(name, custom_dirs)),
+    }
+}
+
+/// What a launch of `kind` runs for `command`. A provider's own command name
+/// becomes the executable detection resolves, so chat, terminal and utility
+/// runs use the install the app shows. Any other command is kept.
+pub(crate) fn launch_command(
+    kind: &str,
+    command: &str,
+    wsl: Option<&WslTarget>,
+) -> Result<String, String> {
+    let kept = || command.to_owned();
+    let Some(spec) = find_detection_spec(kind).filter(|spec| spec.binaries.contains(&command))
+    else {
+        return Ok(kept());
+    };
+    let install = managed_install(spec.kind);
+    if let Some(target) = wsl {
+        // Inside a distribution the launch looks the name up itself.
+        let managed = install.map(|install| target.home_executable(install.wsl_home));
+        return Ok(managed.transpose()?.flatten().unwrap_or_else(kept));
+    }
+    let path = match install {
+        Some(install) => match (install.resolve)(None) {
+            Some(InstalledExecutable {
+                refusal: Some(refusal),
+                ..
+            }) => return Err(refusal.to_owned()),
+            found => found.map(|found| found.path),
+        },
+        None => detected_executable(spec, None),
+    };
+    Ok(path.map_or_else(kept, |path| path.to_string_lossy().into_owned()))
+}
 
 /// Provider installation checks used only for implicit PATH lookups.
 #[cfg(target_os = "macos")]

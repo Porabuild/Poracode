@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::super::binary_exec;
+use super::super::detection::providers::launch_command;
 use super::super::wsl_launch::WslTarget;
 
 mod antigravity;
@@ -297,12 +298,17 @@ pub(crate) fn run(
     };
     override_env(&mut env, &request.profile.env);
     super::super::detection_usage::apply_base_spawn_env(kind, &mut env);
-    let command_name = request
-        .profile
-        .command
-        .as_deref()
-        .filter(|command| !command.trim().is_empty())
-        .unwrap_or(binary);
+    let command_name = launch_command(
+        kind,
+        request
+            .profile
+            .command
+            .as_deref()
+            .filter(|command| !command.trim().is_empty())
+            .unwrap_or(binary),
+        wsl.as_ref(),
+    )?;
+    let command_name = command_name.as_str();
 
     let build = match provider.run {
         OneShotRun::Server(run) => {

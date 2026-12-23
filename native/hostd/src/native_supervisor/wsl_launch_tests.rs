@@ -189,6 +189,11 @@ fn windows_executables_and_drive_paths_never_become_commands() {
         target.executable("/home/me/bin/codex").unwrap(),
         "/home/me/bin/codex"
     );
+    // Some packages give their Linux binary a Windows-looking name.
+    assert_eq!(
+        target.executable("/home/me/pkg/bin/tool.exe").unwrap(),
+        "/home/me/pkg/bin/tool.exe"
+    );
     assert_eq!(
         target
             .executable(r"\\wsl.localhost\Ubuntu\opt\agent")

@@ -206,6 +206,32 @@ const MAX_ACP_TERMINALS_PER_SESSION: usize = 32;
 
 type WaiterMap = HashMap<String, mpsc::Sender<Value>>;
 
+/// Name the executable a structured session runs when neither the request nor
+/// a profile chose one.
+fn resolve_command(
+    config: &mut ProviderSessionConfig,
+    manifest_binary: Option<&str>,
+) -> Result<(), String> {
+    let chosen = config
+        .command_override
+        .as_deref()
+        .or(manifest_binary)
+        .filter(|command| !command.trim().is_empty())
+        .or_else(|| {
+            super::detection_usage::find_detection_spec(&config.provider_id)
+                .and_then(|spec| spec.binaries.first().copied())
+        });
+    if let Some(command) = chosen {
+        let command = super::detection::providers::launch_command(
+            &config.provider_id,
+            command,
+            config.wsl.as_ref(),
+        )?;
+        config.command_override = Some(command);
+    }
+    Ok(())
+}
+
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -713,6 +739,13 @@ impl ProviderExecutor {
             if let Some(target) = &config.wsl {
                 config.cwd.clone_from(&target.cwd);
             }
+        }
+
+        if plan.lane != RuntimeLane::NodeSidecar {
+            resolve_command(
+                &mut config,
+                plan.manifest.as_ref().map(|m| m.binary.as_str()),
+            )?;
         }
 
         let handle: Arc<dyn ProviderSessionHandle> = match plan.lane {

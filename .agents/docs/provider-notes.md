@@ -490,6 +490,12 @@ validating the version. The minimum CLI is
 step with the `@opencode/client` version in `package.json` and the install
 commands in `src/renderer/components/providers/opencode/installCommands.ts`.
 
+Detection, chat, terminal and utility runs start the same executable
+(`launch_command` in `detection/providers/mod.rs`): the managed install, else
+`opencode`, else `opencode2`. An older CLI is still reported, so it can be
+updated, but is refused at launch. In WSL the managed path under the
+distribution's home wins over `PATH`.
+
 - **Native accounts and sessions:** uses the CLI's normal database selection,
   including a user-supplied `OPENCODE_DB`. OpenCode stores credentials in
   SQLite alongside sessions, so forcing a separate database hides native

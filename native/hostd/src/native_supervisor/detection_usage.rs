@@ -28,7 +28,8 @@ use super::detection::binary::{
 };
 use super::detection::capabilities::apply_status_overlay;
 use super::detection::providers::{
-    ConfiguredAgentInstance, configured_agent_instances, probe_acp_generic, probe_provider_runtime,
+    ConfiguredAgentInstance, configured_agent_instances, detected_executable, managed_install,
+    probe_acp_generic, probe_provider_runtime,
 };
 use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_atomic,
@@ -3529,6 +3530,12 @@ fn probe_wsl_distro_batch(
         }
         active_indices.push((idx, *spec));
         script.push_str("p=\"\"; v=\"\"; a=\"unknown\";\n");
+        for managed in managed_install(spec.kind).map_or(&[][..], |install| install.wsl_home) {
+            let q = quote_posix_sh(managed);
+            script.push_str(&format!(
+                "if [ -z \"$p\" ] && [ -x \"$HOME\"/{q} ]; then p=\"$HOME\"/{q}; fi\n"
+            ));
+        }
         for bin in spec.binaries {
             let q = quote_posix_sh(bin);
             script.push_str(&format!(
@@ -4118,15 +4125,10 @@ fn probe_spec_instance_mode(
     let resolved_bin = if is_mock {
         None
     } else if let Some(bin_override) = custom_bin {
-        resolve_binary_with_search(bin_override, path_override).or_else(|| {
-            spec.binaries
-                .iter()
-                .find_map(|b| resolve_binary_with_search(b, path_override))
-        })
+        resolve_binary_with_search(bin_override, path_override)
+            .or_else(|| detected_executable(spec, path_override))
     } else {
-        spec.binaries
-            .iter()
-            .find_map(|b| resolve_binary_with_search(b, path_override))
+        detected_executable(spec, path_override)
     };
     let installed = resolved_bin.is_some();
     let mut probe_env = profile_env

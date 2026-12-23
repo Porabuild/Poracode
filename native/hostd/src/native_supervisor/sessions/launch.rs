@@ -486,6 +486,14 @@ impl ThreadSessionService {
                     .filter(|_| payload["commandOverride"].as_str().is_none())
                     .and_then(|_| self.inner.hook_launch(provider, &thread_id));
                 let mcp_warning = mcp.warning.take();
+                // Attaching can run the CLI, so it gets the install the terminal
+                // will run. The launch itself reports a refused one.
+                let command = if wsl {
+                    command
+                } else {
+                    super::super::detection::providers::launch_command(provider, &command, None)
+                        .unwrap_or(command)
+                };
                 let terminal_mcp =
                     TerminalMcpLaunch::prepare(provider, &command, &config, hooks, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
@@ -1052,6 +1060,11 @@ impl ThreadSessionService {
         if wsl_env.is_some() && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty()) {
             return Err("MCP descriptors are not supported in WSL".into());
         }
+        command = super::super::detection::providers::launch_command(
+            &provider_id,
+            &command,
+            wsl.as_ref(),
+        )?;
         let (disabled_servers, disabled_tools) = policies;
         // A distribution gets only what the launch adds, not the host environment.
         let mut env = if wsl.is_some() {

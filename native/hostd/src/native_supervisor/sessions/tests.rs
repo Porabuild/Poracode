@@ -502,6 +502,8 @@ use tempfile::TempDir;
 use super::super::execd_client::ExecdClientConfig;
 use crate::events::BusMessage;
 
+#[cfg(windows)]
+mod executable_choice;
 mod one_shot_launch;
 mod opencode_terminal;
 mod profile_launch;
