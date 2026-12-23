@@ -72,9 +72,11 @@ fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
 const STATUS: &[StatusRule] = &[
     idle("pi-aborted", 40, r"(?i)\b(?:aborted|cancelled)\b"),
     idle("pi-error", 30, r"(?i)\b(?:error|failed)\b"),
+    // Above `pi-error`: tool output says "failed" while the footer still
+    // offers to abort.
     working(
         "pi-working",
-        20,
+        35,
         r"(?i)esc\s+to\s+(?:abort|cancel)|ctrl-c\s+to\s+(?:abort|cancel)",
     ),
     idle(
