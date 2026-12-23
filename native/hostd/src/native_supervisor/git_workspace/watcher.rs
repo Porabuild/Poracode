@@ -770,11 +770,15 @@ impl WatcherActor {
     }
 }
 
-// Select the guest architecture inside WSL and exec the watcher on the same
+// Select the guest architecture inside WSL and exec the helper on the same
 // pipes. Its existing handshake deadline and cancellation cover staging too.
-pub(super) const WSL_WATCH_START: &str = r#"
+// The helper gets the original PATH back: it may run the user's Git.
+pub(super) const WSL_HELPER_START: &str = r#"
 set -eu
 umask 077
+mode=$1
+shift
+path=$PATH
 PATH=/usr/bin:/bin
 case "$(uname -m)" in
     x86_64) src=$1; hash=$2 ;;
@@ -793,7 +797,7 @@ if [ -e "$dst" ]; then
     if [ -x "$dst" ] && [ -r "$dst" ]; then
         exec 3< "$dst"
         digest=$(sha256sum < /proc/self/fd/3)
-        if [ "${digest%% *}" = "$hash" ]; then exec /proc/self/fd/3 --watch-v1; fi
+        if [ "${digest%% *}" = "$hash" ]; then exec env PATH="$path" /proc/self/fd/3 "$mode"; fi
     fi
 fi
 tmp=$(mktemp "$dir/.wslexec.XXXXXX")
@@ -805,11 +809,11 @@ exec 3< "$tmp"
 digest=$(sha256sum < /proc/self/fd/3)
 [ "${digest%% *}" = "$hash" ]
 mv -fT -- "$tmp" "$dst"
-exec /proc/self/fd/3 --watch-v1
-
+exec env PATH="$path" /proc/self/fd/3 "$mode"
 "#;
 
-pub(super) fn wsl_watch_command(distro: &str) -> Result<Command, String> {
+/// Starts the distribution's `poracode-wslexec` in `mode`, installing it first.
+pub(super) fn wsl_helper_command(distro: &str, mode: &str) -> Result<Command, String> {
     super::super::wsl::validate_distro_name(distro)?;
     let base = std::env::var_os("PORACODE_WSL_HELPERS_DIR")
         .map(PathBuf::from)
@@ -825,8 +829,8 @@ pub(super) fn wsl_watch_command(distro: &str) -> Result<Command, String> {
             program: "wsl.exe".into(),
             args: Vec::new(),
         });
-    let watch = ["/bin/sh", "-c", WSL_WATCH_START, "poracode-watch"];
-    command.args(super::super::wsl::exec_args(distro, None, watch));
+    let start = ["/bin/sh", "-c", WSL_HELPER_START, "poracode-helper", mode];
+    command.args(super::super::wsl::exec_args(distro, None, start));
     let mut available = false;
     for target in ["linux-x64", "linux-arm64"] {
         let binary = base.join("wslexec").join(target).join("poracode-wslexec");
@@ -839,7 +843,7 @@ pub(super) fn wsl_watch_command(distro: &str) -> Result<Command, String> {
         }
     }
     if !available {
-        return Err("WSL watch helper unavailable".into());
+        return Err("WSL helper unavailable".into());
     }
     Ok(command)
 }
@@ -886,8 +890,7 @@ impl WslProjectWatch {
             let mut retry_delay = 1u64;
             while !stop.load(Ordering::Acquire) {
                 let result = (|| -> Result<(), String> {
-                    let mut cmd = wsl_watch_command(&distro)?;
-
+                    let mut cmd = wsl_helper_command(&distro, "--watch-v1")?;
                     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
                     let mut proc = cmd.spawn().map_err(|e| e.to_string())?;
                     let mut stdin = proc.stdin.take().ok_or("missing WSL watch input")?;

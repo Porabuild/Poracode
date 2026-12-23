@@ -191,25 +191,34 @@ pub(super) fn exec_git_detailed(
         } => {
             #[cfg(windows)]
             {
-                // Windows does not pass variables on to Linux processes.
-                let command = std::iter::once("env".to_owned())
-                    .chain(
-                        env_pairs
-                            .iter()
-                            .map(|(key, value)| format!("{key}={value}")),
-                    )
-                    .chain(["git".to_owned()])
-                    .chain(full_args);
-                let wsl_args = super::super::wsl::exec_args(distro, Some(linux_path), command);
-                run_command_bounded(
-                    super::super::binary_exec::hidden_command("wsl.exe"),
-                    &wsl_args,
-                    Path::new("."),
-                    &[],
-                    opts.stdin_input,
-                    opts.timeout,
-                    opts.max_buffer,
-                )?
+                let connected = (class == GitProcessClass::Short)
+                    .then(|| {
+                        wsl_commands::run_git(distro, linux_path, &full_args, &env_pairs, opts)
+                    })
+                    .flatten();
+                if let Some(done) = connected {
+                    done?
+                } else {
+                    // Windows does not pass variables on to Linux processes.
+                    let command = std::iter::once("env".to_owned())
+                        .chain(
+                            env_pairs
+                                .iter()
+                                .map(|(key, value)| format!("{key}={value}")),
+                        )
+                        .chain(["git".to_owned()])
+                        .chain(full_args);
+                    let wsl_args = super::super::wsl::exec_args(distro, Some(linux_path), command);
+                    run_command_bounded(
+                        super::super::binary_exec::hidden_command("wsl.exe"),
+                        &wsl_args,
+                        Path::new("."),
+                        &[],
+                        opts.stdin_input,
+                        opts.timeout,
+                        opts.max_buffer,
+                    )?
+                }
             }
             #[cfg(not(windows))]
             {

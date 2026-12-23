@@ -1613,9 +1613,10 @@ fn wsl_watch_staging_rejects_changed_source_and_cache() {
             .arg("-c")
             .arg(format!(
                 "wslpath() {{ printf '%s' \"$3\"; }}\n{}",
-                super::WSL_WATCH_START
+                super::WSL_HELPER_START
             ))
             .arg("watch-test")
+            .arg("--watch-v1")
             .arg(&binary)
             .arg(&digest)
             .arg(&binary)
