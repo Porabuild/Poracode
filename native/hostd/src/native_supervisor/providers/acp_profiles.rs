@@ -99,6 +99,10 @@ pub(super) fn update_shape(
             let mut shape = super::gemini_acp_shape::Shape::new(plans);
             Some(Box::new(move |update| shape.update(&mut update.payload)))
         }
+        "antigravity" => {
+            let mut steps = super::antigravity_acp::PlanSteps::default();
+            Some(Box::new(move |update| steps.update(&mut update.payload)))
+        }
         "grok" => {
             let mut shape = super::grok_acp_shape::Shape::default();
             Some(Box::new(move |update| shape.update(update)))

@@ -1,6 +1,8 @@
 //! Antigravity's ACP quirks.
 
-use serde_json::json;
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
 
 use super::acp_steering::SteeringProfile;
 use super::mcp_delivery::McpAssumption;
@@ -21,3 +23,108 @@ pub(super) const MCP: McpAssumption = McpAssumption {
     http: true,
     stdio_may_fail: false,
 };
+
+/// Show `agy`'s `update_steps` tool as a todo list.
+#[derive(Default)]
+pub(super) struct PlanSteps {
+    /// Calls still running: later updates may carry neither name nor title.
+    calls: HashSet<String>,
+}
+
+impl PlanSteps {
+    pub(super) fn update(&mut self, update: &mut Value) -> bool {
+        if !matches!(
+            update["sessionUpdate"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        ) {
+            return true;
+        }
+        let Some(id) = update["toolCallId"].as_str().map(str::to_owned) else {
+            return true;
+        };
+        let named = |key: &str, names: &[&str]| {
+            update[key]
+                .as_str()
+                .is_some_and(|text| names.contains(&text.trim().to_ascii_lowercase().as_str()))
+        };
+        let titles = [
+            "update_steps",
+            "run update_steps",
+            "run update_steps?",
+            "running update_steps",
+        ];
+        if !self.calls.contains(&id)
+            && !named("name", &["update_steps"])
+            && !named("title", &titles)
+        {
+            return true;
+        }
+        if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+            self.calls.remove(&id);
+        } else {
+            self.calls.insert(id);
+        }
+        let todos = todos(&update["rawInput"]["steps"]);
+        update["title"] = json!("todo_write");
+        update["rawInput"] = json!({ "todos": todos });
+        true
+    }
+}
+
+/// The step list, which some versions send as JSON text.
+fn todos(steps: &Value) -> Vec<Value> {
+    let parsed = steps
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    parsed
+        .as_ref()
+        .unwrap_or(steps)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|step| {
+            let content = ["title", "content", "step"]
+                .iter()
+                .filter_map(|key| step[*key].as_str())
+                .map(str::trim)
+                .find(|text| !text.is_empty())?;
+            let status = step["status"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let status = match status.as_str() {
+                "done" | "completed" | "skipped" => "completed",
+                "in_progress" | "in-progress" | "inprogress" => "in_progress",
+                _ => "pending",
+            };
+            Some(json!({ "content": content, "status": status }))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_list_reads_as_a_todo_list_across_its_updates() {
+        let mut steps = PlanSteps::default();
+        let mut start = json!({"sessionUpdate":"tool_call", "toolCallId":"a",
+            "title":"Run update_steps",
+            "rawInput":{"steps":r#"[{"title":"Build","status":"done"},{"title":""}]"#}});
+        steps.update(&mut start);
+        assert_eq!(start["title"], "todo_write");
+        assert_eq!(
+            start["rawInput"]["todos"],
+            json!([{"content":"Build", "status":"completed"}])
+        );
+        let mut end =
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a", "status":"completed"});
+        steps.update(&mut end);
+        assert_eq!(end["title"], "todo_write");
+        let mut other = json!({"sessionUpdate":"tool_call", "toolCallId":"b", "title":"Run ls"});
+        steps.update(&mut other);
+        assert_eq!(other["title"], "Run ls");
+    }
+}
