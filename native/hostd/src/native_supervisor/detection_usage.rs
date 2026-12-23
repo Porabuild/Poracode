@@ -28,8 +28,9 @@ use super::detection::binary::{
 };
 use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
 use super::detection::providers::{
-    ConfiguredAgentInstance, configured_agent_instances, configured_agent_instances_in,
-    detected_executable, managed_install, probe_acp_generic, probe_provider_runtime,
+    ConfiguredAgentInstance, config_defaults, configured_agent_instances,
+    configured_agent_instances_in, detected_executable, managed_install, probe_acp_generic,
+    probe_provider_runtime,
 };
 use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_atomic,
@@ -2491,8 +2492,18 @@ impl DetectionUsageService {
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
-        let defaults = find_detection_spec(agent_kind)
-            .map(read_config_defaults_from_spec)
+        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        )?;
+        let instance = configured_agent_instances(&self.base_dir, &shared_settings)
+            .into_iter()
+            .find(|instance| instance.kind == agent_kind);
+        let base_kind = instance
+            .as_ref()
+            .map_or(agent_kind, |instance| instance.driver.as_str());
+        let defaults = config_defaults(base_kind, instance.as_ref(), &self.base_dir)
+            .or_else(|| find_detection_spec(agent_kind).map(read_config_defaults_from_spec))
             .unwrap_or_default();
         Ok(json!({ "defaults": defaults }))
     }

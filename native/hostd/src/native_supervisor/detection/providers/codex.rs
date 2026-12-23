@@ -3,18 +3,81 @@
 //! `thread/realtime/listVoices`).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use super::ConfiguredAgentInstance;
 use crate::native_supervisor::detection::binary::{
     build_probe_command, parse_semver_triplet, run_command_with_timeout, spawn_interactive_probe,
+    user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, capitalize_word, make_model_option,
 };
+use crate::native_supervisor::sessions::{codex_profile_home, native_profile_home};
+
+/// What `config.toml` already sets for the values Settings can override, so an
+/// empty field can show what applies. `max_threads` is Codex's accepted alias.
+pub(super) fn config_defaults(
+    instance: Option<&ConfiguredAgentInstance>,
+    base_dir: &Path,
+) -> Map<String, Value> {
+    let home = match instance {
+        Some(instance) => codex_profile_home(
+            base_dir,
+            &instance.id,
+            instance.codex_local,
+            instance.codex_home.as_deref(),
+        )
+        .and_then(|home| native_profile_home(&home))
+        .ok(),
+        None => std::env::var_os("CODEX_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| user_home_dir().map(|home| home.join(".codex"))),
+    };
+    let Some(config) = home
+        .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+    else {
+        return Map::new();
+    };
+    let agents = config.get("agents").and_then(|item| item.as_table_like());
+    let agent = |key: &str| agents.and_then(|table| table.get(key));
+    let text = |item: Option<&toml_edit::Item>| {
+        item.and_then(toml_edit::Item::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let max_threads = agent("max_concurrent_threads_per_session")
+        .or_else(|| agent("max_threads"))
+        .and_then(toml_edit::Item::as_integer)
+        .map(|count| count.to_string());
+    [
+        ("subagentModel", text(agent("default_subagent_model"))),
+        (
+            "subagentReasoningEffort",
+            text(agent("default_subagent_reasoning_effort")),
+        ),
+        ("maxSubagents", max_threads),
+        (
+            "planModeReasoningEffort",
+            text(config.get("plan_mode_reasoning_effort")),
+        ),
+        ("parentModel", text(config.get("model"))),
+        (
+            "parentReasoningEffort",
+            text(config.get("model_reasoning_effort")),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key.to_owned(), json!(value?))))
+    .collect()
+}
 
 const DEFAULT_CODEX_CONTEXT_WINDOWS: &[&str] = &["272k", "400k", "1m"];
 

@@ -1722,3 +1722,45 @@ fn an_installed_wsl_agent_is_probed_inside_its_distribution() {
     assert_eq!(row["envDistro"], "Ubuntu");
     assert!(crate::native_supervisor::detection::probe_scope::current().is_none());
 }
+
+#[test]
+fn codex_config_defaults_come_from_the_profile_config_toml() {
+    let (_root, service) = test_service();
+    let home = tempfile::tempdir().expect("codex home");
+    fs::write(
+        home.path().join("config.toml"),
+        "model = \"gpt-5.5\"\nmodel_reasoning_effort = \"high\"\n\
+         plan_mode_reasoning_effort = \"medium\"\n\
+         [agents]\ndefault_subagent_model = \"mini\"\n\
+         default_subagent_reasoning_effort = \"low\"\nmax_threads = 4\n",
+    )
+    .expect("config");
+    service
+        .db
+        .update_shared_settings(
+            &json!({"agentInstances": {"work": {
+                "id": "work",
+                "driver": "codex",
+                "config": {"homeDir": home.path()},
+            }}}),
+            None,
+            &service.events,
+        )
+        .expect("settings");
+
+    let result = service
+        .get_agent_config_defaults(&json!({"agentKind": "codex:work"}))
+        .expect("defaults");
+
+    assert_eq!(
+        result["defaults"],
+        json!({
+            "subagentModel": "mini",
+            "subagentReasoningEffort": "low",
+            "maxSubagents": "4",
+            "planModeReasoningEffort": "medium",
+            "parentModel": "gpt-5.5",
+            "parentReasoningEffort": "high",
+        })
+    );
+}

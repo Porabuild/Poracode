@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::native_supervisor::detection::binary::resolve_binary_with_search;
 use crate::native_supervisor::detection::capabilities::ProviderStatusOverlay;
@@ -102,6 +102,18 @@ pub(crate) fn confirm_usage_auth(status: &mut Value, snapshot: &Value) -> bool {
     match snapshot["providerId"].as_str() {
         Some("antigravity") => antigravity::confirm_usage_auth(status, snapshot),
         _ => false,
+    }
+}
+
+/// The values a provider's own config file sets, for providers that read them.
+pub(crate) fn config_defaults(
+    base_kind: &str,
+    instance: Option<&ConfiguredAgentInstance>,
+    base_dir: &Path,
+) -> Option<Map<String, Value>> {
+    match base_kind {
+        "codex" => Some(codex::config_defaults(instance, base_dir)),
+        _ => None,
     }
 }
 
