@@ -1,6 +1,8 @@
 //! Memory tools. Every call is scoped to the calling thread: an agent reads
 //! global notes and those of its own project, and incognito threads see none.
 
+use std::sync::Weak;
+
 use serde_json::{Map, Value, json};
 
 use super::arg_values::page;
@@ -114,10 +116,23 @@ impl AppControlsMcpServer {
                 if !settings.enabled {
                     return Err("Poracode memory is disabled.".to_owned());
                 }
-                host_memory::dream(&self.db, &settings)?
+                match self.durable.as_ref().and_then(Weak::upgrade) {
+                    Some(durable) => durable.run_memory_dream(true)?,
+                    None => host_memory::dream(&self.db, &settings)?,
+                }
             }
             "undo" => {
                 let run = req_str(args, "runId")?;
+                if self
+                    .durable
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .is_some_and(|durable| durable.memory_dream_running())
+                {
+                    return Err(
+                        "Wait for the current Dream run to finish before undoing.".to_owned()
+                    );
+                }
                 if self.memory_op("read_memory_status", &json!({}))?["lastDreamRunId"] != run {
                     return Err(
                         "Pass the latest Dream run ID from manage_memory status.".to_owned()

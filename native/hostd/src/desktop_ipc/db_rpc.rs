@@ -114,6 +114,9 @@ pub trait MemoryCommandHook: Send + Sync {
         action: &str,
         payload: &Value,
     ) -> Option<Result<Value, DbRpcError>>;
+
+    /// Give up on the work in progress, before the connection's workers are joined.
+    fn cancel(&self) {}
 }
 
 /// Configuration for [`dispatch_db_rpc`].

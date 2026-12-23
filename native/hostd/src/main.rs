@@ -4031,6 +4031,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         )
         .with_managed_ssh(Arc::clone(&managed_ssh))
         .with_computer_use(Arc::clone(&computer_use))
+        .with_memory_hook(Arc::clone(&durable) as _)
         .with_event_bridge()
         .with_browser_sink(Arc::new(EventBusBrowserSink(Arc::clone(&events))))
         .with_on_initialize(Arc::new(move |init| {

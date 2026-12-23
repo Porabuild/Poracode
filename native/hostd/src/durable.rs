@@ -16,7 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,6 +39,7 @@ mod control;
 mod git_state;
 mod housekeeping;
 mod memory_capture;
+mod memory_model;
 mod pr_watch;
 mod recurrence;
 mod schedule_completion;
@@ -214,6 +215,9 @@ pub struct DurableServices {
     git_cache: Mutex<GitStateCache>,
     memory_state: Mutex<MemoryLoopState>,
     memory_wakeup: Arc<(Mutex<u64>, Condvar)>,
+    memory_dream: memory_model::DreamFlight,
+    /// Bumped to give up on the Memory model runs in progress.
+    memory_cancel_epoch: AtomicU64,
     schedule_state: Mutex<ScheduleLoopState>,
     schedule_tick: Mutex<()>,
     /// Held while a run's state changes; taken after `schedule_tick`.
@@ -262,6 +266,8 @@ impl DurableServices {
             )),
             memory_state: Mutex::new(MemoryLoopState::default()),
             memory_wakeup: Arc::new((Mutex::new(0), Condvar::new())),
+            memory_dream: memory_model::DreamFlight::default(),
+            memory_cancel_epoch: AtomicU64::new(0),
             schedule_state: Mutex::new(ScheduleLoopState::default()),
             schedule_tick: Mutex::new(()),
             schedule_settle: Mutex::new(()),
@@ -455,6 +461,7 @@ impl DurableServices {
     /// Stop background loops and shut down `HostControlServer`, removing `host-control.json`.
     pub fn shutdown(&self) {
         self.shutdown.trigger();
+        self.cancel_memory_models();
         {
             let _revision = lock_unpoisoned(&self.memory_wakeup.0);
             self.memory_wakeup.1.notify_all();

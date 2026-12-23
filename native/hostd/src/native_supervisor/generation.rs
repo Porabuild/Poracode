@@ -528,6 +528,8 @@ pub struct GenerationService {
     schedule_eval_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     judge_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     in_flight_cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
+    /// Shared by the memory runs in progress; replaced once it is raised.
+    memory_cancel: Mutex<Arc<AtomicBool>>,
     next_flight_id: AtomicU64,
     shutdown_flag: AtomicBool,
 }
@@ -625,6 +627,7 @@ impl GenerationService {
             schedule_eval_cancels: Mutex::new(HashMap::new()),
             judge_cancels: Mutex::new(HashMap::new()),
             in_flight_cancels: Mutex::new(HashMap::new()),
+            memory_cancel: Mutex::default(),
             next_flight_id: AtomicU64::new(1),
             shutdown_flag: AtomicBool::new(false),
         }
@@ -719,6 +722,12 @@ impl GenerationService {
             flag.store(true, Ordering::SeqCst);
             self.limiter.notify_all();
         }
+    }
+
+    /// Stop the memory runs in progress; later ones run normally.
+    pub(crate) fn cancel_memory_text(&self) {
+        std::mem::take(&mut *lock_unpoisoned(&self.memory_cancel)).store(true, Ordering::SeqCst);
+        self.limiter.notify_all();
     }
 
     fn configured_generation_max(&self) -> Result<Option<usize>, String> {
@@ -891,7 +900,7 @@ impl GenerationService {
             ));
         }
 
-        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_flag = Arc::clone(&lock_unpoisoned(&self.memory_cancel));
         let text = self.run_with_fallback(
             &OneShotTarget {
                 agent_kind: &parsed.agent_kind,

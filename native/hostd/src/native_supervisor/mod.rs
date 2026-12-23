@@ -563,6 +563,11 @@ impl NativeSupervisor {
         self.try_dispatch(method, payload)
     }
 
+    /// Stop the memory runs in progress, ahead of a host shutdown.
+    pub(crate) fn cancel_memory_text(&self) {
+        self.generation_service.cancel_memory_text();
+    }
+
     /// Forward a pre-validated CLI hook envelope to the live thread session
     /// coordinator (updates [`SupervisorSessionRegistry`] + emits `thread-state`).
     pub fn observe_hook_acceptance(&self, acceptance: &AgentEventAcceptance) {

@@ -1,6 +1,9 @@
 //! Memory behaviour shared by the desktop RPC, the remote catalog and the
 //! agent tools. Rows are read and written by the database writer.
 
+mod model_choice;
+pub(crate) use model_choice::{Attempt, MemoryRole, ModelChoice};
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -84,21 +87,29 @@ fn project_repo_keys(db: &EmbeddedDb) -> Result<Map<String, Value>, String> {
 
 /// Rule-based consolidation of the pending notes.
 pub(crate) fn dream(db: &EmbeddedDb, settings: &MemorySettings) -> Result<Value, String> {
-    op(
-        db,
-        "consolidate_memory",
-        &json!({
-            "runId": uuid::Uuid::new_v4().to_string(),
-            "now": poracode_hostdb_writer::writer::now_iso(),
-            "projectRepoKeys": project_repo_keys(db)?,
-            "consolidated": [],
-            "retireIds": [],
-            "reviewedCandidateIds": [],
-            "suggestSkills": settings.suggest_skills,
-            "skillThreshold": settings.skill_threshold,
-            "archiveUnusedDays": settings.archive_unused_days,
-        }),
-    )
+    let review = json!({ "consolidated": [], "retireIds": [], "reviewedCandidateIds": [] });
+    consolidate(db, settings, &review)
+}
+
+/// Consolidate with what the Dream model made of the notes. A `revision` in the
+/// review refuses the run when the notes changed while the model was working.
+pub(crate) fn consolidate(
+    db: &EmbeddedDb,
+    settings: &MemorySettings,
+    review: &Value,
+) -> Result<Value, String> {
+    let mut input = json!({
+        "runId": uuid::Uuid::new_v4().to_string(),
+        "now": poracode_hostdb_writer::writer::now_iso(),
+        "projectRepoKeys": project_repo_keys(db)?,
+        "suggestSkills": settings.suggest_skills,
+        "skillThreshold": settings.skill_threshold,
+        "archiveUnusedDays": settings.archive_unused_days,
+    });
+    if let (Value::Object(input), Some(review)) = (&mut input, review.as_object()) {
+        input.extend(review.clone());
+    }
+    op(db, "consolidate_memory", &input)
 }
 
 /// Approve or dismiss a pending skill suggestion. Approval writes `SKILL.md`

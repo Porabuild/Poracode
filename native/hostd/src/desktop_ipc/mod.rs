@@ -550,6 +550,9 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
 
     fn begin_dispose(&self) {
         self.managed_ssh.begin_shutdown();
+        if let Some(hook) = &self.memory_hook {
+            hook.cancel();
+        }
     }
 
     fn handle_dispose(&self) -> Result<(), String> {
