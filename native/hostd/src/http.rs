@@ -61,7 +61,7 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 #[cfg(test)]
 use std::net::TcpStream;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -679,6 +679,8 @@ impl HandlerSlots {
 /// A bound HTTP listener with a bounded number of connection handlers.
 pub struct HttpServer {
     listener: TcpListener,
+    /// Loopback address of a wildcard bind's port (see [`loopback_guard`]).
+    guard: Option<(TcpListener, Arc<crate::shutdown::ListenerStop>)>,
     slots: Arc<HandlerSlots>,
     state: Arc<ServerState>,
     shutdown: Arc<AtomicBool>,
@@ -703,6 +705,31 @@ fn plaintext_bind_host(host: &str, lan_acknowledged: bool) -> std::io::Result<&s
         std::io::ErrorKind::PermissionDenied,
         "Refusing plaintext LAN access without PORACODE_ALLOW_PLAINTEXT_LAN=1",
     ))
+}
+
+/// Windows and macOS let another process bind `127.0.0.1:P` beside our
+/// `0.0.0.0:P`, and the narrower bind then receives this host's own renderer
+/// traffic, bearer included. Holding the loopback address makes that bind fail.
+/// Best effort: Linux already refuses it, and an earlier holder keeps it.
+fn loopback_guard(bound: SocketAddr) -> Option<TcpListener> {
+    let loopback = match bound.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::from(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::from(Ipv6Addr::LOCALHOST),
+        _ => return None,
+    };
+    TcpListener::bind((loopback, bound.port()))
+        .inspect_err(|error| {
+            if !matches!(
+                error.kind(),
+                std::io::ErrorKind::AddrInUse | std::io::ErrorKind::AddrNotAvailable
+            ) {
+                eprintln!(
+                    "poracode-hostd: could not reserve {loopback}:{}: {error}",
+                    bound.port()
+                );
+            }
+        })
+        .ok()
 }
 
 impl HttpServer {
@@ -777,9 +804,17 @@ impl HttpServer {
         if tls.is_some() {
             state.tls_enabled = true;
         }
+        let guard = match loopback_guard(address) {
+            Some(guard) => {
+                let stop = crate::shutdown::ListenerStop::new(&guard)?;
+                Some((guard, stop))
+            }
+            None => None,
+        };
         Ok(HttpServer {
             slots: Arc::new(HandlerSlots::new(&listener)?),
             listener,
+            guard,
             state: Arc::new(state),
             shutdown: Arc::new(AtomicBool::new(false)),
             tls,
@@ -842,12 +877,18 @@ impl HttpServer {
                     slots.freed.notify_all();
                 }
                 slots.stop.trigger();
+                if let Some((_, stop)) = &self.guard {
+                    stop.trigger();
+                }
                 crate::ws::wake_all_ws(&ws_wakers);
                 if let Some(registry) = &self.state.forwards {
                     registry.shutdown();
                 }
             });
-            self.accept_loop(shutdown, signal);
+            if let Some((guard, stop)) = &self.guard {
+                scope.spawn(move || self.accept_loop(guard, stop, shutdown, signal));
+            }
+            self.accept_loop(&self.listener, &slots.stop, shutdown, signal);
             // If `accept_loop` returns early on a fatal socket error, ensure the
             // scoped watcher unblocks instead of hanging `thread::scope`.
             signal.trigger();
@@ -855,7 +896,13 @@ impl HttpServer {
         self.state.environments.shutdown();
     }
 
-    fn accept_loop(&self, shutdown: &AtomicBool, signal: &crate::shutdown::ShutdownSignal) {
+    fn accept_loop(
+        &self,
+        listener: &TcpListener,
+        stop: &crate::shutdown::ListenerStop,
+        shutdown: &AtomicBool,
+        signal: &crate::shutdown::ShutdownSignal,
+    ) {
         let slots = &self.slots;
         let mut backoff = crate::shutdown::AcceptBackoff::default();
         loop {
@@ -863,7 +910,7 @@ impl HttpServer {
                 self.shutdown.store(true, Ordering::SeqCst);
                 return;
             }
-            let error = match slots.stop.accept(&self.listener) {
+            let error = match stop.accept(listener) {
                 Ok(None) => return,
                 Ok(Some((stream, peer))) => {
                     let _ = stream.set_nodelay(true);

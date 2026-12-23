@@ -2774,3 +2774,41 @@ fn pinned_extension_origins_need_a_direct_loopback_peer() {
     assert_eq!(status_for(&state, &request, remote), 403);
     assert_eq!(status_for(&state, &request, loopback_peer()), 200);
 }
+
+#[test]
+fn a_wildcard_listener_holds_and_serves_its_loopback_port() {
+    let server =
+        Arc::new(HttpServer::bind_listener("0.0.0.0", 0, state(), None, true).expect("bind"));
+    let port = server.local_addr().expect("address").port();
+    // A second host must not be able to take this host's loopback traffic.
+    let rival = std::net::TcpListener::bind(("127.0.0.1", port));
+    assert_eq!(
+        rival.expect_err("loopback is held").kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let signal = Arc::new(crate::shutdown::ShutdownSignal::new());
+    let serving = {
+        let (server, shutdown, signal) = (
+            Arc::clone(&server),
+            Arc::clone(&shutdown),
+            Arc::clone(&signal),
+        );
+        std::thread::spawn(move || server.serve_with_signal(&shutdown, &signal))
+    };
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("timeout");
+    write!(
+        stream,
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("send");
+    let mut response = [0_u8; 15];
+    stream.read_exact(&mut response).expect("response");
+    assert_eq!(&response, b"HTTP/1.1 200 OK");
+    signal.trigger();
+    serving.join().expect("server thread");
+}
