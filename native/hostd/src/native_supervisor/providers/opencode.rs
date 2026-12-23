@@ -2,6 +2,8 @@
 
 use super::one_shot::ServerRun;
 use super::*;
+use crate::host_admin::redact_diagnostic_line;
+use crate::native_supervisor::detection::capabilities::strip_ansi;
 
 // ---------------------------------------------------------------------------
 // OpenCodeHttpSse lane
@@ -686,17 +688,26 @@ pub(super) fn spawn_opencode_server(
             let mut buf = BufReader::new(reader);
             let mut line = String::new();
             let mut sent_url = false;
+            // What it printed before it was ready says why it stopped.
+            let mut tail: VecDeque<String> = VecDeque::new();
             loop {
                 line.clear();
                 match buf.read_line(&mut line) {
                     Ok(0) => {
-                        let _ = ready_tx.send(OpenCodeReadyLine::Eof(
-                            "opencode serve exited before reporting ready URL".to_owned(),
-                        ));
+                        let mut message =
+                            "opencode serve exited before reporting ready URL".to_owned();
+                        for line in &tail {
+                            message.push('\n');
+                            message.push_str(line);
+                        }
+                        let _ = ready_tx.send(OpenCodeReadyLine::Eof(message));
                         break;
                     }
                     Ok(_) => {
                         let trimmed = line.trim();
+                        if !sent_url {
+                            keep_startup_line(&mut tail, trimmed);
+                        }
                         if !sent_url
                             && (trimmed.starts_with("server listening")
                                 || trimmed.contains("http://127.0.0.1:"))
@@ -775,6 +786,21 @@ pub(super) fn spawn_opencode_server(
         address,
         password: ready_password,
     })
+}
+
+const STARTUP_TAIL_LINES: usize = 8;
+const STARTUP_LINE_CHARS: usize = 300;
+
+/// Adds a line of server output to the tail shown when startup fails.
+fn keep_startup_line(tail: &mut VecDeque<String>, line: &str) {
+    if line.is_empty() || line.to_ascii_lowercase().contains("password") {
+        return;
+    }
+    let line = redact_diagnostic_line(&strip_ansi(line));
+    tail.push_back(line.chars().take(STARTUP_LINE_CHARS).collect());
+    if tail.len() > STARTUP_TAIL_LINES {
+        tail.pop_front();
+    }
 }
 
 /// The arguments that start a server of this host's own.
@@ -1321,4 +1347,59 @@ pub(super) fn open_opencode_session(
         exited_emitted,
         sink,
     }))
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use crate::native_supervisor::execd_client::ExecdClientConfig;
+
+    #[test]
+    fn a_server_that_exits_early_says_what_it_printed_without_secrets() {
+        let dir = tempfile::tempdir().expect("dir");
+        let script = dir.path().join(if cfg!(windows) {
+            "server.cmd"
+        } else {
+            "server.sh"
+        });
+        let lines = [
+            "Configuration is invalid: unrecognized key",
+            "server password hunter2",
+            "apiKey=abc123",
+        ];
+        #[cfg(windows)]
+        std::fs::write(
+            &script,
+            format!(
+                "@echo off\r\n{}",
+                lines.map(|line| format!("echo {line}\r\n")).concat()
+            ),
+        )
+        .expect("script");
+        #[cfg(unix)]
+        crate::test_script::write_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\n{}",
+                lines.map(|line| format!("echo '{line}'\n")).concat()
+            ),
+        );
+        let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("execd");
+        let cwd = dir.path().to_str().expect("path");
+        let config = ProviderSessionConfig::new("opencode", "startup", cwd);
+        let error =
+            spawn_opencode_server(&execd, &config, script.to_str().expect("path"), Vec::new())
+                .err()
+                .expect("startup fails");
+        assert!(
+            error.contains("Configuration is invalid: unrecognized key"),
+            "{error}"
+        );
+        assert!(error.contains("apiKey=[redacted]"), "{error}");
+        assert!(
+            !error.contains("hunter2") && !error.contains("abc123"),
+            "{error}"
+        );
+    }
 }
