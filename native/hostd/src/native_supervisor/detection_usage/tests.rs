@@ -1,7 +1,9 @@
 use super::super::providers::account_support::credential_support;
 #[cfg(windows)]
 use super::wsl_detection::is_wsl_provider_path;
-use super::wsl_detection::{WslAgent, probe_wsl_distro_batch, wsl_agents};
+use super::wsl_detection::{
+    WslAgent, needs_probe, probe_distro, probe_installed_with, probe_wsl_distro_batch, wsl_agents,
+};
 use super::*;
 
 #[test]
@@ -1675,4 +1677,48 @@ fn wsl_detection_searches_the_login_shell_path_and_sees_its_keys() {
     );
     assert!(!script.contains("secret-key"), "{script}");
     assert_eq!(rows[0]["authState"], "authenticated");
+}
+
+#[test]
+fn an_installed_wsl_agent_is_probed_inside_its_distribution() {
+    let spec = find_detection_spec("claude").expect("claude spec");
+    let agents = [WslAgent::builtin(spec)];
+    let login_env = BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]);
+    let distro = probe_distro("Ubuntu", login_env).expect("probe distro");
+    let base = tempfile::tempdir().expect("root");
+    let mut row = json!({
+        "kind": "claude",
+        "installed": true,
+        "executablePath": "/home/u/.local/bin/claude",
+        "envKind": "wsl",
+        "envDistro": "Ubuntu",
+    });
+    assert!(needs_probe(&agents[0], &row, &BTreeSet::new()));
+    assert!(!needs_probe(
+        &agents[0],
+        &row,
+        &BTreeSet::from(["claude".to_owned()])
+    ));
+
+    probe_installed_with(
+        &agents[0],
+        &mut row,
+        &distro,
+        base.path(),
+        |_, bin, _, _, _| {
+            assert_eq!(bin, Some(Path::new("/home/u/.local/bin/claude")));
+            assert_eq!(
+                crate::native_supervisor::detection::binary::user_home_dir(),
+                Some(PathBuf::from(r"\\wsl.localhost\Ubuntu\home\u"))
+            );
+            Some(ProviderStatusOverlay {
+                auth_state: Some("authenticated".to_owned()),
+                ..ProviderStatusOverlay::default()
+            })
+        },
+    );
+
+    assert_eq!(row["authState"], "authenticated");
+    assert_eq!(row["envDistro"], "Ubuntu");
+    assert!(crate::native_supervisor::detection::probe_scope::current().is_none());
 }

@@ -405,10 +405,18 @@ impl OpenCodeApi {
         if !is_loopback_base_url(base) {
             return None;
         }
-        let home = user_home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .to_string_lossy()
-            .into_owned();
+        // The directory is named to the server, which may run in a distribution.
+        let home = match crate::native_supervisor::detection::probe_scope::current() {
+            Some(distro) => distro
+                .env
+                .get("HOME")
+                .cloned()
+                .unwrap_or_else(|| "/".to_owned()),
+            None => user_home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .to_string_lossy()
+                .into_owned(),
+        };
         Some(Self {
             base: base.to_owned(),
             authorization: format!("Basic {}", STANDARD.encode(format!("opencode:{password}"))),

@@ -735,7 +735,7 @@ pub fn probe_antigravity(
 ) -> ProviderStatusOverlay {
     let has_api_key = instance_env
         .and_then(|env| env.get("AGY_API_KEY").cloned())
-        .or_else(|| std::env::var("AGY_API_KEY").ok())
+        .or_else(|| crate::native_supervisor::detection::probe_scope::host_env("AGY_API_KEY"))
         .is_some_and(|key| !key.trim().is_empty());
     probe_with_auth_context(
         bin,

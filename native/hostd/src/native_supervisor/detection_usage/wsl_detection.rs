@@ -1,6 +1,9 @@
 //! Agent detection inside WSL distributions: one script per distribution finds
 //! every agent, reads its version and checks its credentials.
 
+use std::sync::Arc;
+
+use super::super::detection::probe_scope::{self, ProbeDistro};
 use super::*;
 
 /// A stopped distro boots before its first command answers.
@@ -360,4 +363,156 @@ fn found_status(agent: &WslAgent, found: Option<Found>) -> Value {
         status["version"] = json!(version);
     }
     status
+}
+
+/// What later probes need to run inside `distro`. Without its login environment
+/// they could not tell where the user's files are.
+pub(super) fn probe_distro(distro: &str, login_env: LoginEnv) -> Option<Arc<ProbeDistro>> {
+    let home = super::super::wsl::to_wsl_unc_path(distro, login_env.get("HOME")?).ok()?;
+    Some(Arc::new(ProbeDistro {
+        name: distro.to_owned(),
+        env: login_env,
+        home: PathBuf::from(home),
+    }))
+}
+
+/// Finish every row side by side. `rows` lines up with `agents`.
+pub(super) fn finish_rows(
+    rows: Vec<Value>,
+    agents: &[WslAgent],
+    finish: impl Fn(&WslAgent, Value) -> Option<Value> + Sync,
+) -> Vec<Value> {
+    let finish = &finish;
+    thread::scope(|scope| {
+        let running: Vec<_> = rows
+            .into_iter()
+            .zip(agents)
+            .map(|(row, agent)| scope.spawn(move || finish(agent, row)))
+            .collect();
+        running
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect()
+    })
+}
+
+pub(super) fn needs_probe(
+    agent: &WslAgent,
+    row: &Value,
+    disabled_agents: &BTreeSet<String>,
+) -> bool {
+    row["installed"] == true && !disabled_agents.contains(agent.kind())
+}
+
+/// Run an installed agent's own probe inside the distribution, so its models,
+/// account and sign-in state are the distribution's.
+pub(super) fn probe_installed(
+    agent: &WslAgent,
+    row: &mut Value,
+    distro: &Arc<ProbeDistro>,
+    base_dir: &Path,
+    passive_startup: bool,
+) {
+    probe_installed_with(
+        agent,
+        row,
+        distro,
+        base_dir,
+        |spec, bin, version, env, instance_env| {
+            provider_overlay(spec, bin, version, env, instance_env, passive_startup)
+        },
+    );
+}
+
+pub(super) fn probe_installed_with(
+    agent: &WslAgent,
+    row: &mut Value,
+    distro: &Arc<ProbeDistro>,
+    base_dir: &Path,
+    probe: impl FnOnce(
+        &AgentDetectionSpec,
+        Option<&Path>,
+        Option<&str>,
+        &BTreeMap<String, String>,
+        Option<&BTreeMap<String, String>>,
+    ) -> Option<ProviderStatusOverlay>,
+) {
+    let path = row["executablePath"].as_str().map(PathBuf::from);
+    let version = row["version"].as_str().map(str::to_owned);
+    let instance = agent.instance.as_ref();
+    let Some(spec) = agent.spec else {
+        if let Some(instance) = instance {
+            let probed = probe_scope::run_in(Some(distro.clone()), || probe_acp_generic(instance));
+            merge_custom_probe(row, probed);
+        }
+        return;
+    };
+    let (instance_env, local_model) = match instance {
+        Some(instance) if instance.codex_home.is_some() || instance.codex_local => {
+            let Ok(env) = codex_probe_env_in(instance, base_dir, Some(&distro.name)) else {
+                return;
+            };
+            let model = instance
+                .codex_local_model
+                .clone()
+                .filter(|_| instance.codex_local);
+            (Some(env), model)
+        }
+        Some(instance) => (Some(instance.env.clone()), None),
+        None => (None, None),
+    };
+    let mut probe_env = instance_env.clone().unwrap_or_default();
+    apply_base_spawn_env(spec.kind, &mut probe_env);
+    let overlay = probe_scope::run_in(Some(distro.clone()), || {
+        probe(
+            spec,
+            path.as_deref(),
+            version.as_deref(),
+            &probe_env,
+            instance_env.as_ref(),
+        )
+    });
+    if let Some(overlay) = overlay {
+        apply_probe_overlay(row, overlay, instance);
+        if let Some(wsl_modes) = spec.wsl_presentation_modes {
+            row["capabilities"]["presentationModes"] = json!(wsl_modes);
+        }
+    }
+    apply_local_profile(row, instance, local_model.as_deref());
+}
+
+/// A custom agent's probe describes this host; keep where the batch found it.
+fn merge_custom_probe(row: &mut Value, mut probed: Value) {
+    for key in ["installed", "executablePath", "envKind", "envDistro"] {
+        probed[key] = row[key].take();
+    }
+    if probed["version"].is_null() && !row["version"].is_null() {
+        probed["version"] = row["version"].take();
+    }
+    *row = probed;
+}
+
+/// Detect one agent again, after an update.
+#[cfg(windows)]
+pub(super) fn reprobe(
+    distro: &str,
+    spec: &'static AgentDetectionSpec,
+    base_dir: &Path,
+) -> Option<Value> {
+    let agents = [WslAgent::builtin(spec)];
+    let login_env = read_login_env(distro);
+    let mut row = probe_wsl_distro_batch(
+        distro,
+        &agents,
+        &BTreeSet::new(),
+        &login_env,
+        &run_wsl_script,
+    )
+    .pop()?;
+    if row["installed"] == true
+        && let Some(in_distro) = probe_distro(distro, login_env)
+    {
+        probe_installed(&agents[0], &mut row, &in_distro, base_dir, false);
+    }
+    Some(row)
 }

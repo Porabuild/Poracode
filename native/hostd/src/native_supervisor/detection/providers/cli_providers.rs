@@ -2,7 +2,6 @@
 //! `devin`, `muse`, `pi`, `commandcode`, and `fx`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,6 +24,7 @@ use crate::native_supervisor::detection::capabilities::{
     capitalize_segment, capitalize_word, is_dotted_number, make_model_option,
     sort_efforts_canonical, strip_ansi, strip_bracket_params,
 };
+use crate::native_supervisor::detection::probe_scope;
 
 use super::devin_models::{
     DevinVariants, build_devin_sub_providers, devin_fast_capable_family_members, devin_gui_catalog,
@@ -34,30 +34,24 @@ use super::devin_models::{
 // ── 1. Devin ────────────────────────────────────────────────────────────────
 
 fn devin_credentials_path(extra: &BTreeMap<String, String>) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = extra
-            .get("APPDATA")
+    let env_value = |key: &str| {
+        extra
+            .get(key)
             .cloned()
-            .or_else(|| env::var("APPDATA").ok())
+            .or_else(|| probe_scope::host_env(key))
             .filter(|s| !s.trim().is_empty())
+    };
+    // A distribution is Linux even when the host is not.
+    if cfg!(windows) && probe_scope::current().is_none() {
+        let root = env_value("APPDATA")
             .map(PathBuf::from)
             .or_else(|| user_home_dir().map(|home| home.join("AppData/Roaming")))?;
-        Some(root.join("devin/credentials.toml"))
+        return Some(root.join("devin/credentials.toml"));
     }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg) = extra
-            .get("XDG_DATA_HOME")
-            .cloned()
-            .or_else(|| env::var("XDG_DATA_HOME").ok())
-            .filter(|s| !s.trim().is_empty())
-        {
-            return Some(PathBuf::from(xdg).join("devin").join("credentials.toml"));
-        }
-        let home = user_home_dir()?;
-        Some(home.join(".local/share/devin/credentials.toml"))
+    if let Some(xdg) = env_value("XDG_DATA_HOME") {
+        return Some(probe_scope::host_path(&xdg).join("devin/credentials.toml"));
     }
+    Some(user_home_dir()?.join(".local/share/devin/credentials.toml"))
 }
 
 fn has_devin_credentials(content: &str) -> bool {
@@ -692,10 +686,10 @@ fn pi_agent_dir(extra: &BTreeMap<String, String>) -> Option<PathBuf> {
     if let Some(dir) = extra
         .get("PI_CODING_AGENT_DIR")
         .cloned()
-        .or_else(|| env::var("PI_CODING_AGENT_DIR").ok())
+        .or_else(|| probe_scope::host_env("PI_CODING_AGENT_DIR"))
         .filter(|s| !s.trim().is_empty())
     {
-        return Some(PathBuf::from(dir));
+        return Some(probe_scope::host_path(&dir));
     }
     user_home_dir().map(|h| h.join(".pi").join("agent"))
 }
@@ -1639,36 +1633,52 @@ pub fn probe_fx(
         conn_env.insert("FX_PROVIDER".to_owned(), "codex".to_owned());
         conn_env.insert("FX_MODEL".to_owned(), "poracode-status-probe".to_owned());
 
+        let distro = probe_scope::current();
         let (status_out, (models_out, conn_out)) = std::thread::scope(|s| {
             let exe_ref = exe;
             let env_ref = &env;
             let conn_env_ref = &conn_env;
-            let status_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["status", "--json"],
-                    env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let status_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["status", "--json"],
+                            env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
-            let models_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["models", "--json"],
-                    env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let models_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["models", "--json"],
+                            env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
-            let conn_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["status", "--json"],
-                    conn_env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let conn_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["status", "--json"],
+                            conn_env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
             (
                 status_h.join().unwrap_or_default(),

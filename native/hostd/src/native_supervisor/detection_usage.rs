@@ -26,7 +26,7 @@ use super::detection::binary::{
     invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
     resolve_binary_with_search, user_home_dir,
 };
-use super::detection::capabilities::apply_status_overlay;
+use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
 use super::detection::providers::{
     ConfiguredAgentInstance, configured_agent_instances, configured_agent_instances_in,
     detected_executable, managed_install, probe_acp_generic, probe_provider_runtime,
@@ -2190,15 +2190,7 @@ impl DetectionUsageService {
         let updated_status = if env_kind == "wsl" {
             #[cfg(windows)]
             if let Some(distro) = wsl_distro {
-                wsl_detection::probe_wsl_distro_batch(
-                    distro,
-                    &[wsl_detection::WslAgent::builtin(spec)],
-                    &BTreeSet::new(),
-                    &wsl_detection::read_login_env(distro),
-                    &wsl_detection::run_wsl_script,
-                )
-                .into_iter()
-                .next()
+                wsl_detection::reprobe(distro, spec, &self.base_dir)
             } else {
                 None
             }
@@ -3679,7 +3671,7 @@ fn run_native_discovery_sweep(
             if super::wsl::validate_distro_name(distro).is_err() {
                 continue;
             }
-            let Some(_permit) = probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)
+            let Some(permit) = probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)
             else {
                 break;
             };
@@ -3697,16 +3689,44 @@ fn run_native_discovery_sweep(
                 &login_env,
                 &wsl_detection::run_wsl_script,
             );
-            for status in batch {
+            // Each agent probe below takes its own slot.
+            drop(permit);
+            let in_distro = wsl_detection::probe_distro(distro, login_env);
+            let finished = wsl_detection::finish_rows(batch, &agents, |agent, mut row| {
+                if let Some(in_distro) = in_distro
+                    .as_ref()
+                    .filter(|_| wsl_detection::needs_probe(agent, &row, &disabled_agents))
+                {
+                    let _permit =
+                        probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)?;
+                    wsl_detection::probe_installed(
+                        agent,
+                        &mut row,
+                        in_distro,
+                        base_dir,
+                        passive_startup,
+                    );
+                }
+                let publication_guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
                 if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
-                    break;
+                    return None;
+                }
+                if passive_startup && row["kind"] == "gemini" {
+                    let previous: Vec<Value> = publication_guard
+                        .1
+                        .iter()
+                        .filter(|cached| cached["envDistro"] == row["envDistro"])
+                        .cloned()
+                        .collect();
+                    reuse_gemini_startup_inventory(&mut row, &previous);
                 }
                 events.publish(json!({
                     "type": incremental_event_type,
-                    "status": status,
+                    "status": row,
                 }));
-                wsl_probed.push(status);
-            }
+                Some(row)
+            });
+            wsl_probed.extend(finished);
         }
     }
     #[cfg(not(windows))]
@@ -3935,6 +3955,100 @@ fn probe_spec_instance(
     probe_spec_instance_mode(spec, instance, path_override, base_dir, false, None)
 }
 
+/// What the provider itself says about an installed CLI. Startup sweeps skip
+/// the probes that would open an account session.
+fn provider_overlay(
+    spec: &AgentDetectionSpec,
+    bin: Option<&Path>,
+    version: Option<&str>,
+    probe_env: &BTreeMap<String, String>,
+    instance_env: Option<&BTreeMap<String, String>>,
+    passive_startup: bool,
+) -> Option<ProviderStatusOverlay> {
+    if passive_startup && spec.kind == "gemini" {
+        Some(super::detection::providers::acp_providers::probe_gemini(
+            None,
+            version,
+            Some(probe_env),
+        ))
+    } else if passive_startup && spec.kind == "grok" {
+        Some(super::detection::providers::acp_providers::probe_grok(
+            bin,
+            true,
+            version,
+            Some(probe_env),
+        ))
+    } else {
+        probe_provider_runtime(spec.kind, bin, version, instance_env)
+    }
+}
+
+/// Merge a probe's findings, keeping the profile's own identity.
+fn apply_probe_overlay(
+    status: &mut Value,
+    overlay: ProviderStatusOverlay,
+    instance: Option<&ConfiguredAgentInstance>,
+) {
+    apply_status_overlay(status, overlay);
+    apply_terminal_login_env(status);
+    if let Some(inst) = instance
+        && let Some(status_obj) = status.as_object_mut()
+    {
+        status_obj.insert("kind".into(), json!(inst.kind));
+        status_obj.insert("label".into(), json!(inst.label));
+    }
+}
+
+/// A profile pointed at a local model needs no account and offers that model.
+fn apply_local_profile(
+    status: &mut Value,
+    instance: Option<&ConfiguredAgentInstance>,
+    local_model: Option<&str>,
+) {
+    if instance.is_some_and(|inst| {
+        (inst.driver == "codex" && inst.codex_local)
+            || (inst.driver == "claude" && local_model.is_some())
+    }) {
+        status["authState"] = json!("authenticated");
+        if let Some(obj) = status.as_object_mut() {
+            for key in [
+                "providerMetadata",
+                "loginCommand",
+                "loginCommandDisplay",
+                "authMethods",
+                "authLogoutSupported",
+            ] {
+                obj.remove(key);
+            }
+        }
+        if let Some(model) = local_model
+            && let Some(caps) = status["capabilities"].as_object_mut()
+        {
+            caps.insert("models".into(), json!([{ "id": model, "label": model }]));
+            caps.insert("efforts".into(), json!([]));
+            caps.insert("modelEfforts".into(), json!({}));
+            for key in [
+                "defaultEffort",
+                "defaultHiddenModels",
+                "modelDefaultEfforts",
+                "subProviders",
+                "modelSubProvider",
+                "modelFamilies",
+                "contextSizes",
+                "modelContextSizes",
+                "defaultContextSize",
+                "fastModels",
+                "fastDisabledReason",
+                "thinkingModels",
+                "workflowModels",
+                "workflowLabel",
+            ] {
+                caps.remove(key);
+            }
+        }
+    }
+}
+
 fn probe_spec_instance_mode(
     spec: &AgentDetectionSpec,
     instance: Option<&ConfiguredAgentInstance>,
@@ -4047,85 +4161,23 @@ fn probe_spec_instance_mode(
     let mut status = Value::Object(obj);
 
     let overlay = if !is_mock && path_override.is_none() {
-        if passive_startup && spec.kind == "gemini" {
-            Some(super::detection::providers::acp_providers::probe_gemini(
-                None,
-                version.as_deref(),
-                Some(&probe_env),
-            ))
-        } else if passive_startup && spec.kind == "grok" {
-            Some(super::detection::providers::acp_providers::probe_grok(
-                resolved_bin.as_deref(),
-                true,
-                version.as_deref(),
-                Some(&probe_env),
-            ))
-        } else {
-            probe_provider_runtime(
-                spec.kind,
-                resolved_bin.as_deref(),
-                version.as_deref(),
-                profile_env
-                    .as_ref()
-                    .or_else(|| instance.map(|inst| &inst.env)),
-            )
-        }
+        provider_overlay(
+            spec,
+            resolved_bin.as_deref(),
+            version.as_deref(),
+            &probe_env,
+            profile_env
+                .as_ref()
+                .or_else(|| instance.map(|inst| &inst.env)),
+            passive_startup,
+        )
     } else {
         None
     };
     if let Some(overlay) = overlay {
-        apply_status_overlay(&mut status, overlay);
-        apply_terminal_login_env(&mut status);
-        if let Some(inst) = instance
-            && let Some(status_obj) = status.as_object_mut()
-        {
-            status_obj.insert("kind".into(), json!(inst.kind));
-            status_obj.insert("label".into(), json!(inst.label));
-        }
+        apply_probe_overlay(&mut status, overlay, instance);
     }
-
-    if instance.is_some_and(|inst| {
-        (inst.driver == "codex" && inst.codex_local)
-            || (inst.driver == "claude" && local_model.is_some())
-    }) {
-        status["authState"] = json!("authenticated");
-        if let Some(obj) = status.as_object_mut() {
-            for key in [
-                "providerMetadata",
-                "loginCommand",
-                "loginCommandDisplay",
-                "authMethods",
-                "authLogoutSupported",
-            ] {
-                obj.remove(key);
-            }
-        }
-        if let Some(model) = local_model.as_deref()
-            && let Some(caps) = status["capabilities"].as_object_mut()
-        {
-            caps.insert("models".into(), json!([{ "id": model, "label": model }]));
-            caps.insert("efforts".into(), json!([]));
-            caps.insert("modelEfforts".into(), json!({}));
-            for key in [
-                "defaultEffort",
-                "defaultHiddenModels",
-                "modelDefaultEfforts",
-                "subProviders",
-                "modelSubProvider",
-                "modelFamilies",
-                "contextSizes",
-                "modelContextSizes",
-                "defaultContextSize",
-                "fastModels",
-                "fastDisabledReason",
-                "thinkingModels",
-                "workflowModels",
-                "workflowLabel",
-            ] {
-                caps.remove(key);
-            }
-        }
-    }
+    apply_local_profile(&mut status, instance, local_model.as_deref());
     status
 }
 
@@ -4133,13 +4185,27 @@ fn codex_probe_env(
     instance: &ConfiguredAgentInstance,
     base_dir: &Path,
 ) -> Result<BTreeMap<String, String>, String> {
+    codex_probe_env_in(instance, base_dir, None)
+}
+
+/// The profile's environment as a probe on the host or in `distro` needs it.
+fn codex_probe_env_in(
+    instance: &ConfiguredAgentInstance,
+    base_dir: &Path,
+    distro: Option<&str>,
+) -> Result<BTreeMap<String, String>, String> {
     let home = super::sessions::codex_profile_home(
         base_dir,
         &instance.id,
         instance.codex_local,
         instance.codex_home.as_deref(),
     )?;
-    let home = super::sessions::native_profile_home(&home)?;
+    let home = match distro {
+        Some(distro) => super::sessions::resolve_profile_home(&home, Some(distro))?,
+        None => super::sessions::native_profile_home(&home)?
+            .to_string_lossy()
+            .into_owned(),
+    };
     let mut env = instance.env.clone();
     let keys = [
         "CODEX_HOME",
@@ -4148,7 +4214,7 @@ fn codex_probe_env(
         "CODEX_ACCESS_TOKEN",
     ];
     env.retain(|key, _| !keys.iter().any(|k| key.eq_ignore_ascii_case(k)));
-    env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+    env.insert("CODEX_HOME".into(), home);
     for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
         env.insert(key.into(), String::new());
     }

@@ -3,7 +3,6 @@
 //! and dynamic `acp-generic:<id>` instances.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::env;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -22,6 +21,7 @@ use crate::native_supervisor::detection::capabilities::{
     capitalize_word, humanize_model_id, make_model_option, resolve_unrestricted_permission_config,
     sort_efforts_canonical,
 };
+use crate::native_supervisor::detection::probe_scope;
 use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
 
 // ── Shared helpers ──────────────────────────────────────────────────────────
@@ -96,11 +96,11 @@ fn gemini_config_dir(
     let nonempty = |value: &str| !value.trim().is_empty();
     cli_home
         .filter(|v| nonempty(v))
-        .map(|v| Path::new(v.trim()).join(".gemini"))
+        .map(|v| probe_scope::host_path(v.trim()).join(".gemini"))
         .or_else(|| {
             legacy_home
                 .filter(|v| nonempty(v))
-                .map(|v| Path::new(v.trim()).to_path_buf())
+                .map(|v| probe_scope::host_path(v.trim()))
         })
         .or_else(|| home.map(|h| h.join(".gemini")))
 }
@@ -122,6 +122,10 @@ fn gemini_cloud_auth_state(
 
 // Query item metadata only. Reading the secret can prompt for Keychain access.
 fn gemini_keychain_item_present() -> bool {
+    // This host's keychain says nothing about a distribution.
+    if probe_scope::current().is_some() {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     {
         run_command_with_timeout(
@@ -150,7 +154,12 @@ fn gemini_api_key_configured(env_key: bool, selected: Option<&str>, stored_key: 
 }
 
 fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Value>, bool) {
-    let env_value = |key: &str| extra.get(key).cloned().or_else(|| env::var(key).ok());
+    let env_value = |key: &str| {
+        extra
+            .get(key)
+            .cloned()
+            .or_else(|| probe_scope::host_env(key))
+    };
     let cli_home = env_value("GEMINI_CLI_HOME");
     let legacy_home = env_value("GEMINI_HOME");
     let home = user_home_dir();
@@ -161,13 +170,14 @@ fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Val
         .as_deref()
         .map(str::trim)
         .is_some_and(|s| {
-            !s.is_empty() && fs::metadata(s).is_ok_and(|m| m.is_file() && m.len() > 0)
+            !s.is_empty()
+                && fs::metadata(probe_scope::host_path(s)).is_ok_and(|m| m.is_file() && m.len() > 0)
         });
     let vertex = any_env_nonempty(&["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"], extra);
     let base_url = any_env_nonempty(&["GOOGLE_GEMINI_BASE_URL"], extra);
     let cloud_config = env_value("CLOUDSDK_CONFIG")
         .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
+        .map(|s| probe_scope::host_path(&s))
         .or_else(|| home.as_ref().map(|h| h.join(".config/gcloud")));
     let adc_present = cloud_config.is_some_and(|dir| {
         fs::metadata(dir.join("application_default_credentials.json"))
@@ -1299,7 +1309,7 @@ pub fn probe_grok(
             if scoped_home {
                 None
             } else {
-                env::var(key).ok()
+                probe_scope::host_env(key)
             }
         })
     };
@@ -1311,11 +1321,11 @@ pub fn probe_grok(
     } else {
         let path = env_value("GROK_AUTH_PATH")
             .filter(|s| !s.trim().is_empty())
-            .map(std::path::PathBuf::from)
+            .map(|s| probe_scope::host_path(&s))
             .or_else(|| {
                 env_value("GROK_HOME")
                     .filter(|s| !s.trim().is_empty())
-                    .map(std::path::PathBuf::from)
+                    .map(|s| probe_scope::host_path(&s))
                     .or_else(|| user_home_dir().map(|h| h.join(".grok")))
                     .map(|home| home.join("auth.json"))
             });
@@ -1468,7 +1478,7 @@ pub fn probe_kimi(
     let env = instance_env.cloned().unwrap_or_default();
     let kimi_home = env
         .get("KIMI_CODE_HOME")
-        .map(std::path::PathBuf::from)
+        .map(|s| probe_scope::host_path(&s))
         .or_else(|| user_home_dir().map(|h| h.join(".kimi-code")));
 
     let file_authed = kimi_home.as_ref().is_some_and(|h| {
@@ -1830,9 +1840,9 @@ pub fn probe_deepseek(
     let dsh_home = env
         .get("DSH_HOME")
         .cloned()
-        .or_else(|| env::var("DSH_HOME").ok())
+        .or_else(|| probe_scope::host_env("DSH_HOME"))
         .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
+        .map(|s| probe_scope::host_path(&s))
         .or_else(|| user_home_dir().map(|h| h.join(".dsh")));
 
     let file_authed = dsh_home.as_ref().is_some_and(|h| {
