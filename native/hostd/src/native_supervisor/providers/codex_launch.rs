@@ -142,7 +142,13 @@ mod tests {
             "subagentModel": "a\"b", "subagentReasoningEffort": "true",
             "maxSubagents": "65", "planModeReasoningEffort": "1",
         });
-        assert!(codex_agent_setting_args(&settings, &|| panic!("no probe")).is_empty());
-        assert!(codex_agent_setting_args(&Value::Null, &|| panic!("no probe")).is_empty());
+        let probed = std::cell::Cell::new(false);
+        let probe = || {
+            probed.set(true);
+            None
+        };
+        assert!(codex_agent_setting_args(&settings, &probe).is_empty());
+        assert!(codex_agent_setting_args(&Value::Null, &probe).is_empty());
+        assert!(!probed.get());
     }
 }
