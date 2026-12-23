@@ -1365,7 +1365,7 @@ fn serve_writes_a_timestamped_host_log_that_poracode_cli_logs_can_tail() {
     let root = dir.path().join("host-root");
     let running = spawn_hostd(&root, &["--exit-on-stdin-eof"]);
     let port = running.port;
-    let log_path = root.join("logs").join("host.log");
+    let log_path = root.join("logs").join("server.log");
 
     let while_serving = std::fs::read_to_string(&log_path).expect("host log while serving");
     assert!(

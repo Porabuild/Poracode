@@ -57,12 +57,18 @@ pub struct VersionOptions {
 pub const DEFAULT_LOG_LINES: usize = 100;
 
 /// Options for `logs`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LogsOptions {
     /// Explicit host root; `None` resolves the profile default at run time.
     pub root: Option<PathBuf>,
     /// Number of trailing lines to print.
     pub lines: usize,
+    /// Keep printing lines as they are written.
+    pub follow: bool,
+    /// Print one JSON record per line.
+    pub json: bool,
+    /// Read this file instead of the profile's log.
+    pub log_file: Option<PathBuf>,
 }
 
 /// Options for `status`.
@@ -240,7 +246,7 @@ Usage:
   {HELPER_NAME} --version
   {HELPER_NAME} --help
   {HELPER_NAME} version [--json]
-  {HELPER_NAME} logs [--root <dir>] [--lines <n>]
+  {HELPER_NAME} logs [--root <dir>] [--lines <n>] [--follow] [--json] [--log-file <path>]
   {HELPER_NAME} status [--root <dir>] [--json]
   {HELPER_NAME} service status [--root <dir> | --prefix <dir>] [--json]
   {HELPER_NAME} backup [--root <dir>] --out <dir> [--json] [--allow-live]
@@ -373,12 +379,17 @@ fn parse_version(mut parser: Parser) -> Result<Command, String> {
 
 fn parse_logs(mut parser: Parser) -> Result<Command, String> {
     let mut options = LogsOptions {
-        root: None,
         lines: DEFAULT_LOG_LINES,
+        ..LogsOptions::default()
     };
     while let Some(argument) = parser.next() {
         let (name, inline) = split_flag(&argument);
         match name {
+            "--follow" if inline.is_none() => options.follow = true,
+            "--json" if inline.is_none() => options.json = true,
+            "--log-file" => {
+                options.log_file = Some(PathBuf::from(parser.value(inline, "--log-file")?));
+            }
             "--root" => {
                 options.root = Some(PathBuf::from(parser.value(inline, "--root")?));
             }
@@ -866,8 +877,8 @@ mod tests {
         assert_eq!(
             parse_ok(&["logs"]),
             Command::Logs(LogsOptions {
-                root: None,
                 lines: DEFAULT_LOG_LINES,
+                ..LogsOptions::default()
             })
         );
         assert_eq!(
@@ -875,13 +886,14 @@ mod tests {
             Command::Logs(LogsOptions {
                 root: Some(PathBuf::from("/tmp/root")),
                 lines: 25,
+                ..LogsOptions::default()
             })
         );
         assert_eq!(
             parse_ok(&["logs", "--lines=7"]),
             Command::Logs(LogsOptions {
-                root: None,
                 lines: 7,
+                ..LogsOptions::default()
             })
         );
         assert_eq!(

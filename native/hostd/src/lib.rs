@@ -4,6 +4,14 @@
 //! native helpers it was configured with (`helpers`), and serves loopback
 //! operational HTTP endpoints (`http`).
 
+// Before every module: this `eprintln!` stands in for the standard one in all
+// of them, so each diagnostic also reaches the host's log file.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        $crate::diagnostics::report(::std::format_args!($($arg)*))
+    };
+}
+
 mod agent_profiles;
 pub mod allocator;
 pub mod app_controls;
@@ -22,6 +30,7 @@ pub mod dev_servers;
 pub mod device_hub;
 pub mod device_launch;
 pub mod device_preview;
+pub mod diagnostics;
 pub mod durable;
 mod event_size;
 pub mod events;

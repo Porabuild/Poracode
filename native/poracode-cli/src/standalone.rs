@@ -859,6 +859,25 @@ fn resolve_serve_options(
             .passthrough
             .extend(["--shutdown-drain-ms".into(), drain.to_string()]);
     }
+    let level = config
+        .text("logLevel")
+        .filter(|_| env("PORACODE_LOG_LEVEL").is_none())
+        .map(str::to_owned);
+    for (flag, value) in [
+        ("--log-level", level),
+        (
+            "--log-max-bytes",
+            config.number("logMaxBytes").map(|n| n.to_string()),
+        ),
+        (
+            "--log-max-files",
+            config.number("logMaxFiles").map(|n| n.to_string()),
+        ),
+    ] {
+        if let Some(value) = value.filter(|_| !has_flag(flag)) {
+            resolved.passthrough.extend([flag.into(), value]);
+        }
+    }
     Ok(resolved)
 }
 
@@ -3932,7 +3951,7 @@ mod tests {
             dir.path().join("profile.server.json"),
             r#"{"bindMode":"lan","port":49300,"tlsCert":"/c.pem","tlsKey":"/k.pem",
                 "relayUrl":"wss://relay.example/host","trustedProxies":["10.0.0.1","10.1.0.0/16"],
-                "shutdownDrainDeadlineMs":20000}"#,
+                "shutdownDrainDeadlineMs":20000,"logLevel":"warn","logMaxFiles":3}"#,
         )
         .expect("config");
         let config = crate::server_config::load(&crate::server_config::default_config_path(&root))
@@ -3969,6 +3988,10 @@ mod tests {
                 "10.0.0.1,10.1.0.0/16",
                 "--shutdown-drain-ms",
                 "20000",
+                "--log-level",
+                "warn",
+                "--log-max-files",
+                "3",
             ]
         );
 

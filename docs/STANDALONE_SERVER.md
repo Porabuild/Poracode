@@ -1616,21 +1616,24 @@ non-zero when any check is `error`. `--json` emits the full machine-readable
 report.
 
 For live local diagnostics, run `poracode logs --follow` with the same
-`--base-dir` as the server. `--lines 1..1000` selects the initial tail (default
-100 lines, within 64 KiB); `--log-file PATH` selects another regular local
+`--base-dir` as the server. `--lines N` selects the initial tail (default
+100 lines); `--log-file PATH` selects another regular local
 file. This reads files only: it does not start or contact an owner, open the
 database, or prove a server is running. Symlink files are refused. Following
 waits for complete lines, notices file replacement/truncation, and exits on
 Ctrl+C/SIGTERM. While waiting for a missing file it does not start a server.
 
 `logs --json` emits newline-delimited objects with `formatVersion: 1`,
-`view: "local-log"`, `kind: "line" | "notice"`, and `text`. Text uses the same
-diagnostic redaction as doctor; arbitrary secrets in application prose may
-remain, so review before sharing. Partial leading tail fragments and lines
-larger than 64 KiB are omitted with notices. This bounded diagnostic view is
-not a complete log export and does not recover missed rotated files.
-Reading/output failures exit nonzero and report on stderr, including with
-`--json`, so a closed output pipe is never used to report its own error.
+`view: "local-log"`, `kind: "line" | "notice"`, and `text`. The server redacts
+pairing links, tokens and key material as it writes; arbitrary secrets in
+application prose may remain, so review before sharing. A partial leading tail
+fragment is omitted, and a followed line larger than 64 KiB arrives in pieces.
+This bounded diagnostic view is not a complete log export and does not recover
+missed rotated files. Reading/output failures exit nonzero.
+
+The server writes `<root>/logs/server.log` and rotates it by size
+(`logMaxBytes`, default 10 MiB; `logMaxFiles`, default 5). Without one, `logs`
+reads the `host.log` an earlier release wrote.
 
 Local administration also works with a running desktop owner. Select the
 app's exact profile namespace using `--base-dir`; provider configuration/auth,

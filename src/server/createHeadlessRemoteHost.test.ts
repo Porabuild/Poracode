@@ -399,7 +399,7 @@ describe("createHeadlessRemoteHost", () => {
 
     controller.abort(new Error("shutdown"));
     await first.dispose();
-    expect(readFileSync(join(first.dataRoot, "logs", "host.log"), "utf8")).toMatch(
+    expect(readFileSync(join(first.dataRoot, "logs", "server.log"), "utf8")).toMatch(
       /\[poracode-hostd\] shutdown\s*$/u,
     );
 
