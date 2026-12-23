@@ -873,9 +873,9 @@ mod reconciliation_tests {
     use super::*;
     use crate::protocol::Execution;
     use crate::store::Record;
+    use crate::windows_runtime::hidden_command;
     use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Child, Command};
+    use std::process::Child;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
     use windows::Win32::System::JobObjects::AssignProcessToJobObject;
@@ -930,7 +930,7 @@ mod reconciliation_tests {
             .unwrap();
         }
         let mut child = ChildGuard(
-            Command::new("cmd.exe")
+            hidden_command("cmd.exe")
                 .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
                 .spawn()
                 .unwrap(),
@@ -992,7 +992,7 @@ mod reconciliation_tests {
         // from the asynchronous termination of a job's processes.
         let job = create_job(&name).unwrap();
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1044,7 +1044,7 @@ mod reconciliation_tests {
             unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide_name.as_ptr())) }.unwrap_err();
         assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult());
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1152,7 +1152,7 @@ mod reconciliation_tests {
     fn empty_job_does_not_replace_a_process_handle_wait() {
         let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1205,7 +1205,7 @@ mod reconciliation_tests {
             return;
         }
         std::io::Read::read_exact(&mut std::io::stdin(), &mut [0u8]).unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let mut child = hidden_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
@@ -1228,7 +1228,7 @@ mod reconciliation_tests {
     fn job_capture_retains_exited_member_for_retirement_proof() {
         let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
         let mut child = ChildGuard(
-            Command::new(std::env::current_exe().unwrap())
+            hidden_command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
@@ -1261,9 +1261,8 @@ mod reconciliation_tests {
         };
         std::io::Read::read_exact(&mut std::io::stdin(), &mut [0u8]).unwrap();
         for _ in 0..count.parse::<usize>().unwrap() {
-            let status = Command::new("cmd.exe")
+            let status = hidden_command("cmd.exe")
                 .args(["/d", "/c", "exit 0"])
-                .creation_flags(CREATE_NO_WINDOW.0)
                 .status();
             assert!(status.unwrap().success());
         }
@@ -1274,13 +1273,12 @@ mod reconciliation_tests {
         const COMMANDS: usize = 300;
         let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
         let mut child = ChildGuard(
-            Command::new(std::env::current_exe().unwrap())
+            hidden_command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "windows_runtime::pty::reconciliation_tests::job_churn_child_fixture",
                 ])
                 .env("PORACODE_JOB_CHURN", COMMANDS.to_string())
-                .creation_flags(CREATE_NO_WINDOW.0)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -1327,7 +1325,7 @@ mod reconciliation_tests {
             .unwrap();
         }
         let mut child = ChildGuard(
-            Command::new(std::env::current_exe().unwrap())
+            hidden_command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
@@ -1378,7 +1376,7 @@ mod reconciliation_tests {
             .unwrap();
         }
         let mut child = ChildGuard(
-            Command::new(std::env::current_exe().unwrap())
+            hidden_command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "windows_runtime::pty::reconciliation_tests::job_limit_child_fixture",
@@ -1414,7 +1412,7 @@ mod reconciliation_tests {
     fn missing_historic_member_cannot_produce_retirement_proof() {
         let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1462,7 +1460,7 @@ mod reconciliation_tests {
     #[test]
     fn exited_process_identity_is_not_live_for_readoption() {
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1482,7 +1480,7 @@ mod reconciliation_tests {
         let name = format!("Local\\poracode-execd-test-{id}");
         let job = create_job(&name).unwrap();
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
