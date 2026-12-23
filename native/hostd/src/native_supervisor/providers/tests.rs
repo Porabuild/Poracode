@@ -2262,6 +2262,7 @@ mod acp_questions;
 mod acp_sessions;
 mod acp_terminals;
 mod acp_tool_calls;
+mod acp_turn_hold;
 mod codex_app_server;
 mod commandcode_steps;
 mod gemini_env;

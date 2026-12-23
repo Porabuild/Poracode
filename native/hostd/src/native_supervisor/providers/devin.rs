@@ -188,6 +188,7 @@ pub(super) fn open_devin_session(
         call_args: Arc::clone(&call_args),
         normalize_request: None,
         normalize_call: None,
+        reply_watch: None,
     }));
     let init = client
         .initialize(&config.client_name, &config.client_version)
@@ -578,6 +579,7 @@ mod tests {
             )),
             normalize_request: None,
             normalize_call: None,
+            reply_watch: None,
         });
         let request = json!({
             "toolCall": {"toolCallId":"call", "title":"Run tests", "kind":"execute"},

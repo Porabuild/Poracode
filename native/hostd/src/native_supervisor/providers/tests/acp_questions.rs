@@ -59,6 +59,7 @@ impl Asking {
             call_args: Default::default(),
             normalize_request: None,
             normalize_call: None,
+            reply_watch: None,
         };
         Self {
             _dir: dir,

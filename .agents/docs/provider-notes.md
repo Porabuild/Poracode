@@ -72,19 +72,18 @@ turns can still detect background-wait holds without re-triggering on older
 transcript steps. The runtime is never pinned:
 it is whatever `agy` version the user has installed.
 
-**Turn hold.** Gap: the Rust host has no turn-hold detector; this describes the
-deleted adapter. `agy_acp_server` keeps `session/prompt` open until every
+**Turn hold.** `agy_acp_server` keeps `session/prompt` open until every
 background task exits. From 1.4.1 its only stderr boundary
 (`RAW WS MSG: {"trajectoryStateUpdate":{..."STATE_WAITING_FOR_TASKS"}...}`) is
-debug-level and absent at the default verbosity, so the primary detector in
-`antigravity/acpTurnHold.ts` reads the waiting state from the parent
+debug-level and absent at the default verbosity, so
+`providers/antigravity_turn_hold.rs` reads the waiting state from the parent
 transcript: the latest step is a finished, text-only `PLANNER_RESPONSE` while
-an earlier step is still `RUNNING`, sustained for `settleMs` with a tool call
-open on the wire. It reaches the shared hold through
-`AcpStructuredSession.holdTurnForBackgroundWork()`; `stderrTurnSignalParser`
-stays as a second, exact signal. Do not launch the server with `--debug` to
-bring the line back: debug output logs request headers including an API key,
-and about 380 KB per process start.
+an earlier step is still `RUNNING`, sustained for 1.5 s with a tool call open
+on the wire. It reaches the ACP client through the `reply_watch` capability.
+The turn ends, command rows stay running until the agent reports them, and the
+prompt's late answer is dropped. Do not launch the server with `--debug` to get
+the stderr line: debug output logs request headers including an API key, and
+about 380 KB per process start.
 
 **Subagents.** The protocol's stable subagent sessions (`subagent_update`, ACP
 v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.18, and the

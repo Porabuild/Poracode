@@ -25,6 +25,7 @@ fn handler(state: &Path, project: &Path) -> HostAcpHandler {
         call_args: Default::default(),
         normalize_request: None,
         normalize_call: None,
+        reply_watch: None,
     }
 }
 

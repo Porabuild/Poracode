@@ -1,5 +1,7 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
+use std::time::Duration;
+
 use poracode_supervisor::acp_client::{DroppedSessionCheck, SessionUpdate};
 
 use super::ProviderEventSink;
@@ -127,6 +129,34 @@ pub(super) fn prepare_workspace(provider_id: &str) -> Option<fn(&super::Provider
 pub(super) fn fast_model(provider_id: &str) -> Option<fn(&str, Option<bool>) -> String> {
     match provider_id {
         "grok" => Some(super::grok_acp::fast_model),
+        _ => None,
+    }
+}
+
+/// Watches a prompt for an agent that finishes its reply without answering it.
+pub(super) trait ReplyWatch: Send {
+    /// A prompt was sent.
+    fn start(&mut self);
+    /// An update from the session.
+    fn observe(&mut self, update: &SessionUpdate);
+    /// Whether the reply is over though the prompt is still open. It stays so
+    /// until the next prompt.
+    fn ended(&mut self) -> bool;
+}
+
+/// How often a waiting prompt asks the watch while the agent is silent.
+pub(super) fn reply_poll(provider_id: &str) -> Option<Duration> {
+    (provider_id == "antigravity").then_some(Duration::from_millis(500))
+}
+
+pub(super) fn reply_watch(
+    provider_id: &str,
+    config: &super::ProviderSessionConfig,
+    session_id: &str,
+) -> Option<Box<dyn ReplyWatch>> {
+    match provider_id {
+        "antigravity" => super::antigravity_turn_hold::TurnHold::new(config, session_id)
+            .map(|watch| Box::new(watch) as Box<dyn ReplyWatch>),
         _ => None,
     }
 }

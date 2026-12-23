@@ -12,7 +12,11 @@ pub(super) struct HostAcpHandler {
     pub(super) call_args: acp_permissions::ReportedArgs,
     pub(super) normalize_request: Option<acp_profiles::PermissionShape>,
     pub(super) normalize_call: Option<fn(&mut Value)>,
+    /// Shared with the update handlers, which show it each update.
+    pub(super) reply_watch: Option<SharedReplyWatch>,
 }
+
+pub(super) type SharedReplyWatch = Arc<Mutex<Box<dyn acp_profiles::ReplyWatch>>>;
 
 impl HostAcpHandler {
     fn workspace(&self) -> AcpWorkspace<'_> {
@@ -25,6 +29,18 @@ impl HostAcpHandler {
 }
 
 impl AcpClientHandler for HostAcpHandler {
+    fn prompt_sent(&mut self) {
+        if let Some(watch) = &self.reply_watch {
+            lock_unpoisoned(watch).start();
+        }
+    }
+
+    fn reply_ended_out_of_band(&mut self) -> bool {
+        self.reply_watch
+            .as_ref()
+            .is_some_and(|watch| lock_unpoisoned(watch).ended())
+    }
+
     fn request_permission(&mut self, mut params: Value) -> Result<Value, RpcError> {
         if let Some(normalize) = &self.normalize_request {
             normalize(&mut params);
@@ -538,6 +554,14 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         }
     }
 
+    pub(super) fn take_late_reply(&mut self) -> bool {
+        match self {
+            Self::Generic(c) => c.take_late_reply(),
+            Self::Antigravity(c) => c.acp_mut().take_late_reply(),
+            Self::Grok(c) => c.acp_mut().take_late_reply(),
+        }
+    }
+
     /// The answer to a steer that the agent has not given yet.
     pub(super) fn steer_reply(
         &mut self,
@@ -784,7 +808,8 @@ fn open_acp_process(
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect();
     let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, env)?;
-    let (reader, writer) = pipe.split();
+    let (mut reader, writer) = pipe.split();
+    reader.wake = acp_profiles::reply_poll(manifest.map_or(&config.provider_id, |m| &m.id));
     let writer_for_handle = writer.clone();
 
     let mut backend = match lane {
@@ -822,6 +847,7 @@ fn open_acp_process(
             manifest.map_or(&config.provider_id, |m| &m.id),
         ),
         agent_dirs: acp_profiles::home_dirs(&config.provider_id),
+        reply_watch: None,
     };
 
     let init = backend
@@ -860,6 +886,13 @@ fn open_acp_process(
     })?;
 
     let acp_session_id = opened.session_id;
+    let reply_watch = acp_profiles::reply_watch(
+        manifest.map_or(&config.provider_id, |m| &m.id),
+        config,
+        &acp_session_id,
+    )
+    .map(|watch| Arc::new(Mutex::new(watch)));
+    handler.reply_watch.clone_from(&reply_watch);
     if let Some(dir) = &deepseek_patch
         && let Err(error) = write_deepseek_policy(
             dir.path(),
@@ -1061,6 +1094,8 @@ fn open_acp_process(
                                 break;
                             }
                         }
+                        // The prompt below ends whatever turn that answer would have.
+                        let _ = backend.take_late_reply();
                         activity.end_replay();
                         activity.quiet_at = None;
                         activity.muted = false;
@@ -1279,6 +1314,9 @@ fn open_acp_process(
                         let mut on_sent = || drop(dispatch.take());
                         let mut answered = false;
                         let mut on_update = |update: &SessionUpdate| {
+                            if let Some(watch) = &reply_watch {
+                                lock_unpoisoned(watch).observe(update);
+                            }
                             answered |= matches!(
                                 update.kind,
                                 SessionUpdateKind::AgentMessageChunk(_)
@@ -1321,6 +1359,9 @@ fn open_acp_process(
                                 handler: &mut handler,
                             },
                         );
+                        if handler.reply_ended_out_of_band() {
+                            mapper.detach_commands();
+                        }
                         match result {
                             Ok(resp) => {
                                 let state = acp_stop_reason_to_turn_state(&resp.stop_reason);
@@ -1399,7 +1440,11 @@ fn open_acp_process(
                         }
                         let mut on_update = |update: &SessionUpdate| {
                             let idle = lock_unpoisoned(&worker_gate).self_started.is_none();
-                            let works = activity.starts_turn(update);
+                            // Output of a detached command is not the agent at work.
+                            let detached = update.payload["toolCallId"]
+                                .as_str()
+                                .is_some_and(|id| mapper.acp_detached.contains_key(id));
+                            let works = !detached && activity.starts_turn(update);
                             if works && idle {
                                 let turn = format!("turn-{}", Uuid::new_v4());
                                 worker_cancelled.store(false, Ordering::Release);
@@ -1420,7 +1465,15 @@ fn open_acp_process(
                                 },
                             );
                         };
-                        match backend.pump_idle(&mut on_update, &mut handler) {
+                        let pumped = backend.pump_idle(&mut on_update, &mut handler);
+                        // The held prompt's answer ends the turn its report opened.
+                        if backend.take_late_reply()
+                            && let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
+                        {
+                            activity.quiet_at = None;
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "completed");
+                        }
+                        match pumped {
                             Ok(true) => {}
                             // A stream the host is closing is not a failure.
                             Ok(false) => {
@@ -1444,6 +1497,13 @@ fn open_acp_process(
                         break;
                     }
                 }
+            }
+            let detached: Vec<String> = mapper.acp_detached.keys().cloned().collect();
+            if !detached.is_empty() {
+                for id in detached {
+                    mapper.attach_call(&id);
+                }
+                mapper.close_open_items(worker_sink.as_ref(), true);
             }
             worker_terminals.close_all();
             emit_session_exited_once(

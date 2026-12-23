@@ -253,12 +253,24 @@ impl SessionActivity {
             normalize(&mut normalized.payload);
             Some(normalized)
         });
+        // A command whose turn ended takes its update and stays out of the turn.
+        let detached = match &update.kind {
+            SessionUpdateKind::ToolCall { tool_call_id }
+            | SessionUpdateKind::ToolCallUpdate { tool_call_id } => view
+                .mapper
+                .attach_call(tool_call_id)
+                .then_some(tool_call_id),
+            _ => None,
+        };
         map_acp_session_update(
             normalized.as_ref().unwrap_or(update),
             view.mapper,
             view.sink,
             view.terminals,
         );
+        if let Some(id) = detached {
+            view.mapper.detach_call(id);
+        }
     }
 }
 

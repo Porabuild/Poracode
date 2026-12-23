@@ -73,6 +73,7 @@ mod acp_modes;
 mod acp_profiles;
 mod acp_selection;
 mod antigravity_acp;
+mod antigravity_turn_hold;
 mod bypass_relaunch;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;

@@ -77,7 +77,10 @@ the full-bypass line starts the process again and resumes the conversation
 the sessions layer not to steer such a turn into the running process.
 `dropped_session` recognizes an agent that lost a live session it can still
 reopen: the worker reopens it and sends the prompt once more, or ends the
-session when it cannot (`providers/acp_recovery.rs`).
+session when it cannot (`providers/acp_recovery.rs`). `reply_watch` (with
+`reply_poll`) tells the ACP client that a reply is over although its prompt is
+still open: the turn ends, running commands stay open as detached rows, and the
+late answer is dropped.
 
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering
@@ -114,10 +117,10 @@ string literals, so review covers identifiers, types, regexes and parsers.
 
 Antigravity holds `session/prompt` unresolved while background tasks run, so the
 stop reason arrives only when every task exits — never, for a dev server. Such a
-boundary belongs in the Antigravity client, exposed to the shared session as a
-capability ("this agent reports end-of-reply out of band"), never as a silence
-timeout that could complete a turn silently. Gap: the Rust host does not detect
-this boundary.
+boundary belongs in the provider folder, exposed to the ACP client as a
+capability ("this agent reports end-of-reply out of band":
+`acp_profiles::reply_watch`), never as a silence timeout that could complete a
+turn silently.
 
 The block-shape primitives in `src/shared/taskNotificationText.ts` predate this
 rule and are shared with the renderer's transcript rendering; they are a known

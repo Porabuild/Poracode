@@ -23,7 +23,7 @@
 //! [`SessionUpdateKind::Other`], and an unknown content-block type becomes
 //! [`ContentBlock::Unknown`], so a newer agent payload cannot abort a turn.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -540,6 +540,16 @@ pub trait AcpClientHandler {
         Err(RpcError::method_not_found("terminal/wait_for_exit"))
     }
 
+    /// A `session/prompt` was written.
+    fn prompt_sent(&mut self) {}
+
+    /// Asked while a prompt waits, after each message and whenever the reader
+    /// reports `WouldBlock`. True ends the wait: the agent has finished its
+    /// reply and answers the request later.
+    fn reply_ended_out_of_band(&mut self) -> bool {
+        false
+    }
+
     /// Take over a request whose answer is not ready yet. A handler that
     /// returns true writes the response for `id` to the agent itself, while
     /// updates and other requests keep being served.
@@ -593,6 +603,9 @@ pub struct AcpClient<R, W> {
     unheard: VecDeque<SessionUpdate>,
     dropped_check: Option<DroppedSessionCheck>,
     session_dropped: bool,
+    /// Prompts whose wait ended before their answer.
+    unanswered: HashSet<String>,
+    late_reply: bool,
 }
 
 impl<R: Read, W: Write> AcpClient<R, W> {
@@ -606,6 +619,8 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             unheard: VecDeque::new(),
             dropped_check: None,
             session_dropped: false,
+            unanswered: HashSet::new(),
+            late_reply: false,
         }
     }
 
@@ -618,6 +633,12 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     /// Recognize errors of an agent that drops live sessions.
     pub fn set_dropped_session_check(&mut self, check: DroppedSessionCheck) {
         self.dropped_check = Some(check);
+    }
+
+    /// Whether [`Self::pump_idle`] read the answer to a prompt whose wait had
+    /// ended, since the last call.
+    pub fn take_late_reply(&mut self) -> bool {
+        std::mem::take(&mut self.late_reply)
     }
 
     /// Whether a request was answered that way since the last call.
@@ -963,7 +984,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
     ) -> Result<PromptResponse, AcpClientError> {
-        let result = self.receive_response(&json!(request_id), on_update, handler)?;
+        let result = self.receive_response(&json!(request_id), true, on_update, handler)?;
         parse_prompt_response(result)
     }
 
@@ -1016,6 +1037,10 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         match line {
             ObjectLine::Object(message) => {
                 if let Some((id, outcome)) = self.serve_inbound(&message, on_update, handler)? {
+                    if self.unanswered.remove(&id.to_string()) {
+                        self.late_reply = true;
+                        return Ok(true);
+                    }
                     // Nothing is waiting, so only an out-of-band request can
                     // still claim its reply.
                     crate::json_lines::try_deliver_oob_response(&self.oob_waiters, &id, outcome);
@@ -1056,22 +1081,39 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             "params": params
         }))?;
         on_sent();
-        self.receive_response(&json!(id), on_update, handler)
+        let prompt = method == "session/prompt";
+        if prompt {
+            handler.prompt_sent();
+        }
+        self.receive_response(&json!(id), prompt, on_update, handler)
     }
 
     fn receive_response(
         &mut self,
         id: &Value,
+        prompt: bool,
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
     ) -> Result<Value, AcpClientError> {
         loop {
-            let message = self.read_message()?;
+            if prompt && handler.reply_ended_out_of_band() {
+                self.unanswered.insert(id.to_string());
+                return Ok(json!({ "stopReason": "end_turn" }));
+            }
+            let message = match self.read_message() {
+                Err(AcpClientError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
+                    continue;
+                }
+                message => message?,
+            };
             let Some((response_id, outcome)) = self.serve_inbound(&message, on_update, handler)?
             else {
                 continue;
             };
             if response_id != *id {
+                if self.unanswered.remove(&response_id.to_string()) {
+                    continue;
+                }
                 // Grok can send a synthetic reload reply between prompt turns.
                 if response_id.as_str() == Some("skills-reload")
                     || crate::json_lines::try_deliver_oob_response(

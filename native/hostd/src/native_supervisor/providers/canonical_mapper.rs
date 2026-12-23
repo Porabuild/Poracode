@@ -12,6 +12,12 @@ pub(super) struct CodexGoalIdentity {
     pub(super) objective: Option<String>,
 }
 
+/// What `open_tools` and `acp_tools` hold for one call.
+pub(super) type DetachedCall = (
+    (String, String),
+    Option<(&'static str, serde_json::Map<String, Value>)>,
+);
+
 pub(super) struct CanonicalTurnMapper {
     pub(super) thread_id: String,
     pub(super) codex_usage: Option<codex_usage::CodexUsage>,
@@ -32,6 +38,8 @@ pub(super) struct CanonicalTurnMapper {
     /// Steps last shown for each running todo-list call.
     pub(super) acp_todo_calls: HashMap<String, Vec<Value>>,
     pub(super) acp_goal: acp_meta_tools::AcpGoal,
+    /// Commands still running when their turn ended: their item and payload.
+    pub(super) acp_detached: HashMap<String, DetachedCall>,
     /// Open items of each running sub-agent, by the call that runs it.
     pub(super) acp_children: HashMap<String, CanonicalTurnMapper>,
     pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
@@ -56,6 +64,7 @@ impl CanonicalTurnMapper {
             acp_call_args: Default::default(),
             acp_todo_calls: HashMap::new(),
             acp_goal: Default::default(),
+            acp_detached: HashMap::new(),
             acp_children: HashMap::new(),
             codex_typed_items: HashMap::new(),
             codex_items: CodexItemState::default(),
@@ -348,6 +357,39 @@ impl CanonicalTurnMapper {
             "threadId": self.thread_id,
             "itemId": item_id,
         }));
+    }
+
+    /// Keeps every running command's row open past the end of the turn.
+    pub(super) fn detach_commands(&mut self) {
+        let running: Vec<String> = self
+            .acp_tools
+            .iter()
+            .filter(|(_, (item_type, _))| *item_type == "command_execution")
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in running {
+            self.detach_call(&id);
+        }
+    }
+
+    pub(super) fn detach_call(&mut self, call_id: &str) {
+        if let Some(open) = self.open_tools.remove(call_id) {
+            let payload = self.acp_tools.remove(call_id);
+            self.acp_detached
+                .insert(call_id.to_owned(), (open, payload));
+        }
+    }
+
+    /// Opens a detached call again for an update about it.
+    pub(super) fn attach_call(&mut self, call_id: &str) -> bool {
+        let Some((open, payload)) = self.acp_detached.remove(call_id) else {
+            return false;
+        };
+        self.open_tools.insert(call_id.to_owned(), open);
+        if let Some(payload) = payload {
+            self.acp_tools.insert(call_id.to_owned(), payload);
+        }
+        true
     }
 
     pub(super) fn close_assistant(&mut self, sink: &dyn ProviderEventSink) {
