@@ -2286,7 +2286,16 @@ fn build_shell_command(
             let shell = std::env::var("SHELL")
                 .ok()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "/bin/sh".to_owned());
+                .unwrap_or_else(|| {
+                    // Services often run without SHELL.
+                    let bash = "/bin/bash";
+                    let shell = if Path::new(bash).exists() {
+                        bash
+                    } else {
+                        "/bin/sh"
+                    };
+                    shell.to_owned()
+                });
             let args = if shell.ends_with("/sh") {
                 Vec::new()
             } else {
