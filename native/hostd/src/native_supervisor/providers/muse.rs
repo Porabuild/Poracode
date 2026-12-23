@@ -1,5 +1,6 @@
 //! Muse sessions.
 
+use super::muse_commands::{MuseCommandContext, muse_command};
 use super::muse_requests::MuseRequests;
 use super::*;
 
@@ -13,6 +14,14 @@ pub(super) fn remember_muse_completion(completed: &mut VecDeque<String>, turn_id
     }
     if !completed.iter().any(|id| id == turn_id) {
         completed.push_back(turn_id.to_owned());
+    }
+}
+
+pub(super) fn muse_turn_state(status: &MuseTurnStatus) -> &'static str {
+    match status {
+        MuseTurnStatus::Completed => "completed",
+        MuseTurnStatus::Cancelled => "cancelled",
+        MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => "failed",
     }
 }
 
@@ -368,77 +377,110 @@ pub(super) fn open_muse_session(
                             *lock_unpoisoned(&worker_effort) =
                                 turn_config["effort"].as_str().map(str::to_owned);
                         }
-                        let mut on_event = |event: &MuseEvent| {
-                            if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
-                                *lock_unpoisoned(&worker_muse_turn) = Some(m_tid.clone());
+                        if let Some(command) = muse_command(&prompt) {
+                            worker_goal_tracking.store(true, Ordering::Release);
+                            let mut context = MuseCommandContext {
+                                client: &mut client,
+                                session_id: &worker_sid,
+                                mapper: &mut mapper,
+                                sink: worker_sink.as_ref(),
+                                view: &mut view,
+                                cancel: &worker_cancel,
+                                muse_turn: &worker_muse_turn,
+                            };
+                            let outcome = context.run(command);
+                            if let Some(woken) = lock_unpoisoned(&worker_muse_turn).take() {
+                                remember_muse_completion(&mut completed_turns, &woken);
                             }
-                            map_muse_event(event, &mut mapper, worker_sink.as_ref(), &mut view);
-                        };
-                        let turn_effort = lock_unpoisoned(&worker_effort).clone();
-                        match client.send_prompt_with_effort(
-                            &worker_sid,
-                            &prompt,
-                            turn_effort.as_deref(),
-                            &mut on_event,
-                        ) {
-                            Ok(completion) => {
-                                if worker_goal_tracking.load(Ordering::Acquire) {
-                                    remember_muse_completion(
-                                        &mut completed_turns,
-                                        &completion.turn_id,
-                                    );
-                                }
-                                *lock_unpoisoned(&worker_muse_turn) = None;
-                                if let Some(err) = &completion.error {
-                                    mapper.emit_error(worker_sink.as_ref(), &err.message);
-                                }
-                                let state = match completion.status {
-                                    MuseTurnStatus::Completed => "completed",
-                                    MuseTurnStatus::Cancelled => "cancelled",
-                                    MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => "failed",
-                                };
-                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
-                            }
-                            Err(MuseClientError::InvalidMessage(_))
-                                if worker_cancel.load(Ordering::Acquire) =>
-                            {
-                                let mut settled = "cancelled";
-                                while let Ok(Some(ev)) = client.next_event() {
-                                    map_muse_event(
-                                        &ev,
-                                        &mut mapper,
+                            match outcome {
+                                Ok(state) => {
+                                    mapper.emit_turn_completed(
                                         worker_sink.as_ref(),
-                                        &mut view,
+                                        &turn_id,
+                                        state,
                                     );
-                                    if let MuseEvent::TurnCompleted(comp) = ev {
-                                        if worker_goal_tracking.load(Ordering::Acquire) {
-                                            remember_muse_completion(
-                                                &mut completed_turns,
-                                                &comp.turn_id,
-                                            );
-                                        }
-                                        settled = match comp.status {
-                                            MuseTurnStatus::Completed => "completed",
-                                            MuseTurnStatus::Cancelled => "cancelled",
-                                            MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => {
-                                                "failed"
-                                            }
-                                        };
-                                        break;
-                                    }
                                 }
-                                *lock_unpoisoned(&worker_muse_turn) = None;
-                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, settled);
+                                Err(err) => {
+                                    mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn_id,
+                                        "failed",
+                                    );
+                                    break;
+                                }
                             }
-                            Err(err) => {
-                                *lock_unpoisoned(&worker_muse_turn) = None;
-                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    "failed",
-                                );
-                                break;
+                        } else {
+                            let mut on_event = |event: &MuseEvent| {
+                                if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
+                                    *lock_unpoisoned(&worker_muse_turn) = Some(m_tid.clone());
+                                }
+                                map_muse_event(event, &mut mapper, worker_sink.as_ref(), &mut view);
+                            };
+                            let turn_effort = lock_unpoisoned(&worker_effort).clone();
+                            match client.send_prompt_with_effort(
+                                &worker_sid,
+                                &prompt,
+                                turn_effort.as_deref(),
+                                &mut on_event,
+                            ) {
+                                Ok(completion) => {
+                                    if worker_goal_tracking.load(Ordering::Acquire) {
+                                        remember_muse_completion(
+                                            &mut completed_turns,
+                                            &completion.turn_id,
+                                        );
+                                    }
+                                    *lock_unpoisoned(&worker_muse_turn) = None;
+                                    if let Some(err) = &completion.error {
+                                        mapper.emit_error(worker_sink.as_ref(), &err.message);
+                                    }
+                                    let state = muse_turn_state(&completion.status);
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn_id,
+                                        state,
+                                    );
+                                }
+                                Err(MuseClientError::InvalidMessage(_))
+                                    if worker_cancel.load(Ordering::Acquire) =>
+                                {
+                                    let mut settled = "cancelled";
+                                    while let Ok(Some(ev)) = client.next_event() {
+                                        map_muse_event(
+                                            &ev,
+                                            &mut mapper,
+                                            worker_sink.as_ref(),
+                                            &mut view,
+                                        );
+                                        if let MuseEvent::TurnCompleted(comp) = ev {
+                                            if worker_goal_tracking.load(Ordering::Acquire) {
+                                                remember_muse_completion(
+                                                    &mut completed_turns,
+                                                    &comp.turn_id,
+                                                );
+                                            }
+                                            settled = muse_turn_state(&comp.status);
+                                            break;
+                                        }
+                                    }
+                                    *lock_unpoisoned(&worker_muse_turn) = None;
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn_id,
+                                        settled,
+                                    );
+                                }
+                                Err(err) => {
+                                    *lock_unpoisoned(&worker_muse_turn) = None;
+                                    mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn_id,
+                                        "failed",
+                                    );
+                                    break;
+                                }
                             }
                         }
                     }
@@ -460,11 +502,7 @@ pub(super) fn open_muse_session(
                                 started = Some(turn_id.clone());
                             }
                             MuseEvent::TurnCompleted(turn) => {
-                                let status = match turn.status {
-                                    MuseTurnStatus::Completed => "completed",
-                                    MuseTurnStatus::Cancelled => "cancelled",
-                                    MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => "failed",
-                                };
+                                let status = muse_turn_state(&turn.status);
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
                                     &turn.turn_id,
@@ -507,13 +545,7 @@ pub(super) fn open_muse_session(
                                     Ok(Some(MuseEvent::TurnCompleted(turn)))
                                         if turn.turn_id == turn_id =>
                                     {
-                                        let status = match turn.status {
-                                            MuseTurnStatus::Completed => "completed",
-                                            MuseTurnStatus::Cancelled => "cancelled",
-                                            MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => {
-                                                "failed"
-                                            }
-                                        };
+                                        let status = muse_turn_state(&turn.status);
                                         mapper.emit_turn_completed(
                                             worker_sink.as_ref(),
                                             turn_id,

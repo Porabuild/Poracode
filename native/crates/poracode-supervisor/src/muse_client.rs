@@ -310,6 +310,8 @@ pub struct MuseItem {
     pub kind: String,
     /// Provider status word, verbatim.
     pub status: Option<String>,
+    /// Lifecycle phase of the notification that carried the item.
+    pub phase: MuseItemPhase,
     /// Visible text for message and reasoning items.
     pub text: Option<String>,
     /// Raw item object.
@@ -1033,7 +1035,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 MuseFrame::Response { id, result, error } => {
                     self.record_goal_turn(id, result)?;
                     let outcome = match error {
-                        Some(error) => Err(parse_rpc_error("goal", error).to_string()),
+                        Some(error) => Err(parse_rpc_error("request", error).to_string()),
                         None => Ok(result.cloned().unwrap_or(Value::Null)),
                     };
                     if crate::json_lines::try_deliver_oob_response(&self.oob_waiters, id, outcome) {
@@ -1121,7 +1123,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     .as_str()
                     .is_some_and(|id| id.starts_with("poracode-goal-"));
                 let outcome = match error {
-                    Some(error) => Err(parse_rpc_error("goal", error).to_string()),
+                    Some(error) => Err(parse_rpc_error("request", error).to_string()),
                     None => Ok(result.cloned().unwrap_or(Value::Null)),
                 };
                 let value = goal.then(|| outcome.as_ref().ok().cloned()).flatten();
@@ -1133,6 +1135,23 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             MuseFrame::Unknown => {}
         }
         Ok(None)
+    }
+
+    /// Run one session command such as `session/compact`. A reply that misses
+    /// the reader deadline is discarded when it arrives.
+    pub fn session_command(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, MuseClientError> {
+        let id = self.next_id;
+        let result = self.request(method, params);
+        if let Err(MuseClientError::Io(error)) = &result
+            && error.kind() == io::ErrorKind::TimedOut
+        {
+            self.abandoned_requests.insert(id);
+        }
+        result
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, MuseClientError> {
@@ -1153,6 +1172,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 } => {
                     if !response_matches(response_id, id) {
                         // An answer or a steer sent beside this command.
+                        self.record_goal_turn(response_id, result)?;
                         let outcome = match error {
                             Some(error) => Err(parse_rpc_error(method, error).to_string()),
                             None => Ok(result.cloned().unwrap_or(Value::Null)),
@@ -1291,6 +1311,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 item_id,
                 kind,
                 status,
+                phase,
                 text,
                 raw: raw_item.clone(),
             },

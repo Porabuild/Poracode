@@ -302,3 +302,55 @@ fn a_question_is_asked_once_answered_and_recorded() {
         1
     );
 }
+
+const COMMANDS: &str = r#"
+function handle({ method, params }, io) {
+  if (method === 'session/compact') {
+    io.reply({ status: 'accepted' });
+    const item = { itemId: 'c1', kind: 'compaction', status: 'completed', trigger: 'manual' };
+    io.notify('item/started', { item });
+    setTimeout(() => {
+      io.notify('item/completed', { item });
+      fs.appendFileSync(trace, JSON.stringify({ compacted: true }) + '\n');
+    }, 200);
+    return true;
+  }
+  if (method === 'goal/set') {
+    io.reply({ turnId: 'goal-turn' });
+    io.notify('turn/started', { turnId: 'goal-turn' });
+    io.notify('session/goalChanged', { goal: { objective: params.objective, status: 'active' } });
+    completeTurn(io, 'goal-turn');
+    return true;
+  }
+  if (method === 'goal/pause') {
+    io.fail(-32000, 'rejected', { kind: 'commandRejected', reason: 'missing_goal' });
+    return true;
+  }
+}
+"#;
+
+#[test]
+fn compact_and_goal_run_as_session_commands() {
+    let muse = muse_host(COMMANDS, |_| {});
+    muse.start("one", "/compact");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    assert!(muse.received().iter().any(|line| line["compacted"] == true));
+
+    muse.start("two", "/goal ship it");
+    assert_eq!(muse.events.turn_ended("two"), "completed");
+    assert_eq!(muse.params("goal/set")["objective"], "ship it");
+    let goal = muse
+        .events
+        .wait_for("goal row", |event| event["itemType"] == "goal");
+    assert_eq!(goal["payload"]["objective"], "ship it");
+
+    muse.start("three", "/goal pause");
+    assert_eq!(muse.events.turn_ended("three"), "completed");
+    let error = muse.events.of_type("error");
+    assert_eq!(error["message"], "No active goal in this session.");
+    assert!(
+        muse.received()
+            .iter()
+            .all(|line| line["method"] != "turn/start")
+    );
+}
