@@ -257,72 +257,7 @@ pub(super) fn map_acp_session_update(
             if mapper.acp_hidden_tools.contains(tool_call_id) {
                 return;
             }
-            let title = update
-                .payload
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let kind = update
-                .payload
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            // An update repeats only what changed, so without a title the row
-            // keeps the name it already has.
-            let name = if title.is_empty() && !mapper.open_tools.contains_key(tool_call_id) {
-                kind
-            } else {
-                title
-            };
-            let raw_status = update
-                .payload
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("in_progress");
-            let status = match raw_status {
-                "completed" | "success" => "success",
-                "failed" | "error" | "cancelled" => "error",
-                _ => "running",
-            };
-            let args = update.payload.get("rawInput").cloned();
-            if let Some(id) = update
-                .payload
-                .get("content")
-                .and_then(Value::as_array)
-                .and_then(|entries| {
-                    entries.iter().find_map(|entry| {
-                        (entry["type"] == "terminal")
-                            .then(|| entry["terminalId"].as_str())
-                            .flatten()
-                            .filter(|id| !id.is_empty())
-                    })
-                })
-            {
-                mapper
-                    .acp_tool_terminals
-                    .insert(tool_call_id.clone(), id.to_owned());
-            }
-            let result = update
-                .payload
-                .get("rawOutput")
-                .filter(|value| !value.is_null())
-                .cloned()
-                .or_else(|| {
-                    acp_terminal_result(
-                        update.payload.get("content"),
-                        mapper
-                            .acp_tool_terminals
-                            .get(tool_call_id)
-                            .map(String::as_str),
-                        |id| terminals.terminal_text(id),
-                    )
-                    .map(Value::String)
-                })
-                .or_else(|| update.payload.get("content").cloned());
-            mapper.emit_tool_call(sink, tool_call_id, name, status, args, result);
-            if matches!(status, "success" | "error") {
-                mapper.acp_tool_terminals.remove(tool_call_id);
-            }
+            acp_tool_calls::map_tool_call(&update.payload, tool_call_id, mapper, sink, terminals);
         }
         SessionUpdateKind::Other(kind) => {
             if kind == "plan"

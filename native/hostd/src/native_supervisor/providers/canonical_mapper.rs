@@ -23,6 +23,8 @@ pub(super) struct CanonicalTurnMapper {
     pub(super) goal_seen: bool,
     pub(super) open_tools: HashMap<String, (String, String)>, // provider_tool_id -> (canonical_item_id, name)
     pub(super) acp_tool_terminals: HashMap<String, String>,
+    /// Item type and merged payload of the ACP calls in `open_tools`.
+    pub(super) acp_tools: HashMap<String, (&'static str, serde_json::Map<String, Value>)>,
     /// ACP calls that are shown some other way, so they get no tool row.
     pub(super) acp_hidden_tools: HashSet<String>,
     pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
@@ -42,6 +44,7 @@ impl CanonicalTurnMapper {
             goal_seen: false,
             open_tools: HashMap::new(),
             acp_tool_terminals: HashMap::new(),
+            acp_tools: HashMap::new(),
             acp_hidden_tools: HashSet::new(),
             codex_typed_items: HashMap::new(),
             codex_items: CodexItemState::default(),
@@ -330,6 +333,7 @@ impl CanonicalTurnMapper {
     pub(super) fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
         self.acp_tool_terminals.clear();
         self.acp_hidden_tools.clear();
+        self.acp_tools.clear();
         self.close_assistant(sink);
         self.close_reasoning(sink);
         self.close_plan(sink);
