@@ -98,8 +98,11 @@ mod codex_voice;
 mod deepseek;
 mod deepseek_model_providers;
 mod devin;
+mod devin_profile;
 mod fx_account;
 mod gemini_account;
+mod gemini_profile;
+mod grok_profile;
 mod kimi_account;
 mod mcp_config;
 mod mcp_delivery;
@@ -110,8 +113,10 @@ mod opencode_account;
 mod opencode_children;
 mod opencode_goals;
 mod opencode_packages;
+mod opencode_profile;
 mod pi;
 mod pipe_io;
+pub(crate) mod profile_launch;
 mod request_broker;
 mod sidecar_bridge;
 mod sidecar_events;
@@ -319,6 +324,10 @@ pub struct ProviderSessionConfig {
     pub command_override: Option<String>,
     /// Optional argument vector override replacing default lane/manifest args.
     pub args_override: Option<Vec<String>>,
+    /// Arguments that select the provider profile, ahead of the runtime's own.
+    pub args_prefix: Vec<String>,
+    /// Profile arguments that follow the runtime's own.
+    pub args_suffix: Vec<String>,
     /// Extra environment variables merged into the spawned process environment.
     pub env: BTreeMap<String, String>,
     pub(crate) sidecar_profile_env: Option<BTreeMap<String, String>>,
@@ -359,6 +368,8 @@ impl ProviderSessionConfig {
             resume_session_id: None,
             command_override: None,
             args_override: None,
+            args_prefix: Vec::new(),
+            args_suffix: Vec::new(),
             env: BTreeMap::new(),
             sidecar_profile_env: None,
             restricted_mcp: false,

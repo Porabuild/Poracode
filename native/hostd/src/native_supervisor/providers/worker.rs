@@ -81,6 +81,11 @@ pub(super) fn spawn_pipe_for_config(
         None => super::super::binary_exec::collect_sanitized_env_with_merged_path(),
     };
     for (k, v) in &config.env {
+        // Windows reads names without regard to case, so an inherited spelling
+        // would otherwise survive the override.
+        if cfg!(windows) {
+            env.retain(|key, _| !key.eq_ignore_ascii_case(k));
+        }
         env.insert(k.clone(), v.clone());
     }
     super::super::detection_usage::apply_base_spawn_env(&config.provider_id, &mut env);
@@ -89,6 +94,7 @@ pub(super) fn spawn_pipe_for_config(
         env.insert(k, v);
     }
     super::super::binary_exec::bypass_proxy_for_loopback(&mut env);
+    let args = [config.args_prefix.clone(), args, config.args_suffix.clone()].concat();
     let (program, args, cwd, env) = match &config.wsl {
         Some(target) => {
             let launch = target.process(command, &args, &env)?;

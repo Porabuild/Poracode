@@ -2521,7 +2521,7 @@ fn decode_utf16le_base64(b64: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-fn now_iso_utc() -> String {
+pub(super) fn now_iso_utc() -> String {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

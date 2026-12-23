@@ -1,5 +1,6 @@
 //! Provider profiles for one launch.
 
+use super::super::providers::profile_launch::{ProfileContext, ProfileSettings, profile_provider};
 use super::*;
 
 pub(super) struct CodexProfileLaunch {
@@ -17,6 +18,8 @@ pub(super) struct AgentInstanceLaunch {
     pub(super) codex: Option<CodexProfileLaunch>,
     pub(super) codex_home: Option<String>,
     pub(super) codex_local: Option<Value>,
+    /// The account home and arguments the agent's profile support adds.
+    pub(super) profile: ProfileSettings,
 }
 
 impl ThreadSessionService {
@@ -78,13 +81,23 @@ impl ThreadSessionService {
             .get("agentInstances")
             .or_else(|| root.pointer("/settings/shared-settings/agentInstances"))
             .or_else(|| root.pointer("/shared-settings/agentInstances"));
+        // These keep an account per profile: a profile that cannot be read must
+        // not become the default account.
+        let support = profile_provider(provider);
+        let strict = matches!(provider, "codex" | "claude") || support.is_some();
         let Some(instance) = instances.and_then(|map| map.get(instance_id)) else {
-            if matches!(provider, "codex" | "claude") {
+            if strict {
                 return Err(format!("The selected {provider} profile is unavailable."));
             }
             return Ok(None);
         };
-        if matches!(provider, "codex" | "claude") && instance["driver"] != provider {
+        let legacy_driver = support.is_some_and(|support| {
+            support
+                .legacy_drivers
+                .iter()
+                .any(|driver| instance["driver"] == *driver)
+        });
+        if strict && instance["driver"] != provider && !legacy_driver {
             return Err("The selected profile belongs to another provider.".into());
         }
 
@@ -154,6 +167,18 @@ impl ThreadSessionService {
             .pointer("/config/local")
             .filter(|v| !v.is_null())
             .cloned();
+        let profile = match support {
+            Some(support) => (support.launch)(&ProfileContext {
+                data_root: &self.inner.base_dir,
+                id: instance_id,
+                config: &instance["config"],
+                env: &env,
+                distro: wsl_distro,
+                instances: instances.unwrap_or(&Value::Null),
+                resolve_home: &|home| resolve_profile_home(home, wsl_distro),
+            })?,
+            None => ProfileSettings::default(),
+        };
         Ok(Some(AgentInstanceLaunch {
             claude_config: if provider == "claude" {
                 instance["config"].clone()
@@ -167,6 +192,7 @@ impl ThreadSessionService {
             env,
             codex_home,
             codex_local,
+            profile,
         }))
     }
 
@@ -197,7 +223,7 @@ impl ThreadSessionService {
             }
             distro = Some(selected);
         }
-        codex_profile_launch(local, resolve_codex_profile_home(&home, distro)?)
+        codex_profile_launch(local, resolve_profile_home(&home, distro)?)
     }
 }
 
@@ -301,7 +327,7 @@ pub(super) fn codex_wsl_profile_path(
 ) -> Result<String, String> {
     let home = home.trim();
     let resolved = if home == "~" || home.starts_with("~/") {
-        let base = distro_home.ok_or("Unable to resolve Codex profile home in WSL")?;
+        let base = distro_home.ok_or("Unable to resolve the profile home in WSL")?;
         if !base.starts_with('/') || base.ends_with('/') {
             return Err("Invalid WSL home".into());
         }
@@ -326,10 +352,7 @@ pub(super) fn codex_wsl_profile_path(
     Ok(resolved)
 }
 
-pub(super) fn resolve_codex_profile_home(
-    home: &str,
-    distro: Option<&str>,
-) -> Result<String, String> {
+pub(crate) fn resolve_profile_home(home: &str, distro: Option<&str>) -> Result<String, String> {
     let home = home.trim();
     if home.is_empty() || home.contains('\0') {
         return Err("Invalid Codex profile home".into());
@@ -355,14 +378,14 @@ pub(super) fn resolve_codex_profile_home(
                 std::time::Duration::from_secs(10),
                 4096,
             )
-            .map_err(|_| "Unable to resolve Codex profile home in WSL".to_owned())
+            .map_err(|_| "Unable to resolve the profile home in WSL".to_owned())
             .and_then(|output| {
                 if output.status.success() {
                     String::from_utf8(output.stdout)
                         .map(|value| value.trim_end_matches(['\r', '\n']).to_owned())
-                        .map_err(|_| "Unable to resolve Codex profile home in WSL".to_owned())
+                        .map_err(|_| "Unable to resolve the profile home in WSL".to_owned())
                 } else {
-                    Err("Unable to resolve Codex profile home in WSL".to_owned())
+                    Err("Unable to resolve the profile home in WSL".to_owned())
                 }
             })
         };
@@ -377,7 +400,7 @@ pub(super) fn resolve_codex_profile_home(
     }
     let resolved = native_profile_home(home)?;
     std::fs::create_dir_all(&resolved)
-        .map_err(|e| format!("Cannot create Codex profile home: {e}"))?;
+        .map_err(|e| format!("Cannot create the profile home: {e}"))?;
     resolved
         .into_os_string()
         .into_string()
@@ -444,7 +467,7 @@ impl AgentInstanceLaunch {
     pub(super) fn provider_profile(self) -> super::super::providers::one_shot::ProviderProfile {
         let mut env = self.env;
         let mut args = Vec::new();
-        let mut model = None;
+        let mut model = self.profile.model;
         if let Some(codex) = self.codex {
             env.extend(codex.env);
             args = codex.args;
@@ -454,6 +477,8 @@ impl AgentInstanceLaunch {
             env.extend(claude.env);
             model = claude.model;
         }
+        env.extend(self.profile.env);
+        args.extend(self.profile.args);
         super::super::providers::one_shot::ProviderProfile {
             env,
             args,

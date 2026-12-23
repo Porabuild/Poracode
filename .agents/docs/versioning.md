@@ -308,7 +308,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Devin profile config**
   - Version constant: `src/shared/agents/devin/profileConfig.ts` `DEVIN_PROFILE_CONFIG_FORMAT` (2), `DEVIN_ACCOUNT_ROOT_FORMAT` (1)
   - Mirrored copies / consumers: Renderer settings and the profile validator
-  - Old artifacts: Older formats upgrade on save; future formats are preserved but disabled. Gap: the Rust supervisor does not read these formats when it launches Devin.
+  - Old artifacts: Older formats upgrade on save; future formats are preserved but disabled, and the Rust supervisor refuses to launch them. Gap: the Rust supervisor also refuses cloud-target and organization-selecting profiles, and isolated accounts in WSL.
 - **Side-chat ownership**
   - Version constant: `src/main/window/sideChatOwnershipStorage.ts` (`version` literal, `side-chat-ownership.json`)
   - Mirrored copies / consumers: Managed host root and standalone attach profile

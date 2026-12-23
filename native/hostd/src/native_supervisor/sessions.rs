@@ -63,6 +63,7 @@ mod launch;
 mod launch_instructions;
 mod launch_mcp;
 mod launch_profile;
+pub(crate) use launch_profile::managed_profile_home;
 mod profile_resolve;
 mod provider_sink;
 mod retire;

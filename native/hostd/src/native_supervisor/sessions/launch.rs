@@ -296,7 +296,8 @@ impl ThreadSessionService {
         let instance = if let Some(id) = instance_id
             && (presentation_mode == PresentationMode::Gui || matches!(driver, "codex" | "claude"))
         {
-            if matches!(driver, "codex" | "claude")
+            if (matches!(driver, "codex" | "claude")
+                || super::super::providers::profile_launch::profile_provider(driver).is_some())
                 && (agent_instance_id
                     .as_deref()
                     .is_some_and(|explicit| explicit != id)
@@ -568,6 +569,8 @@ impl ThreadSessionService {
         let (disabled_servers, disabled_tools) = policies;
         let mut env = self.inner.collect_mcp_env();
         let mut profile_env = BTreeMap::new();
+        let mut args_prefix = Vec::new();
+        let mut args_suffix = Vec::new();
         let mut local_profile = None;
         let mut local_claude = false;
         let mut sidecar_profile_env = None;
@@ -583,6 +586,13 @@ impl ThreadSessionService {
             omitted: omitted_mcp,
         } = mcp;
         if let Some(inst) = instance {
+            let support = inst.profile;
+            args_prefix = support.args;
+            args_suffix = support.runtime_args;
+            if let Some(pinned) = support.model {
+                pin_model(&mut config, &pinned);
+                model = Some(pinned);
+            }
             if let Some(CodexProfileLaunch {
                 env: resolved_env,
                 args: profile_args,
@@ -654,6 +664,7 @@ impl ThreadSessionService {
                 args_override = inst.args;
             }
             env.extend(inst.env);
+            profile_env.extend(support.env);
         }
         sidecar_profile_env = sidecar_profile_env.or(saved_sdk_key);
         env.extend(parse_env_map(payload.get("env")));
@@ -797,6 +808,8 @@ impl ThreadSessionService {
             resume_session_id,
             command_override,
             args_override: (!args_override.is_empty()).then_some(args_override),
+            args_prefix,
+            args_suffix,
             env,
             sidecar_profile_env,
             approval_mode: approval_policy,
@@ -1819,6 +1832,16 @@ impl ThreadSessionService {
             )?);
         }
         Ok(Some(instance))
+    }
+}
+
+/// A single-model profile takes no model controls of the thread's.
+fn pin_model(config: &mut Value, model: &str) {
+    if let Some(fields) = config.as_object_mut() {
+        for key in ["effort", "reasoningEffort", "fast"] {
+            fields.remove(key);
+        }
+        fields.insert("model".to_owned(), json!(model));
     }
 }
 

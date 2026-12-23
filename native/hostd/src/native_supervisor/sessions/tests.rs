@@ -462,10 +462,10 @@ fn codex_wsl_local_profile_uses_distro_home_and_scoped_credentials() {
 fn codex_profile_routes_and_overrides_are_isolated() {
     let directory = tempfile::tempdir().expect("profile fixture");
     let home = directory.path().join("account");
-    let resolved = resolve_codex_profile_home(home.to_str().expect("path"), None).expect("home");
+    let resolved = resolve_profile_home(home.to_str().expect("path"), None).expect("home");
     assert_eq!(PathBuf::from(resolved), home);
     assert!(home.is_dir());
-    assert!(resolve_codex_profile_home("relative", None).is_err());
+    assert!(resolve_profile_home("relative", None).is_err());
     assert!(
         validate_codex_wsl_overrides(&BTreeMap::from([(
             "OPENAI_API_KEY".into(),
@@ -504,6 +504,7 @@ use crate::events::BusMessage;
 
 mod one_shot_launch;
 mod opencode_terminal;
+mod profile_launch;
 mod sidecar_events;
 mod terminal_launch;
 mod turns;
