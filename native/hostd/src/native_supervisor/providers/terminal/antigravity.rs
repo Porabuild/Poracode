@@ -41,7 +41,10 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     if let TerminalSession::Resume(id) = request.session {
         launch.push(&["--conversation", id]);
     }
-    model_args(&mut launch, request);
+    launch.options.extend(antigravity_model_args(
+        request.model().unwrap_or_default(),
+        request.effort(),
+    ));
     let mode = if request.plan_mode() {
         Some("plan")
     } else {
@@ -59,14 +62,18 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     launch
 }
 
-fn model_args(launch: &mut TerminalArgv, request: &TerminalLaunchRequest<'_>) {
-    let saved = request.model().filter(|model| *model != "auto");
+pub(in crate::native_supervisor::providers) fn antigravity_model_args(
+    model: &str,
+    effort: Option<&str>,
+) -> Vec<String> {
+    let mut launch = TerminalArgv::default();
+    let saved = Some(model).filter(|model| !model.is_empty() && *model != "auto");
     // Older rows carry the effort inside the model as `Name (Effort)`.
     let (model, saved_effort) = match saved.and_then(split_effort) {
         Some((model, effort)) => (Some(model), Some(effort)),
         None => (saved, None),
     };
-    let effort = request.effort().or(saved_effort);
+    let effort = effort.or(saved_effort);
     let slug = model.map(|model| {
         KNOWN_MODELS
             .iter()
@@ -79,6 +86,7 @@ fn model_args(launch: &mut TerminalArgv, request: &TerminalLaunchRequest<'_>) {
         .filter(|effort| !effort.eq_ignore_ascii_case("thinking"))
         .map(slugify);
     launch.flag("--effort", effort.as_deref());
+    launch.options
 }
 
 fn split_effort(model: &str) -> Option<(&str, &str)> {

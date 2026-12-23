@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 mod antigravity;
+pub(super) use antigravity::antigravity_model_args;
 mod attach;
 mod claude;
 mod codex;

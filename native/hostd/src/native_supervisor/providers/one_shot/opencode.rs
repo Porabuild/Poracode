@@ -1,0 +1,11 @@
+use super::{OneShotProvider, OneShotRun};
+
+pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    default_model: None,
+    implicit_model: false,
+    effort: true,
+    fast: false,
+    text_only: true,
+    detached: false,
+    run: OneShotRun::Server(super::super::opencode::generate_once),
+};

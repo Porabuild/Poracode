@@ -14,7 +14,7 @@
 //! - `ClaudeStreamJson` -> [`ClaudeStreamClient`] over [`ExecdPipeIo`] (Decision 9 spike)
 //! - `NodeSidecar` -> [`SidecarManager`]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -104,6 +104,7 @@ mod kimi_account;
 mod mcp_config;
 mod mcp_delivery;
 mod muse;
+pub(crate) mod one_shot;
 mod opencode;
 mod opencode_account;
 mod opencode_children;
@@ -592,6 +593,8 @@ pub struct ProviderExecutor {
     sidecar: Arc<SidecarManager>,
     dispatcher: Arc<ProviderRuntimeDispatcher>,
     active_sessions: Mutex<Vec<ActiveProviderSession>>,
+    /// Directory and cancel flag of each utility run in flight.
+    one_shots: Mutex<Vec<(String, Weak<AtomicBool>)>>,
     disposed: AtomicBool,
 }
 
@@ -607,6 +610,7 @@ impl ProviderExecutor {
             sidecar,
             dispatcher,
             active_sessions: Mutex::new(Vec::new()),
+            one_shots: Mutex::new(Vec::new()),
             disposed: AtomicBool::new(false),
         }
     }
@@ -691,13 +695,10 @@ impl ProviderExecutor {
         Ok(handle)
     }
 
-    /// Run a single prompt to completion, returning the assistant text output.
-    pub fn run_one_shot(
+    /// Run one utility prompt and return the agent's answer.
+    pub(crate) fn run_one_shot(
         &self,
-        provider_id: &str,
-        cwd: &str,
-        selection: (Option<&str>, Option<&str>),
-        prompt: &str,
+        request: &one_shot::OneShotRequest,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
     ) -> Result<String, String> {
@@ -707,72 +708,41 @@ impl ProviderExecutor {
         if cancel_flag.load(Ordering::Acquire) {
             return Err("one-shot prompt cancelled before start".to_owned());
         }
-
-        let mut config =
-            ProviderSessionConfig::new(provider_id, format!("oneshot-{}", Uuid::new_v4()), cwd);
-        if let Some(m) = selection.0 {
-            config = config.with_model(m);
-        }
-        if provider_id.split(':').next() == Some("codex")
-            && let Some(effort) = selection.1
+        let plan = self
+            .dispatcher
+            .resolve(&request.kind)
+            .map_err(|err| err.to_string())?;
+        let binary = plan
+            .manifest
+            .map(|manifest| manifest.binary)
+            .filter(|binary| !binary.is_empty())
+            .or_else(|| {
+                super::detection_usage::find_detection_spec(&request.kind)
+                    .and_then(|spec| spec.binaries.first().copied())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| request.kind.clone());
         {
-            config = config.with_reasoning_effort(effort);
+            let mut runs = lock_unpoisoned(&self.one_shots);
+            runs.retain(|(_, flag)| flag.strong_count() > 0);
+            runs.push((request.cwd.clone(), Arc::downgrade(&cancel_flag)));
         }
+        one_shot::run(&self.execd, request, &binary, &cancel_flag, timeout)
+    }
 
-        let sink = OneShotSink::new();
-        let session = self.open_session(config, sink.clone())?;
-        sink.attach_session(Arc::clone(&session));
-
-        let turn_id = format!("turn-{}", Uuid::new_v4());
-        if let Err(err) = session.send_prompt(&turn_id, prompt) {
-            let _ = session.close();
-            return Err(err);
-        }
-
-        let deadline = Instant::now() + timeout;
-        let mut cancel_sent = false;
-        let outcome = {
-            let mut guard = lock_unpoisoned(&sink.state);
-            loop {
-                if guard.completed_state.is_some() || guard.exited {
-                    break Ok(());
-                }
-                if cancel_flag.load(Ordering::Acquire) && !cancel_sent {
-                    cancel_sent = true;
-                    drop(guard);
-                    let _ = session.cancel();
-                    guard = lock_unpoisoned(&sink.state);
-                    continue;
-                }
-                let now = Instant::now();
-                if now >= deadline {
-                    break Err(format!(
-                        "one-shot prompt timed out after {}ms",
-                        timeout.as_millis()
-                    ));
-                }
-                let wait_dur = deadline
-                    .saturating_duration_since(now)
-                    .min(Duration::from_millis(50));
-                let (next, _) = sink
-                    .cv
-                    .wait_timeout(guard, wait_dur)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard = next;
+    fn cancel_one_shots(&self, matches: impl Fn(&str) -> bool) {
+        for (cwd, flag) in lock_unpoisoned(&self.one_shots).iter() {
+            if matches(cwd)
+                && let Some(flag) = flag.upgrade()
+            {
+                flag.store(true, Ordering::Release);
             }
-        };
-
-        let _ = session.close();
-        outcome?;
-        if cancel_flag.load(Ordering::Acquire) {
-            return Err("one-shot prompt cancelled".to_owned());
         }
-
-        sink.take_result()
     }
 
     // One-shot requests and subagents can outlive their parent thread.
     pub(super) fn close_worktree_providers(&self, path: &str) -> Result<(), String> {
+        self.cancel_one_shots(|cwd| super::git_workspace::worktree_contains(path, cwd));
         let handles: Vec<_> = lock_unpoisoned(&self.active_sessions)
             .iter()
             .filter(|(cwd, _)| super::git_workspace::worktree_contains(path, cwd))
@@ -791,6 +761,7 @@ impl ProviderExecutor {
         if self.disposed.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.cancel_one_shots(|_| true);
         let handles: Vec<Arc<dyn ProviderSessionHandle>> = {
             let mut guard = lock_unpoisoned(&self.active_sessions);
             guard.drain(..).filter_map(|(_, w)| w.upgrade()).collect()
@@ -810,119 +781,6 @@ impl Drop for ProviderExecutor {
         };
         for handle in handles {
             let _ = handle.close();
-        }
-    }
-}
-
-#[derive(Default)]
-struct OneShotState {
-    text: String,
-    /// Sub-agent items; their text is not part of the answer.
-    child_items: HashSet<String>,
-    completed_state: Option<String>,
-    error: Option<String>,
-    exited: bool,
-}
-
-struct OneShotSink {
-    state: Mutex<OneShotState>,
-    cv: Condvar,
-    session: Mutex<Option<Weak<dyn ProviderSessionHandle>>>,
-}
-
-impl OneShotSink {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(OneShotState::default()),
-            cv: Condvar::new(),
-            session: Mutex::new(None),
-        })
-    }
-
-    fn attach_session(&self, session: Arc<dyn ProviderSessionHandle>) {
-        *lock_unpoisoned(&self.session) = Some(Arc::downgrade(&session));
-    }
-
-    fn take_result(&self) -> Result<String, String> {
-        let mut state = lock_unpoisoned(&self.state);
-        if (state.completed_state.as_deref() == Some("failed") || state.text.is_empty())
-            && let Some(error) = &state.error
-        {
-            return Err(error.clone());
-        }
-        Ok(std::mem::take(&mut state.text))
-    }
-}
-
-impl ProviderEventSink for OneShotSink {
-    fn on_runtime_event(&self, event: Value) {
-        let Some(kind) = event.get("type").and_then(Value::as_str) else {
-            return;
-        };
-        match kind {
-            "item.started" if event.get("parentItemId").is_some() => {
-                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
-                    lock_unpoisoned(&self.state)
-                        .child_items
-                        .insert(id.to_owned());
-                }
-            }
-            "content.delta" => {
-                if event.get("stream").and_then(Value::as_str) == Some("assistant_text")
-                    && let Some(delta) = event.get("delta").and_then(Value::as_str)
-                {
-                    let replace = event
-                        .get("replace")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let mut guard = lock_unpoisoned(&self.state);
-                    if event["itemId"]
-                        .as_str()
-                        .is_some_and(|id| guard.child_items.contains(id))
-                    {
-                        return;
-                    }
-                    if replace {
-                        guard.text.clear();
-                    }
-                    guard.text.push_str(delta);
-                }
-            }
-            "turn.completed" => {
-                let state_str = event
-                    .get("state")
-                    .and_then(Value::as_str)
-                    .unwrap_or("completed")
-                    .to_owned();
-                let mut guard = lock_unpoisoned(&self.state);
-                guard.completed_state = Some(state_str);
-                self.cv.notify_all();
-            }
-            "error" => {
-                if let Some(msg) = event.get("message").and_then(Value::as_str) {
-                    let mut guard = lock_unpoisoned(&self.state);
-                    guard.error = Some(msg.to_owned());
-                    self.cv.notify_all();
-                }
-            }
-            "session.exited" => {
-                let mut guard = lock_unpoisoned(&self.state);
-                guard.exited = true;
-                self.cv.notify_all();
-            }
-            "request.opened" => {
-                if let Some(req_id) = event.get("requestId").and_then(Value::as_str)
-                    && let Some(session) = lock_unpoisoned(&self.session)
-                        .as_ref()
-                        .and_then(Weak::upgrade)
-                {
-                    let _ = session.respond_server_request(
-                        req_id,
-                        json!({ "optionId": "deny", "cancelled": true }),
-                    );
-                }
-            }
-            _ => {}
         }
     }
 }

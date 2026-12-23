@@ -502,6 +502,7 @@ use tempfile::TempDir;
 use super::super::execd_client::ExecdClientConfig;
 use crate::events::BusMessage;
 
+mod one_shot_launch;
 mod opencode_terminal;
 mod sidecar_events;
 mod terminal_launch;

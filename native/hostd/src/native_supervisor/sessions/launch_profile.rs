@@ -438,3 +438,27 @@ pub(super) fn codex_local_profile_args(
     }
     Ok((args, Some(model.to_owned())))
 }
+
+impl AgentInstanceLaunch {
+    /// What this profile changes about a command of the agent's own.
+    pub(super) fn provider_profile(self) -> super::super::providers::one_shot::ProviderProfile {
+        let mut env = self.env;
+        let mut args = Vec::new();
+        let mut model = None;
+        if let Some(codex) = self.codex {
+            env.extend(codex.env);
+            args = codex.args;
+            model = codex.model;
+        }
+        if let Some(claude) = self.claude {
+            env.extend(claude.env);
+            model = claude.model;
+        }
+        super::super::providers::one_shot::ProviderProfile {
+            env,
+            args,
+            command: self.binary,
+            model,
+        }
+    }
+}

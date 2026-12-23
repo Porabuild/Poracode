@@ -9,7 +9,7 @@ MCP, and hook-runtime subsystems are in [Provider Runtime](provider-runtime.md).
 
 Shared code is code that is not inside one provider's own module
 (`native/hostd/src/native_supervisor/providers/<kind>.rs` and its `<kind>_*.rs`
-siblings, `providers/terminal/<kind>.rs`,
+siblings, `providers/terminal/<kind>.rs`, `providers/one_shot/<kind>.rs`,
 `native/hostd/src/agent_profiles/<kind>.rs`,
 `native/crates/poracode-supervisor/src/<kind>_client.rs`,
 `src/supervisor/agents/<kind>/` or `src/renderer/components/providers/<kind>/`).

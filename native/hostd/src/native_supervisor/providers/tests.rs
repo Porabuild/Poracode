@@ -167,39 +167,6 @@ fn acp_broker_rejects_late_requests_after_cancel_and_close() {
 }
 
 #[test]
-fn one_shot_result_moves_the_accumulated_stream() {
-    use super::*;
-
-    let sink = OneShotSink::new();
-    for _ in 0..1024 {
-        sink.on_runtime_event(json!({
-            "type": "content.delta", "stream": "assistant_text", "delta": "answer\n"
-        }));
-    }
-    let allocation = lock_unpoisoned(&sink.state).text.as_ptr();
-    let result = sink.take_result().expect("one-shot result");
-    assert_eq!(result, "answer\n".repeat(1024));
-    assert_eq!(result.as_ptr(), allocation);
-    assert!(lock_unpoisoned(&sink.state).text.is_empty());
-}
-
-#[test]
-fn one_shot_answers_leave_sub_agent_text_out() {
-    use super::*;
-
-    let sink = OneShotSink::new();
-    for event in [
-        json!({"type":"item.started","itemId":"child","parentItemId":"agent"}),
-        json!({"type":"content.delta","itemId":"child","stream":"assistant_text","delta":"child prose"}),
-        json!({"type":"item.started","itemId":"answer"}),
-        json!({"type":"content.delta","itemId":"answer","stream":"assistant_text","delta":"answer"}),
-    ] {
-        sink.on_runtime_event(event);
-    }
-    assert_eq!(sink.take_result().expect("one-shot result"), "answer");
-}
-
-#[test]
 fn muse_interrupt_targets_native_turn_with_uuid_v7_command() {
     use super::*;
     let frame = muse_interrupt_frame("session", Some("native-turn"));

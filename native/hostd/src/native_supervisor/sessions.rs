@@ -63,6 +63,7 @@ mod launch;
 mod launch_instructions;
 mod launch_mcp;
 mod launch_profile;
+mod profile_resolve;
 mod provider_sink;
 mod retire;
 mod skill_prompts;

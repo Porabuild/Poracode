@@ -1,5 +1,6 @@
 //! OpenCode server sessions.
 
+use super::one_shot::ServerRun;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -793,6 +794,79 @@ pub(super) fn opencode_client(address: SocketAddr, password: Option<&str>) -> Op
         )),
         None => client,
     }
+}
+
+/// One utility answer from a server started for it: a session that is never
+/// prompted, asked to generate, then removed.
+pub(super) fn generate_once(run: &ServerRun<'_>) -> Result<String, String> {
+    let mut config =
+        ProviderSessionConfig::new(run.kind, format!("oneshot-{}", Uuid::new_v4()), run.cwd);
+    config.env.clone_from(run.env);
+    config.wsl.clone_from(&run.wsl);
+    let mut args = run.args.to_vec();
+    args.extend(opencode_serve_args());
+    let server = spawn_opencode_server(run.execd, &config, run.command, args)?;
+    let stop = |server: OpenCodeServerProcess| {
+        let _ = server.writer.close();
+        let _ = server.stdout_thread.join();
+    };
+    let client = opencode_client(server.address, server.password.as_deref());
+    let session = Mutex::new(None::<String>);
+    let outcome = std::thread::scope(|scope| {
+        let request = scope.spawn(|| -> Result<String, String> {
+            let error = |error: poracode_supervisor::opencode_client::OpenCodeClientError| {
+                error.to_string()
+            };
+            let client = client.clone().with_timeout(run.timeout);
+            let deadline = Instant::now() + run.timeout;
+            while !client.plugins_ready(run.cwd).map_err(error)? {
+                if run.cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    return Err("OpenCode did not finish starting.".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let id = client
+                .create_session(&OpenCodeCreateSession::new().with_directory(run.cwd))
+                .map_err(error)?
+                .id;
+            *lock_unpoisoned(&session) = Some(id.clone());
+            if let Some((provider, model)) = run.model.split_once('/')
+                && !provider.is_empty()
+            {
+                client
+                    .switch_model(&id, provider, model, run.effort)
+                    .map_err(error)?;
+            }
+            client.generate(&id, run.prompt).map_err(error)
+        });
+        let deadline = Instant::now() + run.timeout;
+        while !request.is_finished() {
+            if run.cancel.load(Ordering::Acquire) {
+                // Stopping the server is what unblocks the pending request.
+                return Err("one-shot prompt cancelled".to_owned());
+            }
+            if Instant::now() >= deadline {
+                return Err("Agent timed out".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let answer = request
+            .join()
+            .map_err(|_| "OpenCode generation stopped unexpectedly.".to_owned())?;
+        if let Some(id) = lock_unpoisoned(&session).take()
+            && let Err(error) = client
+                .clone()
+                .with_timeout(Duration::from_secs(5))
+                .delete_session(&id)
+        {
+            eprintln!("could not remove a temporary OpenCode session: {error}");
+        }
+        answer
+    });
+    // A scope waits for the request thread, so an abandoned request has to lose
+    // its server first.
+    stop(server);
+    outcome
 }
 
 pub(super) fn open_opencode_session(

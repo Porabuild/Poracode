@@ -284,6 +284,44 @@ impl OpenCodeClient {
         Ok(())
     }
 
+    /// Whether the server has finished activating its plugins, which it
+    /// reports by listing them.
+    pub fn plugins_ready(&self, directory: &str) -> Result<bool, OpenCodeClientError> {
+        let path = format!(
+            "/api/plugin?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        let response = self.request_json("GET", &path, None)?;
+        Ok(response
+            .as_ref()
+            .and_then(|value| value["data"].as_array())
+            .is_some_and(|plugins| !plugins.is_empty()))
+    }
+
+    /// Answer one prompt without a tool loop (`POST /api/session/{id}/generate`).
+    pub fn generate(&self, session_id: &str, prompt: &str) -> Result<String, OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}/generate", encode_path_segment(session_id));
+        let response = self.request_json("POST", &path, Some(&json!({ "prompt": prompt })))?;
+        response
+            .as_ref()
+            .and_then(|value| value["data"]["text"].as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("generate response has no text"))
+    }
+
+    /// Remove a session and its history (`DELETE /api/session/{id}`).
+    pub fn delete_session(&self, session_id: &str) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}", encode_path_segment(session_id));
+        self.request_json("DELETE", &path, None)?;
+        Ok(())
+    }
+
     /// Send one prompt to a session.
     pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
         self.post_prompt(session_id, text, false)

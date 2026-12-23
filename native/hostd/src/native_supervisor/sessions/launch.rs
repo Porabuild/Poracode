@@ -306,48 +306,14 @@ impl ThreadSessionService {
                     "The selected provider profile could not be resolved.".into(),
                 ));
             }
-            let distro =
-                super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config);
-            let mut selected =
-                self.resolve_agent_instance_launch(driver, id, &settings, distro.as_deref())?;
-            if let Some(instance) = &mut selected
-                && matches!(driver, "codex" | "claude")
-                && instance.codex_local.is_some()
-                && (!parse_string_array(payload.get("argsOverride")).is_empty()
-                    || !instance.args.is_empty())
-            {
-                return Err(ThreadCommandError::LaunchFailed(
-                    "Local profiles cannot override their launch arguments.".into(),
-                ));
-            }
-            if driver == "codex"
-                && let Some(instance) = &mut selected
-            {
-                if payload["projectLocation"]["kind"] == "wsl"
-                    || config["executionEnvironment"]["kind"] == "wsl"
-                {
-                    validate_codex_wsl_overrides(&instance.env)?;
-                }
-                instance.codex = Some(self.prepare_codex_profile(
-                    id,
-                    instance,
-                    &payload["projectLocation"],
-                    &config,
-                )?);
-            }
-            if driver == "claude"
-                && let Some(instance) = &mut selected
-            {
-                instance.claude = Some(super::super::claude_profile::claude_profile_launch(
-                    &self.inner.base_dir,
-                    id,
-                    &instance.claude_config,
-                    &instance.env,
-                    payload["projectLocation"]["kind"] == "wsl"
-                        || config["executionEnvironment"]["kind"] == "wsl",
-                )?);
-            }
-            selected
+            self.resolve_profile_launch(
+                driver,
+                id,
+                &settings,
+                &payload["projectLocation"],
+                &config,
+                !parse_string_array(payload.get("argsOverride")).is_empty(),
+            )?
         } else {
             None
         };
@@ -1812,6 +1778,50 @@ impl ThreadSessionService {
 }
 
 /// The CLI a terminal runs, unless a provider profile names another.
+impl ThreadSessionService {
+    /// The launch `kind:id` asks for, with its account home prepared.
+    /// `custom_args` says the caller adds launch arguments of its own.
+    pub(super) fn resolve_profile_launch(
+        &self,
+        driver: &str,
+        id: &str,
+        settings: &Value,
+        location: &Value,
+        config: &Value,
+        custom_args: bool,
+    ) -> Result<Option<AgentInstanceLaunch>, String> {
+        let distro = super::super::subagent_runs::wsl_distro(location, config);
+        let Some(mut instance) =
+            self.resolve_agent_instance_launch(driver, id, settings, distro.as_deref())?
+        else {
+            return Ok(None);
+        };
+        let wsl = location["kind"] == "wsl" || config["executionEnvironment"]["kind"] == "wsl";
+        if matches!(driver, "codex" | "claude")
+            && instance.codex_local.is_some()
+            && (custom_args || !instance.args.is_empty())
+        {
+            return Err("Local profiles cannot override their launch arguments.".to_owned());
+        }
+        if driver == "codex" {
+            if wsl {
+                validate_codex_wsl_overrides(&instance.env)?;
+            }
+            instance.codex = Some(self.prepare_codex_profile(id, &instance, location, config)?);
+        }
+        if driver == "claude" {
+            instance.claude = Some(super::super::claude_profile::claude_profile_launch(
+                &self.inner.base_dir,
+                id,
+                &instance.claude_config,
+                &instance.env,
+                wsl,
+            )?);
+        }
+        Ok(Some(instance))
+    }
+}
+
 fn terminal_command(
     plan: Option<&RuntimeLaunchPlan>,
     provider_id: &str,

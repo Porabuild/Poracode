@@ -26,6 +26,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::providers::one_shot::{
+    OneShotLane, OneShotProfiles, OneShotRequest, OneShotSelection, ProviderProfile,
+};
 use crate::db::EmbeddedDb;
 use crate::scrollback::TerminalScrollbackPersistence;
 
@@ -160,10 +163,7 @@ Ground every assessment in concrete details from its response, and keep it provi
 trait OneShotRunner: Send + Sync {
     fn run_one_shot(
         &self,
-        provider_id: &str,
-        cwd: &str,
-        selection: (Option<&str>, Option<&str>),
-        prompt: &str,
+        request: &OneShotRequest,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
     ) -> Result<String, String>;
@@ -172,22 +172,11 @@ trait OneShotRunner: Send + Sync {
 impl OneShotRunner for super::providers::ProviderExecutor {
     fn run_one_shot(
         &self,
-        provider_id: &str,
-        cwd: &str,
-        selection: (Option<&str>, Option<&str>),
-        prompt: &str,
+        request: &OneShotRequest,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
     ) -> Result<String, String> {
-        super::providers::ProviderExecutor::run_one_shot(
-            self,
-            provider_id,
-            cwd,
-            selection,
-            prompt,
-            cancel_flag,
-            timeout,
-        )
+        super::providers::ProviderExecutor::run_one_shot(self, request, cancel_flag, timeout)
     }
 }
 
@@ -344,19 +333,31 @@ struct ModelSelection {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    fast: Option<bool>,
+    #[serde(default)]
+    thinking: Option<bool>,
+    #[serde(default)]
+    context_size: Option<String>,
 }
 
-fn resolve_model(selection: Option<&ModelSelection>) -> Option<&str> {
-    selection
-        .and_then(|s| s.model.as_deref())
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
+fn one_shot_selection(selection: Option<&ModelSelection>) -> OneShotSelection {
+    selection.map_or_else(OneShotSelection::default, |selection| OneShotSelection {
+        model: selection.model.clone(),
+        effort: selection.effort.clone(),
+        fast: selection.fast,
+        thinking: selection.thinking,
+        context_size: selection.context_size.clone(),
+    })
 }
 
-fn resolve_effort(selection: Option<&ModelSelection>) -> Option<&str> {
-    selection
-        .and_then(|s| s.effort.as_deref())
-        .filter(|effort| !effort.is_empty())
+/// Which agent answers, from where, and with which access.
+struct OneShotTarget<'a> {
+    /// `kind` or `kind:profile`.
+    agent_kind: &'a str,
+    cwd: &'a str,
+    selection: Option<&'a ModelSelection>,
+    lane: OneShotLane,
 }
 
 #[derive(Debug, Deserialize)]
@@ -539,6 +540,7 @@ pub struct GenerationService {
     scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
     db: Option<Arc<EmbeddedDb>>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    profiles: Option<Arc<dyn OneShotProfiles>>,
     _settings_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     limiter: Arc<ConcurrencyLimiter>,
     extraction_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -572,6 +574,12 @@ impl GenerationService {
 
     /// Attach an [`EmbeddedDb`] reference for persisted terminal baseline
     /// scrollback lookups when pending scrollback buffers are empty.
+    #[must_use]
+    pub(crate) fn with_profiles(mut self, profiles: Arc<dyn OneShotProfiles>) -> Self {
+        self.profiles = Some(profiles);
+        self
+    }
+
     #[must_use]
     pub fn with_db(mut self, db: Arc<EmbeddedDb>) -> Self {
         self.db = Some(db);
@@ -609,6 +617,7 @@ impl GenerationService {
             scrollback,
             db,
             settings: None,
+            profiles: None,
             _settings_wake: None,
             limiter: Arc::new(ConcurrencyLimiter::new(max_concurrent)),
             extraction_cancels: Mutex::new(HashMap::new()),
@@ -734,9 +743,7 @@ impl GenerationService {
 
     fn run_with_fallback(
         &self,
-        provider_id: &str,
-        cwd: &str,
-        selection: Option<&ModelSelection>,
+        target: &OneShotTarget<'_>,
         attempts: Vec<PromptAttempt>,
         cancel_flag: &Arc<AtomicBool>,
         timeout: Duration,
@@ -745,15 +752,39 @@ impl GenerationService {
         let _permit = self.limiter.acquire(cancel_flag, &self.shutdown_flag, || {
             self.configured_generation_max()
         })?;
+        let request = self.one_shot_request(target)?;
         run_one_shot_with_fallback(
             self.executor.as_ref(),
-            provider_id,
-            cwd,
-            selection,
+            request,
             &attempts,
             cancel_flag,
             timeout,
         )
+    }
+
+    /// Everything but the prompt. A profile that cannot be resolved fails the
+    /// run: the default account is never a substitute.
+    fn one_shot_request(&self, target: &OneShotTarget<'_>) -> Result<OneShotRequest, String> {
+        let (kind, instance) = match target.agent_kind.split_once(':') {
+            Some((kind, instance)) => (kind, Some(instance)),
+            None => (target.agent_kind, None),
+        };
+        let profile = match instance {
+            None => ProviderProfile::default(),
+            Some(instance) => self
+                .profiles
+                .as_ref()
+                .ok_or_else(|| "The selected provider profile is unavailable.".to_owned())?
+                .one_shot_profile(kind, instance, target.cwd)?,
+        };
+        Ok(OneShotRequest {
+            kind: kind.to_owned(),
+            cwd: target.cwd.to_owned(),
+            selection: one_shot_selection(target.selection),
+            prompt: String::new(),
+            lane: target.lane,
+            profile,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -770,9 +801,12 @@ impl GenerationService {
         let prompt = format!("{instruction}{}", truncate_title_prompt(&parsed.prompt));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Project,
+            },
             vec![PromptAttempt::new("title", prompt)],
             &cancel_flag,
             TITLE_GEN_TIMEOUT,
@@ -818,9 +852,12 @@ impl GenerationService {
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Project,
+            },
             vec![
                 PromptAttempt::new("full", full_prompt),
                 PromptAttempt::new("files-only", files_only_prompt),
@@ -855,9 +892,12 @@ impl GenerationService {
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let text = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Detached,
+            },
             attempts,
             &cancel_flag,
             MEMORY_GEN_TIMEOUT,
@@ -925,9 +965,12 @@ impl GenerationService {
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Project,
+            },
             vec![
                 PromptAttempt::new("full", full_prompt),
                 PromptAttempt::new("files-only", files_only_prompt),
@@ -981,6 +1024,9 @@ impl GenerationService {
                 .get("effort")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            fast: parsed.config.get("fast").and_then(Value::as_bool),
+            thinking: None,
+            context_size: None,
         };
         let prompt = build_schedule_evaluation_prompt(
             condition,
@@ -989,9 +1035,12 @@ impl GenerationService {
         );
 
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            Some(&selection),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: Some(&selection),
+                lane: OneShotLane::TextOnly,
+            },
             vec![PromptAttempt::new("evaluation", prompt)],
             &cancel_flag,
             SCHEDULE_EVAL_TIMEOUT,
@@ -1048,9 +1097,12 @@ impl GenerationService {
             .collect::<Vec<_>>();
 
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Project,
+            },
             attempts,
             &cancel_flag,
             EXTRACTION_TIMEOUT,
@@ -1189,9 +1241,12 @@ impl GenerationService {
 
         let workspace_cwd = workspace_dir.path().to_string_lossy().into_owned();
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            &workspace_cwd,
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: &workspace_cwd,
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::ReadOnlyWorkspace,
+            },
             attempts,
             &cancel_flag,
             JUDGE_TIMEOUT,
@@ -1258,9 +1313,7 @@ impl PromptAttempt {
 
 fn run_one_shot_with_fallback(
     runner: &dyn OneShotRunner,
-    provider_id: &str,
-    cwd: &str,
-    selection: Option<&ModelSelection>,
+    mut request: OneShotRequest,
     attempts: &[PromptAttempt],
     cancel_flag: &Arc<AtomicBool>,
     timeout: Duration,
@@ -1274,14 +1327,8 @@ fn run_one_shot_with_fallback(
             return Err("Generation request was cancelled.".to_owned());
         }
         let has_next = idx + 1 < attempts.len();
-        match runner.run_one_shot(
-            provider_id,
-            cwd,
-            (resolve_model(selection), resolve_effort(selection)),
-            &attempt.prompt,
-            Arc::clone(cancel_flag),
-            timeout,
-        ) {
+        request.prompt.clone_from(&attempt.prompt);
+        match runner.run_one_shot(&request, Arc::clone(cancel_flag), timeout) {
             Ok(output) => return Ok(output),
             Err(err) => {
                 if cancel_flag.load(Ordering::Acquire) || is_abort_message(&err) {
@@ -2552,16 +2599,20 @@ mod tests {
     impl OneShotRunner for ScriptedRunner {
         fn run_one_shot(
             &self,
-            provider_id: &str,
-            cwd: &str,
-            selection: (Option<&str>, Option<&str>),
-            prompt: &str,
+            request: &OneShotRequest,
             cancel_flag: Arc<AtomicBool>,
             timeout: Duration,
         ) -> Result<String, String> {
-            lock_unpoisoned(&self.calls).push(prompt.to_owned());
-            lock_unpoisoned(&self.efforts).push(selection.1.map(str::to_owned));
-            (self.handler)(provider_id, cwd, selection.0, prompt, cancel_flag, timeout)
+            lock_unpoisoned(&self.calls).push(request.prompt.clone());
+            lock_unpoisoned(&self.efforts).push(request.selection.effort.clone());
+            (self.handler)(
+                &request.kind,
+                &request.cwd,
+                request.selection.model.as_deref(),
+                &request.prompt,
+                cancel_flag,
+                timeout,
+            )
         }
     }
 
@@ -2700,14 +2751,6 @@ mod tests {
         assert_eq!(
             *lock_unpoisoned(&runner.efforts),
             vec![Some("high".to_owned()); 2]
-        );
-        assert_eq!(resolve_effort(None), None);
-        assert_eq!(
-            resolve_effort(Some(&ModelSelection {
-                model: None,
-                effort: Some(String::new())
-            })),
-            None
         );
     }
 

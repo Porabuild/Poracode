@@ -350,6 +350,7 @@ impl NativeSupervisor {
         sessions_service.set_plugins(Arc::clone(&skills_plugins));
         let generation_service = GenerationService::new(Arc::clone(&executor), scrollback)
             .with_db(Arc::clone(&generation_db))
+            .with_profiles(Arc::clone(&sessions_service) as _)
             .with_settings(generation_settings)
             .with_settings_events(generation_events);
 
