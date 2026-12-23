@@ -285,9 +285,12 @@ impl DesktopRemoteAccessController {
             return Ok(json!({ "status": "disabled" }));
         }
         let minted = self.mint_pairing_internal(preset)?;
-        {
-            let mut guard = lock_unpoisoned(&self.state);
-            guard.pairing = Some(minted);
+        let shown = lock_unpoisoned(&self.state).pairing.replace(minted);
+        if let Some((credential, ..)) = shown {
+            self.deps
+                .auth
+                .revoke_pairing_credential(&credential)
+                .map_err(|e| ServiceRpcError::Failed(e.message))?;
         }
         let info = self.pairing_info_json()?;
         self.publish_pairing_changed(&info);
@@ -502,6 +505,34 @@ impl DesktopRemoteAccessController {
             .map_err(|err| ServiceRpcError::Failed(err.to_string()))?;
         committed.publish_to(&self.deps.events);
         Ok(())
+    }
+
+    /// Replace the displayed code as soon as a device has used it.
+    pub fn watch_pairing(self: &Arc<Self>) {
+        let controller = Arc::downgrade(self);
+        self.deps.auth.on_pairing_consumed(move |credential| {
+            if let Some(controller) = controller.upgrade() {
+                controller.replace_consumed_pairing(credential);
+            }
+        });
+    }
+
+    fn replace_consumed_pairing(&self, credential: &str) {
+        {
+            let mut guard = lock_unpoisoned(&self.state);
+            // Managed and extension grants leave the displayed code alone.
+            if guard
+                .pairing
+                .as_ref()
+                .is_none_or(|(shown, ..)| shown != credential)
+            {
+                return;
+            }
+            guard.pairing = None;
+        }
+        if let Ok(info) = self.pairing_info_json() {
+            self.publish_pairing_changed(&info);
+        }
     }
 
     fn publish_pairing_changed(&self, info: &Value) {

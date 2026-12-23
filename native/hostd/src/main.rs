@@ -3949,6 +3949,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         computer_use: Some(Arc::clone(&computer_use)),
     }));
 
+    remote_access.watch_pairing();
     let http_addr = match remote_access.start_initial() {
         Ok(addr) => addr,
         Err(err) => {

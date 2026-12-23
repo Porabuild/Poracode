@@ -267,7 +267,11 @@ pub struct AuthStore {
     /// session also ends its open WebSockets.
     connections: crate::ws::WsRevocationRegistry,
     audit: RemoteAudit,
+    pairing_consumed: std::sync::OnceLock<PairingConsumed>,
 }
+
+/// Told which pairing credential an exchange just consumed.
+type PairingConsumed = Box<dyn Fn(&str) + Send + Sync>;
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
@@ -387,6 +391,7 @@ impl AuthStore {
             }),
             connections: Default::default(),
             audit: RemoteAudit::new(path.parent().unwrap_or(Path::new(".")).to_path_buf()),
+            pairing_consumed: Default::default(),
         }
     }
 
@@ -802,6 +807,9 @@ impl AuthStore {
         drop(state);
         self.audit
             .record("token_exchange", Some(&session_id), exchange);
+        if let Some(hook) = self.pairing_consumed.get() {
+            hook(credential);
+        }
         Ok(token_result(
             &access_token,
             &refresh_token,
@@ -1312,6 +1320,26 @@ impl AuthStore {
         }
         state.managed_denied_sessions.remove(session_id);
         Ok(true)
+    }
+
+    pub(crate) fn on_pairing_consumed(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.pairing_consumed.set(Box::new(hook));
+    }
+
+    /// Revoke the unused pairing credential `credential`, if it is still held.
+    pub(crate) fn revoke_pairing_credential(&self, credential: &str) -> Result<(), AuthError> {
+        let hash = sha256_hex(credential);
+        let id = self
+            .lock()
+            .file
+            .pairing_credentials
+            .iter()
+            .find(|entry| entry.token_hash == hash)
+            .map(|entry| entry.id.clone());
+        if let Some(id) = id {
+            self.revoke_pairing_by_id(&id)?;
+        }
+        Ok(())
     }
 
     /// Revoke a minted pairing credential by `pairing_id` in both memory and
