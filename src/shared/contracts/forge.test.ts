@@ -3,10 +3,17 @@ import {
   forgeAccountRefSchema,
   forgeGetRepositoryResultSchema,
   forgeMergePrAtHeadPayloadSchema,
+  forgePrLabelCandidatesResultSchema,
+  forgePrReviewerCandidatesResultSchema,
   forgeReviewCapabilitiesSchema,
+  ghGetPrChecksResultSchema,
+  ghGetPrDetailsResultSchema,
+  ghGetPrFilesResultSchema,
+  ghGetPrReviewThreadsResultSchema,
   ghGetWorkflowRunResultSchema,
   ghListPullRequestsResultSchema,
   ghMergePrPayloadSchema,
+  prCommentSchema,
   prDataSchema,
 } from "@/shared/contracts";
 import hostReplies from "@/shared/fixtures/forge-host-replies.json";
@@ -83,5 +90,20 @@ describe("forge host replies", () => {
     for (const capabilities of Object.values(hostReplies.capabilities)) {
       expect(forgeReviewCapabilitiesSchema.parse(capabilities)).toEqual(capabilities);
     }
+  });
+  it.each(Object.entries(hostReplies.adapters))("keep every %s review field", (_, replies) => {
+    const accepted = [
+      [ghListPullRequestsResultSchema, replies.pullRequests],
+      [ghGetPrDetailsResultSchema, replies.details],
+      [ghGetPrReviewThreadsResultSchema, replies.reviewComments],
+      [ghGetPrChecksResultSchema, replies.checks],
+      [ghGetPrFilesResultSchema, replies.files],
+      [forgePrLabelCandidatesResultSchema, replies.labelCandidates],
+      [forgePrReviewerCandidatesResultSchema, replies.reviewerCandidates],
+      [prCommentSchema, replies.comment],
+      [prDataSchema, replies.created],
+    ] as const;
+    // Parsing strips unknown keys, so equality also proves every field is a wire field.
+    for (const [schema, reply] of accepted) expect(schema.parse(reply)).toEqual(reply);
   });
 });

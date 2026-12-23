@@ -61,6 +61,7 @@
     },
     "gitlab": {
       "viewedFiles": "host",
+      "commentEditing": ["conversation", "inline"],
       "mergeMethods": ["merge", "squash"],
       "reviewDecisions": ["approve", "comment"],
       "draft": true,
@@ -68,12 +69,18 @@
       "updateBranch": false,
       "rebaseBranch": true,
       "edit": true,
-      "checks": false,
-      "reviewThreads": false,
+      "checks": true,
+      "reviewThreads": true,
       "expectedHeadMerge": true,
-      "autoMerge": false,
-      "autoFix": false,
-      "adminMerge": false
+      "autoMerge": true,
+      "autoFix": true,
+      "adminMerge": false,
+      "labels": true,
+      "reviewRequests": true,
+      "convertToDraft": true,
+      "commitDiffs": true,
+      "reactions": ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+      "reviewDrafts": true
     },
     "forgejo": {
       "viewedFiles": "host",
@@ -271,6 +278,447 @@
           ]
         }
       ]
+    }
+  },
+  "adapters": {
+    "gitlab": {
+      "pullRequests": {
+        "pullRequests": [
+          {
+            "pr": {
+              "source": {
+                "forge": "gitlab",
+                "host": "https://gitlab.com",
+                "repository": "acme/app",
+                "remote": "origin",
+                "account": {
+                  "forge": "gitlab",
+                  "host": "https://gitlab.com",
+                  "login": "me"
+                },
+                "capabilities": {
+                  "viewedFiles": "host",
+                  "commentEditing": ["conversation", "inline"],
+                  "mergeMethods": ["merge", "squash"],
+                  "reviewDecisions": ["approve", "comment"],
+                  "draft": true,
+                  "reopen": true,
+                  "updateBranch": false,
+                  "rebaseBranch": true,
+                  "edit": true,
+                  "checks": true,
+                  "reviewThreads": true,
+                  "expectedHeadMerge": true,
+                  "autoMerge": true,
+                  "autoFix": true,
+                  "adminMerge": false,
+                  "labels": true,
+                  "reviewRequests": true,
+                  "convertToDraft": true,
+                  "commitDiffs": true,
+                  "reactions": [
+                    "+1",
+                    "-1",
+                    "laugh",
+                    "hooray",
+                    "confused",
+                    "heart",
+                    "rocket",
+                    "eyes"
+                  ],
+                  "reviewDrafts": true
+                }
+              },
+              "number": 7,
+              "title": "Add feature",
+              "url": "https://gitlab.com/acme/app/-/merge_requests/7",
+              "state": "open",
+              "isDraft": false,
+              "baseBranch": "main",
+              "updatedAt": "2026-01-03T00:00:00.000Z",
+              "viewerDidAuthor": true,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "CLEAN",
+              "isCrossRepository": false,
+              "headSha": "0123456789abcdef0123456789abcdef01234567",
+              "checksStatus": "SUCCESS"
+            },
+            "headBranch": "feature",
+            "author": {
+              "login": "me"
+            },
+            "additions": 0,
+            "deletions": 0,
+            "repository": "acme/app",
+            "reviewRequested": false,
+            "labels": [
+              {
+                "name": "bug",
+                "color": "d9534f"
+              }
+            ]
+          }
+        ],
+        "viewerLogin": "me"
+      },
+      "details": {
+        "pr": {
+          "source": {
+            "forge": "gitlab",
+            "host": "https://gitlab.com",
+            "repository": "acme/app",
+            "remote": "origin",
+            "account": {
+              "forge": "gitlab",
+              "host": "https://gitlab.com",
+              "login": "me"
+            },
+            "capabilities": {
+              "viewedFiles": "host",
+              "commentEditing": ["conversation", "inline"],
+              "mergeMethods": ["merge", "squash"],
+              "reviewDecisions": ["approve", "comment"],
+              "draft": true,
+              "reopen": true,
+              "updateBranch": false,
+              "rebaseBranch": true,
+              "edit": true,
+              "checks": true,
+              "reviewThreads": true,
+              "expectedHeadMerge": true,
+              "autoMerge": true,
+              "autoFix": true,
+              "adminMerge": false,
+              "labels": true,
+              "reviewRequests": true,
+              "convertToDraft": true,
+              "commitDiffs": true,
+              "reactions": ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+              "reviewDrafts": true
+            }
+          },
+          "number": 7,
+          "title": "Add feature",
+          "url": "https://gitlab.com/acme/app/-/merge_requests/7",
+          "state": "open",
+          "isDraft": false,
+          "baseBranch": "main",
+          "updatedAt": "2026-01-03T00:00:00.000Z",
+          "viewerDidAuthor": true,
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "BLOCKED",
+          "isCrossRepository": false,
+          "headSha": "0123456789abcdef0123456789abcdef01234567",
+          "checksStatus": "SUCCESS",
+          "reviewDecision": "REVIEW_REQUIRED"
+        },
+        "details": {
+          "source": {
+            "forge": "gitlab",
+            "host": "https://gitlab.com",
+            "repository": "acme/app",
+            "remote": "origin",
+            "account": {
+              "forge": "gitlab",
+              "host": "https://gitlab.com",
+              "login": "me"
+            },
+            "capabilities": {
+              "viewedFiles": "host",
+              "commentEditing": ["conversation", "inline"],
+              "mergeMethods": ["merge", "squash"],
+              "reviewDecisions": ["approve", "comment"],
+              "draft": true,
+              "reopen": true,
+              "updateBranch": false,
+              "rebaseBranch": true,
+              "edit": true,
+              "checks": true,
+              "reviewThreads": true,
+              "expectedHeadMerge": true,
+              "autoMerge": true,
+              "autoFix": true,
+              "adminMerge": false,
+              "labels": true,
+              "reviewRequests": true,
+              "convertToDraft": true,
+              "commitDiffs": true,
+              "reactions": ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+              "reviewDrafts": true
+            }
+          },
+          "number": 7,
+          "title": "Add feature",
+          "body": "Body",
+          "author": {
+            "login": "me"
+          },
+          "baseBranch": "main",
+          "headBranch": "feature",
+          "additions": 1,
+          "deletions": 0,
+          "changedFiles": 1,
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "mergedAt": null,
+          "closedAt": null,
+          "commits": [
+            {
+              "oid": "0123456789abcdef0123456789abcdef01234567",
+              "abbreviatedOid": "01234567",
+              "messageHeadline": "Add",
+              "messageBody": "Add\n",
+              "authoredDate": "2026-01-01T00:00:00Z",
+              "author": {
+                "login": "Me"
+              },
+              "url": "https://gitlab.com/c"
+            }
+          ],
+          "comments": [
+            {
+              "id": "10",
+              "author": {
+                "login": "you"
+              },
+              "body": "Looks good",
+              "createdAt": "2026-01-02T00:00:00+01:00",
+              "reactions": [
+                {
+                  "content": "+1",
+                  "count": 1,
+                  "viewerReacted": false
+                }
+              ]
+            }
+          ],
+          "reviews": [
+            {
+              "id": "approval:9",
+              "author": {
+                "login": "you"
+              },
+              "state": "APPROVED",
+              "body": ""
+            }
+          ],
+          "checks": [
+            {
+              "name": "Pipeline",
+              "state": "COMPLETED",
+              "conclusion": "SUCCESS",
+              "url": "https://gitlab.com/p/3"
+            },
+            {
+              "name": "test",
+              "state": "COMPLETED",
+              "conclusion": "SUCCESS",
+              "url": "https://gitlab.com/j/1",
+              "startedAt": "2026-01-01T00:00:00Z"
+            },
+            {
+              "name": "deploy",
+              "state": "COMPLETED",
+              "conclusion": "SKIPPED"
+            }
+          ],
+          "labels": [
+            {
+              "name": "bug",
+              "color": "d9534f"
+            }
+          ],
+          "requestedReviewers": [
+            {
+              "id": "9",
+              "login": "you",
+              "name": "You"
+            }
+          ],
+          "timeline": [
+            {
+              "id": "opened",
+              "kind": "opened",
+              "createdAt": "2026-01-01T00:00:00.000Z",
+              "actor": {
+                "login": "me"
+              }
+            },
+            {
+              "id": "label:2",
+              "kind": "labeled",
+              "createdAt": "2026-01-01T12:00:00Z",
+              "actor": {
+                "login": "me"
+              },
+              "label": {
+                "name": "bug"
+              }
+            },
+            {
+              "id": "note:11",
+              "kind": "ready",
+              "createdAt": "2026-01-02T00:00:00+01:00",
+              "actor": {
+                "login": "you"
+              }
+            },
+            {
+              "id": "state:1",
+              "kind": "reopened",
+              "createdAt": "2026-01-02T12:00:00Z",
+              "actor": {
+                "login": "you"
+              }
+            }
+          ],
+          "reactions": [
+            {
+              "content": "rocket",
+              "count": 1,
+              "viewerReacted": true
+            }
+          ]
+        }
+      },
+      "reviewComments": {
+        "threads": [
+          {
+            "id": "d1",
+            "isResolved": false,
+            "isOutdated": false,
+            "comments": [
+              {
+                "id": "20",
+                "author": {
+                  "login": "you"
+                },
+                "body": "Why?",
+                "createdAt": "2026-01-02T00:00:00Z"
+              }
+            ],
+            "path": "a.txt",
+            "line": 2,
+            "side": "RIGHT"
+          }
+        ],
+        "comments": [
+          {
+            "id": "20",
+            "author": {
+              "login": "you"
+            },
+            "body": "Why?",
+            "createdAt": "2026-01-02T00:00:00Z"
+          }
+        ]
+      },
+      "checks": {
+        "checks": [
+          {
+            "name": "Pipeline",
+            "state": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "url": "https://gitlab.com/p/3"
+          },
+          {
+            "name": "test",
+            "state": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "url": "https://gitlab.com/j/1",
+            "startedAt": "2026-01-01T00:00:00Z"
+          },
+          {
+            "name": "deploy",
+            "state": "COMPLETED",
+            "conclusion": "SKIPPED"
+          }
+        ]
+      },
+      "files": {
+        "files": [
+          {
+            "path": "a.txt",
+            "additions": 1,
+            "deletions": 0
+          }
+        ]
+      },
+      "labelCandidates": {
+        "labels": [
+          {
+            "name": "bug",
+            "color": "d9534f"
+          }
+        ],
+        "truncated": false
+      },
+      "reviewerCandidates": {
+        "reviewers": [
+          {
+            "id": "9",
+            "login": "you",
+            "name": "You"
+          }
+        ],
+        "truncated": false
+      },
+      "comment": {
+        "id": "12",
+        "author": {
+          "login": "you"
+        },
+        "body": "written",
+        "createdAt": "2026-01-02T00:00:00+01:00"
+      },
+      "created": {
+        "source": {
+          "forge": "gitlab",
+          "host": "https://gitlab.com",
+          "repository": "acme/app",
+          "remote": "origin",
+          "account": {
+            "forge": "gitlab",
+            "host": "https://gitlab.com",
+            "login": "me"
+          },
+          "capabilities": {
+            "viewedFiles": "host",
+            "commentEditing": ["conversation", "inline"],
+            "mergeMethods": ["merge", "squash"],
+            "reviewDecisions": ["approve", "comment"],
+            "draft": true,
+            "reopen": true,
+            "updateBranch": false,
+            "rebaseBranch": true,
+            "edit": true,
+            "checks": true,
+            "reviewThreads": true,
+            "expectedHeadMerge": true,
+            "autoMerge": true,
+            "autoFix": true,
+            "adminMerge": false,
+            "labels": true,
+            "reviewRequests": true,
+            "convertToDraft": true,
+            "commitDiffs": true,
+            "reactions": ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+            "reviewDrafts": true
+          }
+        },
+        "number": 7,
+        "title": "Draft: New work",
+        "url": "https://gitlab.com/acme/app/-/merge_requests/7",
+        "state": "draft",
+        "isDraft": true,
+        "baseBranch": "main",
+        "updatedAt": "2026-01-03T00:00:00.000Z",
+        "viewerDidAuthor": true,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "DRAFT",
+        "isCrossRepository": false,
+        "headSha": "0123456789abcdef0123456789abcdef01234567",
+        "checksStatus": "SUCCESS"
+      }
     }
   }
 }

@@ -428,7 +428,7 @@ fn azure_comment_json(raw: &Value, thread_id: &str) -> Value {
     })
 }
 
-fn normalized_check(name: &str, status: &str, url: Option<&str>) -> Value {
+pub(super) fn normalized_check(name: &str, status: &str, url: Option<&str>) -> Value {
     let lower = status.to_ascii_lowercase();
     let conclusion = if matches!(
         lower.as_str(),

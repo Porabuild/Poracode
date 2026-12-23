@@ -7,6 +7,9 @@ impl ForgeService {
         state: &str,
         branch: Option<&str>,
     ) -> Result<Vec<Value>, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            return adapter.list(state, branch);
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::list_prs(
                 self, repo, state, branch,
@@ -14,22 +17,6 @@ impl ForgeService {
         }
         let root = self.api_root(repo);
         let url = match repo.forge {
-            ForgeKind::GitLab => {
-                let gl_state = match state {
-                    "open" => "opened",
-                    "closed" => "closed",
-                    "merged" => "merged",
-                    _ => "all",
-                };
-                let mut u = format!(
-                    "{root}/projects/{}/merge_requests?state={gl_state}&per_page=100",
-                    url_encode(&repo.repository)
-                );
-                if let Some(b) = branch {
-                    u.push_str(&format!("&source_branch={}", url_encode(b)));
-                }
-                u
-            }
             ForgeKind::Gitea | ForgeKind::Forgejo => {
                 // Merged and closed-unmerged requests are both "closed" to the host.
                 let g_state = if state == "merged" { "closed" } else { state };
@@ -50,7 +37,7 @@ impl ForgeService {
                     repo.repository
                 )
             }
-            ForgeKind::GitCafe | ForgeKind::GitHub => {
+            _ => {
                 format!("{root}/repos/{}/pulls", repo.repository)
             }
         };
@@ -133,6 +120,9 @@ impl ForgeService {
         body: &str,
         is_draft: bool,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            return adapter.create(branch, base_branch, title, body, is_draft);
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::create_pr(
                 self,
@@ -145,40 +135,21 @@ impl ForgeService {
             );
         }
         let root = self.api_root(repo);
-        let (url, payload) = match repo.forge {
-            ForgeKind::GitLab => (
-                format!(
-                    "{root}/projects/{}/merge_requests",
-                    url_encode(&repo.repository)
-                ),
-                json!({
-                    "source_branch": branch,
-                    "target_branch": base_branch,
-                    "title": if is_draft { format!("Draft: {title}") } else { title.to_owned() },
-                    "description": body,
-                }),
-            ),
-            _ => (
-                format!("{root}/repos/{}/pulls", repo.repository),
-                json!({
-                    "head": branch,
-                    "base": base_branch,
-                    "title": title,
-                    "body": body,
-                }),
-            ),
-        };
+        let url = format!("{root}/repos/{}/pulls", repo.repository);
+        let payload = json!({
+            "head": branch,
+            "base": base_branch,
+            "title": title,
+            "body": body,
+        });
         let created = self.http_json(repo, "POST", &url, Some(&payload))?;
-        let number = created["iid"]
-            .as_u64()
-            .or_else(|| created["number"].as_u64())
-            .unwrap_or(1);
+        let number = created["number"].as_u64().unwrap_or(1);
         Ok(json!({
             "source": repo.to_repository_json(),
             "number": number,
             "state": if is_draft { "draft" } else { "open" },
             "title": title,
-            "url": created["web_url"].as_str().or_else(|| created["html_url"].as_str()).unwrap_or(""),
+            "url": created["html_url"].as_str().unwrap_or(""),
             "baseBranch": base_branch,
             "isDraft": is_draft,
             "updatedAt": iso_now(),
@@ -193,6 +164,10 @@ impl ForgeService {
         expected_head: Option<&str>,
         admin: bool,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            adapter.merge(pr_number, method, expected_head)?;
+            return Ok(Value::Null);
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::merge_pr(
                 self,
@@ -205,18 +180,6 @@ impl ForgeService {
         }
         let root = self.api_root(repo);
         match repo.forge {
-            ForgeKind::GitLab => {
-                let url = format!(
-                    "{root}/projects/{}/merge_requests/{pr_number}/merge",
-                    url_encode(&repo.repository)
-                );
-                let mut body = json!({ "squash": method == "squash" });
-                // The host refuses the merge when the head is another commit.
-                if let Some(sha) = expected_head {
-                    body["sha"] = json!(sha);
-                }
-                self.http_json(repo, "PUT", &url, Some(&body))?;
-            }
             ForgeKind::Gitea | ForgeKind::Forgejo => {
                 let url = format!("{root}/repos/{}/pulls/{pr_number}/merge", repo.repository);
                 let mut body = json!({ "Do": method });
@@ -236,6 +199,10 @@ impl ForgeService {
         pr_number: u64,
         state: &str,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            adapter.set_state(pr_number, state)?;
+            return Ok(Value::Null);
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::set_pr_state(
                 self, repo, pr_number, state,
@@ -243,18 +210,6 @@ impl ForgeService {
         }
         let root = self.api_root(repo);
         match repo.forge {
-            ForgeKind::GitLab => {
-                let url = format!(
-                    "{root}/projects/{}/merge_requests/{pr_number}",
-                    url_encode(&repo.repository)
-                );
-                let body = match state {
-                    "closed" => json!({ "state_event": "close" }),
-                    "open" => json!({ "state_event": "reopen" }),
-                    _ => return Err(unsupported(repo)),
-                };
-                self.http_json(repo, "PUT", &url, Some(&body))?;
-            }
             ForgeKind::Gitea | ForgeKind::Forgejo => {
                 let url = format!("{root}/repos/{}/pulls/{pr_number}", repo.repository);
                 let g_state = match state {
@@ -274,14 +229,12 @@ impl ForgeService {
         pr_number: u64,
         rebase: bool,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            adapter.update_branch(pr_number, rebase)?;
+            return Ok(Value::Null);
+        }
         let root = self.api_root(repo);
-        if repo.forge == ForgeKind::GitLab {
-            let url = format!(
-                "{root}/projects/{}/merge_requests/{pr_number}/rebase",
-                url_encode(&repo.repository)
-            );
-            self.http_json(repo, "PUT", &url, None)?;
-        } else if matches!(repo.forge, ForgeKind::Gitea | ForgeKind::Forgejo) {
+        if matches!(repo.forge, ForgeKind::Gitea | ForgeKind::Forgejo) {
             let style = if rebase { "rebase" } else { "merge" };
             let url = format!(
                 "{root}/repos/{}/pulls/{pr_number}/update?style={style}",
@@ -302,6 +255,9 @@ impl ForgeService {
         repo: &ResolvedRepo,
         pr_number: u64,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            return Ok(json!({ "files": adapter.files(pr_number)? }));
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::get_pr_files(
                 self, repo, pr_number,
@@ -331,6 +287,9 @@ impl ForgeService {
         repo: &ResolvedRepo,
         pr_number: u64,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            return Ok(json!({ "diff": adapter.diff(pr_number)? }));
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::get_pr_diff(
                 self, repo, pr_number,
@@ -352,33 +311,21 @@ impl ForgeService {
         repo: &ResolvedRepo,
         pr_number: u64,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            return adapter.details(pr_number);
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::get_pr_details(
                 self, repo, pr_number,
             );
         }
         let root = self.api_root(repo);
-        let url = match repo.forge {
-            ForgeKind::GitLab => format!(
-                "{root}/projects/{}/merge_requests/{pr_number}",
-                url_encode(&repo.repository)
-            ),
-            _ => format!("{root}/repos/{}/pulls/{pr_number}", repo.repository),
-        };
+        let url = format!("{root}/repos/{}/pulls/{pr_number}", repo.repository);
         let raw = self.http_json(repo, "GET", &url, None)?;
         let title = raw["title"].as_str().unwrap_or_default();
-        let body = raw["description"]
-            .as_str()
-            .or_else(|| raw["body"].as_str())
-            .unwrap_or_default();
-        let base_branch = raw["target_branch"]
-            .as_str()
-            .or_else(|| raw["base"]["ref"].as_str())
-            .unwrap_or("main");
-        let head_branch = raw["source_branch"]
-            .as_str()
-            .or_else(|| raw["head"]["ref"].as_str())
-            .unwrap_or("");
+        let body = raw["body"].as_str().unwrap_or_default();
+        let base_branch = raw["base"]["ref"].as_str().unwrap_or("main");
+        let head_branch = raw["head"]["ref"].as_str().unwrap_or("");
         Ok(json!({
             "details": {
                 "source": repo.to_repository_json(),
@@ -403,6 +350,15 @@ impl ForgeService {
         repo: &ResolvedRepo,
         pr_number: u64,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            let threads = adapter.threads(pr_number)?;
+            let comments: Vec<Value> = threads
+                .iter()
+                .flat_map(|thread| review::rows(&thread["comments"]))
+                .cloned()
+                .collect();
+            return Ok(json!({ "threads": threads, "comments": comments }));
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::get_pr_review_threads(
                 self, repo, pr_number,
@@ -417,22 +373,19 @@ impl ForgeService {
         pr_number: u64,
         body: &str,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            return adapter.comment(pr_number, body);
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::post_pr_comment(
                 self, repo, pr_number, body,
             );
         }
         let root = self.api_root(repo);
-        let url = match repo.forge {
-            ForgeKind::GitLab => format!(
-                "{root}/projects/{}/merge_requests/{pr_number}/notes",
-                url_encode(&repo.repository)
-            ),
-            _ => format!(
-                "{root}/repos/{}/issues/{pr_number}/comments",
-                repo.repository
-            ),
-        };
+        let url = format!(
+            "{root}/repos/{}/issues/{pr_number}/comments",
+            repo.repository
+        );
         let created = self.http_json(repo, "POST", &url, Some(&json!({ "body": body })))?;
         Ok(json!({
             "id": created["id"].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "0".to_owned()),
@@ -449,6 +402,10 @@ impl ForgeService {
         decision: &str,
         body: &str,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            adapter.review(pr_number, decision, body)?;
+            return Ok(Value::Null);
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::submit_pr_review(
                 self, repo, pr_number, decision, body,
@@ -470,13 +427,6 @@ impl ForgeService {
                     Some(&json!({ "event": event, "body": body })),
                 )?;
             }
-            ForgeKind::GitLab if decision == "approve" => {
-                let url = format!(
-                    "{root}/projects/{}/merge_requests/{pr_number}/approve",
-                    url_encode(&repo.repository)
-                );
-                self.http_json(repo, "POST", &url, None)?;
-            }
             _ => {
                 self.api_post_pr_comment(repo, pr_number, body)?;
             }
@@ -490,30 +440,28 @@ impl ForgeService {
         pr_number: u64,
         params: &Value,
     ) -> Result<Value, String> {
+        if let Some(adapter) = self.review_adapter(repo) {
+            adapter.edit(
+                pr_number,
+                params["title"].as_str(),
+                params["body"].as_str(),
+                params["baseBranch"].as_str(),
+            )?;
+            return Ok(Value::Null);
+        }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             return crate::native_supervisor::forges_bitbucket_azure::edit_pr(
                 self, repo, pr_number, params,
             );
         }
         let root = self.api_root(repo);
-        let url = match repo.forge {
-            ForgeKind::GitLab => format!(
-                "{root}/projects/{}/merge_requests/{pr_number}",
-                url_encode(&repo.repository)
-            ),
-            _ => format!("{root}/repos/{}/pulls/{pr_number}", repo.repository),
-        };
+        let url = format!("{root}/repos/{}/pulls/{pr_number}", repo.repository);
         let mut body = Map::new();
         if let Some(title) = params["title"].as_str() {
             body.insert("title".into(), json!(title));
         }
         if let Some(desc) = params["body"].as_str() {
-            let key = if repo.forge == ForgeKind::GitLab {
-                "description"
-            } else {
-                "body"
-            };
-            body.insert(key.into(), json!(desc));
+            body.insert("body".into(), json!(desc));
         }
         self.http_json(repo, "PATCH", &url, Some(&Value::Object(body)))?;
         Ok(Value::Null)

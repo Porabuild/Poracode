@@ -50,7 +50,7 @@ impl MockReply {
     }
 }
 
-/// Answers one request per connection with the queued replies, in order.
+/// Answers one request per connection.
 pub(in crate::native_supervisor) struct MockHttpServer {
     pub(in crate::native_supervisor) base_url: String,
     addr: std::net::SocketAddr,
@@ -70,6 +70,15 @@ impl MockHttpServer {
     }
 
     pub(in crate::native_supervisor) fn start_replies(replies: Vec<MockReply>) -> Self {
+        let mut queue: VecDeque<MockReply> = replies.into_iter().collect();
+        Self::start_routed(move |_| queue.pop_front())
+    }
+
+    /// Answers each request by what it asks for, for reads that run at once.
+    /// `None` closes the connection.
+    pub(in crate::native_supervisor) fn start_routed(
+        mut answer: impl FnMut(&RecordedRequest) -> Option<MockReply> + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
         let addr = listener.local_addr().expect("addr");
         let base_url = format!("http://{addr}");
@@ -78,10 +87,9 @@ impl MockHttpServer {
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let recorded_clone = Arc::clone(&recorded);
         let base = base_url.clone();
-        let mut queue: VecDeque<MockReply> = replies.into_iter().collect();
 
         let handle = thread::spawn(move || {
-            while let Some(reply) = queue.pop_front() {
+            loop {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
@@ -128,12 +136,16 @@ impl MockHttpServer {
                 let target = parts.next().unwrap_or("").to_owned();
                 let body = String::from_utf8_lossy(&buf[end..buf.len().min(end + content_length)])
                     .into_owned();
-                recorded_clone.lock().unwrap().push(RecordedRequest {
+                let request = RecordedRequest {
                     method,
                     target,
                     head: head.to_ascii_lowercase(),
                     body,
-                });
+                };
+                recorded_clone.lock().unwrap().push(request.clone());
+                let Some(reply) = answer(&request) else {
+                    continue;
+                };
 
                 let mut resp = format!(
                     "HTTP/1.1 {} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",

@@ -70,10 +70,9 @@ impl ForgeKind {
                 "stacks": true,
                 "stackActions": true,
             }),
-            // Only what this host's adapter performs. An automatic fix needs the
-            // checks, conflicts and reviews that some adapters cannot read.
             Self::GitLab => json!({
                 "viewedFiles": "host",
+                "commentEditing": ["conversation", "inline"],
                 "mergeMethods": ["merge", "squash"],
                 "reviewDecisions": ["approve", "comment"],
                 "draft": true,
@@ -81,13 +80,21 @@ impl ForgeKind {
                 "updateBranch": false,
                 "rebaseBranch": true,
                 "edit": true,
-                "checks": false,
-                "reviewThreads": false,
+                "checks": true,
+                "reviewThreads": true,
                 "expectedHeadMerge": true,
-                "autoMerge": false,
-                "autoFix": false,
+                "autoMerge": true,
+                "autoFix": auto_fix,
                 "adminMerge": false,
+                "labels": true,
+                "reviewRequests": true,
+                "convertToDraft": true,
+                "commitDiffs": true,
+                "reactions": all_reactions,
+                "reviewDrafts": true,
             }),
+            // Only what this host's adapter performs. An automatic fix needs the
+            // checks, conflicts and reviews that some adapters cannot read.
             Self::Forgejo | Self::Gitea => json!({
                 "viewedFiles": "host",
                 "mergeMethods": all_merges,

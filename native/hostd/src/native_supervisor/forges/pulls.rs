@@ -462,6 +462,18 @@ impl ForgeService {
                 self, &repo, branch,
             );
         }
+        if let Some(adapter) = self.review_adapter(&repo) {
+            let latest = adapter
+                .list("all", Some(branch))?
+                .iter()
+                .filter_map(|summary| summary["pr"]["number"].as_u64())
+                .max();
+            let checks = match latest {
+                Some(number) => adapter.checks(number)?,
+                None => Vec::new(),
+            };
+            return Ok(json!({ "checks": checks }));
+        }
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
         }
@@ -693,13 +705,21 @@ impl ForgeService {
                 expected_body,
             );
         }
-        if repo.forge != ForgeKind::GitHub {
+        let thread = params["threadId"].as_str();
+        let adapter = self.review_adapter(&repo);
+        if adapter.is_some() {
+            let kind = if thread.is_some() {
+                "inline"
+            } else {
+                "conversation"
+            };
+            capability_lists(&repo, "commentEditing", kind)?;
+        } else if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
         }
         let expected_body = params["expectedBody"]
             .as_str()
             .ok_or_else(|| "expectedBody is required".to_owned())?;
-        let thread = params["threadId"].as_str();
         let comments = match thread {
             Some(thread) => self.get_pr_review_comments(params)?["threads"]
                 .as_array()
@@ -729,7 +749,15 @@ impl ForgeService {
                 "This comment changed while you were editing it. Refresh before saving.".to_owned(),
             );
         }
-        self.gh_edit_comment(&repo, comment_id, body, thread.is_some())?;
+        match adapter {
+            Some(adapter) => {
+                let number = params["prNumber"]
+                    .as_u64()
+                    .ok_or_else(|| "prNumber is required".to_owned())?;
+                adapter.edit_comment(number, comment_id, body, expected_body)?;
+            }
+            None => self.gh_edit_comment(&repo, comment_id, body, thread.is_some())?,
+        }
         Ok(Value::Null)
     }
 }

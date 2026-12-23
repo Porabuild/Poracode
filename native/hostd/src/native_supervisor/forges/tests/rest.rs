@@ -1,21 +1,48 @@
 use super::super::mock_http::{MockHttpServer, MockReply};
 use super::*;
 
-/// A project whose origin is `remote`, on a forge that answers with `replies`.
-/// The first reply names the signed-in account.
-struct Project {
-    service: ForgeService,
-    host: MockHttpServer,
+/// A project whose origin is `remote`, on a forge that answers from a local
+/// server.
+pub(super) struct Project {
+    pub(super) service: ForgeService,
+    pub(super) host: MockHttpServer,
     dir: tempfile::TempDir,
 }
 
+/// The account lookup's answer on any host.
+fn account() -> MockReply {
+    MockReply::json(
+        200,
+        &json!({ "username": "me", "login": "me", "handle": "me", "authenticatedUser": { "id": "me" } }),
+    )
+}
+
 impl Project {
+    /// The account lookup comes first, then `replies` in order.
     fn new(remote: &'static str, replies: Vec<MockReply>) -> Self {
-        let account = MockReply::json(
-            200,
-            &json!({ "username": "me", "login": "me", "authenticatedUser": { "id": "me" } }),
-        );
-        let host = MockHttpServer::start_replies(std::iter::once(account).chain(replies).collect());
+        let replies = std::iter::once(account()).chain(replies).collect();
+        Self::on(remote, MockHttpServer::start_replies(replies))
+    }
+
+    /// Answers by request, for reads that run at once.
+    pub(super) fn routed(
+        remote: &'static str,
+        answer: impl Fn(&str, &str) -> Option<MockReply> + Send + 'static,
+    ) -> Self {
+        let host = MockHttpServer::start_routed(move |request| {
+            let target = request.target.as_str();
+            if ["/user", "/auth/principal"].contains(&target) {
+                return Some(account());
+            }
+            Some(
+                answer(&request.method, target)
+                    .unwrap_or_else(|| MockReply::json(404, &json!({ "message": "not found" }))),
+            )
+        });
+        Self::on(remote, host)
+    }
+
+    fn on(remote: &'static str, host: MockHttpServer) -> Self {
         let (mut service, _runtime, dir) = fake(move |_, invocation| {
             let args = invocation.args.join(" ");
             match invocation.program.as_str() {
@@ -29,7 +56,7 @@ impl Project {
         Self { service, host, dir }
     }
 
-    fn call(&self, method: &str, extra: Value) -> Result<Value, String> {
+    pub(super) fn call(&self, method: &str, extra: Value) -> Result<Value, String> {
         let mut payload =
             json!({ "projectLocation": { "kind": "posix", "path": self.dir.path() } });
         payload
@@ -39,14 +66,32 @@ impl Project {
         self.service.dispatch(method, &payload)
     }
 
-    /// The requests after the account lookup, as `METHOD target`.
+    /// The requests but for the account lookup, as `METHOD target`.
     fn requests(&self) -> Vec<String> {
+        self.writes_and_reads()
+            .iter()
+            .map(|request| format!("{} {}", request.0, request.1))
+            .collect()
+    }
+
+    fn writes_and_reads(&self) -> Vec<(String, String, Value)> {
         self.host
             .requests()
-            .iter()
+            .into_iter()
+            // The account lookup.
             .skip(1)
-            .map(|request| format!("{} {}", request.method, request.target))
+            .map(|request| {
+                let body = serde_json::from_str(&request.body).unwrap_or(Value::Null);
+                (request.method, request.target, body)
+            })
             .collect()
+    }
+
+    /// Everything that was not a read, with its JSON body.
+    pub(super) fn writes(&self) -> Vec<(String, String, Value)> {
+        let mut writes = self.writes_and_reads();
+        writes.retain(|(method, _, _)| method != "GET");
+        writes
     }
 }
 

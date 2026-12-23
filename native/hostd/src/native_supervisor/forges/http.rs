@@ -6,7 +6,7 @@ const MAX_REDIRECTS: usize = 3;
 const MAX_PAGES: usize = 100;
 const PAGINATION: &str = "Source host pagination did not complete. Narrow the review query.";
 const OUTSIDE_API: &str = "The source host returned a link outside the selected API.";
-const RESPONSE_INVALID: &str = "The source host returned an invalid response. Update the integration or open the review on its source host.";
+pub(super) const RESPONSE_INVALID: &str = "The source host returned an invalid response. Update the integration or open the review on its source host.";
 
 impl ForgeService {
     pub(in crate::native_supervisor) fn api_root(&self, repo: &ResolvedRepo) -> String {

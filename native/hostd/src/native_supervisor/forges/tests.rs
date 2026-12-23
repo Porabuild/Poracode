@@ -853,7 +853,7 @@ fn gitlab(invocation: &Invocation) -> Result<ToolOutput, RunError> {
             "ok": true,
             "status": 200,
             "headers": {},
-            "bodyBase64": base64::engine::general_purpose::STANDARD.encode(r#"{"username":"me"}"#),
+            "bodyBase64": base64::engine::general_purpose::STANDARD.encode(r#"{"username":"me","sha":"abc123"}"#),
         })
         .to_string()),
         _ => ok("stored-token"),
@@ -873,21 +873,20 @@ fn sent(runtime: &FakeRuntime) -> Vec<Value> {
 fn what_a_host_cannot_do_is_refused_and_not_reported_as_done() {
     let (service, runtime, _dir) = fake(|_, invocation| gitlab(invocation));
     for (method, payload) in [
-        (
-            "forgeSetPrLabels",
-            json!({ "prNumber": 2, "add": ["bug"], "remove": [] }),
-        ),
+        // GitLab has no group reviewers and no such reaction.
         (
             "forgeRequestPrReviewers",
-            json!({ "prNumber": 2, "add": [{ "id": "a" }], "remove": [] }),
+            json!({ "prNumber": 2, "add": [{ "id": "1", "team": true }], "remove": [] }),
         ),
         (
             "forgeSetPrReaction",
-            json!({ "prNumber": 2, "content": "+1", "reacted": true }),
+            json!({ "prNumber": 2, "content": "+100", "reacted": true }),
         ),
-        ("forgeConvertPrToDraft", json!({ "prNumber": 2 })),
-        ("forgeGetPrReviewComments", json!({ "prNumber": 2 })),
-        ("forgeGetPrDiff", json!({ "prNumber": 2 })),
+        ("forgeUpdatePrBranch", json!({ "prNumber": 2 })),
+        (
+            "forgeSetPrAutoMerge",
+            json!({ "prNumber": 2, "enabled": true }),
+        ),
         (
             "forgeMergePr",
             json!({ "prNumber": 2, "method": "merge", "admin": true }),
@@ -1371,6 +1370,8 @@ fn restack_rejects_cross_repository_pr() {
     assert!(err.contains("fork"), "{err}");
 }
 
+/// The GitLab adapter against a local server.
+mod gitlab_api;
 /// Which forge a self-hosted remote is.
 mod logins;
 /// Self-contained REST forges against a local server.

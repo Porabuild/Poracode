@@ -1,3 +1,4 @@
+use super::rest::Project;
 use super::*;
 
 /// What the host sends for these `gh` answers. `forge.test.ts` reads the same
@@ -48,6 +49,7 @@ fn replies_match_the_wire_fixture() {
         "capabilities": capabilities,
         "pullRequests": call("ghListPullRequests", json!({})),
         "workflowRun": call("ghGetWorkflowRun", json!({ "runId": 41 })),
+        "adapters": { "gitlab": adapter_replies(&gitlab_api::project()) },
     });
 
     let expected: Value = serde_json::from_str(EXPECTED).unwrap();
@@ -57,4 +59,30 @@ fn replies_match_the_wire_fixture() {
         "{}",
         serde_json::to_string_pretty(&replies).unwrap()
     );
+}
+
+/// Every kind of review reply one of the REST adapters produces.
+fn adapter_replies(project: &Project) -> Value {
+    let call = |method: &str, extra: Value| {
+        let mut payload = json!({ "prNumber": 7, "branch": "feature" });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        project.call(method, payload).unwrap()
+    };
+    json!({
+        "pullRequests": call("forgeListPullRequests", json!({})),
+        "details": call("forgeGetPrDetails", json!({})),
+        "reviewComments": call("forgeGetPrReviewComments", json!({})),
+        "checks": call("forgeGetPrChecks", json!({})),
+        "files": call("forgeGetPrFiles", json!({})),
+        "labelCandidates": call("forgeListPrLabelCandidates", json!({})),
+        "reviewerCandidates": call("forgeListPrReviewerCandidates", json!({})),
+        "comment": call("forgePostPrComment", json!({ "body": "written" })),
+        "created": call(
+            "forgeCreatePr",
+            json!({ "baseBranch": "main", "title": "New work", "body": "", "isDraft": true }),
+        ),
+    })
 }

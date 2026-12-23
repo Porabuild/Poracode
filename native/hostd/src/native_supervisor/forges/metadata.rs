@@ -3,6 +3,10 @@ use super::*;
 impl ForgeService {
     pub(super) fn list_pr_label_candidates(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
+        if let Some(adapter) = self.review_adapter(&repo) {
+            require_capability(&repo, "labels")?;
+            return adapter.label_candidates();
+        }
         if repo.forge == ForgeKind::AzureDevOps {
             return crate::native_supervisor::forges_bitbucket_azure::list_pr_label_candidates(
                 self, &repo,
@@ -80,7 +84,14 @@ impl ForgeService {
         let remove_set: BTreeSet<String> = remove.iter().cloned().collect();
         let net_add: Vec<String> = add_set.difference(&remove_set).cloned().collect();
         let net_remove: Vec<String> = remove_set.difference(&add_set).cloned().collect();
+        if self.review_adapter(&repo).is_some() {
+            require_capability(&repo, "labels")?;
+        }
         if net_add.is_empty() && net_remove.is_empty() {
+            return Ok(Value::Null);
+        }
+        if let Some(adapter) = self.review_adapter(&repo) {
+            adapter.set_labels(pr_number, &net_add, &net_remove)?;
             return Ok(Value::Null);
         }
         if repo.forge == ForgeKind::AzureDevOps {
@@ -121,6 +132,17 @@ impl ForgeService {
             return crate::native_supervisor::forges_bitbucket_azure::list_pr_reviewer_candidates(
                 self, &repo, pr_number, query,
             );
+        }
+        if let Some(adapter) = self.review_adapter(&repo) {
+            require_capability(&repo, "reviewRequests")?;
+            let query = params["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|query| !query.is_empty());
+            let number = params["prNumber"]
+                .as_u64()
+                .ok_or_else(|| "prNumber is required".to_owned())?;
+            return adapter.reviewer_candidates(number, query);
         }
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
@@ -169,6 +191,14 @@ impl ForgeService {
             return crate::native_supervisor::forges_bitbucket_azure::request_pr_reviewers(
                 self, &repo, pr_number, params,
             );
+        }
+        if let Some(adapter) = self.review_adapter(&repo) {
+            require_capability(&repo, "reviewRequests")?;
+            let (add, remove) = net_reviewers(params);
+            if !add.is_empty() || !remove.is_empty() {
+                adapter.request_reviewers(pr_number, &add, &remove)?;
+            }
+            return Ok(Value::Null);
         }
         let add: Vec<String> = params["add"]
             .as_array()
@@ -224,6 +254,22 @@ impl ForgeService {
             );
         }
         require_capability(&repo, "commitDiffs")?;
+        if let Some(adapter) = self.review_adapter(&repo) {
+            let number = params["prNumber"]
+                .as_u64()
+                .ok_or_else(|| "prNumber is required".to_owned())?;
+            // Only commits the review lists, as below.
+            let listed = adapter.details(number)?;
+            let wanted = commit.to_ascii_lowercase();
+            let mut matches = review::rows(&listed["details"]["commits"])
+                .iter()
+                .filter_map(|commit| commit["oid"].as_str())
+                .filter(|oid| oid.to_ascii_lowercase().starts_with(&wanted));
+            let (Some(commit), None) = (matches.next(), matches.next()) else {
+                return Err("This commit is not part of the pull request.".to_owned());
+            };
+            return Ok(json!({ "diff": adapter.commit_diff(number, commit)? }));
+        }
         // Only commits the review lists: another SHA could reach history it never showed.
         let number = params["prNumber"]
             .as_u64()
@@ -268,7 +314,7 @@ impl ForgeService {
                 repo.forge.as_str()
             ));
         }
-        if repo.forge != ForgeKind::GitHub {
+        if repo.forge != ForgeKind::GitHub && self.review_adapter(&repo).is_none() {
             return Err(unsupported(&repo));
         }
         let pr_number = params["prNumber"]
@@ -280,6 +326,11 @@ impl ForgeService {
         let reacted = params["reacted"]
             .as_bool()
             .ok_or_else(|| "reacted is required".to_owned())?;
+        if let Some(adapter) = self.review_adapter(&repo) {
+            capability_lists(&repo, "reactions", content)?;
+            adapter.react(pr_number, params["subjectId"].as_str(), content, reacted)?;
+            return Ok(Value::Null);
+        }
         self.gh_react(
             &repo,
             pr_number,
@@ -319,6 +370,40 @@ impl ForgeService {
                 expected_head,
                 comments,
             );
+        }
+        if let Some(adapter) = self.review_adapter(&repo) {
+            require_capability(&repo, "reviewDrafts")?;
+            capability_lists(&repo, "reviewDecisions", decision)?;
+            let head = adapter.details(pr_number)?["pr"]["headSha"].take();
+            let Some(head) = head
+                .as_str()
+                .filter(|head| head.eq_ignore_ascii_case(expected_head))
+            else {
+                return Err(review::REVIEW_HEAD_CHANGED.to_owned());
+            };
+            // A range of one line is that line.
+            let comments: Vec<Value> = review::rows(&params["comments"])
+                .iter()
+                .cloned()
+                .map(|mut comment| {
+                    if comment["startLine"].as_u64() >= comment["line"].as_u64()
+                        && let Some(fields) = comment.as_object_mut()
+                    {
+                        fields.remove("startLine");
+                    }
+                    comment
+                })
+                .collect();
+            adapter.submit_draft(
+                pr_number,
+                &review::ReviewDraft {
+                    decision,
+                    body,
+                    head_sha: head,
+                    comments: &comments,
+                },
+            )?;
+            return Ok(Value::Null);
         }
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
@@ -392,4 +477,23 @@ impl ForgeService {
     }
 
     // ── Non-GitHub REST Forge API helpers ──────────────────────────────
+}
+
+/// The reviewers to add and remove; one named in both lists stays as it is.
+fn net_reviewers(params: &Value) -> (Vec<Value>, Vec<Value>) {
+    let key = |reviewer: &Value| (reviewer["team"] == true, reviewer["id"].to_string());
+    let side = |name: &str| {
+        review::rows(&params[name])
+            .iter()
+            .map(|reviewer| (key(reviewer), reviewer.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (add, remove) = (side("add"), side("remove"));
+    let only = |of: &BTreeMap<(bool, String), Value>, not: &BTreeMap<(bool, String), Value>| {
+        of.iter()
+            .filter(|(key, _)| !not.contains_key(key))
+            .map(|(_, reviewer)| reviewer.clone())
+            .collect()
+    };
+    (only(&add, &remove), only(&remove, &add))
 }
