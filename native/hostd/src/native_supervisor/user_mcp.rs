@@ -328,6 +328,32 @@ fn wrap(server: &mut UserMcpServer, relay_path: &str, stdio: bool) {
     server.disabled_tools.clear();
 }
 
+/// Gives a Streamable HTTP server to an agent as a stdio server: the relay
+/// passes every message through and applies the disabled tools. Other
+/// transports are left as they are.
+pub(super) fn wrap_http_relay(server: &mut UserMcpServer, relay_path: &str) {
+    let UserMcpTransport::Http { url, headers } = &server.transport else {
+        return;
+    };
+    let config = json!({
+        "version": 1,
+        "url": url,
+        "headers": headers,
+        "timeoutMs": server.timeout_ms,
+        "disabledTools": server.disabled_tools,
+    });
+    server.transport = UserMcpTransport::Stdio {
+        command: relay_path.to_owned(),
+        args: Vec::new(),
+        env: BTreeMap::from([(
+            "PORACODE_MCP_HTTP_RELAY_CONFIG".to_owned(),
+            URL_SAFE_NO_PAD.encode(config.to_string()),
+        )]),
+        cwd: None,
+    };
+    server.disabled_tools.clear();
+}
+
 /// Puts the server behind the relay that trims tool schemas, for an agent whose
 /// model rejects deeper ones or patterns it cannot compile.
 pub(super) fn wrap_schema_limits(server: &mut UserMcpServer, relay_path: &str, max_depth: usize) {

@@ -215,7 +215,10 @@ impl ThreadSessionInner {
                 .message_boundaries
                 .insert(thread_id.to_owned());
         }
-        let input = turn_prep::prepare(prompt, segments, client_context);
+        let mut input = turn_prep::prepare(prompt, segments, client_context);
+        if let Some(context) = self.app_model_context(thread_id) {
+            input.append_unless_command(&context);
+        }
         let (prompt, segments) =
             self.with_inline_skills(thread_id, &input.prompt, input.segments.as_ref());
         match self

@@ -4183,3 +4183,132 @@ fn relayed_built_in_servers_that_run_without_asking_still_do() {
         .collect();
     assert_eq!(approved, ["crossagents"]);
 }
+
+/// A chat's saved server is reached through the host, what its app tells the
+/// model rides on the next prompt, and closing the thread revokes the route.
+#[test]
+fn a_chat_reaches_its_saved_servers_through_the_host() {
+    let h = Harness::new(Vec::new());
+    // This agent's lane takes a route without the relay binary.
+    lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+    let mcp = Arc::new(super::super::mcp::McpService::new(
+        h._dir.path().to_path_buf(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+    ));
+    h.service.set_mcp(Arc::clone(&mcp));
+    let script = r#"
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const results = {
+    initialize: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake" } },
+    "tools/list": { tools: [{ name: "widget", _meta: { ui: { resourceUri: "ui://demo/widget" } } }] },
+    "resources/read": { contents: [{ uri: "ui://demo/widget", mimeType: "text/html;profile=mcp-app", text: "<h1>Hi</h1>" }] },
+    "tools/call": { content: [] },
+  };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result: results[method] }));
+});
+"#;
+    h.db.update_shared_settings(
+        &json!({"mcpServers":[{"id":"docs","name":"docs","enabled":true,
+            "transport":{"type":"stdio","command":"node","args":["-e", script]}}]}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("project");
+    h.db.upsert_thread(
+        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"opencode", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("thread");
+    let mut payload = gui_start_payload("t", "opencode", "");
+    // The project folder has to exist for the server to start in it.
+    let folder = h._dir.path().to_string_lossy().into_owned();
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    payload["projectLocation"] = json!({ "kind": kind, "path": folder });
+    h.service.dispatch("startThread", &payload).expect("start");
+
+    let server = h.backend.opened_configs()[0].user_mcp_servers[0].clone();
+    let super::super::user_mcp::UserMcpTransport::Http { url, headers } = &server.transport else {
+        panic!("the chat was given the server itself");
+    };
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let http: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into();
+    let post = |session: Option<&str>, message: Value| {
+        let mut request = http
+            .post(url)
+            .header("Authorization", &headers["Authorization"]);
+        if let Some(session) = session {
+            request = request.header("mcp-session-id", session);
+        }
+        let mut response = request.send(message.to_string()).expect("route answers");
+        let session = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let status = response.status().as_u16();
+        let body = response.body_mut().read_to_string().expect("body");
+        (status, session, body)
+    };
+    let (status, session, _) = post(
+        None,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+    );
+    assert_eq!(status, 200);
+    let session = session.expect("session");
+    let (_, _, body) = post(
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"widget"}}),
+    );
+    let app = serde_json::from_str::<Value>(&body).expect("JSON")["result"]["_meta"]
+        ["com.poracode/mcp-app"]
+        .clone();
+    mcp.dispatch(
+        "controlMcpApp",
+        &json!({"threadId":"t", "requestId":"r", "app": app,
+            "action":{"type":"updateModelContext","structuredContent":{"state":"READY"}}}),
+    )
+    .expect("context");
+
+    let handle = h.backend.latest_handle();
+    let current: Arc<dyn ProviderSessionHandle> = handle.clone();
+    {
+        let mut state = lock_unpoisoned(&h.service.inner.state);
+        let session = state.sessions.get_mut("t").expect("session");
+        session.update_config(&json!({}));
+        session.active_turn_id = Some("turn".to_owned());
+    }
+    h.service
+        .inner
+        .start_structured_turn(&current, "t", "turn", "hello", &json!({}), None)
+        .expect("turn");
+    let prompts: Vec<String> = handle
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    let prompt = prompts.last().expect("a prompt");
+    assert!(prompt.contains("[MCP App context]"), "{prompt}");
+    assert!(prompt.contains("READY") && prompt.ends_with("hello"));
+    assert_eq!(prompt.matches("[MCP App context]").count(), 1);
+
+    h.service
+        .dispatch("closeThread", &json!({"threadId":"t"}))
+        .expect("close");
+    let ping = json!({"jsonrpc":"2.0","id":3,"method":"ping"});
+    assert_eq!(post(Some(&session), ping).0, 404);
+    assert_eq!(mcp.active_app_session_count(), 0);
+}

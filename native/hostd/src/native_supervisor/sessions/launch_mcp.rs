@@ -1,5 +1,6 @@
 //! MCP servers for one launch.
 
+use super::super::mcp::{AppRouteLease, RouteClient, RoutePlace};
 use super::super::providers::{HookCommand, TerminalAttach, WslMcp, terminal_provider};
 use super::super::wsl_launch::WslTarget;
 use super::*;
@@ -73,6 +74,25 @@ pub(super) fn takes_stdio_at_open(lane: RuntimeLane) -> bool {
     )
 }
 
+/// Protocols whose agent keeps one connection per server for every thread of a
+/// folder, in a terminal too, so those threads share its MCP routes.
+pub(super) fn shares_mcp_connections(lane: RuntimeLane) -> bool {
+    lane == RuntimeLane::OpenCodeHttpSse
+}
+
+/// How an agent of `lane` takes a route. One with its own connections gets a
+/// stdio relay, which every agent accepts; inside a distribution
+/// `relay_into_wsl` provides it. `None` when the relay it needs is missing.
+pub(super) fn route_client(lane: RuntimeLane, in_distro: bool) -> Option<RouteClient> {
+    let shared = shares_mcp_connections(lane);
+    let relay = if shared || in_distro {
+        None
+    } else {
+        Some(super::super::mcp::launch_relay_path().ok()?)
+    };
+    Some(RouteClient { shared, relay })
+}
+
 #[derive(Default)]
 pub(super) struct LaunchMcp {
     pub(super) access: Option<ComputerUseSessionAccess>,
@@ -81,6 +101,8 @@ pub(super) struct LaunchMcp {
     pub(super) browser_access: Vec<(&'static str, super::super::browser_mcp::BrowserAccess)>,
     pub(super) builtins: Vec<McpServer>,
     pub(super) users: Vec<super::super::user_mcp::UserMcpServer>,
+    /// The loopback routes of the saved servers, held while the session lives.
+    pub(super) app_routes: Option<AppRouteLease>,
     /// Relay configurations, which live as long as the session.
     pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
     /// Why the session starts without servers it asked for.
@@ -147,6 +169,7 @@ pub(super) struct TerminalMcpLaunch {
     /// The servers, for a provider whose `prepare` registers them itself.
     pub(super) builtins: Vec<McpServer>,
     pub(super) users: Vec<super::super::user_mcp::UserMcpServer>,
+    pub(super) app_routes: Option<AppRouteLease>,
     /// Status hooks are part of this launch.
     pub(super) hooked: bool,
 }
@@ -169,6 +192,7 @@ impl TerminalMcpLaunch {
             browser_access: mcp.browser_access,
             // A prepared session's relay configurations, too.
             files: mcp.files,
+            app_routes: mcp.app_routes,
             ..Self::default()
         };
         if let Some(connect) = terminal_provider(provider).and_then(|terminal| terminal.attach) {
@@ -209,6 +233,33 @@ pub(super) fn locked_secret_warning(surface: &str, servers: &[String]) -> String
 }
 
 impl ThreadSessionInner {
+    /// Puts the launch's saved servers behind the host's loopback routes, so a
+    /// tool result can show an app.
+    pub(super) fn route_apps(
+        &self,
+        mcp: &mut LaunchMcp,
+        thread_id: &str,
+        lane: RuntimeLane,
+        place: RoutePlace,
+    ) {
+        let Some(service) = lock_unpoisoned(&self.mcp).clone() else {
+            return;
+        };
+        let Some(client) = route_client(lane, place.wsl_distro.is_some()) else {
+            return;
+        };
+        let lease = service.app_routes().lease(thread_id, place, client);
+        lease.share().sync(&mut mcp.users);
+        mcp.app_routes = Some(lease);
+    }
+
+    /// The state the thread's MCP apps last asked the model to know.
+    pub(super) fn app_model_context(&self, thread_id: &str) -> Option<String> {
+        lock_unpoisoned(&self.mcp)
+            .clone()?
+            .app_model_context(thread_id)
+    }
+
     /// The thread's saved servers by name, for a session that can be given none.
     pub(super) fn saved_mcp_names(
         &self,

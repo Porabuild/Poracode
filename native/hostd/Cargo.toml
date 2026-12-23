@@ -62,6 +62,7 @@ poracode-custody = { path = "../crates/poracode-custody" }
 poracode-framing = { path = "../crates/poracode-framing" }
 poracode-hello = { path = "../crates/poracode-hello" }
 poracode-hostdb-writer = { path = "../hostdb-writer" }
+poracode-mcp-relay = { path = "../mcp-relay" }
 poracode-paths = { path = "../crates/poracode-paths" }
 poracode-supervisor = { path = "../crates/poracode-supervisor" }
 notify = "=9.0.0"
