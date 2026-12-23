@@ -1,4 +1,5 @@
 import type { RuntimeEvent } from "@/shared/contracts";
+import { attachErrorDetails, msg } from "@/shared/messages";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -409,6 +410,52 @@ describe("createProductionSidecarDriver", () => {
         agentSettings: { chromeIntegration: false, scrollSpeed: "3" },
       }),
     );
+    harness.close();
+    await harness.loop;
+  });
+
+  it("runs a provider session action and explains a failed one", async () => {
+    const invokeSessionAction = vi
+      .fn<NonNullable<StructuredSessionHandle["invokeSessionAction"]>>()
+      .mockResolvedValueOnce({ output: "done" })
+      .mockRejectedValueOnce(new Error("task is gone"));
+    const fake = makeFakeHandle({ invokeSessionAction });
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    const invoke = (rpcId: string) =>
+      harness.send({
+        type: "invoke_session_action",
+        rpcId,
+        sessionId: "s",
+        actionId: "background-task.output.v1",
+        payload: { taskId: "task" },
+      });
+    invoke("one");
+    await expect(harness.nextEvent()).resolves.toEqual({
+      type: "rpc_result",
+      rpcId: "one",
+      sessionId: "s",
+      ok: true,
+      result: { output: "done" },
+    });
+    expect(invokeSessionAction).toHaveBeenCalledWith("background-task.output.v1", {
+      taskId: "task",
+    });
+    invoke("two");
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      rpcId: "two",
+      ok: false,
+      error: attachErrorDetails(msg("thread.sessionActionFailed"), "task is gone"),
+    });
     harness.close();
     await harness.loop;
   });

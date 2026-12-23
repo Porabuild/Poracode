@@ -2978,6 +2978,68 @@ done
     executor.clean_shutdown();
 }
 
+/// A sidecar session against a Node script that answers hello and
+/// `start_session`, then handles each later frame with `on_frame`.
+fn scripted_sidecar_session(
+    dir: &TempDir,
+    on_frame: &str,
+    sink: Arc<dyn ProviderEventSink>,
+) -> (Arc<SidecarManager>, Arc<dyn ProviderSessionHandle>) {
+    let script = dir.path().join("fake-sidecar.cjs");
+    std::fs::write(
+        &script,
+        format!(
+            r#"const send = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+require("node:readline").createInterface({{ input: process.stdin }}).on("line", (line) => {{
+  const frame = JSON.parse(line);
+  if (frame.type === "hello") return send({{ type: "hello", protocolVersion: 6, sidecarVersion: "test" }});
+  if (frame.type === "start_session") return send({{ type: "session_started", sessionId: frame.sessionId }});
+  if (frame.type === "shutdown") process.exit(0);
+  {on_frame}
+}});"#
+        ),
+    )
+    .expect("write fake sidecar");
+    let manager = Arc::new(SidecarManager::new(
+        crate::native_supervisor::sidecar_host::SidecarHostConfig::new()
+            .with_script_path(&script)
+            .with_node_executable("node"),
+    ));
+    let config =
+        ProviderSessionConfig::new("claude", "thread-1", dir.path().to_string_lossy().as_ref());
+    let session = open_sidecar_session(&manager, &config, sink).expect("open sidecar session");
+    (manager, session)
+}
+
+struct IgnoreEvents;
+
+impl ProviderEventSink for IgnoreEvents {
+    fn on_runtime_event(&self, _: Value) {}
+}
+
+#[test]
+fn sidecar_sessions_run_provider_session_actions() {
+    let dir = TempDir::new().expect("tempdir");
+    let (manager, session) = scripted_sidecar_session(
+        &dir,
+        r#"if (frame.type !== "invoke_session_action") return;
+  const ok = frame.payload.taskId === "live";
+  send({ type: "rpc_result", rpcId: frame.rpcId, ok,
+    ...(ok ? { result: { action: frame.actionId } } : { error: "task is gone" }) });"#,
+        Arc::new(IgnoreEvents),
+    );
+    assert_eq!(
+        session.invoke_session_action("background-task.stop.v1", &json!({"taskId":"live"})),
+        Ok(json!({"action":"background-task.stop.v1"}))
+    );
+    assert_eq!(
+        session.invoke_session_action("background-task.stop.v1", &json!({"taskId":"old"})),
+        Err("task is gone".to_owned())
+    );
+    session.close().expect("close");
+    manager.clean_shutdown();
+}
+
 #[cfg(unix)]
 #[test]
 fn node_sidecar_lane_bridges_sidecar_events() {

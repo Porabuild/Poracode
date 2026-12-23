@@ -670,6 +670,21 @@ impl SidecarManager {
         })
     }
 
+    /// Run a provider session action on a live sidecar session.
+    pub fn invoke_session_action(
+        &self,
+        session_id: &str,
+        action_id: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        self.call_session_rpc(session_id, |rpc_id| SidecarRequest::InvokeSessionAction {
+            rpc_id,
+            session_id: session_id.to_owned(),
+            action_id: action_id.to_owned(),
+            payload,
+        })
+    }
+
     /// End a registered session and start the idle timeout countdown if it was
     /// the last live session.
     pub fn end_session(&self, session_id: &str) -> Result<(), String> {

@@ -324,6 +324,14 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
             .map(|_| ())
     }
 
+    fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar
+            .invoke_session_action(&self.session_id, action_id, payload.clone())
+    }
+
     fn close(&self) -> Result<(), String> {
         if self.closed.swap(true, Ordering::AcqRel) {
             return Ok(());

@@ -30,8 +30,8 @@ use serde_json::Value;
 
 /// Version of the request/event contract in this module; keep equal to the
 /// TypeScript `SIDECAR_PROTOCOL_VERSION`. Version 6 adds the provider's saved
-/// agent settings to `start_session`; a version 5 sidecar would start the
-/// session with defaults instead.
+/// agent settings to `start_session` and `invoke_session_action`; a version 5
+/// sidecar would start the session with defaults and refuse the request.
 pub const SIDECAR_PROTOCOL_VERSION: u32 = 6;
 
 /// A validated WSL location for a provider launched inside a distribution.
@@ -227,6 +227,17 @@ pub enum SidecarRequest {
         /// Previously captured provider revert anchor.
         anchor: Value,
     },
+    /// Run one of the provider's session actions.
+    InvokeSessionAction {
+        /// Host-assigned RPC correlation id echoed in `rpc_result`.
+        rpc_id: String,
+        /// Session that owns the action.
+        session_id: String,
+        /// Provider action id, as the provider advertised it.
+        action_id: String,
+        /// The advertised action's payload.
+        payload: Value,
+    },
     /// Ask the sidecar to exit after it settles its sessions.
     Shutdown,
 }
@@ -244,6 +255,7 @@ impl fmt::Debug for SidecarRequest {
             Self::Rollback { .. } => "Rollback",
             Self::CreateRevertAnchor { .. } => "CreateRevertAnchor",
             Self::RestoreRevertAnchor { .. } => "RestoreRevertAnchor",
+            Self::InvokeSessionAction { .. } => "InvokeSessionAction",
             Self::Shutdown => "Shutdown",
         };
         formatter.debug_tuple(kind).field(&"[redacted]").finish()

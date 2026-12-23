@@ -33,7 +33,7 @@ import { runtimeEventLines } from "./runtimeEventFrames";
  * Rust `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text, tool,
  * request and warning events with `runtime_event` carrying any canonical
  * `RuntimeEvent`, so neither side can read the other's version 4 stream.
- * Version 6 adds `start_session.agentSettings`.
+ * Version 6 adds `start_session.agentSettings` and `invoke_session_action`.
  */
 export const SIDECAR_PROTOCOL_VERSION = 6;
 
@@ -195,6 +195,15 @@ export interface SidecarRestoreRevertAnchorRequest {
   readonly anchor: unknown;
 }
 
+/** Run one of the provider's session actions. */
+export interface SidecarInvokeSessionActionRequest {
+  readonly type: "invoke_session_action";
+  readonly rpcId: string;
+  readonly sessionId: string;
+  readonly actionId: string;
+  readonly payload: unknown;
+}
+
 /** Ask the sidecar to exit after it settles its sessions. */
 export interface SidecarShutdownRequest {
   readonly type: "shutdown";
@@ -212,6 +221,7 @@ export type SidecarRequest =
   | SidecarRollbackRequest
   | SidecarCreateRevertAnchorRequest
   | SidecarRestoreRevertAnchorRequest
+  | SidecarInvokeSessionActionRequest
   | SidecarShutdownRequest;
 
 /** First frame after the sidecar is ready to serve sessions. */
@@ -340,6 +350,8 @@ export interface SidecarSessionDriver {
   createRevertAnchor?(request: SidecarCreateRevertAnchorRequest): unknown | Promise<unknown>;
   /** Restore conversation state to a previously captured revert anchor. */
   restoreRevertAnchor?(request: SidecarRestoreRevertAnchorRequest): unknown | Promise<unknown>;
+  /** Run a provider session action and resolve with its result. */
+  invokeSessionAction?(request: SidecarInvokeSessionActionRequest): unknown | Promise<unknown>;
   /** Release every session before the process exits. */
   shutdown?(): void | Promise<void>;
 }
@@ -1225,6 +1237,32 @@ export async function runSidecarLoop(
     });
   };
 
+  const handleInvokeSessionAction = (frame: FrameRecord): void => {
+    const actionId = requiredString(frame, "actionId");
+    if (!actionId || !isRecord(frame.payload)) {
+      const rpcId = requiredString(frame, "rpcId");
+      failInvalidFrame(frame, "invoke_session_action requires actionId and a payload object");
+      if (rpcId) {
+        emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
+          error: "invoke_session_action requires actionId and a payload object",
+        });
+      }
+      return;
+    }
+    runSessionRpc(frame, "invoke_session_action", async (_session, sessionId) => {
+      if (!driver.invokeSessionAction) {
+        throw new Error("Sidecar driver does not support invoke_session_action");
+      }
+      return driver.invokeSessionAction({
+        type: "invoke_session_action",
+        rpcId: String(frame.rpcId),
+        sessionId,
+        actionId,
+        payload: frame.payload,
+      });
+    });
+  };
+
   const handleFrame = (line: string): void => {
     let parsed: unknown;
     try {
@@ -1276,6 +1314,9 @@ export async function runSidecarLoop(
         return;
       case "restore_revert_anchor":
         handleRestoreRevertAnchor(parsed);
+        return;
+      case "invoke_session_action":
+        handleInvokeSessionAction(parsed);
         return;
       case "shutdown":
         stopReason = "shutdown";

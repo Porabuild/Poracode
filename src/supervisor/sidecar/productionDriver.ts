@@ -9,6 +9,7 @@ import {
   type SidecarEndSessionRequest,
   type SidecarCreateRevertAnchorRequest,
   type SidecarEvent,
+  type SidecarInvokeSessionActionRequest,
   type SidecarResolveServerRequest,
   type SidecarRestoreRevertAnchorRequest,
   type SidecarRollbackRequest,
@@ -27,6 +28,7 @@ import type {
   ThreadConfig,
   ThreadServerRequestId,
 } from "@/shared/contracts";
+import { attachErrorDetails, msg } from "@/shared/messages";
 import { parseWslUncPath, toWslUncPath } from "@/shared/wsl";
 import type { CreateStructuredSessionInput, StructuredSessionHandle } from "../agents/base";
 import {
@@ -651,6 +653,25 @@ export function createProductionSidecarDriver(
         request.anchor as ProviderRevertAnchor,
         session.config,
       );
+    },
+
+    async invokeSessionAction(request: SidecarInvokeSessionActionRequest): Promise<unknown> {
+      const session = sessions.get(request.sessionId);
+      const handle = session && !session.disposed ? session.handle : null;
+      if (!handle?.invokeSessionAction) {
+        throw new Error(msg("thread.sessionActionUnavailable"));
+      }
+      try {
+        return await handle.invokeSessionAction(request.actionId, request.payload);
+      } catch (error) {
+        throw new Error(
+          attachErrorDetails(
+            msg("thread.sessionActionFailed"),
+            error instanceof Error ? error.message : String(error),
+          ),
+          { cause: error },
+        );
+      }
     },
 
     async shutdown(): Promise<void> {
