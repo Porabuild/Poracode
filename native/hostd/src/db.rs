@@ -23,6 +23,7 @@ use crate::events::EventBus;
 use crate::host_memory::MemorySettings;
 use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 
+mod attachments;
 mod fork;
 mod pr_watches;
 mod runtime_usage;
@@ -353,6 +354,8 @@ pub struct EmbeddedDb {
     removals: crate::removals::Removals,
     // Attached once the settings file is open; until then the database copy is read.
     settings: std::sync::OnceLock<Arc<SettingsAuthority>>,
+    // Set once the host owns its attachment folders.
+    attachments: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 impl EmbeddedDb {
@@ -371,6 +374,7 @@ impl EmbeddedDb {
             profile: Mutex::default(),
             unsaved_settlements: Default::default(),
             removals: Default::default(),
+            attachments: std::sync::OnceLock::new(),
             settings: Default::default(),
         })
     }
@@ -697,6 +701,9 @@ impl EmbeddedDb {
         if deleted {
             self.forget_deleted_runtime_evidence(&conn);
         }
+        if op == "experiment_intent" && result.is_ok() {
+            self.reclaim_deleted_attachments(&conn);
+        }
         if deleted || (op == "acknowledge_runtime_gap" && result.is_ok()) {
             self.notice_generation
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -750,6 +757,7 @@ impl EmbeddedDb {
     }
 
     fn forget_deleted_runtime_evidence(&self, conn: &Connection) {
+        self.reclaim_deleted_attachments(conn);
         let mut pending = self
             .pending_states
             .lock()

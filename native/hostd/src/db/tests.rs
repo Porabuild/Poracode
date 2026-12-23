@@ -1821,6 +1821,87 @@ fn a_fork_takes_the_settled_prefix_of_an_idle_chat_with_its_own_files() {
 }
 
 #[test]
+fn deleting_chats_removes_their_attachment_folders() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+    let root = dir.path().join("attachments");
+    let folder = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).expect("folder");
+        std::fs::write(path.join("shot.png"), b"pixels").expect("file");
+        path
+    };
+    let thread = |id: &str, project: &str, forked: &str| {
+        format!(
+            "INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,forked_from,created_at,updated_at)
+               VALUES ('{id}','{project}','t','test','{{}}','inactive','none',{forked},'2026-01-01','2026-01-01');"
+        )
+    };
+    db.lock()
+        .execute_batch(&format!(
+            "INSERT INTO projects(id,name,location_kind,location_path,created_at)
+               VALUES ('p','test','posix','/tmp','2026-01-01'),('q','other','posix','/tmp/q','2026-01-01');
+             {}{}{}{}{}",
+            thread("first-thread-0001", "p", "NULL"),
+            thread("shared-prefix-a", "p", "NULL"),
+            thread("shared-prefix-b", "p", "NULL"),
+            thread("imported-thread-full-id", "q", "NULL"),
+            thread("a-fork-of-something", "q", "'{}'"),
+        ))
+        .expect("seed");
+    let borrowed = folder("gone-source");
+    db.execute_op(
+        "replace_thread_runtime_items",
+        &json!({"threadId":"a-fork-of-something","items":[{"id":"ask","type":"user_message",
+            "state":"completed","streams":{},
+            "payload":{"content":[{"kind":"image","path":borrowed.join("shot.png")}]}}]}),
+    )
+    .expect("items");
+    let orphan = folder("long-deleted");
+    let staged = folder("draft-123");
+    let first = folder("first-thread");
+    let shared = folder("shared-prefi");
+    let imported = folder("imported-thread-full-id");
+    folder(".reclaim-trash-v1/left-over");
+    std::fs::write(root.join("content-addressed"), b"file").expect("file");
+
+    db.manage_attachments(root.clone());
+    assert!(!orphan.exists());
+    for kept in [&borrowed, &staged, &first, &shared, &imported] {
+        assert!(kept.exists(), "{}", kept.display());
+    }
+    assert!(root.join("content-addressed").exists());
+
+    let events = EventBus::new();
+    db.delete_thread("first-thread-0001", &events)
+        .expect("delete");
+    assert!(!first.exists());
+    // Another chat's folder has the same truncated name.
+    db.delete_thread("shared-prefix-a", &events)
+        .expect("delete");
+    assert!(shared.exists());
+    db.execute_op(
+        "delete_thread_reviewed",
+        &json!({"threadId":"shared-prefix-b"}),
+    )
+    .expect("delete");
+    assert!(!shared.exists());
+    db.delete_project("q", &events).expect("delete project");
+    assert!(!imported.exists());
+    assert!(staged.exists());
+
+    let trash = root.join(".reclaim-trash-v1");
+    for _ in 0..200 {
+        if std::fs::read_dir(&trash).expect("trash").next().is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(std::fs::read_dir(&trash).expect("trash").next().is_none());
+    db.clean_shutdown();
+}
+
+#[test]
 fn status_queue_does_not_replay_deleted_thread_on_recreation() {
     let dir = tempfile::tempdir().expect("fixture");
     let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");

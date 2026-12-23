@@ -15,7 +15,7 @@ use poracode_hostd::socket::PrivateClone as _;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
@@ -2367,6 +2367,13 @@ fn upgrade_configuration(options: &ServeOptions) -> Option<String> {
     )
 }
 
+/// A database from elsewhere cannot say which of this root's folders are in use.
+fn manage_attachments(db: &EmbeddedDb, root: &Path, database: &Path) {
+    if database == root.join("state.sqlite") {
+        db.manage_attachments(root.join("attachments"));
+    }
+}
+
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     let root = options
         .root
@@ -2490,6 +2497,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     };
     db.use_settings(Arc::clone(&settings));
+    manage_attachments(&db, &root, &database_path);
     let tls = match resolve_serve_tls_config(&root, &settings, &options) {
         Ok(tls) => tls,
         Err(error) => {
@@ -3781,6 +3789,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         }
     };
     db.use_settings(Arc::clone(&settings));
+    manage_attachments(&db, &root, &database_path);
     let events = Arc::new(EventBus::new());
     if let Err(error) = db.ensure_home_project(&events) {
         eprintln!("poracode-hostd: could not create the Home project: {error}");

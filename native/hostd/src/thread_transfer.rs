@@ -1641,8 +1641,13 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                 let data = pkg
                     .read_part(part_name, MAX_ATTACHMENT_BYTES)
                     .map_err(|e| V3Response::error(400, "thread_transfer_invalid_package", &e))?;
-                let saved = save_transferred_attachment(base_dir, thread_id, file_name, &data)
-                    .map_err(|e| V3Response::error(500, "transfer_failed", &e))?;
+                let saved = crate::managed_upload::save_attachment(
+                    &base_dir.join("attachments"),
+                    thread_id,
+                    file_name,
+                    &data,
+                )
+                .map_err(|e| V3Response::error(500, "transfer_failed", &e.to_string()))?;
                 moved_paths.insert(source_path.to_owned(), saved.to_string_lossy().into_owned());
                 saved_attachments.push(saved);
             }
@@ -2023,52 +2028,6 @@ fn collect_owned_attachments(
         out.push((raw.clone(), fname, real_file));
     }
     Ok(out)
-}
-
-fn save_transferred_attachment(
-    base_dir: &Path,
-    thread_id: &str,
-    file_name: &str,
-    data: &[u8],
-) -> Result<PathBuf, String> {
-    let safe_thread: String = thread_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let safe_name: String = Path::new(file_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("attachment")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(120)
-        .collect();
-    let dir = base_dir.join("attachments").join(safe_thread);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(format!("{}-{safe_name}", Uuid::new_v4()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)
-        .map_err(|e| e.to_string())?;
-    if let Err(error) = f.write_all(data).and_then(|_| f.flush()) {
-        drop(f);
-        let _ = fs::remove_file(&dest);
-        return Err(error.to_string());
-    }
-    Ok(dest)
 }
 
 fn now_ms() -> u128 {
