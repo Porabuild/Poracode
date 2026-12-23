@@ -31,6 +31,11 @@ impl PiDialogs {
         }
     }
 
+    /// Dismisses the dialogs once no Pi process is left to answer.
+    pub(super) fn cancel(&self) {
+        self.broker.cancel_all();
+    }
+
     /// Whether a dialog is waiting for the user.
     pub(super) fn open(&self) -> bool {
         self.open.load(Ordering::Acquire) > 0

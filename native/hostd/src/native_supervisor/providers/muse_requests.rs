@@ -60,6 +60,11 @@ impl MuseRequests {
         }
     }
 
+    /// Dismisses the cards once no Muse process is left to answer.
+    pub(super) fn cancel(&self) {
+        self.broker.cancel_all();
+    }
+
     pub(super) fn set_policy(&self, policy: Option<String>) {
         *lock_unpoisoned(&self.policy) = policy;
     }

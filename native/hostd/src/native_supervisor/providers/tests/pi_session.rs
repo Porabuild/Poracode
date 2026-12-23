@@ -200,3 +200,25 @@ function handle(message) {
     pi.start("two", "/reload");
     assert_eq!(pi.events.turn_ended("two"), "completed");
 }
+
+#[test]
+fn a_dialog_does_not_outlive_the_pi_process() {
+    let pi = pi_host(
+        r#"
+function handle(message) {
+  if (message.type === 'prompt') {
+    accept(message);
+    event('agent_start');
+    event('extension_ui_request', { id: 'd1', method: 'input', title: 'Name?' });
+    setTimeout(() => process.exit(1), 100);
+    return true;
+  }
+}
+"#,
+    );
+    pi.start("one", "hello");
+    let request = pi.events.of_type("request.opened");
+    let resolved = pi.events.of_type("request.resolved");
+    assert_eq!(resolved["requestId"], request["requestId"]);
+    assert_eq!(resolved["outcome"], "cancelled");
+}

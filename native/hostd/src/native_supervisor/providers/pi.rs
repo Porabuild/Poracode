@@ -293,6 +293,7 @@ pub(super) fn open_pi_session(
                     WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => break,
                 }
             }
+            dialogs.cancel();
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),

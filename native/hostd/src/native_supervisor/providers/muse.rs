@@ -628,6 +628,7 @@ pub(super) fn open_muse_session(
                     wake_pipe_worker(&pipe_tx, &pipe_pending);
                 }
             }
+            view.requests.cancel();
             view.items.release_background(&mut mapper);
             mapper.close_open_items(worker_sink.as_ref(), true);
             emit_session_exited_once(

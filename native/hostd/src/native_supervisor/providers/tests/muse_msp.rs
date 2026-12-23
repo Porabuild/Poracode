@@ -583,3 +583,19 @@ fn stop_settles_the_rows_of_the_turn() {
     muse.start("two", "again");
     assert_eq!(muse.events.turn_ended("two"), "completed");
 }
+
+#[test]
+fn an_approval_does_not_outlive_the_muse_process() {
+    let muse = muse_host(
+        &format!(
+            "{APPROVAL}\nsetInterval(() => {{ if (fs.existsSync(__filename + '.die')) process.exit(1); }}, 20);"
+        ),
+        |_| {},
+    );
+    muse.start("one", "hello");
+    let request = muse.events.of_type("request.opened");
+    fs::write(muse.trace.with_extension("die"), "").expect("signal");
+    let resolved = muse.events.of_type("request.resolved");
+    assert_eq!(resolved["requestId"], request["requestId"]);
+    assert_eq!(resolved["outcome"], "cancelled");
+}
