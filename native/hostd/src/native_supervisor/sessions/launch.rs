@@ -432,6 +432,7 @@ impl ThreadSessionService {
                     payload,
                 )
             })
+            .transpose()?
             .flatten();
         drop(settings);
 

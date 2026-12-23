@@ -58,6 +58,7 @@ mod activity;
 mod controlled;
 mod follow_ups;
 mod hook_launch;
+mod inherited_history;
 mod input;
 mod launch;
 mod launch_instructions;

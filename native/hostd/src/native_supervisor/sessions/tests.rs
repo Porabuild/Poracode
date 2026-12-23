@@ -650,6 +650,7 @@ use crate::events::BusMessage;
 
 #[cfg(windows)]
 mod executable_choice;
+mod inherited_history;
 mod one_shot_launch;
 mod opencode_terminal;
 mod profile_launch;
