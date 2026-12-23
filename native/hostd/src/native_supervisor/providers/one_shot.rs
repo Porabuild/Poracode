@@ -86,6 +86,8 @@ pub(crate) struct OneShotRequest {
     pub(crate) kind: String,
     pub(crate) cwd: String,
     pub(crate) selection: OneShotSelection,
+    /// The saved session the prompt is asked of.
+    pub(crate) resume: Option<String>,
     pub(crate) prompt: String,
     pub(crate) lane: OneShotLane,
     pub(crate) profile: ProviderProfile,
@@ -160,6 +162,8 @@ pub(super) struct OneShotProvider {
     pub(super) effort: bool,
     pub(super) fast: bool,
     pub(super) text_only: bool,
+    /// The arguments that reopen a saved session, for a prompt about it.
+    pub(super) resume: Option<fn(&str) -> Vec<String>>,
     /// The agent cannot be held back from a project it starts in.
     pub(super) detached: bool,
     pub(super) run: OneShotRun,
@@ -177,6 +181,7 @@ impl OneShotProvider {
             effort: false,
             fast: false,
             text_only: false,
+            resume: None,
             detached: false,
             run: OneShotRun::Command(build),
         }
@@ -289,6 +294,15 @@ pub(crate) fn run(
     if unsupported {
         return Err("The selected model options are not supported here.".to_owned());
     }
+    let resume = match &request.resume {
+        Some(session) => {
+            let reopen = provider
+                .resume
+                .ok_or_else(|| format!("{label} cannot summarize a saved session"))?;
+            Some(reopen(session))
+        }
+        None => None,
+    };
     let model = match pinned.or(chosen).or(provider.default_model) {
         Some(model) => model,
         None if provider.implicit_model => "",
@@ -300,8 +314,9 @@ pub(crate) fn run(
         &serde_json::Value::Null,
         &request.cwd,
     )?;
+    // A saved session is found from the project it was started in.
     let detached = matches!(lane, OneShotLane::Detached | OneShotLane::TextOnly)
-        || (provider.detached && lane != OneShotLane::ReadOnlyWorkspace);
+        || (provider.detached && resume.is_none() && lane != OneShotLane::ReadOnlyWorkspace);
     let scratch = if detached && wsl.is_none() {
         Some(tempfile::tempdir().map_err(|error| error.to_string())?)
     } else {
@@ -369,6 +384,7 @@ pub(crate) fn run(
     override_env(&mut env, &command.env);
     binary_exec::bypass_proxy_for_loopback(&mut env);
     let mut args = request.profile.args.clone();
+    args.extend(resume.into_iter().flatten());
     args.extend(command.args.iter().cloned());
 
     let prompt_in_args = args.contains(&request.prompt);

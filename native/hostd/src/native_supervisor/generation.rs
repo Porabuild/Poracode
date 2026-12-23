@@ -53,7 +53,8 @@ pub(crate) fn model_run_timeout(method: &str) -> Option<Duration> {
     Some(match method {
         "generateTitle" => TITLE_GEN_TIMEOUT,
         "evaluateScheduleCompletion" => SCHEDULE_EVAL_TIMEOUT,
-        "extractContext" => EXTRACTION_TIMEOUT,
+        // The saved session, then three cuts of the scrollback.
+        "extractContext" => EXTRACTION_TIMEOUT * 4,
         "generateCommitMessage" => COMMIT_MESSAGE_TIMEOUT,
         "generateMemoryText" => MEMORY_GEN_TIMEOUT,
         "generatePrSummary" => PR_SUMMARY_TIMEOUT,
@@ -806,6 +807,7 @@ impl GenerationService {
             kind: kind.to_owned(),
             cwd: target.cwd.to_owned(),
             selection: one_shot_selection(target.selection),
+            resume: None,
             prompt: String::new(),
             lane: target.lane,
             profile,
@@ -1098,43 +1100,58 @@ impl GenerationService {
             flag: Arc::clone(&cancel_flag),
         };
 
-        let scrollback_text = self.read_scrollback_for_extraction(&parsed.thread_id);
-        if scrollback_text.trim().is_empty() {
-            return Err(format!(
+        let unavailable = || {
+            format!(
                 "Cannot extract context from {}: no session resume or scrollback available",
                 parsed.agent_kind
-            ));
+            )
+        };
+        let mut attempts = Vec::new();
+        // The saved session holds more than the terminal shows, so it is asked
+        // first; an agent that cannot reopen one fails over to the scrollback.
+        let session = &parsed.session_ref.provider_session_id;
+        if !session.is_empty() && !session.starts_with('-') {
+            attempts.push(PromptAttempt {
+                resume: Some(session.clone()),
+                ..PromptAttempt::new("session", EXTRACTION_PROMPT.to_owned())
+            });
         }
-
-        let attempts = [100_000usize, 30_000, 10_000]
-            .into_iter()
-            .map(|cap| {
-                let level = match cap {
-                    100_000 => "100k",
-                    30_000 => "30k",
-                    _ => "10k",
-                };
-                PromptAttempt::new(
+        let scrollback_text = self.read_scrollback_for_extraction(&parsed.thread_id);
+        let has_scrollback = !scrollback_text.trim().is_empty();
+        if has_scrollback {
+            for (level, cap) in [("100k", 100_000), ("30k", 30_000), ("10k", 10_000)] {
+                attempts.push(PromptAttempt::new(
                     level,
                     build_scrollback_extraction_prompt(&scrollback_text, cap),
-                )
-            })
-            .collect::<Vec<_>>();
+                ));
+            }
+        }
+        if attempts.is_empty() {
+            return Err(unavailable());
+        }
 
-        let raw = self.run_with_fallback(
-            &OneShotTarget {
-                agent_kind: &parsed.agent_kind,
-                cwd: parsed.project_location.execution_cwd(),
-                selection: parsed.selection.as_ref(),
-                lane: OneShotLane::Project,
-            },
-            attempts,
-            &cancel_flag,
-            EXTRACTION_TIMEOUT,
-        )?;
+        let raw = self
+            .run_with_fallback(
+                &OneShotTarget {
+                    agent_kind: &parsed.agent_kind,
+                    cwd: parsed.project_location.execution_cwd(),
+                    selection: parsed.selection.as_ref(),
+                    lane: OneShotLane::Project,
+                },
+                attempts,
+                &cancel_flag,
+                EXTRACTION_TIMEOUT,
+            )
+            .map_err(|error| {
+                if has_scrollback || cancel_flag.load(Ordering::Acquire) {
+                    error
+                } else {
+                    unavailable()
+                }
+            })?;
         let summary = clean_extraction(&raw);
         if summary.is_empty() {
-            return Err("Context extraction from scrollback returned empty result".to_owned());
+            return Err("Context extraction returned an empty result".to_owned());
         }
 
         let mut out = json!({
@@ -1404,11 +1421,17 @@ fn req_non_empty_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, Strin
 struct PromptAttempt {
     level: &'static str,
     prompt: String,
+    /// The saved session to ask, instead of a fresh run.
+    resume: Option<String>,
 }
 
 impl PromptAttempt {
     fn new(level: &'static str, prompt: String) -> Self {
-        Self { level, prompt }
+        Self {
+            level,
+            prompt,
+            resume: None,
+        }
     }
 }
 
@@ -1429,6 +1452,7 @@ fn run_one_shot_with_fallback(
         }
         let has_next = idx + 1 < attempts.len();
         request.prompt.clone_from(&attempt.prompt);
+        request.resume.clone_from(&attempt.resume);
         match runner.run_one_shot(&request, Arc::clone(cancel_flag), timeout) {
             Ok(output) => return Ok(output),
             Err(err) => {
@@ -2603,6 +2627,7 @@ mod tests {
     struct ScriptedRunner {
         calls: Mutex<Vec<String>>,
         efforts: Mutex<Vec<Option<String>>>,
+        resumes: Mutex<Vec<Option<String>>>,
         handler: ScriptedHandler,
     }
 
@@ -2624,6 +2649,7 @@ mod tests {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
                 efforts: Mutex::new(Vec::new()),
+                resumes: Mutex::new(Vec::new()),
                 handler: Box::new(f),
             })
         }
@@ -2642,6 +2668,7 @@ mod tests {
         ) -> Result<String, String> {
             lock_unpoisoned(&self.calls).push(request.prompt.clone());
             lock_unpoisoned(&self.efforts).push(request.selection.effort.clone());
+            lock_unpoisoned(&self.resumes).push(request.resume.clone());
             (self.handler)(
                 &request.kind,
                 &request.cwd,
@@ -2672,6 +2699,46 @@ mod tests {
             max_concurrent,
         );
         (service, scrollback)
+    }
+
+    #[test]
+    fn a_saved_session_is_summarized_before_its_scrollback() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let answers = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::clone(&answers);
+        let runner = ScriptedRunner::new(move |_, _, _, _, _, _| {
+            // The second and third extractions find their session gone.
+            if matches!(asked.fetch_add(1, Ordering::SeqCst), 1 | 2) {
+                Err("No conversation found".to_owned())
+            } else {
+                Ok("the summary".to_owned())
+            }
+        });
+        let (service, scrollback) = make_test_service(Arc::clone(&runner), temp.path(), 1);
+        let payload = json!({
+            "threadId": "t", "agentKind": "claude",
+            "sessionRef": {"providerSessionId": "s-1"},
+            "projectLocation": {"kind": "posix", "path": "/p"},
+        });
+
+        let resumed = service.handle_extract_context(&payload).expect("resumed");
+        assert_eq!(resumed["summary"], "the summary");
+        assert_eq!(resumed["sourceSessionId"], "s-1");
+        assert_eq!(runner.recorded_prompts(), [EXTRACTION_PROMPT]);
+
+        let lost = service
+            .handle_extract_context(&payload)
+            .expect_err("nothing left");
+        assert!(lost.contains("no session resume or scrollback"), "{lost}");
+        scrollback.append_output("t", "$ cargo test".to_owned(), 12, "i", None, None);
+        let read = service
+            .handle_extract_context(&payload)
+            .expect("scrollback");
+        assert_eq!(read["summary"], "the summary");
+        let resumes = lock_unpoisoned(&runner.resumes).clone();
+        assert_eq!(resumes[0].as_deref(), Some("s-1"));
+        assert_eq!(resumes[2].as_deref(), Some("s-1"));
+        assert_eq!(resumes[3..], [None]);
     }
 
     #[test]

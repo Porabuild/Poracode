@@ -7,6 +7,7 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
     effort: true,
     fast: false,
     text_only: true,
+    resume: None,
     detached: false,
     run: OneShotRun::Server(super::super::opencode::generate_once),
 };

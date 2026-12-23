@@ -5,6 +5,7 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
         model: "auto",
         effort: "",
     }),
+    resume: Some(|session| vec!["--resume".to_owned(), session.to_owned()]),
     ..OneShotProvider::command(Some("auto"), command)
 };
 

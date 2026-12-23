@@ -107,6 +107,7 @@ fn run_every_lane(root: &Path) {
                 kind: "claude".into(),
                 cwd: cwd.clone(),
                 selection: Default::default(),
+                resume: None,
                 prompt: "p".into(),
                 lane: OneShotLane::Project,
                 profile: Default::default(),

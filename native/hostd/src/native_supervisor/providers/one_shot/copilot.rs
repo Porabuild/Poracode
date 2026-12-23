@@ -2,6 +2,7 @@ use super::{OneShotCall, OneShotCommand, OneShotProvider};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
     effort: true,
+    resume: Some(|session| vec![format!("--resume={session}")]),
     ..OneShotProvider::command(Some(""), command)
 };
 

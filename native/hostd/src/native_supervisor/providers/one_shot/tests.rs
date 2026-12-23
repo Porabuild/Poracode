@@ -63,6 +63,28 @@ fn utility_commands_never_bypass_permission_prompts() {
 }
 
 #[test]
+fn saved_sessions_reopen_with_each_agents_own_arguments() {
+    let reopen = |kind: &str| {
+        let resume = provider(kind).expect("provider").resume?;
+        Some(resume("s-1").join(" "))
+    };
+    for kind in ["claude", "gemini", "qoder", "qwen"] {
+        assert_eq!(reopen(kind).as_deref(), Some("--resume s-1"), "{kind}");
+    }
+    assert_eq!(reopen("copilot").as_deref(), Some("--resume=s-1"));
+    assert_eq!(reopen("antigravity").as_deref(), Some("--conversation s-1"));
+    let asked = OneShotRequest {
+        resume: Some("s-1".to_owned()),
+        ..request("codex", OneShotSelection::default())
+    };
+    let error = refusal(&asked, "absent-agent");
+    assert!(
+        error.contains("cannot summarize a saved session"),
+        "{error}"
+    );
+}
+
+#[test]
 fn claude_utility_lanes_restrict_tools_hooks_and_mcp() {
     let args = |lane| build("claude", lane).args.join(" ");
     let read_only = args(OneShotLane::ReadOnlyWorkspace);
@@ -84,6 +106,7 @@ fn request(kind: &str, selection: OneShotSelection) -> OneShotRequest {
         kind: kind.to_owned(),
         cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         selection,
+        resume: None,
         prompt: "a & echo injected".to_owned(),
         lane: OneShotLane::Project,
         profile: ProviderProfile::default(),

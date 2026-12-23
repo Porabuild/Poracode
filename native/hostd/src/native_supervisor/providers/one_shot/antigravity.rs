@@ -4,6 +4,7 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
     implicit_model: true,
     effort: true,
     detached: true,
+    resume: Some(|session| vec!["--conversation".to_owned(), session.to_owned()]),
     ..OneShotProvider::command(None, command)
 };
 

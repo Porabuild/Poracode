@@ -5,6 +5,7 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
         model: "gemini-3.1-flash-lite",
         effort: "",
     }),
+    resume: Some(|session| vec!["--resume".to_owned(), session.to_owned()]),
     ..OneShotProvider::command(Some("gemini-3.8-flash"), command)
 };
 

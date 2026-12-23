@@ -10,6 +10,7 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
     effort: true,
     fast: true,
     text_only: true,
+    resume: Some(|session| vec!["--resume".to_owned(), session.to_owned()]),
     ..OneShotProvider::command(Some("haiku"), command)
 };
 
