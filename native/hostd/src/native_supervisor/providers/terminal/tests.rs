@@ -638,6 +638,8 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
             users: &mut Vec::new(),
             files: &mut files,
             command: provider,
+            cwd: ".",
+            env: &BTreeMap::new(),
             config: &Value::Null,
             hooks: None,
         })
@@ -861,6 +863,8 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
         users: &mut Vec::new(),
         files: &mut files,
         command: "claude",
+        cwd: ".",
+        env: &BTreeMap::new(),
         config: &config,
         hooks: Some(&hooks),
     })
@@ -888,6 +892,8 @@ fn gemini_reads_hooks_and_servers_from_a_private_settings_file() {
         users: &mut Vec::new(),
         files: &mut files,
         command: "gemini",
+        cwd: ".",
+        env: &BTreeMap::new(),
         config: &Value::Null,
         hooks: Some(&hooks),
     })

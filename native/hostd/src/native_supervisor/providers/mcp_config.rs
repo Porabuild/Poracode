@@ -123,6 +123,69 @@ pub(super) fn require_unrestricted_mcp(servers: &[UserMcpServer]) -> Result<(), 
     Ok(())
 }
 
+/// A key no Codex config has. Codex merges a launch's server into its own one of
+/// the same name, and a mix of the two would not start.
+fn codex_alias(server: &UserMcpServer) -> String {
+    let digest = crate::auth::sha256_hex(&json!([server.name, server.id]).to_string());
+    let label: String = server
+        .name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(12)
+        .collect();
+    format!("mcp_servers.poracode_{label}_{}", &digest[..16])
+}
+
+/// Gives a launch's servers the names the user knows: prompts, skills, rows and
+/// permission requests use them. A server Codex has too keeps its alias, and
+/// Codex's own copy is off for this launch. `own` are the names Codex has.
+pub(crate) fn use_codex_names(
+    config: &mut Option<Value>,
+    users: &[UserMcpServer],
+    own: &BTreeSet<String>,
+) {
+    let Some(entries) = config.as_mut().and_then(Value::as_object_mut) else {
+        return;
+    };
+    let names: Vec<(String, String)> = entries
+        .keys()
+        .filter_map(|alias| {
+            let name = match users.iter().find(|server| codex_alias(server) == *alias) {
+                Some(server) => server.settings_name(),
+                None => {
+                    let built_in = alias.strip_prefix("mcp_servers.poracode_")?;
+                    built_in.rsplit_once('_')?.0.to_owned()
+                }
+            };
+            Some((alias.clone(), name))
+        })
+        .collect();
+    for (alias, name) in names {
+        let key = format!("mcp_servers.{name}");
+        if own.contains(&name) {
+            entries.insert(key, json!({"enabled": false}));
+        } else if !entries.contains_key(&key)
+            && let Some(entry) = entries.remove(&alias)
+        {
+            entries.insert(key, entry);
+        }
+    }
+}
+
+/// The servers in Codex's effective configuration, from `config/read`.
+pub(super) fn codex_own_servers(response: &Value) -> Option<BTreeSet<String>> {
+    let config = response["config"].as_object()?;
+    let servers = config
+        .get("mcp_servers")
+        .or_else(|| config.get("mcpServers"));
+    Some(
+        servers
+            .and_then(Value::as_object)
+            .map(|servers| servers.keys().cloned().collect())
+            .unwrap_or_default(),
+    )
+}
+
 pub(crate) fn codex_user_mcp_config(
     servers: &[UserMcpServer],
 ) -> Result<(Option<Value>, BTreeMap<String, String>), String> {
@@ -131,15 +194,7 @@ pub(crate) fn codex_user_mcp_config(
     let mut env = BTreeMap::new();
     let scope = Uuid::new_v4().simple().to_string().to_uppercase();
     for (index, server) in servers.iter().enumerate() {
-        let digest = crate::auth::sha256_hex(&json!([server.name, server.id]).to_string());
-        let digest = &digest[..16];
-        let label: String = server
-            .name
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(12)
-            .collect();
-        let key = format!("mcp_servers.poracode_{label}_{digest}");
+        let key = codex_alias(server);
         let timeout = server.timeout_ms.div_ceil(1000);
         let mut config = json!({"tool_timeout_sec": timeout, "startup_timeout_sec": timeout});
         if server.approval_mode == Some(super::super::user_mcp::McpApprovalMode::Approve) {

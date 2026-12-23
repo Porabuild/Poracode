@@ -292,6 +292,8 @@ mod tests {
                 users: &mut Vec::new(),
                 files: &mut Vec::new(),
                 command: cli.to_str().expect("path"),
+                cwd: ".",
+                env: &BTreeMap::new(),
                 config: &Value::Null,
                 hooks: None,
             })

@@ -1250,7 +1250,7 @@ pub(super) fn open_codex_session(
         )
     };
     let mut launch_files = Vec::new();
-    let (pipe, mcp_servers) = if let Some(target) = &config.wsl {
+    let (pipe, mut mcp_servers) = if let Some(target) = &config.wsl {
         let mut users = config.user_mcp_servers.clone();
         let (mut staged, staged_env) = super::super::wsl_mcp::prepare(
             &target.distro,
@@ -1321,6 +1321,16 @@ pub(super) fn open_codex_session(
     } else {
         None
     };
+
+    // An older app-server cannot say; its servers keep their aliases.
+    if mcp_servers.is_some()
+        && let Some(own) = client
+            .read_config(&cwd)
+            .ok()
+            .and_then(|response| codex_own_servers(&response))
+    {
+        use_codex_names(&mut mcp_servers, &config.user_mcp_servers, &own);
+    }
 
     let local_profile = config.extra["codexLocalProfile"].clone();
     let worker_profile = local_profile.clone();

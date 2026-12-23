@@ -1,4 +1,6 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 use super::session::{entries_at_depth, name, read_text_prefix};
 use serde_json::Value;
@@ -9,6 +11,7 @@ use super::{
     TerminalStatus, attach::TerminalAttachment, status::AutoResponse, status::IDLE,
     status::NEEDS_APPROVAL, status::spinner_title,
 };
+use crate::native_supervisor::binary_exec;
 use crate::native_supervisor::providers::{
     browser_skill_args, codex_agent_setting_args, codex_context_tokens, codex_supports_goals,
 };
@@ -125,7 +128,33 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
 }
 
 fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
-    terminal_mcp::prepare(launch.users, launch.builtins, launch.files)
+    let own = (!launch.users.is_empty() || !launch.builtins.is_empty())
+        .then(|| own_servers(launch.command, launch.cwd, launch.env))
+        .flatten();
+    terminal_mcp::prepare(launch.users, launch.builtins, launch.files, own.as_ref())
+}
+
+/// The servers Codex would start by itself, by its own account: it knows the
+/// managed and project layers and which projects are trusted. The list can hold
+/// credentials, so it is never logged.
+fn own_servers(
+    command: &str,
+    cwd: &str,
+    env: &BTreeMap<String, String>,
+) -> Option<BTreeSet<String>> {
+    let args = ["mcp", "list", "--json"].map(str::to_owned);
+    let (program, args) = binary_exec::resolve_launch_command(command, &args);
+    let mut list = binary_exec::hidden_command(program);
+    list.args(args).envs(env).current_dir(cwd);
+    let output = binary_exec::run_command_with_timeout(list, Duration::from_secs(10)).ok()?;
+    let servers: Vec<Value> = output
+        .status
+        .success()
+        .then(|| serde_json::from_slice(&output.stdout).ok())??;
+    servers
+        .iter()
+        .map(|server| server["name"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Codex notifies when a turn ends or waits for approval; its title spins

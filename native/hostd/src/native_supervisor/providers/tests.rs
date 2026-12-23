@@ -1832,6 +1832,60 @@ fn custom_mcp_translation_scopes_headers_and_preserves_stdio() {
 }
 
 #[test]
+fn codex_knows_saved_and_built_in_servers_by_their_names() {
+    let user = |id: &str, name: &str| UserMcpServer {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        timeout_ms: 30_000,
+        disabled_tools: Vec::new(),
+        approval_mode: None,
+        transport: UserMcpTransport::Http {
+            url: format!("https://example.test/{id}"),
+            headers: BTreeMap::new(),
+        },
+    };
+    let users = [user("1", "issue-tracker"), user("2", "docs")];
+    let builtin = McpServer::Http {
+        name: "computer_use".to_owned(),
+        url: "http://127.0.0.1:1234/mcp".to_owned(),
+        headers: vec![poracode_supervisor::acp_client::HttpHeader {
+            name: "Authorization".to_owned(),
+            value: "Bearer fixture-token".to_owned(),
+        }],
+    };
+    let (mut config, _) =
+        codex_builtin_mcp_config(&[builtin], Some("/trusted/relay"), &mut Vec::new())
+            .expect("built-in");
+    apply_codex_mcp(
+        &mut config,
+        &codex_user_mcp_config(&users).expect("users").0,
+    );
+    let own = codex_own_servers(&json!({"config":{"mcp_servers":{"docs":{"command":"docs"}}}}))
+        .expect("own servers");
+    use_codex_names(&mut config, &users, &own);
+
+    let config = config.expect("config");
+    let entries = config.as_object().expect("entries");
+    assert_eq!(
+        entries["mcp_servers.issue-tracker"]["url"],
+        "https://example.test/1"
+    );
+    assert_eq!(
+        entries["mcp_servers.computer_use"]["command"],
+        "/trusted/relay"
+    );
+    // Codex has a server of this name: one of them runs, and under a name of its own.
+    assert_eq!(entries["mcp_servers.docs"], json!({"enabled": false}));
+    let aliases: Vec<_> = entries
+        .keys()
+        .filter(|key| key.starts_with("mcp_servers.poracode_"))
+        .collect();
+    assert_eq!(aliases.len(), 1, "{aliases:?}");
+    assert_eq!(entries[aliases[0]]["url"], "https://example.test/2");
+    assert!(codex_own_servers(&json!({})).is_none());
+}
+
+#[test]
 fn custom_mcp_rejects_unsupported_restrictions() {
     let server = UserMcpServer {
         id: "id".to_owned(),

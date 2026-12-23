@@ -545,8 +545,14 @@ impl ThreadSessionService {
                     super::super::detection::providers::launch_command(provider, &command, None)
                         .unwrap_or(command)
                 };
+                let mut own_env = instance
+                    .as_ref()
+                    .map(|instance| instance.env.clone())
+                    .unwrap_or_default();
+                own_env.extend(parse_env_map(payload.get("env")));
+                let place = (cwd.as_str(), &own_env);
                 let terminal_mcp =
-                    TerminalMcpLaunch::prepare(provider, &command, &config, hooks, mcp)?;
+                    TerminalMcpLaunch::prepare(provider, &command, place, &config, hooks, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
                     return Err("Previous thread execution retirement was not confirmed."
                         .to_owned()

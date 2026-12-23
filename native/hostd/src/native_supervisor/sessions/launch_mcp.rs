@@ -99,10 +99,12 @@ pub(super) struct TerminalMcpLaunch {
 }
 
 impl TerminalMcpLaunch {
-    /// `command` is the CLI about to be launched.
+    /// `command` is the CLI about to be launched, in the folder and with the
+    /// variables that follow it.
     pub(super) fn prepare(
         provider: &str,
         command: &str,
+        (cwd, env): (&str, &BTreeMap<String, String>),
         config: &Value,
         hooks: Option<(HookCommand, BTreeMap<String, String>)>,
         mut mcp: LaunchMcp,
@@ -120,6 +122,8 @@ impl TerminalMcpLaunch {
                 users: &mut mcp.users,
                 files: &mut launch.files,
                 command,
+                cwd,
+                env,
                 config,
                 hooks: hooks.as_ref().map(|(command, _)| command),
             })?;

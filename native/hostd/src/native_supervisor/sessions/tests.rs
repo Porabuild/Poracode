@@ -1744,7 +1744,8 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
     let prepare = |provider| {
         TerminalMcpLaunch::prepare(
             provider,
-            provider,
+            "no-such-cli",
+            (".", &BTreeMap::new()),
             &Value::Null,
             None,
             LaunchMcp {

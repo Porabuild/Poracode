@@ -17,6 +17,9 @@ pub(crate) struct TerminalAttach<'a> {
     pub(crate) files: &'a mut Vec<PrivateMcpFile>,
     /// The CLI about to be launched.
     pub(crate) command: &'a str,
+    /// Where it runs, and what the launch adds to its environment.
+    pub(crate) cwd: &'a str,
+    pub(crate) env: &'a BTreeMap<String, String>,
     /// The thread's saved composer config.
     pub(crate) config: &'a Value,
     /// Set when the CLI can report its state to this host.
