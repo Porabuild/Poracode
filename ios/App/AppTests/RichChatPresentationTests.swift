@@ -80,6 +80,13 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertFalse(RichChatActivityGroupSummary(members: [thought]).isEditOnly)
   }
 
+  @MainActor
+  func testEveryActivityCategoryHasASummarySlot() {
+    XCTAssertEqual(
+      RichChatActivityGroupSummaryView.segmentSlots, RichChatStrings.RichChatActivityCategory.allCases.count,
+      "A new category needs another slot in eachSegment, or its count never shows")
+  }
+
   func testCompletedVideoToolLeavesTheCollapsedActivityGroup() {
     let first = RichRuntimeItem(id: "first", type: "tool_call", state: .completed,
       payload: .object(["name": .string("inspect"), "status": .string("success")]), streams: [:], parentItemID: nil)
