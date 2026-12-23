@@ -419,6 +419,9 @@ use watcher::*;
 pub(crate) use worktrees::*;
 
 pub struct GitWorkspaceService {
+    // The folder holding the built-in `worktrees` directory, when it is not
+    // `base_dir`.
+    worktree_home: OnceLock<PathBuf>,
     live: OnceLock<Arc<live::LiveGit>>,
     watches: Mutex<live::Watches>,
     base_dir: PathBuf,
@@ -442,6 +445,7 @@ impl GitWorkspaceService {
     ) -> Self {
         let service = Self {
             base_dir,
+            worktree_home: OnceLock::new(),
             before_worktree_remove: Box::new(before_worktree_remove),
             #[cfg(windows)]
             removal_worker: Mutex::new(None),
@@ -466,6 +470,21 @@ impl GitWorkspaceService {
 
     pub fn handles_method(&self, method: &str) -> bool {
         HANDLED_METHODS.contains(&method)
+    }
+
+    /// Set where built-in worktrees go. Without this they stay inside the data
+    /// root, so a test never writes into a real home folder.
+    pub(crate) fn set_worktree_home(&self, home: PathBuf) {
+        let _ = self.worktree_home.set(home);
+    }
+
+    /// `~/.poracode`, shared by every channel and data root.
+    pub(crate) fn use_user_worktree_home(&self) {
+        self.set_worktree_home(location::home_directory().join(".poracode"));
+    }
+
+    fn worktree_home(&self) -> &Path {
+        self.worktree_home.get().unwrap_or(&self.base_dir)
     }
 
     pub fn clean_shutdown(&self) {

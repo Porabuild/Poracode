@@ -2223,6 +2223,43 @@ fn clone_sources_are_never_read_as_options() {
 }
 
 #[test]
+fn built_in_worktrees_live_in_the_users_folder_not_the_data_root() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, _) = make_service(&tmp.path().join("data"));
+    let home = tmp.path().join("home").join(".poracode");
+    svc.set_worktree_home(home.clone());
+    let add = |branch: &str, path: Option<&Path>| {
+        let mut payload = json!({
+            "projectLocation": posix_loc(&repo),
+            "branch": branch,
+            "createBranch": true,
+            "startPoint": "main",
+        });
+        if let Some(path) = path {
+            payload["path"] = json!(path.to_string_lossy());
+        }
+        let added = svc.dispatch("gitAddWorktree", &payload).unwrap();
+        PathBuf::from(added["path"].as_str().unwrap())
+    };
+    let current = add("fresh", None);
+    assert!(current.starts_with(home.join("worktrees")), "{current:?}");
+    let older = add("older", Some(&tmp.path().join("data/worktrees/older")));
+
+    // Orphan cleanup still covers what earlier builds left in the data root.
+    svc.dispatch(
+        "gitPruneWorktrees",
+        &json!({ "projectLocation": posix_loc(&repo), "activeWorktreePaths": [] }),
+    )
+    .unwrap();
+    assert!(!current.exists());
+    assert!(!older.exists());
+    svc.clean_shutdown();
+}
+
+#[test]
 fn experiments_snapshot_stats_and_removal() {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");

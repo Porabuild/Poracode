@@ -166,6 +166,12 @@ impl NativeSupervisor {
         )
     }
 
+    /// New worktrees go to the user's `~/.poracode/worktrees`. Only the host
+    /// process asks for this; tests keep them in their own data root.
+    pub fn use_user_worktree_folder(&self) {
+        self.git_workspace.use_user_worktree_home();
+    }
+
     /// Keeps skill folders under `home`. Tests use it so that launching a
     /// thread never writes into the developer's own provider folders.
     #[doc(hidden)]

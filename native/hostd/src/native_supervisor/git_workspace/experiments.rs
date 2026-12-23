@@ -23,7 +23,7 @@ impl GitWorkspaceService {
             let mut prepared_paths = Vec::with_capacity(parsed.candidates.len());
             for cand in &parsed.candidates {
                 let p = compute_default_worktree_path(
-                    &self.base_dir,
+                    self.worktree_home(),
                     &location,
                     &cand.branch,
                     root_override,

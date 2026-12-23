@@ -540,8 +540,13 @@ impl GitWorkspaceService {
                 .map(|d| d.as_millis())
                 .unwrap_or(0)
         );
-        let temp_path =
-            compute_default_worktree_path(&self.base_dir, &repo_location, &temp_name, None, false)?;
+        let temp_path = compute_default_worktree_path(
+            self.worktree_home(),
+            &repo_location,
+            &temp_name,
+            None,
+            false,
+        )?;
         ensure_worktree_parent_exists(&repo_location, &temp_path)?;
         let outcome = match exec_git(
             &repo_location,

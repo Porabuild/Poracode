@@ -512,7 +512,7 @@ impl GitWorkspaceService {
                     format!("{wt_base_name}-{attempt}")
                 };
                 let candidate_path = compute_default_worktree_path(
-                    &self.base_dir,
+                    self.worktree_home(),
                     &location,
                     &candidate_name,
                     root_override,

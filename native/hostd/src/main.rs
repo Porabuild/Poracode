@@ -2154,7 +2154,7 @@ fn build_native_supervisor(
     } else if let Some(entry) = &options.supervisor_entry {
         sidecar_cfg = sidecar_cfg.with_script_path(entry);
     }
-    Arc::new(NativeSupervisor::with_components_full(
+    let supervisor = Arc::new(NativeSupervisor::with_components_full(
         root.to_path_buf(),
         Arc::clone(db),
         Arc::clone(events),
@@ -2164,7 +2164,9 @@ fn build_native_supervisor(
         dispatcher.map(Arc::clone),
         Some(sidecar_cfg),
         Some(Arc::clone(settings)),
-    ))
+    ));
+    supervisor.use_user_worktree_folder();
+    supervisor
 }
 
 fn resolve_serve_tls_config(

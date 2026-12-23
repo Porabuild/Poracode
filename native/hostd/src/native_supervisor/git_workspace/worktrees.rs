@@ -233,7 +233,7 @@ impl GitWorkspaceService {
             Some(p) if !p.is_empty() => p.to_owned(),
             _ => match branch {
                 Some(b) if !b.is_empty() => compute_default_worktree_path(
-                    &self.base_dir,
+                    self.worktree_home(),
                     &location,
                     b,
                     worktree_root,
@@ -772,9 +772,18 @@ impl GitWorkspaceService {
             })
             .unwrap_or_default();
         if managed_roots.is_empty() {
-            let root = resolve_built_in_worktree_root(&self.base_dir, &location)?;
-            let root = comparable_worktree_path(&location, &root.to_string_lossy());
-            managed_roots.push(root.trim_end_matches(['/', '\\']).to_owned());
+            let mut roots = vec![resolve_built_in_worktree_root(
+                self.worktree_home(),
+                &location,
+            )?];
+            // Earlier builds put local worktrees inside the data root.
+            if !location.is_wsl() && self.worktree_home() != self.base_dir {
+                roots.push(self.base_dir.join("worktrees"));
+            }
+            for root in roots {
+                let root = comparable_worktree_path(&location, &root.to_string_lossy());
+                managed_roots.push(root.trim_end_matches(['/', '\\']).to_owned());
+            }
         }
 
         exec_git(&location, &["worktree", "prune"])?;
