@@ -1514,6 +1514,33 @@ fn oversized_body_is_rejected_before_reading_it() {
 }
 
 #[test]
+fn only_a_settings_write_may_carry_a_large_settings_body() {
+    let read = |line: &str, length: usize| {
+        let mut request =
+            format!("{line} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n").into_bytes();
+        if length <= 2 * MAX_BODY_BYTES {
+            request.resize(request.len() + length, b'x');
+        }
+        read_from_peer(&request, Duration::from_secs(10), false)
+    };
+    let large = 2 * MAX_BODY_BYTES;
+    assert!(matches!(
+        read("POST /api/settings", large),
+        HeadRead::Complete(_, body, ..) if body.len() == large
+    ));
+    for (line, length) in [
+        ("POST /api/settings", 16 * MAX_BODY_BYTES + 1),
+        ("GET /api/settings", MAX_BODY_BYTES + 1),
+        ("POST /api/settings/mcp-servers", MAX_BODY_BYTES + 1),
+    ] {
+        assert!(
+            matches!(read(line, length), HeadRead::BodyTooLarge),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn slow_drip_head_hits_the_total_deadline() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");

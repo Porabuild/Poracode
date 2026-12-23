@@ -98,7 +98,7 @@ pub(crate) const MAX_WS_HANDLERS: u64 = 64;
 const MAX_HEAD_BYTES: usize = 128 * 1024;
 /// Max request body bytes buffered for ordinary JSON payloads. Attachment
 /// uploads get [`crate::attachments::MAX_UPLOAD_BODY_BYTES`] instead; see
-/// [`head_allows_large_body`].
+/// [`large_body_limit`].
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
@@ -1733,17 +1733,12 @@ fn read_request_head(
     let Some((content_length, reusable)) = request_framing(&head) else {
         return HeadRead::Malformed;
     };
-    let upload = head_allows_large_body(&head);
-    let body_limit = if upload {
-        crate::attachments::MAX_UPLOAD_BODY_BYTES
-    } else {
-        MAX_BODY_BYTES
-    };
-    if content_length > body_limit {
+    let large = large_body_limit(&head);
+    if content_length > large.unwrap_or(MAX_BODY_BYTES) {
         return HeadRead::BodyTooLarge;
     }
     while data.len() < content_length {
-        let step_deadline = if upload {
+        let step_deadline = if large.is_some() {
             (Instant::now() + stall).min(started + UPLOAD_READ_DEADLINE)
         } else {
             deadline
@@ -1761,26 +1756,25 @@ fn read_request_head(
     HeadRead::Complete(head, body, leftover, reusable)
 }
 
-/// Attachment uploads are the one route allowed a body larger than
-/// [`MAX_BODY_BYTES`]: only an exact `POST /api/v1/attachments` request line
-/// gets the base64-expanded cap, so every other route keeps the small limit.
-fn head_allows_large_body(head: &[u8]) -> bool {
+/// Attachment, transfer and settings writes are the routes allowed a body
+/// larger than [`MAX_BODY_BYTES`]: only their exact `POST` request lines get
+/// the larger cap, so every other route keeps the small limit.
+fn large_body_limit(head: &[u8]) -> Option<usize> {
     let text = String::from_utf8_lossy(head);
-    let Some(request_line) = text.lines().next() else {
-        return false;
-    };
-    let mut parts = request_line.split_whitespace();
-    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
-        return false;
-    };
+    let mut parts = text.lines().next()?.split_whitespace();
+    let (method, target) = (parts.next()?, parts.next()?);
     if method != "POST" {
-        return false;
+        return None;
     }
     let path = normalized_path(target.split_once('?').map_or(target, |(path, _)| path));
-    path == "/api/v1/attachments"
+    if path == "/api/settings" {
+        return Some(crate::settings_authority::MAX_SETTINGS_TRANSACTION_BYTES);
+    }
+    (path == "/api/v1/attachments"
         || path == "/api/files/attachment"
         || (path.starts_with("/api/files/attachment-uploads/") && path.ends_with("/chunk"))
-        || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package"))
+        || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package")))
+    .then_some(crate::attachments::MAX_UPLOAD_BODY_BYTES)
 }
 
 fn http_token(byte: u8) -> bool {
