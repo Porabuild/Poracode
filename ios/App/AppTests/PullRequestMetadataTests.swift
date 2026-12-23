@@ -564,6 +564,8 @@ final class PullRequestMetadataTests: XCTestCase {
 
   func testReviewPageGatesEveryEditOnCapabilityScopedLiveReviewAndOpenState() throws {
     let page = try sourceText("App/Features/PullRequests/PullRequestReviewPageView.swift")
+      + "\n"
+      + sourceText("App/Features/PullRequests/PullRequestReviewPageActions.swift")
     for token in [
       #"forge.offers("convertToDraft")"#, #"forge.offers("labels")"#, #"forge.offers("reviewRequests")"#,
       "forge.convertToDraft()", "PullRequestLabelsSheet(", "PullRequestReviewersSheet(",
@@ -689,6 +691,8 @@ private actor MetadataGateway: ForgeReviewGateway {
           GitHubJSONValue.self, from: GitHubOperationsSamples.response(for: procedure)))
     case .forgeGetPrDiff:
       return .init(value: .object(["diff": .string("diff")]))
+    case .forgeGetPrStack:
+      return .init(value: .object(["stack": .null]))
     case .forgeListPrLabelCandidates:
       return .init(value: .object([
         "labels": .array([.object(["name": .string("bug"), "color": .string("d73a4a")])]),
