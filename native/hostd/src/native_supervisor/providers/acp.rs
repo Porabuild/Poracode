@@ -545,12 +545,14 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
             .map_err(|e| acp_errors::failure(&e, check).message)
     }
 
+    /// `trust_model` skips a model the agent already reports as current.
     pub(super) fn sync_selection(
         &mut self,
         session_id: &str,
         options: &mut Option<Value>,
         model: Option<&str>,
         effort: Option<&str>,
+        trust_model: bool,
     ) -> Result<(), String> {
         let antigravity = matches!(self, Self::Antigravity(_));
         let client = match self {
@@ -620,7 +622,9 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                         if is_model { "model" } else { "effort" }
                     )
                 })?;
-            if option.get("currentValue").and_then(Value::as_str) == Some(value.as_str()) {
+            if option.get("currentValue").and_then(Value::as_str) == Some(value.as_str())
+                && (trust_model || !is_model)
+            {
                 continue;
             }
             let response = client
@@ -1075,6 +1079,7 @@ fn open_acp_process(
         || (lane == RuntimeLane::Acp
             && manifest.is_some_and(|manifest| manifest.id == "kimi")
             && config.args_override.is_none());
+    let misreports_model = acp_profiles::misreports_first_model(provider);
     let mut selected_model = if launch_model {
         initial_model.clone()
     } else {
@@ -1385,6 +1390,7 @@ fn open_acp_process(
                                             selected_effort.as_deref() != effort
                                                 || selected_model.as_deref() != model
                                         }),
+                                        selected_model.is_some() || !misreports_model,
                                     )
                                 };
                             activity.publish_controls(worker_sink.as_ref(), acp_options.as_ref());

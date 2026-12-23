@@ -192,6 +192,13 @@ pub(super) fn config_options(provider_id: &str) -> Option<fn(&mut serde_json::Va
     }
 }
 
+/// Agents whose new session names a current model it does not run: the first
+/// selection is sent even when it matches. Copilot reports `auto` while it
+/// uses the model saved in the user's CLI settings, which may be retired.
+pub(super) fn misreports_first_model(provider_id: &str) -> bool {
+    provider_id == "copilot"
+}
+
 /// Rewrites the session's updates before anything reads them; `false` drops
 /// one.
 pub(super) type UpdateShape =

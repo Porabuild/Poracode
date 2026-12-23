@@ -444,7 +444,7 @@ fn acp_missing_legacy_selector_allows_only_provider_defaults() {
     for model in ["auto", "default", "explicit-model"] {
         let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"unsupported\"}}\n";
         let mut backend = AcpBackend::Generic(AcpClient::new(reply.as_slice(), Vec::new()));
-        let result = backend.sync_selection("session", &mut None, Some(model), None);
+        let result = backend.sync_selection("session", &mut None, Some(model), None, true);
         assert_eq!(result.is_ok(), model != "explicit-model");
     }
 }
@@ -457,18 +457,40 @@ fn cold_catalog_default_keeps_the_negotiated_model() {
         "currentValue":"vendor/model","options":[{"value":"vendor/model"}]}]));
     for model in ["default", "auto"] {
         backend
-            .sync_selection("s", &mut options, Some(model), None)
+            .sync_selection("s", &mut options, Some(model), None, true)
             .expect("keep session default");
     }
     assert!(
         backend
-            .sync_selection("s", &mut options, Some("unknown"), None)
+            .sync_selection("s", &mut options, Some("unknown"), None, true)
             .is_err()
     );
     let AcpBackend::Generic(client) = backend else {
         unreachable!()
     };
     assert!(client.writer().is_empty());
+}
+
+#[test]
+fn a_misreported_model_is_selected_though_it_looks_current() {
+    use super::{AcpBackend, AcpClient, Value, acp_profiles, json};
+    assert!(acp_profiles::misreports_first_model("copilot"));
+    let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
+    let mut backend = AcpBackend::Generic(AcpClient::new(reply.as_slice(), Vec::new()));
+    let mut options = Some(json!([{"type":"select","id":"model","category":"model",
+        "currentValue":"auto","options":[{"value":"auto"},{"value":"auto"}]}]));
+    backend
+        .sync_selection("s", &mut options, Some("auto"), None, true)
+        .expect("trusted");
+    backend
+        .sync_selection("s", &mut options, Some("auto"), None, false)
+        .expect("sent");
+    let AcpBackend::Generic(client) = backend else {
+        unreachable!()
+    };
+    let request: Value = serde_json::from_slice(client.writer()).expect("one request");
+    assert_eq!(request["method"], "session/set_config_option");
+    assert_eq!(request["params"]["value"], "auto");
 }
 
 #[test]
@@ -481,11 +503,11 @@ fn acp_select_auto_preserves_fixed_model_and_applies_effort() {
         {"type":"select","id":"reasoning_effort","category":"model","currentValue":"medium","options":[{"value":"low"}]}
     ]));
     backend
-        .sync_selection("s", &mut options, Some("auto"), Some("low"))
+        .sync_selection("s", &mut options, Some("auto"), Some("low"), true)
         .expect("auto");
     assert!(
         backend
-            .sync_selection("s", &mut options, Some("unavailable"), None)
+            .sync_selection("s", &mut options, Some("unavailable"), None, true)
             .is_err()
     );
     let AcpBackend::Generic(client) = backend else {
