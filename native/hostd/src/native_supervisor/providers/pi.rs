@@ -418,6 +418,7 @@ pub(super) fn open_pi_session(
         pipe_writer: writer_for_handle,
         cancel_fn: Box::new(|writer, _, _| writer.write_line(r#"{"type":"abort"}"#)),
         steer_fn: Some(steer_fn),
+        steer_keeps_message: false,
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,

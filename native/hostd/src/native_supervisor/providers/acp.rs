@@ -260,6 +260,10 @@ pub(super) fn map_acp_session_update(
         mapper.acp_children.insert(call_id.to_owned(), child);
         return;
     }
+    if update.payload["_meta"][acp_meta_tools::NEW_MESSAGE_META] == true {
+        mapper.close_assistant(sink);
+        mapper.close_reasoning(sink);
+    }
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
             if let ContentBlock::Text { text } = block {
@@ -1704,6 +1708,7 @@ fn open_acp_process(
             format!("failed to spawn ACP worker thread: {err}")
         })?;
 
+    let steer_keeps_message = steering.is_some_and(|profile| profile.replies_in_new_message);
     let steer_fn = steering.map(|profile| steers.sender(profile, compose_steer));
 
     Ok(Arc::new(StdioSessionHandle {
@@ -1729,6 +1734,7 @@ fn open_acp_process(
             writer.write_line(&line)
         }),
         steer_fn,
+        steer_keeps_message,
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,

@@ -58,10 +58,12 @@ pub(super) fn config_options(options: &mut Value) {
 /// fx titles every file approval `file_mutation`. Name its tool and the path
 /// instead, the way it titles shell approvals.
 pub(super) fn file_approval_title(request: &mut Value) {
-    let call = &mut request["toolCall"];
-    if call["title"] != "file_mutation" {
+    let Some(call) = request
+        .get_mut("toolCall")
+        .filter(|call| call["title"] == "file_mutation")
+    else {
         return;
-    }
+    };
     let Some(path) = call["rawInput"]["path"]
         .as_str()
         .filter(|path| !path.trim().is_empty())
@@ -88,6 +90,7 @@ pub(super) fn permission(policy: Option<&str>) -> &'static str {
 
 pub(super) const STEERING: SteeringProfile = SteeringProfile {
     accepts_non_text: false,
+    replies_in_new_message: true,
     offered: |init| init.agent_capabilities.meta["fx"]["steering"] == true,
     wire: super::acp_steering::SteeringWire::Prompt(|| json!({"fx":{"steer":true}})),
 };

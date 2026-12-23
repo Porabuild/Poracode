@@ -286,6 +286,7 @@ pub(super) fn open_devin_session(
         .unwrap_or_default();
     let prompt_cwd = config.cwd.clone();
     let prompt_wsl = config.wsl.clone();
+    let steer_keeps_message = steering.is_some_and(|profile| profile.replies_in_new_message);
     let steer_fn = steering.map(|profile| {
         let (cwd, wsl, caps) = (
             prompt_cwd.clone(),
@@ -520,6 +521,7 @@ pub(super) fn open_devin_session(
             writer.write_line(&line)
         }),
         steer_fn,
+        steer_keeps_message,
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,
@@ -670,6 +672,10 @@ mod tests {
             json!({"sessionUpdate":"session_info_update", "_meta":{"cognition.ai/goal":
                 {"id":"0", "objective":"Ship it", "status":status, "turns":1}}})
         };
+        let said = |message: &str, text: &str| {
+            json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":text},
+                "_meta":{"cognition.ai/streamingMessageId":message}})
+        };
         let launch = json!({"cognition.ai/inferenceToolName":"run_subagent"});
         let updates = [
             goal("running"),
@@ -691,6 +697,9 @@ mod tests {
                 "kind":"execute", "status":"completed", "content":text("Exited with code 2"),
                 "_meta":{"cognition.ai/inferenceToolName":"exec"}}),
             goal("complete"),
+            said("m1", "One, "),
+            said("m1", "two."),
+            said("m2", "Stopped."),
         ];
         let mut input = updates
             .map(|update| {
@@ -726,8 +735,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let started = of("item.started");
-        // The goal card, the sub-agent row, its call and the command.
-        assert_eq!(started.len(), 4, "{started:?}");
+        // The goal card, the sub-agent row, its call, the command and two
+        // messages.
+        assert_eq!(started.len(), 6, "{started:?}");
+        let written = |row: &Value| {
+            of("content.delta")
+                .into_iter()
+                .filter(|event| event["itemId"] == row["itemId"])
+                .filter_map(|event| event["delta"].as_str())
+                .collect::<String>()
+        };
+        assert_eq!(written(started[4]), "One, two.");
+        assert_eq!(written(started[5]), "Stopped.");
         assert_eq!(started[0]["itemType"], "goal");
         assert_eq!(started[0]["payload"]["objective"], "Ship it");
         assert_eq!(started[1]["payload"]["name"], "Multiply");

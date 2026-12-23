@@ -23,6 +23,7 @@ pub(super) fn hide_after_interrupt(kind: &SessionUpdateKind, cancelled: bool) ->
 /// one refuses it, and the refused text becomes the next prompt.
 pub(super) const STEERING: SteeringProfile = SteeringProfile {
     accepts_non_text: true,
+    replies_in_new_message: false,
     offered: |init| {
         init.agent_info
             .as_ref()

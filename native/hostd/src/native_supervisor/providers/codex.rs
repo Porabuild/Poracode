@@ -1957,6 +1957,7 @@ pub(super) fn open_codex_session(
             Ok(())
         }),
         steer_fn: Some(steer_fn),
+        steer_keeps_message: false,
         rollback_fn: Some(rollback_fn),
         create_anchor_fn: Some(create_anchor_fn),
         restore_anchor_fn: Some(restore_anchor_fn),

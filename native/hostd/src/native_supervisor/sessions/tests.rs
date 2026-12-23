@@ -779,6 +779,7 @@ struct MockSessionState {
     lane: RuntimeLane,
     calls: Vec<RecordedCall>,
     supports_native_steer: bool,
+    steer_keeps_message: bool,
     needs_relaunch: bool,
     stop_retires_session: bool,
     revert_anchor: Option<Value>,
@@ -796,6 +797,7 @@ impl Default for MockSessionState {
             calls: Vec::new(),
             lane: RuntimeLane::CodexJsonRpc,
             supports_native_steer: false,
+            steer_keeps_message: false,
             needs_relaunch: false,
             stop_retires_session: false,
             revert_anchor: Some(json!({ "turn": 2 })),
@@ -879,6 +881,10 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn supports_native_steer(&self) -> bool {
         lock_unpoisoned(&self.state).supports_native_steer
+    }
+
+    fn steer_keeps_message(&self) -> bool {
+        lock_unpoisoned(&self.state).steer_keeps_message
     }
 
     fn needs_relaunch(&self, _config: &Value) -> bool {
@@ -1102,6 +1108,7 @@ impl ProviderBackend for MockBackend {
                 calls: Vec::new(),
                 lane: st.lane,
                 supports_native_steer: st.supports_native_steer,
+                steer_keeps_message: st.steer_keeps_message,
                 needs_relaunch: st.needs_relaunch,
                 stop_retires_session: st.stop_retires_session,
                 revert_anchor: st.revert_anchor.clone(),

@@ -725,8 +725,8 @@ Chat steering is native and does not interrupt. fx advertises
 marked `_meta.fx.steer`, fx folds it into the running turn at its next safe
 boundary, and answers it when that turn ends. Attachments, or a steer fx
 rejects because the turn closed first, go out as the next prompt of the same
-turn. Gap: the Rust host splits the assistant item at every steer row, so text
-the in-flight message still streams lands below it, not above.
+turn. fx's reply to a steer has a message id of its own, so
+`replies_in_new_message` keeps the in-flight message whole above the steer row.
 
 Ultrafast is fx's own saved setting (`ultrafast_mode`), toggled with
 `/ultrafast` in a Terminal thread and applied by fx in both lanes on supported

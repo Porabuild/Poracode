@@ -188,6 +188,10 @@ impl ProviderSessionHandle for BypassRelaunch {
         self.current().supports_native_steer()
     }
 
+    fn steer_keeps_message(&self) -> bool {
+        self.current().steer_keeps_message()
+    }
+
     fn steer_turn(
         &self,
         turn_id: &str,

@@ -21,6 +21,8 @@ pub(super) struct SteeringProfile {
     pub(super) wire: SteeringWire,
     /// Whether a second prompt can carry images and resource links in flight.
     pub(super) accepts_non_text: bool,
+    /// Whether the agent marks its reply to a steer as another message.
+    pub(super) replies_in_new_message: bool,
 }
 
 /// Turns a message and its segments into the content the agent accepts.

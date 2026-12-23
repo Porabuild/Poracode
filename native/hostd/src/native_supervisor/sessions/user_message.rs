@@ -113,7 +113,8 @@ impl ThreadSessionInner {
     }
 
     /// Delivers a message into the running turn when the provider can. The row
-    /// is painted first so the reply lands below it. On `false` the caller
+    /// is painted first so the reply lands below it, along with the rest of an
+    /// unfinished message unless the provider tells the two apart. On `false` the caller
     /// stages the message; delivering it later reuses the same row.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_native_steer(
@@ -131,9 +132,11 @@ impl ThreadSessionInner {
             return false;
         }
         self.emit_user_message(thread_id, item_id, prompt, segments, None, false);
-        lock_unpoisoned(&self.state)
-            .message_boundaries
-            .insert(thread_id.to_owned());
+        if !handle.steer_keeps_message() {
+            lock_unpoisoned(&self.state)
+                .message_boundaries
+                .insert(thread_id.to_owned());
+        }
         let input = turn_prep::prepare(prompt, segments, client_context);
         let (prompt, segments) =
             self.with_inline_skills(thread_id, &input.prompt, input.segments.as_ref());

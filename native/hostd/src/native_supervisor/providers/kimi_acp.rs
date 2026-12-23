@@ -13,6 +13,7 @@ use super::mcp_delivery::McpAssumption;
 pub(super) const STEERING: SteeringProfile = SteeringProfile {
     offered: |init| init.meta["steering"]["supported"] == true,
     accepts_non_text: true,
+    replies_in_new_message: false,
     wire: SteeringWire::Extension {
         method: "_session/steering",
         requires_prompt: |reply| match reply["outcome"].as_str() {

@@ -14,6 +14,8 @@ pub(super) struct StdioSessionHandle {
     pub(super) pipe_writer: ExecdPipeWriter,
     pub(super) cancel_fn: CancelSessionFn,
     pub(super) steer_fn: Option<SteerSessionFn>,
+    /// See [`ProviderSessionHandle::steer_keeps_message`].
+    pub(super) steer_keeps_message: bool,
     pub(super) rollback_fn: Option<RollbackSessionFn>,
     pub(super) create_anchor_fn: Option<CreateAnchorFn>,
     pub(super) restore_anchor_fn: Option<RestoreAnchorFn>,
@@ -213,6 +215,10 @@ impl ProviderSessionHandle for StdioSessionHandle {
 
     fn supports_native_steer(&self) -> bool {
         self.steer_fn.is_some()
+    }
+
+    fn steer_keeps_message(&self) -> bool {
+        self.steer_keeps_message
     }
 
     fn steer_turn(

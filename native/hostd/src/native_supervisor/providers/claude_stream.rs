@@ -283,6 +283,7 @@ pub(super) fn open_claude_stream_session(
             writer.write_line(&line)
         }),
         steer_fn: None,
+        steer_keeps_message: false,
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,

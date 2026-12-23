@@ -7,7 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use poracode_supervisor::acp_client::{SessionUpdate, SessionUpdateKind};
 use serde_json::{Value, json};
 
-use super::acp_meta_tools::{EXIT_CODE_META, GOAL_META, PARENT_CALL_META, TOOL_NAME_META};
+use super::acp_meta_tools::{
+    EXIT_CODE_META, GOAL_META, NEW_MESSAGE_META, PARENT_CALL_META, TOOL_NAME_META,
+};
 
 const TOOL: &str = "cognition.ai/inferenceToolName";
 const CONTEXT: &str = "cognition.ai/subagent_context";
@@ -47,6 +49,9 @@ pub(super) struct Shape {
     /// The launching call of each native agent.
     agents: HashMap<String, String>,
     finished: HashSet<String>,
+    /// The last message of each text stream: whose it is, and whether it is
+    /// reasoning.
+    messages: HashMap<(Option<String>, bool), String>,
 }
 
 fn now_seconds() -> f64 {
@@ -268,6 +273,7 @@ impl Shape {
         self.launches.clear();
         self.agents.clear();
         self.finished.clear();
+        self.messages.clear();
     }
 
     /// Returns false for an update that has nothing to show.
@@ -296,6 +302,7 @@ impl Shape {
             SessionUpdateKind::AgentMessageChunk(_) => self.no_goal_reply(&mut update.payload),
             _ => {}
         }
+        self.mark_new_message(update);
         let parent = update.payload["_meta"][CONTEXT]["parentAgentId"]
             .as_str()
             .and_then(|agent| self.agents.get(agent))
@@ -304,6 +311,28 @@ impl Shape {
             update.payload["_meta"][PARENT_CALL_META] = json!(parent);
         }
         true
+    }
+
+    /// Devin names the message a chunk belongs to. Two messages can follow each
+    /// other with no call between them, as when it answers a steer.
+    fn mark_new_message(&mut self, update: &mut SessionUpdate) {
+        let reasoning = match &update.kind {
+            SessionUpdateKind::AgentMessageChunk(_) => false,
+            SessionUpdateKind::AgentThoughtChunk(_) => true,
+            _ => return,
+        };
+        let meta = &update.payload["_meta"];
+        let Some(message) = text(meta, "cognition.ai/streamingMessageId").map(str::to_owned) else {
+            return;
+        };
+        let agent = text(&meta[CONTEXT], "parentAgentId").map(str::to_owned);
+        if self
+            .messages
+            .insert((agent, reasoning), message.clone())
+            .is_some_and(|last| last != message)
+        {
+            update.payload["_meta"][NEW_MESSAGE_META] = json!(true);
+        }
     }
 
     /// A reply that there is no goal clears one left over from an earlier

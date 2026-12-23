@@ -97,6 +97,20 @@ fn native_steer_paints_the_message_once_and_above_the_reply() {
 }
 
 #[test]
+fn a_steer_leaves_the_message_being_written_whole_when_the_provider_can() {
+    let h = harness();
+    {
+        let mut next = lock_unpoisoned(&h.backend.next_state);
+        next.supports_native_steer = true;
+        next.steer_keeps_message = true;
+    }
+    let handle = chat(&h, "t");
+    send(&h, "sendThreadInput", "t", "steer");
+    assert_eq!(user_rows(&h, "t"), ["first", "steer"]);
+    assert!(!handle.sink.take_message_boundary());
+}
+
+#[test]
 fn a_steer_that_needs_a_new_process_stops_the_turn_and_starts_the_next() {
     let h = harness();
     {

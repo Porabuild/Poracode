@@ -677,6 +677,12 @@ pub trait ProviderSessionHandle: Send + Sync {
         false
     }
 
+    /// Whether the reply to a steer always opens a message of its own. The one
+    /// being written then goes on above the steer instead of below it.
+    fn steer_keeps_message(&self) -> bool {
+        false
+    }
+
     /// Whether an explicit Stop ends the provider process, not only the turn.
     fn stop_retires_session(&self) -> bool {
         false

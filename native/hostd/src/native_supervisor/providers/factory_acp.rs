@@ -8,6 +8,7 @@ use super::mcp_delivery::McpAssumption;
 /// Droid from 1.30 folds a marked prompt into the running turn.
 pub(super) const STEERING: SteeringProfile = SteeringProfile {
     accepts_non_text: false,
+    replies_in_new_message: false,
     offered: |init| init.agent_capabilities.meta["factory"]["promptWhileRunning"] == true,
     wire: super::acp_steering::SteeringWire::Prompt(|| json!({"factory":{"delivery":"steer"}})),
 };
