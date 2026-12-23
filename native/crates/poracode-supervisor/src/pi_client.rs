@@ -475,10 +475,7 @@ impl<R: Read, W: Write> PiClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), PiClientError> {
-        serde_json::to_writer(&mut self.writer, message)
-            .map_err(|error| invalid(format!("could not encode Pi RPC message: {error}")))?;
-        self.writer.write_all(b"\n")?;
-        self.writer.flush()?;
+        crate::json_lines::write_message(&mut self.writer, message)?;
         Ok(())
     }
 }

@@ -20,6 +20,7 @@
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 
+use crate::acp_client::ContentBlock;
 use serde_json::{Value, json};
 
 /// ACP protocol version this Devin client implements.
@@ -294,6 +295,7 @@ pub struct DevinClient<R, W> {
     reader: BufReader<R>,
     writer: W,
     next_id: u64,
+    oob_waiters: crate::json_lines::OobResponseWaiters,
 }
 
 impl<R: Read, W: Write> DevinClient<R, W> {
@@ -303,7 +305,13 @@ impl<R: Read, W: Write> DevinClient<R, W> {
             reader: BufReader::new(reader),
             writer,
             next_id: 1,
+            oob_waiters: Default::default(),
         }
+    }
+
+    /// Responses to requests written outside this client, keyed by request id.
+    pub fn oob_waiters(&self) -> crate::json_lines::OobResponseWaiters {
+        std::sync::Arc::clone(&self.oob_waiters)
     }
 
     /// The writer side, for tests and diagnostics.
@@ -493,6 +501,9 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                     error,
                 } => {
                     if !response_matches(response_id, id) {
+                        if self.deliver_oob(response_id, result, error) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected Devin response id {response_id}, expected {id}"
                         )));
@@ -560,8 +571,26 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         prompt: &str,
         on_event: &mut dyn FnMut(&DevinEvent),
     ) -> Result<DevinTurnCompletion, DevinClientError> {
-        ensure_session_id(session_id)?;
         if prompt.trim().is_empty() {
+            return Err(invalid("Devin prompt must not be empty"));
+        }
+        let content = [ContentBlock::Text {
+            text: prompt.to_owned(),
+        }];
+        self.send_prompt_content(session_id, &content, on_event, &mut || {})
+    }
+
+    /// [`Self::send_prompt`] for prepared content blocks. `on_sent` runs once
+    /// the request is written, so a later write cannot precede it.
+    pub fn send_prompt_content(
+        &mut self,
+        session_id: &str,
+        content: &[ContentBlock],
+        on_event: &mut dyn FnMut(&DevinEvent),
+        on_sent: &mut dyn FnMut(),
+    ) -> Result<DevinTurnCompletion, DevinClientError> {
+        ensure_session_id(session_id)?;
+        if content.is_empty() {
             return Err(invalid("Devin prompt must not be empty"));
         }
         let request_id = self.reserve_id()?;
@@ -569,32 +598,63 @@ impl<R: Read, W: Write> DevinClient<R, W> {
             "jsonrpc": "2.0",
             "id": request_id,
             "method": "session/prompt",
-            "params": {
-                "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": prompt }]
-            }
+            "params": { "sessionId": session_id, "prompt": content }
         }))?;
+        on_sent();
+        match self.await_prompt(&request_id.to_string(), session_id, on_event)? {
+            Ok(result) => completed_prompt(&result, on_event),
+            Err(error) => {
+                let stream_error = parse_stream_error(&error);
+                on_event(&DevinEvent::Error(Box::new(stream_error)));
+                Err(parse_rpc_error("session/prompt", &error))
+            }
+        }
+    }
 
+    /// Wait for the answer to a `session/prompt` written outside this client,
+    /// streaming what the agent sends meanwhile. Remove its waiter first. A
+    /// refusal is returned without an error event: the caller may resend.
+    pub fn session_prompt_reply(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<DevinTurnCompletion, DevinClientError> {
+        match self.await_prompt(request_id, session_id, on_event)? {
+            Ok(result) => completed_prompt(&result, on_event),
+            Err(error) => Err(parse_rpc_error("session/prompt", &error)),
+        }
+    }
+
+    /// Reads until the prompt `request_id` is answered: the inner result is
+    /// the response's `result` or `error` member.
+    fn await_prompt(
+        &mut self,
+        request_id: &str,
+        session_id: &str,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<Result<Value, Value>, DevinClientError> {
         loop {
             let raw = self.read_message()?;
             match classify_frame(&raw)? {
                 DevinFrame::Response { id, result, error } => {
-                    if !response_matches(id, request_id) {
+                    let expected = id.as_str() == Some(request_id)
+                        || id.as_u64().is_some_and(|id| id.to_string() == request_id);
+                    if !expected {
+                        if self.deliver_oob(id, result, error) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected Devin response id {id} while awaiting session/prompt"
                         )));
                     }
                     if let Some(error) = error {
-                        let stream_error = parse_stream_error(error);
-                        on_event(&DevinEvent::Error(Box::new(stream_error)));
-                        return Err(parse_rpc_error("session/prompt", error));
+                        return Ok(Err(error.clone()));
                     }
-                    let result = result
+                    return result
                         .cloned()
-                        .ok_or_else(|| invalid("session/prompt response carries no result"))?;
-                    let completion = parse_turn_completion(&result)?;
-                    on_event(&DevinEvent::TurnCompleted(Box::new(completion.clone())));
-                    return Ok(completion);
+                        .map(Ok)
+                        .ok_or_else(|| invalid("session/prompt response carries no result"));
                 }
                 DevinFrame::Notification { method, params } => {
                     if method == "session/update" {
@@ -623,6 +683,15 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                 DevinFrame::Unknown => {}
             }
         }
+    }
+
+    /// Hands a response to whoever wrote its request outside this client.
+    fn deliver_oob(&self, id: &Value, result: Option<&Value>, error: Option<&Value>) -> bool {
+        let outcome = match error {
+            Some(error) => Err(parse_rpc_error("session/prompt", error).to_string()),
+            None => Ok(result.cloned().unwrap_or(Value::Null)),
+        };
+        crate::json_lines::try_deliver_oob_response(&self.oob_waiters, id, outcome)
     }
 
     /// Ask the agent to cancel the session's in-flight turn.
@@ -656,6 +725,9 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                     error,
                 } => {
                     if !response_matches(response_id, id) {
+                        if self.deliver_oob(response_id, result, error) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected Devin response id {response_id}, expected {id}"
                         )));
@@ -705,12 +777,18 @@ impl<R: Read, W: Write> DevinClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), DevinClientError> {
-        serde_json::to_writer(&mut self.writer, message)
-            .map_err(|error| invalid(format!("could not encode Devin message: {error}")))?;
-        self.writer.write_all(b"\n")?;
-        self.writer.flush()?;
+        crate::json_lines::write_message(&mut self.writer, message)?;
         Ok(())
     }
+}
+
+fn completed_prompt(
+    result: &Value,
+    on_event: &mut dyn FnMut(&DevinEvent),
+) -> Result<DevinTurnCompletion, DevinClientError> {
+    let completion = parse_turn_completion(result)?;
+    on_event(&DevinEvent::TurnCompleted(Box::new(completion.clone())));
+    Ok(completion)
 }
 
 fn parse_turn_completion(result: &Value) -> Result<DevinTurnCompletion, DevinClientError> {
@@ -1530,5 +1608,83 @@ mod tests {
         assert_eq!(messages[1]["params"]["sessionId"], "session-1");
         assert_eq!(messages[2]["method"], "session/resume");
         assert_eq!(messages[3]["method"], "session/close");
+    }
+
+    fn steer_waiter<R: Read, W: Write>(
+        client: &DevinClient<R, W>,
+        id: &str,
+    ) -> std::sync::mpsc::Receiver<Result<Value, String>> {
+        let (tx, reply) = std::sync::mpsc::channel();
+        client
+            .oob_waiters()
+            .lock()
+            .expect("waiters")
+            .insert(id.to_owned(), tx);
+        reply
+    }
+
+    #[test]
+    fn a_steer_answered_during_the_turn_reaches_its_sender() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":"poracode-steer-1",
+                "error":{"code":-32000,"message":"turn closed"}}),
+            response(1, json!({"stopReason":"end_turn"})),
+        ]);
+        let reply = steer_waiter(&client, "poracode-steer-1");
+        let mut sent = 0;
+        let mut errors = 0;
+        let completion = client
+            .send_prompt_content(
+                "session-1",
+                &[ContentBlock::Text {
+                    text: "hello".to_owned(),
+                }],
+                &mut |event| errors += usize::from(matches!(event, DevinEvent::Error(_))),
+                &mut || sent += 1,
+            )
+            .expect("prompt");
+        assert_eq!(completion.status, DevinTurnStatus::Completed);
+        assert_eq!((sent, errors), (1, 0));
+        assert!(matches!(reply.try_recv(), Ok(Err(message)) if message.contains("turn closed")));
+    }
+
+    #[test]
+    fn a_steer_reply_is_read_after_the_turn() {
+        let mut client = scripted(&[
+            text_chunk("agent_message_chunk", "steered"),
+            json!({"jsonrpc":"2.0","id":"poracode-steer-1","result":{"stopReason":"end_turn"}}),
+            json!({"jsonrpc":"2.0","id":"poracode-steer-2",
+                "error":{"code":-32000,"message":"refused"}}),
+            // A steer abandoned by a cancel answers during the next prompt.
+            json!({"jsonrpc":"2.0","id":"poracode-steer-3","result":{"stopReason":"cancelled"}}),
+            response(1, json!({"stopReason":"end_turn"})),
+            json!({"jsonrpc":"2.0","id":"stranger","result":{}}),
+        ]);
+        let mut events = Vec::new();
+        let mut collect = |event: &DevinEvent| events.push(event.clone());
+        client
+            .session_prompt_reply("session-1", "poracode-steer-1", &mut collect)
+            .expect("steer reply");
+        assert!(matches!(
+            client.session_prompt_reply("session-1", "poracode-steer-2", &mut collect),
+            Err(DevinClientError::Rpc(error)) if error.message == "refused"
+        ));
+        client
+            .send_prompt("session-1", "next", &mut collect)
+            .expect("prompt");
+        assert!(
+            client
+                .send_prompt("session-1", "more", &mut collect)
+                .is_err()
+        );
+        assert!(matches!(
+            events.first(),
+            Some(DevinEvent::TextDelta { text, .. }) if text == "steered"
+        ));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, DevinEvent::Error(_)))
+        );
     }
 }
