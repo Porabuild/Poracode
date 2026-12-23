@@ -8,6 +8,7 @@ impl ForgeService {
             &[
                 "workflow",
                 "list",
+                "--all",
                 "--limit",
                 "100",
                 "--json",
@@ -67,16 +68,6 @@ impl ForgeService {
         let workflow_id = params["workflowId"]
             .as_u64()
             .ok_or_else(|| "workflowId is required".to_owned())?;
-        let wf_id_str = workflow_id.to_string();
-        let wf_json = self.run_gh(
-            &repo,
-            &[
-                "api",
-                &format!("repos/{}/actions/workflows/{wf_id_str}", repo.repository),
-            ],
-        )?;
-        let wf: Value = serde_json::from_str(&wf_json).unwrap_or_else(|_| json!({}));
-        let path = wf["path"].as_str().unwrap_or_default();
         // The repository's default branch, which need not be the one checked out.
         let default_branch = self
             .run_gh(
@@ -91,38 +82,28 @@ impl ForgeService {
             .trim()
             .to_owned();
         let ref_name = params["ref"].as_str().unwrap_or(&default_branch).to_owned();
-        let yaml_text = if !path.is_empty() {
-            let content_json = self
-                .run_gh(
-                    &repo,
-                    &[
-                        "api",
-                        &format!(
-                            "repos/{}/contents/{}?ref={}",
-                            repo.repository,
-                            path,
-                            url_encode(&ref_name)
-                        ),
-                    ],
-                )
-                .unwrap_or_default();
-            serde_json::from_str::<Value>(&content_json)
-                .ok()
-                .and_then(|v| v["content"].as_str().map(str::to_owned))
-                .and_then(|b64| {
-                    let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
-                    base64::engine::general_purpose::STANDARD.decode(clean).ok()
-                })
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let dispatchable = yaml_text.contains("workflow_dispatch");
-        let triggers = if dispatchable {
-            vec!["workflow_dispatch"]
-        } else {
-            Vec::new()
+        let view = self.run_gh(
+            &repo,
+            &[
+                "workflow",
+                "view",
+                &workflow_id.to_string(),
+                "--yaml",
+                "--ref",
+                &ref_name,
+            ],
+        );
+        let (dispatchable, triggers, inputs) = match view {
+            Ok(yaml) => workflow_yaml::parse(&yaml)?,
+            // The workflow does not exist on that ref.
+            Err(error)
+                if error
+                    .to_ascii_lowercase()
+                    .contains("could not find workflow file") =>
+            {
+                (false, Vec::new(), Vec::new())
+            }
+            Err(error) => return Err(error),
         };
         Ok(json!({
             "definition": {
@@ -131,7 +112,7 @@ impl ForgeService {
                 "defaultBranch": default_branch,
                 "dispatchable": dispatchable,
                 "triggers": triggers,
-                "inputs": [],
+                "inputs": inputs,
             }
         }))
     }

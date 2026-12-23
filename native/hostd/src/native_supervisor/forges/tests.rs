@@ -1370,6 +1370,8 @@ fn restack_rejects_cross_repository_pr() {
     assert!(err.contains("fork"), "{err}");
 }
 
+/// GitHub Actions through `gh`.
+mod actions;
 /// Azure DevOps merge readiness against a local server.
 mod azure_readiness;
 /// The GitCafe adapter against a local server.

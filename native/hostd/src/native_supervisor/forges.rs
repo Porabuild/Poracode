@@ -52,6 +52,7 @@ mod stacks;
 #[cfg(test)]
 mod tests;
 mod util;
+mod workflow_yaml;
 
 use accounts::*;
 pub(super) use azure::merge_readiness;

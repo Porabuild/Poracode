@@ -1,0 +1,95 @@
+use super::*;
+
+const WORKFLOW: &str = r#"
+name: Release
+# Run by hand with workflow_dispatch.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release
+        required: true
+      channel:
+        type: choice
+        default: stable
+        options: [stable, nightly, 2]
+      dry_run:
+        type: boolean
+        default: false
+"#;
+
+/// A GitHub project where `gh workflow view` answers `view`.
+fn definition(
+    view: impl Fn() -> Result<ToolOutput, RunError> + Send + Sync + 'static,
+) -> Result<Value, String> {
+    let (service, _runtime, dir) = fake(move |_, invocation| {
+        let args = invocation.args.join(" ");
+        match invocation.program.as_str() {
+            "git" if args == "remote -v" => ok("origin\thttps://github.com/acme/app.git (fetch)\n"),
+            "gh" if args.starts_with("workflow view 7 --yaml --ref main") => view(),
+            "gh" if args.contains("default_branch") || args.contains("defaultBranchRef") => {
+                ok("main\n")
+            }
+            "gh" if args.starts_with("auth status") => ok("{\"hosts\":{}}"),
+            _ => fail(1, "unexpected command"),
+        }
+    });
+    let location = json!({ "kind": "windows", "path": dir.path().to_str().unwrap() });
+    service.dispatch(
+        "ghGetWorkflowDefinition",
+        &json!({ "projectLocation": location, "workflowId": 7 }),
+    )
+}
+
+#[test]
+fn a_workflow_is_offered_with_the_inputs_it_declares() {
+    let reply = definition(|| ok(WORKFLOW)).unwrap();
+    let definition = &reply["definition"];
+    assert_eq!(definition["dispatchable"], true);
+    assert_eq!(definition["triggers"], json!(["push", "workflow_dispatch"]));
+    assert_eq!(
+        definition["inputs"],
+        json!([
+            { "name": "version", "description": "Version to release", "required": true, "type": "string", "options": [] },
+            { "name": "channel", "description": "", "required": false, "type": "choice", "defaultValue": "stable", "options": ["stable", "nightly", "2"] },
+            { "name": "dry_run", "description": "", "required": false, "type": "boolean", "defaultValue": false, "options": [] },
+        ])
+    );
+}
+
+#[test]
+fn mentioning_dispatch_does_not_make_a_workflow_dispatchable() {
+    let reply = definition(|| ok("# workflow_dispatch\non: [push]\n")).unwrap();
+    assert_eq!(reply["definition"]["dispatchable"], false);
+    assert_eq!(reply["definition"]["triggers"], json!(["push"]));
+}
+
+#[test]
+fn a_workflow_file_that_cannot_be_read_is_an_error() {
+    let missing = definition(|| fail(1, "could not find workflow file release.yml")).unwrap();
+    assert_eq!(missing["definition"]["dispatchable"], false);
+    let failed = definition(|| fail(1, "HTTP 502"));
+    assert!(failed.is_err(), "{failed:?}");
+}
+
+#[test]
+fn disabled_workflows_are_listed() {
+    let (service, _runtime, dir) = fake(move |_, invocation| {
+        let args = invocation.args.join(" ");
+        match invocation.program.as_str() {
+            "git" if args == "remote -v" => ok("origin\thttps://github.com/acme/app.git (fetch)\n"),
+            "gh" if args.starts_with("workflow list --all ") => ok(
+                r#"[{"id":7,"name":"Old","path":".github/workflows/old.yml","state":"disabled_manually"}]"#,
+            ),
+            "gh" if args.starts_with("auth status") => ok("{\"hosts\":{}}"),
+            _ => fail(1, "unexpected command"),
+        }
+    });
+    let location = json!({ "kind": "windows", "path": dir.path().to_str().unwrap() });
+    let reply = service
+        .dispatch("ghListWorkflows", &json!({ "projectLocation": location }))
+        .unwrap();
+    assert_eq!(reply["workflows"][0]["state"], "disabled_manually");
+}
