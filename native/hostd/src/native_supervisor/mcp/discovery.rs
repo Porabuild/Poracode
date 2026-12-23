@@ -1,7 +1,6 @@
 //! Other tools' MCP configuration, read for the import dialog. Nothing is
 //! written, and values that look like secrets are left out.
 
-use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -363,163 +362,124 @@ fn parse_json_mcp_servers(
 }
 
 fn parse_toml_mcp_servers(provider_id: &str, source_path: &str, text: &str) -> Vec<Value> {
-    let tables = parse_toml_mcp_tables(text);
-    tables
-        .into_iter()
+    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    let Value::Object(mut root) = toml_table(document.iter()) else {
+        return Vec::new();
+    };
+    let Some(Value::Object(servers)) = root.remove("mcp_servers") else {
+        return Vec::new();
+    };
+    servers
+        .iter()
         .filter_map(|(name, entry)| {
-            if let Some(command) = entry
-                .get("command")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                let args: Vec<String> = entry
-                    .get("args")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|s| s.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let env_map = string_map_from_value(entry.get("env"));
-                let transport = json!({
-                    "type": "stdio",
-                    "command": command,
-                    "args": args,
-                    "env": env_map,
-                });
-                build_external_candidate(provider_id, source_path, &name, &entry, transport)
-            } else if let Some(url) = entry
-                .get("url")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                let headers = string_map_from_value(
-                    entry.get("http_headers").or_else(|| entry.get("headers")),
-                );
-                let transport = json!({
-                    "type": "http",
-                    "url": url,
-                    "headers": headers,
-                });
-                build_external_candidate(provider_id, source_path, &name, &entry, transport)
-            } else {
-                None
-            }
+            toml_entry_to_candidate(provider_id, source_path, name, entry.as_object()?)
         })
         .collect()
 }
 
-fn parse_toml_mcp_tables(text: &str) -> BTreeMap<String, Map<String, Value>> {
-    let mut tables: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-    let mut current_name: Option<String> = None;
-    let mut current_subtable: Option<String> = None;
-
-    for raw_line in text.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            let header = line[1..line.len() - 1].trim();
-            if let Some(rest) = header.strip_prefix("mcp_servers.") {
-                let mut parts = rest.splitn(2, '.');
-                let server_name = parts
-                    .next()
-                    .unwrap_or("")
-                    .trim_matches('"')
-                    .trim_matches('\'');
-                let sub = parts
-                    .next()
-                    .map(|s| s.trim_matches('"').trim_matches('\'').to_owned());
-                if !server_name.is_empty() {
-                    current_name = Some(server_name.to_owned());
-                    current_subtable = sub;
-                    tables.entry(server_name.to_owned()).or_default();
-                } else {
-                    current_name = None;
-                    current_subtable = None;
-                }
-            } else {
-                current_name = None;
-                current_subtable = None;
-            }
-            continue;
-        }
-        let Some(name) = &current_name else {
-            continue;
-        };
-        let Some((key_raw, val_raw)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key_raw
-            .trim()
-            .trim_matches('"')
-            .trim_matches('\'')
-            .to_owned();
-        let val = parse_toml_scalar_or_array(val_raw.trim());
-        let entry = tables.entry(name.clone()).or_default();
-        if let Some(sub) = &current_subtable {
-            let sub_obj = entry
-                .entry(sub.clone())
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Some(m) = sub_obj.as_object_mut() {
-                m.insert(key, val);
-            }
-        } else {
-            entry.insert(key, val);
-        }
-    }
-    tables
+fn toml_table<'a>(entries: impl Iterator<Item = (&'a str, &'a toml_edit::Item)>) -> Value {
+    Value::Object(
+        entries
+            .map(|(key, item)| (key.to_owned(), toml_item(item)))
+            .collect(),
+    )
 }
 
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_sq = false;
-    let mut in_dq = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_dq => escaped = true,
-            '"' if !in_sq => in_dq = !in_dq,
-            '\'' if !in_dq => in_sq = !in_sq,
-            '#' if !in_sq && !in_dq => return &line[..idx],
-            _ => {}
-        }
+fn toml_item(item: &toml_edit::Item) -> Value {
+    match item {
+        toml_edit::Item::None => Value::Null,
+        toml_edit::Item::Value(value) => toml_value(value),
+        toml_edit::Item::Table(table) => toml_table(table.iter()),
+        toml_edit::Item::ArrayOfTables(tables) => Value::Array(
+            tables
+                .iter()
+                .map(|table| toml_table(table.iter()))
+                .collect(),
+        ),
     }
-    line
 }
 
-fn parse_toml_scalar_or_array(raw: &str) -> Value {
-    if raw == "true" {
-        return json!(true);
+fn toml_value(value: &toml_edit::Value) -> Value {
+    use toml_edit::Value as Toml;
+    match value {
+        Toml::String(text) => json!(text.value()),
+        Toml::Integer(number) => json!(number.value()),
+        Toml::Float(number) => json!(number.value()),
+        Toml::Boolean(flag) => json!(flag.value()),
+        Toml::Datetime(time) => json!(time.value().to_string()),
+        Toml::Array(items) => Value::Array(items.iter().map(toml_value).collect()),
+        Toml::InlineTable(table) => Value::Object(
+            table
+                .iter()
+                .map(|(key, value)| (key.to_owned(), toml_value(value)))
+                .collect(),
+        ),
     }
-    if raw == "false" {
-        return json!(false);
-    }
-    if let Ok(n) = raw.parse::<i64>() {
-        return json!(n);
-    }
-    if (raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2)
-        || (raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2)
-    {
-        return json!(&raw[1..raw.len() - 1]);
-    }
-    if raw.starts_with('[') && raw.ends_with(']') {
-        let inner = raw[1..raw.len() - 1].trim();
-        if inner.is_empty() {
-            return json!([]);
+}
+
+fn toml_entry_to_candidate(
+    provider_id: &str,
+    source_path: &str,
+    name: &str,
+    entry: &Map<String, Value>,
+) -> Option<Value> {
+    let text = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let transport = if let Some(command) = text("command") {
+        let mut transport = json!({
+            "type": "stdio",
+            "command": command,
+            "args": string_array(entry.get("args"))?,
+            "env": string_record(entry.get("env"))?,
+        });
+        if let Some(cwd) = text("cwd") {
+            transport["cwd"] = json!(cwd);
         }
-        let items: Vec<Value> = inner
-            .split(',')
-            .map(|part| parse_toml_scalar_or_array(part.trim()))
-            .collect();
-        return Value::Array(items);
-    }
-    json!(raw)
+        transport
+    } else {
+        let url = text("url")?;
+        let headers = entry.get("http_headers").or_else(|| entry.get("headers"));
+        json!({ "type": "http", "url": url, "headers": string_record(headers)? })
+    };
+    build_external_candidate(provider_id, source_path, name, entry, transport)
+}
+
+/// Absent is empty; anything but strings leaves the server out.
+fn string_array(value: Option<&Value>) -> Option<Vec<&str>> {
+    value.map_or(Some(Vec::new()), |value| {
+        value.as_array()?.iter().map(Value::as_str).collect()
+    })
+}
+
+fn string_record(value: Option<&Value>) -> Option<Map<String, Value>> {
+    value.map_or(Some(Map::new()), |value| {
+        let record = value.as_object()?;
+        record
+            .values()
+            .all(Value::is_string)
+            .then(|| record.clone())
+    })
+}
+
+fn timeout_ms(entry: &Map<String, Value>) -> u64 {
+    let positive = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .map(|value| value.round().max(1.0) as u64)
+    };
+    positive(entry.get("timeoutMs").or_else(|| entry.get("timeout")))
+        .or_else(|| positive(entry.get("tool_timeout_sec")).map(|s| s.saturating_mul(1_000)))
+        .or_else(|| positive(entry.get("startup_timeout_ms")))
+        .or_else(|| positive(entry.get("startup_timeout_sec")).map(|s| s.saturating_mul(1_000)))
+        .unwrap_or(DEFAULT_MCP_TIMEOUT_MS)
 }
 
 fn standard_entry_to_candidate(
@@ -545,16 +505,8 @@ fn standard_entry_to_candidate(
         ) {
             return None;
         }
-        let args: Vec<String> = obj
-            .get("args")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let env_map = string_map_from_value(obj.get("env").or_else(|| obj.get("environment")));
+        let args = string_array(obj.get("args"))?;
+        let env_map = string_record(obj.get("env").or_else(|| obj.get("environment")))?;
         let mut transport = json!({
             "type": "stdio",
             "command": command,
@@ -593,7 +545,7 @@ fn standard_entry_to_candidate(
     } else {
         "http"
     };
-    let headers = string_map_from_value(obj.get("headers"));
+    let headers = string_record(obj.get("headers"))?;
     let transport = json!({
         "type": kind,
         "url": url,
@@ -625,12 +577,7 @@ fn build_external_candidate(
 
     let enabled = entry.get("enabled").and_then(|v| v.as_bool()) != Some(false)
         && entry.get("disabled").and_then(|v| v.as_bool()) != Some(true);
-    let timeout_ms = entry
-        .get("timeoutMs")
-        .or_else(|| entry.get("timeout"))
-        .and_then(|v| v.as_u64())
-        .filter(|v| *v > 0)
-        .unwrap_or(DEFAULT_MCP_TIMEOUT_MS);
+    let timeout_ms = timeout_ms(entry);
 
     let id_input =
         serde_json::to_string(&json!([provider_id, source_path, name])).unwrap_or_default();
@@ -914,3 +861,7 @@ pub(super) fn project_location_fs_path(loc: &Value) -> Result<PathBuf, String> {
         _ => Err("Invalid projectLocation".to_owned()),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests;
