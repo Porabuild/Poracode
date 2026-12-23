@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::ProviderEventSink;
+use super::antigravity_dock::{Dock, Entry, is_schedule, schedule_description};
 use super::antigravity_task_reports::{Phase, Report};
 use super::canonical_mapper::CanonicalTurnMapper;
 
@@ -231,13 +232,53 @@ fn finished_fields(report: &Report, payload: &mut Map<String, Value>) {
 #[derive(Default)]
 pub(super) struct Tasks {
     calls: HashMap<String, String>,
+    dock: Dock,
 }
 
 impl Tasks {
-    /// Learns task ids from command calls.
-    pub(super) fn observe(&mut self, call_id: &str, update: &Value, mapper: &CanonicalTurnMapper) {
+    /// Learns task ids and background work from tool calls.
+    pub(super) fn observe(
+        &mut self,
+        call_id: &str,
+        update: &Value,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
         if matches!(update["status"].as_str(), Some("completed" | "failed")) {
             self.calls.retain(|_, call| call != call_id);
+            self.dock.done(call_id);
+        } else {
+            let input = self.dock.input(call_id, &update["rawInput"]);
+            // A call still awaiting approval has not started.
+            if update["status"] != "pending" {
+                self.running(call_id, update, &input, mapper);
+            }
+        }
+        self.dock.publish(&mapper.thread_id, sink);
+    }
+
+    fn running(
+        &mut self,
+        call_id: &str,
+        update: &Value,
+        input: &Value,
+        mapper: &mut CanonicalTurnMapper,
+    ) {
+        let signaled = [&update["rawOutput"], &update["content"]]
+            .into_iter()
+            .find_map(signaled_task);
+        if (is_schedule(update) || self.dock.tracks(call_id))
+            && let Some(description) = schedule_description(input)
+                .filter(|_| input["CommandLine"].is_null() && input["command"].is_null())
+        {
+            let task = signaled.or_else(|| mentioned_task(update));
+            if let Some(task) = &task {
+                self.claim(task, call_id);
+            }
+            self.dock
+                .track(task.as_deref(), Entry::monitor(call_id, &description));
+            // The timer outlives the reply that set it.
+            mapper.acp_background.insert(call_id.to_owned());
             return;
         }
         let shown = mapper
@@ -251,23 +292,70 @@ impl Tasks {
         if update["kind"] != "execute" && shown != Some(COMMAND) {
             return;
         }
-        let launch = launch(&update["rawInput"]);
+        let launch = launch(input);
         if launch == Launch::Wait {
             return;
         }
-        let task = [&update["rawOutput"], &update["content"]]
-            .into_iter()
-            .find_map(signaled_task)
-            .or_else(|| {
-                (launch == Launch::Background)
-                    .then(|| mentioned_task(update))
-                    .flatten()
-            });
-        if let Some(task) = task {
-            // Another call naming the same task, say in its output, does not
-            // take it over.
-            self.calls.entry(task).or_insert_with(|| call_id.to_owned());
+        let immediate = launch == Launch::Background;
+        let task = signaled.or_else(|| immediate.then(|| mentioned_task(update)).flatten());
+        let command = ["command", "CommandLine"]
+            .iter()
+            .find_map(|key| input[*key].as_str())
+            .filter(|command| !command.is_empty());
+        let summary = input["toolSummary"]
+            .as_str()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty());
+        // A daemon or a command still being decided is named by its purpose.
+        let description = if task.is_none() && (!immediate || input["IsDaemon"] == true) {
+            summary.or(command)
+        } else {
+            command.or(summary)
+        };
+        let entry = Entry::command(call_id, command, description.unwrap_or_default());
+        if let Some(task) = &task {
+            self.claim(task, call_id);
         }
+        if task.is_some() || immediate {
+            self.dock.track(task.as_deref(), entry);
+            if immediate {
+                mapper.acp_background.insert(call_id.to_owned());
+            }
+        } else if input["WaitMsBeforeAsync"].is_number() && !self.dock.tracks(call_id) {
+            self.dock.defer(entry);
+        }
+    }
+
+    /// Another call naming the same task, say in its output, does not take it
+    /// over.
+    fn claim(&mut self, task: &str, call_id: &str) {
+        self.calls
+            .entry(task.to_owned())
+            .or_insert_with(|| call_id.to_owned());
+    }
+
+    /// The model went on while commands run, so they are in the background.
+    pub(super) fn resumed(
+        &mut self,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        let promoted = self.dock.resume();
+        if !promoted.is_empty() {
+            mapper.acp_background.extend(promoted);
+            self.dock.publish(&mapper.thread_id, sink);
+        }
+    }
+
+    /// A turn ended: lists what still runs.
+    pub(super) fn settle(&mut self, mapper: &CanonicalTurnMapper, sink: &dyn ProviderEventSink) {
+        self.dock.settle(mapper);
+        self.dock.publish(&mapper.thread_id, sink);
+    }
+
+    pub(super) fn clear(&mut self, thread_id: &str, sink: &dyn ProviderEventSink) {
+        self.dock.clear();
+        self.dock.publish(thread_id, sink);
     }
 
     pub(super) fn apply(
@@ -276,11 +364,23 @@ impl Tasks {
         mapper: &mut CanonicalTurnMapper,
         sink: &dyn ProviderEventSink,
     ) {
+        self.show(report, mapper, sink);
+        self.dock.publish(&mapper.thread_id, sink);
+    }
+
+    fn show(
+        &mut self,
+        report: &Report,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
         if report.phase == Phase::Finish {
-            if let Some(call) = self.calls.remove(&report.task_id)
-                && finish_row(&call, report, mapper, sink)
-            {
-                return;
+            self.dock.finish(&report.task_id);
+            if let Some(call) = self.calls.remove(&report.task_id) {
+                self.dock.done(&call);
+                if finish_row(&call, report, mapper, sink) {
+                    return;
+                }
             }
             let (item_id, mut payload) = start_row(report, mapper, sink);
             finished_fields(report, &mut payload);
@@ -297,6 +397,10 @@ impl Tasks {
         let (item_id, payload) = start_row(report, mapper, sink);
         emit_output(sink, mapper, &item_id, &report.output);
         let name = payload["name"].as_str().unwrap_or_default().to_owned();
+        self.dock.track(
+            Some(&report.task_id),
+            Entry::command(&call, Some(&name), &name),
+        );
         mapper.open_tools.insert(call.clone(), (item_id, name));
         mapper.acp_tools.insert(call.clone(), (COMMAND, payload));
         // It goes on past this turn.

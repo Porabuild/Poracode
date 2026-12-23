@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use poracode_supervisor::acp_client::{SessionUpdate, SessionUpdateKind};
@@ -15,13 +15,15 @@ use serde_json::Value;
 
 use super::ProviderSessionConfig;
 use super::acp_profiles::ReplyWatch;
+use super::antigravity_transcript::{
+    MAX_TRANSCRIPT_BYTES, brain_dir, is_folder_name, open_transcript,
+};
 
 /// How often an open tool call prompts a look at the transcript.
 const POLL: Duration = Duration::from_millis(500);
 /// How long the waiting shape must last, so that a reply about to be answered
 /// is not held.
 const SETTLE: Duration = Duration::from_millis(1500);
-const MAX_TRANSCRIPT_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(super) struct TurnHold {
     /// Where `agy` keeps its conversations.
@@ -35,57 +37,6 @@ pub(super) struct TurnHold {
     held_step: Option<i64>,
     /// What a transcript of this length and time said.
     read: Option<(u64, SystemTime, Option<i64>)>,
-}
-
-/// The home folder the agent process sees.
-fn agent_home(config: &ProviderSessionConfig) -> Option<PathBuf> {
-    if let Some(target) = &config.wsl {
-        let home = super::super::mcp::resolve_wsl_home(&target.distro)?;
-        let home = home.replace('/', "\\");
-        return Some(PathBuf::from(format!(
-            r"\\wsl.localhost\{}{home}",
-            target.distro
-        )));
-    }
-    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    config
-        .env
-        .get(key)
-        .cloned()
-        .or_else(|| std::env::var(key).ok())
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-}
-
-/// A session id that names one folder and nothing else.
-fn is_folder_name(id: &str) -> bool {
-    !id.is_empty()
-        && id != "."
-        && id != ".."
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-}
-
-/// A transcript of `session`, refused when a link leads it out of that
-/// session's folder or it is too large to read.
-fn open_transcript(brain: &Path, session: &str) -> Option<(std::fs::File, std::fs::Metadata)> {
-    let folder = brain.join(session).canonicalize().ok()?;
-    ["transcript_full.jsonl", "transcript.jsonl"]
-        .iter()
-        .find_map(|name| {
-            let path = folder
-                .join(".system_generated")
-                .join("logs")
-                .join(name)
-                .canonicalize()
-                .ok()
-                .filter(|path| path.starts_with(&folder))?;
-            let file = std::fs::File::open(path).ok()?;
-            let metadata = file.metadata().ok()?;
-            (metadata.is_file() && metadata.len() <= MAX_TRANSCRIPT_BYTES)
-                .then_some((file, metadata))
-        })
 }
 
 /// The step of the finished reply the transcript is waiting behind, if it is.
@@ -112,12 +63,8 @@ impl TurnHold {
         if !is_folder_name(session) {
             return None;
         }
-        let brain = agent_home(config)?
-            .join(".gemini")
-            .join("antigravity-acp")
-            .join("brain");
         Some(Self {
-            brain,
+            brain: brain_dir(config)?,
             session: session.to_owned(),
             open_calls: HashSet::new(),
             next_check: Instant::now(),
@@ -226,13 +173,5 @@ mod tests {
         });
         let text = format!("{}\n{calling}", transcript(&[running]));
         assert_eq!(waiting_step(&text), None);
-    }
-
-    #[test]
-    fn a_session_id_cannot_leave_the_conversation_folder() {
-        assert!(is_folder_name("4f0c2a6e-1b7d-4c9a-9a57-0d8c0f3b2e11"));
-        for id in ["", ".", "..", "../x", r"..\x", "a/b", "C:", "a b"] {
-            assert!(!is_folder_name(id), "{id}");
-        }
     }
 }

@@ -3,17 +3,24 @@
 //! reported done only at the end of the reply.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use poracode_supervisor::acp_client::{ContentBlock, SessionUpdate, SessionUpdateKind};
 use serde_json::{Value, json};
 
 use super::ProviderEventSink;
 use super::acp_meta_tools::{self, GOAL_META, PARENT_CALL_META};
-use super::acp_profiles::UpdateReader;
+use super::acp_profiles::{ReaderSession, UpdateReader};
+use super::antigravity_acp_shape::LAUNCH_META;
 use super::antigravity_background::Tasks;
+use super::antigravity_child_rows::Command;
+use super::antigravity_subagents::{Limits, Spec, Subagents};
 use super::antigravity_task_reports::{Piece as Streamed, Scanner};
+use super::antigravity_transcript::brain_dir;
 use super::canonical_mapper::CanonicalTurnMapper;
 
+/// Launches awaiting approval, or shown beside their own row.
+const MAX_LAUNCHES: usize = 64;
 const COMPLETE: &str = "<!-- GOAL_COMPLETE -->";
 const CANCELLED: &str = "<!-- GOAL_CANCELLED -->";
 
@@ -200,6 +207,16 @@ pub(super) struct Reader {
     children: HashMap<String, String>,
     reports: Scanner,
     tasks: Tasks,
+    /// Rows filled from transcripts; absent when they cannot be found.
+    agents: Option<Subagents>,
+    /// Launches waiting for the user's approval, with what they named.
+    approvals: HashMap<String, Vec<Spec>>,
+    /// Launch calls replaced by their sub-agent rows.
+    replaced: HashSet<String>,
+    /// Approved launches, whose own row stays beside the sub-agent rows.
+    beside: HashSet<String>,
+    /// The thread and sink of the session.
+    session: Option<(String, Arc<dyn ProviderEventSink>)>,
 }
 
 impl Reader {
@@ -222,6 +239,9 @@ impl Reader {
         for piece in pieces {
             match piece {
                 Streamed::Text(text) => {
+                    if !text.trim().is_empty() {
+                        self.tasks.resumed(mapper, sink);
+                    }
                     for piece in self.markers.push(&text) {
                         match piece {
                             Piece::Text(text) => mapper.emit_text_delta(sink, &text),
@@ -272,7 +292,181 @@ impl Reader {
     }
 }
 
+/// The command a child's call asks approval for. Such a call names no
+/// conversation.
+fn approval_command(update: &Value) -> Option<Command> {
+    if update["kind"] != "execute" || update["status"] != "pending" {
+        return None;
+    }
+    let input = &update["rawInput"];
+    let text = |keys: &[&str]| {
+        keys.iter().find_map(|key| {
+            input[*key]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        })
+    };
+    Some(Command {
+        line: text(&["CommandLine", "command_line", "command"])?,
+        cwd: text(&["Cwd", "working_dir", "cwd"]),
+    })
+}
+
+impl Reader {
+    /// Returns true when the sub-agent rows stand for this call.
+    fn sub_agent_call(
+        &mut self,
+        update: &SessionUpdate,
+        id: &str,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) -> Option<bool> {
+        let agents = self.agents.as_mut()?;
+        let launch = &update.payload["_meta"][LAUNCH_META];
+        if !launch.is_object() {
+            if self.replaced.contains(id) {
+                return Some(true);
+            }
+            if let Some((conversation, _)) = id.split_once(':') {
+                let own = conversation == update.session_id;
+                return (!own && agents.owns(conversation)).then_some(true);
+            }
+            let failed = update.payload["status"] == "failed";
+            if agents.claimed_update(id, failed) {
+                return Some(true);
+            }
+            let command = approval_command(&update.payload)?;
+            return agents.claim(id, &command).then_some(true);
+        }
+        let status = launch["status"].as_str();
+        let specs: Vec<Spec> = launch["specs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Spec::of_value)
+            .collect();
+        if self.replaced.contains(id) {
+            if status == Some("failed") {
+                agents.fail_launch(id);
+            }
+            return Some(true);
+        }
+        if self.beside.contains(id) {
+            if status == Some("failed") {
+                agents.fail_launch(id);
+            }
+            // The receipt closes the launch row; its sub-agents have their own.
+            if status == Some("completed") {
+                return Some(mapper.finish_call(id, sink));
+            }
+            return None;
+        }
+        let room = self.approvals.len().max(self.replaced.len()) < MAX_LAUNCHES;
+        if status == Some("pending") {
+            if room || self.approvals.contains_key(id) {
+                self.approvals.insert(id.to_owned(), specs);
+            }
+            return None;
+        }
+        if let Some(named) = self.approvals.get(id) {
+            let specs = if specs.is_empty() {
+                named.clone()
+            } else {
+                specs
+            };
+            if !matches!(status, Some("in_progress" | "completed")) {
+                if status.is_some() {
+                    self.approvals.remove(id);
+                }
+                return None;
+            }
+            self.approvals.remove(id);
+            if !agents.launch(id, specs) {
+                return None;
+            }
+            self.beside.insert(id.to_owned());
+            return (status == Some("completed")).then(|| mapper.finish_call(id, sink));
+        }
+        let opening = matches!(update.kind, SessionUpdateKind::ToolCall { .. });
+        if !opening || status == Some("failed") || !room || mapper.open_tools.contains_key(id) {
+            return None;
+        }
+        mapper.close_assistant(sink);
+        mapper.close_reasoning(sink);
+        mapper.close_plan(sink);
+        agents.launch(id, specs).then(|| {
+            self.replaced.insert(id.to_owned());
+            true
+        })
+    }
+}
+
 impl UpdateReader for Reader {
+    fn attach(&mut self, session: ReaderSession<'_>) {
+        let thread = session.config.thread_id.clone();
+        self.agents = brain_dir(session.config).and_then(|brain| {
+            Subagents::new(
+                brain,
+                session.session_id,
+                &thread,
+                Arc::clone(&session.sink),
+                Limits::default(),
+            )
+        });
+        self.session = Some((thread, session.sink));
+    }
+
+    fn swallows(&mut self, update: &SessionUpdate) -> bool {
+        let (SessionUpdateKind::ToolCall { tool_call_id }
+        | SessionUpdateKind::ToolCallUpdate { tool_call_id }) = &update.kind
+        else {
+            return false;
+        };
+        let claimed = |agents: &Subagents| agents.is_claimed(tool_call_id);
+        if self.replaced.contains(tool_call_id) || self.agents.as_ref().is_some_and(claimed) {
+            return true;
+        }
+        let Some((conversation, _)) = tool_call_id.split_once(':') else {
+            return false;
+        };
+        conversation != update.session_id
+            && self
+                .agents
+                .as_ref()
+                .is_some_and(|agents| agents.owns(conversation))
+    }
+
+    fn turn_started(&mut self) {
+        if let Some(agents) = &self.agents {
+            agents.turn_started();
+        }
+    }
+
+    fn turn_finished(
+        &mut self,
+        state: &str,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        // A launch's receipt comes within its turn.
+        self.approvals.clear();
+        self.replaced.clear();
+        self.beside.clear();
+        if let Some(agents) = &self.agents {
+            agents.turn_finished(state);
+        }
+        self.tasks.settle(mapper, sink);
+    }
+
+    fn session_closing(&mut self) {
+        self.agents = None;
+        if let Some((thread, sink)) = &self.session {
+            self.tasks.clear(thread, sink.as_ref());
+        }
+    }
+
     /// `agy` forwards a sub-agent's calls on the parent session, told apart
     /// only by the conversation in their id (`<conversation>:<step>`). With
     /// more than one sub-agent row open the owner is unknown and the call
@@ -295,6 +489,14 @@ impl UpdateReader for Reader {
         }
         let (conversation, _) = tool_call_id.split_once(':')?;
         if conversation == update.session_id || self.launches.contains(tool_call_id) {
+            return None;
+        }
+        // A sub-agent with a row of its own shows its calls from its transcript.
+        if self
+            .agents
+            .as_ref()
+            .is_some_and(|agents| agents.owns(conversation))
+        {
             return None;
         }
         let open = |id: &&String| mapper.open_tools.contains_key(*id);
@@ -327,18 +529,29 @@ impl UpdateReader for Reader {
                 self.show(pieces, mapper, sink);
                 true
             }
-            SessionUpdateKind::AgentThoughtChunk(_) => {
+            SessionUpdateKind::AgentThoughtChunk(block) => {
+                if !matches!(block, ContentBlock::Text { text } if text.trim().is_empty()) {
+                    self.tasks.resumed(mapper, sink);
+                }
                 self.finish_reads(mapper, sink);
                 self.release(mapper, sink);
                 false
             }
             SessionUpdateKind::ToolCall { tool_call_id } => {
                 self.release(mapper, sink);
-                self.tasks.observe(tool_call_id, &update.payload, mapper);
+                if let Some(taken) = self.sub_agent_call(update, tool_call_id, mapper, sink) {
+                    return taken;
+                }
+                self.tasks
+                    .observe(tool_call_id, &update.payload, mapper, sink);
                 self.track(tool_call_id, true, &update.payload)
             }
             SessionUpdateKind::ToolCallUpdate { tool_call_id } => {
-                self.tasks.observe(tool_call_id, &update.payload, mapper);
+                if let Some(taken) = self.sub_agent_call(update, tool_call_id, mapper, sink) {
+                    return taken;
+                }
+                self.tasks
+                    .observe(tool_call_id, &update.payload, mapper, sink);
                 self.track(tool_call_id, false, &update.payload)
             }
             SessionUpdateKind::Other(kind) => {

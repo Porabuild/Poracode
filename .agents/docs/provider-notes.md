@@ -96,46 +96,49 @@ end of the reply.
 
 **Subagents.** The protocol's stable subagent sessions (`subagent_update`, ACP
 v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.18, and the
-shared client does not advertise `clientCapabilities.subagents`. Antigravity's
-own launches (`invoke_subagent` and `browser_subagent`) were bridged by the
-deleted adapter. The Rust host shows a launch as a sub-agent row and, while
-exactly one such row is open, nests under it the calls whose id names another
-conversation (`providers/antigravity_reader.rs`). The row stays open until the
-turn ends. Gap: the Rust host reads no sub-agent transcripts, so it shows no
-sub-agent reports, does not attribute calls between parallel sub-agents and
-cannot keep a sub-agent row open across turns. The wire carries the launch
-as a `tool_call` titled `Running invoke_subagent` (1.4.1–1.5.2, empty `rawInput`)
-or `Run invoke_subagent` (1.5.18+, carrying either a `Subagents` array or a flat
-single-subagent `{ Prompt, Role, TypeName }` spec), closes it within
-milliseconds with a receipt, and forwards the child's tool calls on the parent
-session untagged; ids are `<conversationId>:<stepIndex>`. In 1.5.18+, the parent
-transcript records the creation receipt as a `GENERIC` step containing a
-line-anchored `Created the following subagent:` JSON block rather than an
-`INVOKE_SUBAGENT` step, and child reads use `read_file` with `{ Path }`. Because
-the child's text and report are never on the wire, the adapter tails
-`~/.gemini/antigravity-acp/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`
-through `AcpExternalSessionUpdateSource` and `AcpSubagentCoordinator`.
-Interception requires a fresh planner call whose `toolSummary`, `toolAction`, or
-name equals the wire title, or whose name matches `Running <name>` / `Run <name>`
-(never a positional or stale match), and the receipt and the wire rows of a
-tracked child are dropped so they do not render as top-level duplicates. When
-the launch itself needs approval, the server first announces it as a pending
-`tool_call` whose `rawInput` carries the spec; the cards are then added beside
-the launch row, which cannot become a card. Replayed `session/load` history is
-left untouched, and cards settle on turn
-end: immediately on cancel/failure, or after `turnEndSettleMs` of transcript
-quiet once the turn completed - late reports genuinely land after `end_turn`,
-so the wait is bounded, not zero.
+shared client does not advertise `clientCapabilities.subagents`. The wire carries
+a launch (`invoke_subagent`, titled `Run invoke_subagent` with a `Subagents`
+array or a flat `{ Prompt, Role, TypeName }` spec from 1.5.18, empty `rawInput`
+before), closes it within milliseconds with a receipt, and forwards the child's
+tool calls on the parent session under `<conversationId>:<stepIndex>` ids. The
+child's text and report never appear there, so `providers/antigravity_subagents.rs`
+tails the transcripts under
+`~/.gemini/antigravity-acp/brain/<conversationId>/.system_generated/logs/`
+(`antigravity_transcript.rs`: only the folder of an id that names one folder,
+links out of it refused, bounded reads, half lines wait).
 
-**Background-task reports.** 1.5.2 reports a finished task to the planner as a
-`<SYSTEM_MESSAGE>` beginning `Task id "<id>/task-N" finished with result:`.
-`providers/antigravity_task_reports.rs` reads that form and the older
+- Each launched sub-agent has its own row. The parent transcript names its
+  conversation (the `GENERIC`/`INVOKE_SUBAGENT` receipt, or the
+  `manage_subagents` list by role) and carries its report (`SYSTEM_MESSAGE`).
+  `antigravity_child_rows.rs` shows the child's thoughts, tool calls and results
+  under the row. A child's wire calls are dropped once its conversation is known.
+- A child command awaiting approval arrives without a conversation. It stands
+  for the row of the one running child that planned exactly that command;
+  otherwise it stays a top-level row and the transcript row is not repeated.
+- Rows outlive a completed turn and fail after five quiet minutes. A stopped or
+  failed turn and a closed session end them.
+- A launch that needs approval keeps its own row; the sub-agent rows appear
+  beside it once approved. Where `agy` keeps no conversation folder, the launch
+  row stays the only row (`antigravity_reader.rs` nests under it the calls of
+  another conversation while it is the only open launch).
+- Replayed `session/load` history is not intercepted. WSL sessions read the
+  distribution's home over `\\wsl.localhost`.
+- Not ported: the generic-title launch interception for `agy` before 1.4.1
+  (chat needs 1.5.4) and the `logAbsoluteUri` transcript fallback, which would
+  read a path outside the conversation folder.
+
+**Background-task reports and dock.** 1.5.2 reports a finished task to the
+planner as a `<SYSTEM_MESSAGE>` beginning `Task id "<id>/task-N" finished with
+result:`. `providers/antigravity_task_reports.rs` reads that form and the older
 `<task_notification>`, `<received_message>`, `# Background Task Update` and
 `**Background task ...**` forms out of reply text, across chunk boundaries.
 `providers/antigravity_background.rs` keeps a command row open after a launch
 receipt and ends it from the report; a report for a task with no row (a
 restarted host, whose rows are gone) gets a row of its own. Reports still count
-after a Stop. The background-task dock and schedule timers are not ported.
+after a Stop. `providers/antigravity_dock.rs` lists in the background-task dock
+daemons, flash-to-background commands, `WaitMsBeforeAsync` commands the model
+went on past, and `schedule` timers and crons until their report. `agy` offers
+no per-task stop. Sub-agents are not dock entries; their running rows show them.
 
 **Settings.** Over ACP the server exposes exactly three session config options
 (`model`, `thought_level`, `mode`), which the composer renders dynamically. It

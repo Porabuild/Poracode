@@ -76,10 +76,14 @@ fn turn(agent: &str, prompt: &str) -> Arc<Sink> {
         ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
             .expect("direct execd"),
     );
-    let config =
-        ProviderSessionConfig::new("antigravity", "thread", &*dir.path().to_string_lossy())
-            .with_command_override("node")
-            .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    let home = dir.path().to_string_lossy().into_owned();
+    let mut config = ProviderSessionConfig::new("antigravity", "thread", &home)
+        .with_command_override("node")
+        .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    // Transcripts are looked for here, never in the real home.
+    for key in ["HOME", "USERPROFILE"] {
+        config.env.insert(key.to_owned(), home.clone());
+    }
     let sink = Arc::new(Sink::default());
     let session = open_acp_session(
         &execd,
