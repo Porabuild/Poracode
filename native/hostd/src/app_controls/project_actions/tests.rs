@@ -178,7 +178,12 @@ fn refused_runs_start_nothing_and_keep_their_key() {
 fn an_action_runs_in_a_registered_worktree_only() {
     let (dir, server, native) = test_mcp_with_supervisor();
     let repo = dir.path().join("repo");
-    let tree = dir.path().join("tree");
+    // Git lists the resolved path; macOS keeps its temporary folders behind a link.
+    let tree = if cfg!(target_os = "macos") {
+        dir.path().canonicalize().expect("real path").join("tree")
+    } else {
+        dir.path().join("tree")
+    };
     std::fs::create_dir(&repo).expect("repo");
     let git = |args: &[&str]| {
         let status = std::process::Command::new("git")

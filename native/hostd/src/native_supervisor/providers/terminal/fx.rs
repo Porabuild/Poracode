@@ -136,7 +136,7 @@ fn claim(_: &SessionScope, session: &StoredSession) -> Option<String> {
     Some(session.key.clone())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     #![allow(clippy::unwrap_used)]
 

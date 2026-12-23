@@ -79,7 +79,7 @@ const covered = new Set<string>([
 ] satisfies RemoteHttpRouteId[]);
 
 const methods: Record<string, string> = {
-  "agent-slash-commands": "getAgentSlashCommands",
+  "agent-slash-commands": "getAgentStatuses",
   "agent-statuses": "getAgentStatuses",
   "browser-command": "browserCommand",
   "mcp-settings-operation": "probeMcpServer",
@@ -114,6 +114,19 @@ for (const [id, method] of Object.entries(methods)) {
   const example = schemaExample(generatedRoute(id).response.jsonSchema) as Record<string, unknown>;
   replies.set(method, example);
 }
+const slashCommands = [{ id: "review", label: "/review" }];
+replies.set("getAgentStatuses", {
+  windows: [
+    {
+      kind: params.kind,
+      label: "Fixture",
+      installed: true,
+      authState: "authenticated",
+      capabilities: { presentationModes: ["gui"], models: [], slashCommands },
+    },
+  ],
+  wsl: [],
+});
 replies.set("browserCommand", { tabs: [], activeTabId: null });
 replies.set("probeMcpServer", {
   latencyMs: 1,
@@ -550,6 +563,7 @@ describe.each(["desktop", "helper"])("real %s HTTP contract", (mode) => {
   );
 
   const expected: Partial<Record<RemoteHttpRouteId, object>> = {
+    "agent-slash-commands": { kind: params.kind, commands: slashCommands },
     "memory-sync": { synced: true, state: { entries: [], tombstones: [] } },
     "memory-catalog": {
       result: { enabled: true, learning: false, syncEnabled: true, captureTiming: "settle-2m" },

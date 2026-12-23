@@ -198,7 +198,13 @@ fn a_chat_without_read_access_is_attached_as_a_file() {
     assert_eq!(start["providerSwitch"]["contextStrategy"], "context-file");
     assert_eq!(start["segments"][1]["kind"], "attachment");
     let path = std::path::PathBuf::from(start["segments"][1]["path"].as_str().expect("path"));
-    assert!(path.starts_with(dir.path().join("attachments")), "{path:?}");
+    let attachments = dir.path().join("attachments").canonicalize();
+    assert!(
+        path.canonicalize()
+            .expect("context file")
+            .starts_with(attachments.expect("attachments")),
+        "{path:?}"
+    );
     let file = std::fs::read_to_string(&path).expect("context file");
     assert!(
         file.starts_with("Chat history of this conversation from the SAMPLE session"),
