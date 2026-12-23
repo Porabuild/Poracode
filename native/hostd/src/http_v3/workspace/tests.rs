@@ -589,6 +589,22 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     .unwrap();
     assert_eq!(full_bytes, wav_bytes);
     assert_eq!(full_resp.cache_control.as_deref(), Some("no-store"));
+    for expected in [
+        (
+            "content-disposition",
+            "inline; filename=\"tone.wav\"; filename*=UTF-8''tone.wav",
+        ),
+        ("content-security-policy", "sandbox; default-src 'none'"),
+        ("referrer-policy", "no-referrer"),
+    ] {
+        assert!(
+            full_resp
+                .headers
+                .iter()
+                .any(|(k, v)| (k.as_str(), v.as_str()) == expected),
+            "{expected:?}"
+        );
+    }
     assert!(
         full_resp
             .headers
@@ -1215,5 +1231,18 @@ fn new_worktrees_follow_the_project_then_the_host_setting() {
     assert_eq!(
         place(&saved, relative, &wsl),
         at("/repo/.poracode/worktrees", true)
+    );
+}
+
+#[test]
+fn download_names_are_safe_in_both_header_forms() {
+    assert_eq!(
+        super::content_disposition("r\u{e9}sum\u{e9} \"a\"(1)*'\r\n/.zip", true),
+        "attachment; filename=\"r_sum_ _a_(1)*'___.zip\"; \
+         filename*=UTF-8''r%C3%A9sum%C3%A9%20%22a%22%281%29%2A%27___.zip"
+    );
+    assert_eq!(
+        super::content_disposition("", false),
+        "inline; filename=\"preview\"; filename*=UTF-8''preview"
     );
 }

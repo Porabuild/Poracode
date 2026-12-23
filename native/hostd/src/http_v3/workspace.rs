@@ -37,6 +37,8 @@ struct FileMediaTicket {
     canonical_path: PathBuf,
     content_type: String,
     attachment: bool,
+    /// Basename of the requested path.
+    name: String,
     session_id: String,
     expires_ms: u64,
 }
@@ -724,6 +726,13 @@ fn handle_file_media_ticket(
         return V3Response::error(500, "internal_error", "Media ticket generation failed.");
     }
     let ticket = format!("pc_media_{}", URL_SAFE_NO_PAD.encode(bytes));
+    let name = body
+        .get("path")
+        .or_else(|| body.get("relativePath"))
+        .and_then(Value::as_str)
+        .and_then(|path| path.rsplit(['/', '\\']).find(|part| !part.is_empty()))
+        .unwrap_or_default()
+        .to_owned();
     let now = now_ms();
     let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
     let session_id = session.map(|s| s.session_id.clone()).unwrap_or_default();
@@ -746,6 +755,7 @@ fn handle_file_media_ticket(
             canonical_path,
             content_type: content_type.clone(),
             attachment,
+            name,
             session_id,
             expires_ms,
         },
@@ -1121,6 +1131,39 @@ fn forward_env_media(
     }
 }
 
+/// `Content-Disposition` carrying the requested file's name, so a download is
+/// saved under it rather than the route's last segment.
+fn content_disposition(name: &str, attachment: bool) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = if name.is_empty() { "preview" } else { &name };
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, ' '..='~') && !matches!(c, '"' | '\\') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded = crate::web_push::encode_uri_component(name)
+        .replace('\'', "%27")
+        .replace('(', "%28")
+        .replace(')', "%29")
+        .replace('*', "%2A");
+    let kind = if attachment { "attachment" } else { "inline" };
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
 fn handle_file_media(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -1208,27 +1251,29 @@ fn handle_file_media(
             "x-poracode-media-expires-at".to_owned(),
             format_iso_ms(entry.expires_ms),
         ),
+        (
+            "content-security-policy".to_owned(),
+            "sandbox; default-src 'none'".to_owned(),
+        ),
+        ("referrer-policy".to_owned(), "no-referrer".to_owned()),
+        (
+            "content-disposition".to_owned(),
+            content_disposition(
+                &entry.name,
+                entry.attachment || entry.content_type.eq_ignore_ascii_case("image/svg+xml"),
+            ),
+        ),
     ];
-    if entry.attachment || entry.content_type.eq_ignore_ascii_case("image/svg+xml") {
-        base_headers.push(("content-disposition".to_owned(), "attachment".to_owned()));
-    }
 
     if let Some(range_header) = req.header("range") {
         let Ok((start, end)) = parse_media_byte_range(range_header, total_len) else {
+            base_headers.push(("content-range".to_owned(), format!("bytes */{total_len}")));
             return V3Response::binary(
                 416,
                 "text/plain; charset=utf-8",
                 Vec::new(),
                 Some("no-store"),
-                vec![
-                    ("accept-ranges".to_owned(), "bytes".to_owned()),
-                    ("content-range".to_owned(), format!("bytes */{total_len}")),
-                    ("x-content-type-options".to_owned(), "nosniff".to_owned()),
-                    (
-                        "x-poracode-media-expires-at".to_owned(),
-                        format_iso_ms(entry.expires_ms),
-                    ),
-                ],
+                base_headers,
             );
         };
         let count = end - start + 1;
