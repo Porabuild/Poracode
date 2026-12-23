@@ -75,6 +75,7 @@ fn open(script: &str) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::T
     let session = open_devin_session(
         &execd,
         &config,
+        None,
         Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
     )
     .expect("session");
