@@ -1,5 +1,7 @@
 //! Bounded session export streams. One snapshot is exported at a time.
 
+use std::collections::VecDeque;
+
 use super::*;
 
 const EXPORT_UNKNOWN: &str =
@@ -12,7 +14,8 @@ pub(super) type RetiredExports = Mutex<std::collections::VecDeque<(String, Strin
 #[derive(Debug)]
 pub(super) struct ExportSessionState {
     pub(super) thread_id: String,
-    pub(super) data: Mutex<Vec<u8>>,
+    /// Exported bytes the reader has not taken yet.
+    pub(super) data: Mutex<VecDeque<u8>>,
     sha256: Mutex<Option<String>>,
     pub(super) finished: AtomicBool,
     pub(super) error: Mutex<Option<String>>,
@@ -29,20 +32,33 @@ pub(super) struct ExportStreamWriter {
 }
 
 impl Write for ExportStreamWriter {
+    /// Waits for the reader once the buffer is full, for as long as there may
+    /// still be one.
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.state.cancelled.load(Ordering::SeqCst) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "export cancelled",
-            ));
+        let stopped = |reason| std::io::Error::new(std::io::ErrorKind::BrokenPipe, reason);
+        let mut data = lock_mutex(&self.state.data);
+        loop {
+            if self.state.cancelled.load(Ordering::SeqCst) {
+                return Err(stopped("export cancelled"));
+            }
+            let room = SESSION_EXPORT_BUFFER_LIMIT.saturating_sub(data.len());
+            if room > 0 {
+                let taken = room.min(buf.len());
+                data.extend(&buf[..taken]);
+                self.state.condvar.notify_all();
+                return Ok(taken);
+            }
+            let idle = current_unix_ms().saturating_sub(*lock_mutex(&self.state.last_access_ms));
+            if idle >= SESSION_EXPORT_IDLE_TTL_MS {
+                return Err(stopped("export abandoned by its reader"));
+            }
+            data = self
+                .state
+                .condvar
+                .wait_timeout(data, Duration::from_millis(100))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
         }
-        let mut guard = lock_mutex(&self.state.data);
-        if guard.len().saturating_add(buf.len()) > SESSION_EXPORT_BUFFER_LIMIT {
-            return Err(std::io::Error::other("export buffer limit exceeded"));
-        }
-        guard.extend_from_slice(buf);
-        self.state.condvar.notify_all();
-        Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -84,7 +100,7 @@ impl HostAdminService {
         let now_ms = current_unix_ms();
         let state = Arc::new(ExportSessionState {
             thread_id: thread_id.to_owned(),
-            data: Mutex::new(Vec::new()),
+            data: Mutex::new(VecDeque::new()),
             sha256: Mutex::new(None),
             finished: AtomicBool::new(false),
             error: Mutex::new(None),
@@ -172,7 +188,7 @@ impl HostAdminService {
         }
         *lock_mutex(&state.last_access_ms) = current_unix_ms();
 
-        let chunk = self.next_export_chunk(&state, offset, is_active);
+        let chunk = self.next_export_chunk(&state, is_active);
         let (chunk, finished, digest) = match chunk {
             Ok(chunk) => chunk,
             Err(error) => {
@@ -216,7 +232,6 @@ impl HostAdminService {
     fn next_export_chunk(
         &self,
         state: &ExportSessionState,
-        offset: usize,
         is_active: ActiveGuard<'_>,
     ) -> Result<(Vec<u8>, bool, Option<String>), String> {
         let mut data = lock_mutex(&state.data);
@@ -228,7 +243,7 @@ impl HostAdminService {
             if let Some(error) = lock_mutex(&state.error).clone() {
                 return Err(error);
             }
-            if data.len() > offset || state.finished.load(Ordering::SeqCst) {
+            if !data.is_empty() || state.finished.load(Ordering::SeqCst) {
                 break;
             }
             data = state
@@ -237,12 +252,11 @@ impl HostAdminService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .0;
         }
-        let take = data
-            .len()
-            .saturating_sub(offset)
-            .min(SESSION_EXPORT_CHUNK_BYTES);
+        let take = data.len().min(SESSION_EXPORT_CHUNK_BYTES);
         if take > 0 {
-            return Ok((data[offset..offset + take].to_vec(), false, None));
+            let chunk = data.drain(..take).collect();
+            state.condvar.notify_all();
+            return Ok((chunk, false, None));
         }
         let digest = lock_mutex(&state.sha256).clone();
         Ok((Vec::new(), true, digest))
@@ -302,5 +316,45 @@ impl HostAdminService {
         for export_id in expired {
             self.retire_export(&export_id);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_export_larger_than_the_buffer_waits_for_its_reader() {
+        let state = Arc::new(ExportSessionState {
+            thread_id: "thread".to_owned(),
+            data: Mutex::new(VecDeque::new()),
+            sha256: Mutex::new(None),
+            finished: AtomicBool::new(false),
+            error: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+            last_access_ms: Mutex::new(current_unix_ms()),
+            created_ms: current_unix_ms(),
+            offset: Mutex::new(0),
+            condvar: Condvar::new(),
+        });
+        let mut writer = ExportStreamWriter {
+            state: Arc::clone(&state),
+        };
+        let total = SESSION_EXPORT_BUFFER_LIMIT * 2 + 5;
+        let written = thread::spawn(move || writer.write_all(&vec![7; total]));
+
+        let mut read = 0;
+        while read < total {
+            let mut data = lock_mutex(&state.data);
+            assert!(data.len() <= SESSION_EXPORT_BUFFER_LIMIT);
+            read += data.len();
+            data.clear();
+            state.condvar.notify_all();
+            drop(data);
+            thread::yield_now();
+        }
+        written.join().expect("writer").expect("written");
+        assert_eq!(read, total);
     }
 }
