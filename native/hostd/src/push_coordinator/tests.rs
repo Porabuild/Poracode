@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::settings_authority::SettingsWriteOptions;
 use crate::web_push::push_collapse_id;
 use crate::web_push::tests::MockPushServer;
 
@@ -284,4 +285,62 @@ fn idle_worker_unsubscribes_and_joins() {
     handle.shutdown();
     assert_eq!(events.subscriber_count(), 0);
     handle.shutdown();
+}
+
+#[test]
+fn a_desktop_pushes_nothing_while_remote_access_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+    let settings = Arc::new(SettingsAuthority::open(dir.path()).unwrap());
+    let server = MockPushServer::start(vec![200]);
+    managed_push::dispatch(
+        dir.path(),
+        "host.push.upsert",
+        &json!({ "registration": {
+            "deviceId": "ios-device-1234", "platform": "ios",
+            "deviceToken": "apns-tok-1", "activityTokens": {},
+        } }),
+    )
+    .expect("upsert ios");
+    let mut coordinator = PushCoordinator::for_desktop(
+        dir.path().to_owned(),
+        db,
+        Some(Arc::clone(&settings)),
+        Arc::new(EventBus::new()),
+        "desk-1".to_owned(),
+    );
+    Arc::get_mut(&mut coordinator)
+        .expect("unshared")
+        .gateway_url = Some(server.url("/api/push"));
+    let set_remote_access = |enabled: bool| {
+        let patch = json!({ "remoteAccessEnabled": enabled });
+        settings
+            .patch(
+                patch.as_object().unwrap().clone(),
+                None,
+                SettingsWriteOptions::user_ui(),
+            )
+            .expect("settings patch");
+    };
+    let shutdown = AtomicBool::new(false);
+    let mut session = PushSession::default();
+    let mut finish_turn = || {
+        for attention in ["none", "needs_approval"] {
+            let event = json!({
+                "type": "thread-state", "threadId": "t-1",
+                "status": "working", "attention": attention,
+            });
+            coordinator.handle(&mut session, &event, &shutdown);
+        }
+    };
+
+    // Never enabled, then turned off.
+    finish_turn();
+    set_remote_access(false);
+    finish_turn();
+    assert!(server.requests.lock().unwrap().is_empty());
+
+    set_remote_access(true);
+    finish_turn();
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
 }

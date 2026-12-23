@@ -4042,7 +4042,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         SHUTDOWN_SIGNAL.wait();
         shutdown_bridge.store(true, Ordering::SeqCst);
     });
-    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::new(
+    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::for_desktop(
         root.clone(),
         Arc::clone(&db),
         Some(Arc::clone(&settings)),

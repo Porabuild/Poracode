@@ -32,6 +32,7 @@ pub struct PushCoordinator {
     http_agent: ureq::Agent,
     push_http_agent: ureq::Agent,
     gateway_url: Option<String>,
+    needs_remote_access: bool,
 }
 
 impl PushCoordinator {
@@ -41,6 +42,29 @@ impl PushCoordinator {
         settings: Option<Arc<SettingsAuthority>>,
         events: Arc<EventBus>,
         desktop_id: String,
+    ) -> Arc<Self> {
+        Self::build(base_dir, db, settings, events, desktop_id, false)
+    }
+
+    /// A desktop host has paired devices only while Remote Access is on; with
+    /// it off, nothing leaves the machine for registrations it still holds.
+    pub fn for_desktop(
+        base_dir: PathBuf,
+        db: Arc<EmbeddedDb>,
+        settings: Option<Arc<SettingsAuthority>>,
+        events: Arc<EventBus>,
+        desktop_id: String,
+    ) -> Arc<Self> {
+        Self::build(base_dir, db, settings, events, desktop_id, true)
+    }
+
+    fn build(
+        base_dir: PathBuf,
+        db: Arc<EmbeddedDb>,
+        settings: Option<Arc<SettingsAuthority>>,
+        events: Arc<EventBus>,
+        desktop_id: String,
+        needs_remote_access: bool,
     ) -> Arc<Self> {
         let env_gateway = std::env::var("PORACODE_PUSH_GATEWAY_URL")
             .ok()
@@ -60,6 +84,7 @@ impl PushCoordinator {
             http_agent: build_http_agent(),
             push_http_agent: build_push_http_agent(),
             gateway_url,
+            needs_remote_access,
         })
     }
 
@@ -257,7 +282,12 @@ impl PushCoordinator {
     /// cannot be read must not send what the user may have turned off.
     fn read_notification_settings(&self) -> (bool, bool) {
         match read_compat_shared_object(self.settings.as_deref(), Some(&self.db)) {
-            Ok((settings, _)) => notification_settings(&settings),
+            Ok((settings, _)) => {
+                let (enabled, redact) = notification_settings(&settings);
+                let reachable =
+                    !self.needs_remote_access || settings["remoteAccessEnabled"] == true;
+                (enabled && reachable, redact)
+            }
             Err(_) => (false, true),
         }
     }
