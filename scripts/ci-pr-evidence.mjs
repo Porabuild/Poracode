@@ -13,27 +13,31 @@ async function github(repository, path, token) {
   return response.json();
 }
 
-// Keep full PR qualification until the base actually requires both gates on
-// every queue entry. A missing permission or a ruleset rollback is safe.
-export async function requiresMergeQueue(repository, token) {
+// A newer push replaces a master run that is still waiting, so each run covers every
+// commit since the last one that passed. Reruns only consider runs older than themselves.
+export async function lastGreenMaster({ repository, workflow, runNumber }, token) {
   try {
-    const rules = await github(repository, "rules/branches/master", token);
-    const checks = rules
-      .filter((rule) => rule.type === "required_status_checks")
-      .flatMap((rule) => rule.parameters.required_status_checks);
-    return (
-      rules.some(
-        (rule) => rule.type === "merge_queue" && rule.parameters.grouping_strategy === "ALLGREEN",
-      ) &&
-      ["Test", "Native required gate"].every((name) =>
-        checks.some((check) => check.context === name && check.integration_id === 15368),
+    const { workflow_runs: runs } = await github(
+      repository,
+      `actions/workflows/${workflow}.yml/runs?branch=master&event=push&status=success&per_page=100`,
+      token,
+    );
+    const [latest] = runs
+      .filter(
+        (run) =>
+          passed(run) &&
+          run.event === "push" &&
+          run.head_branch === "master" &&
+          run.head_repository?.full_name === repository &&
+          sha.test(run.head_sha) &&
+          positive(run.run_number) &&
+          run.run_number < Number(runNumber),
       )
-    );
+      .sort((a, b) => b.run_number - a.run_number);
+    return latest?.head_sha ?? null;
   } catch (error) {
-    console.warn(
-      `::warning::Cannot confirm merge queue rules. Running full PR checks. ${error.message}`,
-    );
-    return false;
+    console.warn(`::warning::Cannot find the last green master run. ${error.message}`);
+    return null;
   }
 }
 
