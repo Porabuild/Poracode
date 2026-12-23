@@ -181,6 +181,13 @@ impl NativeSupervisor {
         self.git_workspace.use_user_worktree_home();
     }
 
+    /// Clears status hooks whose forwarder is gone from the user's own hook
+    /// files, in the background. Only a host serving one of the app's data
+    /// roots in the user's home does.
+    pub fn repair_user_hooks(&self, data_root: &std::path::Path) {
+        hook_plugins::HookPlugins::new(data_root.to_path_buf(), None).repair_dead_in_background();
+    }
+
     /// Keeps skill folders under `home`. Tests use it so that launching a
     /// thread never writes into the developer's own provider folders.
     #[doc(hidden)]

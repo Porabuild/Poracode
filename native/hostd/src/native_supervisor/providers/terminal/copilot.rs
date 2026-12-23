@@ -9,7 +9,7 @@ use super::{
     status::IDLE, status::StatusRule, status::WORKING, status::approval, status::idle,
     status::iterm2_progress, status::reply, status::working,
 };
-use crate::native_supervisor::hook_plugins::UserHooks;
+use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
 use crate::native_supervisor::user_mcp::UserMcpTransport;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -33,15 +33,20 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
 };
 
 /// Copilot loads every file under the hooks folder of its config directory.
-const USER_HOOKS: UserHooks = UserHooks {
-    file: |home, variable| {
-        variable("COPILOT_HOME")
-            .filter(|path| !path.trim().is_empty())
-            .map_or_else(|| home.join(".copilot"), std::path::PathBuf::from)
-            .join("hooks")
-            .join("poracode-status.json")
+pub(super) const USER_HOOKS: UserHooks = UserHooks {
+    file: HookFile {
+        path: |home, variable| {
+            variable("COPILOT_HOME")
+                .filter(|path| !path.trim().is_empty())
+                .map_or_else(|| home.join(".copilot"), std::path::PathBuf::from)
+                .join("hooks")
+                .join("poracode-status.json")
+        },
+        legacy_file: Some("lightcode-status.json"),
+        required: &[("version", 1)],
+        own_file: true,
+        keep_empty_hooks: false,
     },
-    legacy_file: Some("lightcode-status.json"),
     events: &[
         "sessionStart",
         "sessionEnd",
@@ -61,8 +66,6 @@ const USER_HOOKS: UserHooks = UserHooks {
         }
         entry
     },
-    required: &[("version", 1)],
-    own_file: true,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

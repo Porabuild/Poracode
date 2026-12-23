@@ -1,6 +1,7 @@
 //! The status hooks of terminal CLIs. Some take them for one launch from the
 //! packaged forwarder; others read them only from a file in the user's home,
-//! which this host edits when the user asks.
+//! which this host edits when the user asks, and to clear entries whose
+//! forwarder is gone.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,20 +21,26 @@ pub(crate) fn installed_helpers_dir() -> Option<PathBuf> {
 
 mod user_file;
 
-/// Status hooks a CLI reads only from a file in the user's home.
-pub(crate) struct UserHooks {
-    /// The file this host edits, under `home` unless the CLI's own variable
-    /// moves it.
-    pub(crate) file: fn(home: &Path, variable: Variable) -> PathBuf,
+/// A file in the user's home that this host, or an earlier one, put hooks in.
+pub(crate) struct HookFile {
+    /// Under `home` unless the CLI's own variable moves it.
+    pub(crate) path: fn(home: &Path, variable: Variable) -> PathBuf,
     /// An earlier name of a file this host wrote, cleared with the current one.
     pub(crate) legacy_file: Option<&'static str>,
-    pub(crate) events: &'static [&'static str],
-    /// The entry listed under one event.
-    pub(crate) entry: fn(&HookLines, event: &str) -> Value,
     /// Top-level numbers the CLI requires, added when absent.
     pub(crate) required: &'static [(&'static str, u64)],
     /// The file exists only for these hooks and is deleted with them.
     pub(crate) own_file: bool,
+    /// The CLI wants a `hooks` object even when nothing is listed in it.
+    pub(crate) keep_empty_hooks: bool,
+}
+
+/// Status hooks a CLI reads only from a file in the user's home.
+pub(crate) struct UserHooks {
+    pub(crate) file: HookFile,
+    pub(crate) events: &'static [&'static str],
+    /// The entry listed under one event.
+    pub(crate) entry: fn(&HookLines, event: &str) -> Value,
 }
 
 pub(crate) type Variable = fn(&str) -> Option<String>;
@@ -141,7 +148,8 @@ impl HookPlugins {
 
     fn stage(&self, kind: &str, packaged: &Packaged) -> Result<PathBuf, String> {
         let directory = self.staged_dir(kind);
-        let failed = |error| format!("The hook files could not be prepared: {error}");
+        let failed =
+            |error: std::io::Error| format!("The hook files could not be prepared: {error}");
         std::fs::create_dir_all(&directory).map_err(failed)?;
         let binary = directory.join(binary_name());
         for (from, to) in [
@@ -154,14 +162,14 @@ impl HookPlugins {
         Ok(binary)
     }
 
-    fn user_file(&self, hooks: &UserHooks) -> Option<PathBuf> {
-        Some((hooks.file)(self.home.as_deref()?, self.variable))
+    fn user_file(&self, file: &HookFile) -> Option<PathBuf> {
+        Some((file.path)(self.home.as_deref()?, self.variable))
     }
 
     fn installed_in_user_file(&self, kind: &str, hooks: &UserHooks) -> bool {
         self.staged_dir(kind).join(binary_name()).is_file()
             && self
-                .user_file(hooks)
+                .user_file(&hooks.file)
                 .and_then(|path| std::fs::read_to_string(path).ok())
                 .is_some_and(|text| user_file::installed(&text, hooks, kind))
     }
@@ -252,7 +260,7 @@ impl HookPlugins {
             return Ok(());
         };
         let path = self
-            .user_file(hooks)
+            .user_file(&hooks.file)
             .ok_or("The home directory is unavailable.")?;
         let _edit = EDITS.lock().unwrap_or_else(|p| p.into_inner());
         let binary = self.stage(kind, &packaged)?;
@@ -263,8 +271,8 @@ impl HookPlugins {
         if current.as_deref() != Some(next.as_str()) {
             user_file::write(&path, &next)?;
         }
-        if let Some(legacy) = hooks.legacy_file
-            && let Err(error) = user_file::clear(&path.with_file_name(legacy), hooks, kind)
+        if let Some(legacy) = hooks.file.legacy_file
+            && let Err(error) = user_file::clear(&path.with_file_name(legacy), &hooks.file, kind)
         {
             eprintln!("[hostd] an earlier {kind} hook file was kept: {error}");
         }
@@ -285,12 +293,12 @@ impl HookPlugins {
             return Err(UNSUPPORTED_ENVIRONMENT.to_owned());
         }
         let path = self
-            .user_file(hooks)
+            .user_file(&hooks.file)
             .ok_or("The home directory is unavailable.")?;
         let _edit = EDITS.lock().unwrap_or_else(|p| p.into_inner());
-        user_file::clear(&path, hooks, kind)?;
-        if let Some(legacy) = hooks.legacy_file {
-            user_file::clear(&path.with_file_name(legacy), hooks, kind)?;
+        user_file::clear(&path, &hooks.file, kind)?;
+        if let Some(legacy) = hooks.file.legacy_file {
+            user_file::clear(&path.with_file_name(legacy), &hooks.file, kind)?;
         }
         // Only the files staged above; anything else there is left alone.
         let staged = self.staged_dir(kind);
@@ -299,6 +307,75 @@ impl HookPlugins {
         }
         let _ = std::fs::remove_dir(staged);
         Ok(())
+    }
+
+    /// Whether `data_dir` is one of the app's own roots in this user's home.
+    /// Any other host, a test's or a smoke session's included, leaves the
+    /// user's files alone at start.
+    fn serves_this_user(&self) -> bool {
+        let Some(home) = self.home.as_deref() else {
+            return false;
+        };
+        let app_root = self
+            .data_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(".poracode"));
+        let real = |path: &Path| std::fs::canonicalize(path).ok();
+        app_root
+            && self
+                .data_dir
+                .parent()
+                .and_then(real)
+                .is_some_and(|parent| Some(parent) == real(home))
+    }
+
+    /// Removes entries whose forwarder is gone from every hooks file this app
+    /// has written into. A CLI may treat a failing hook as a refusal, so such
+    /// a leftover can block its every tool call. Returns the files changed.
+    pub(crate) fn repair_dead(&self) -> Vec<PathBuf> {
+        let mut repaired = Vec::new();
+        for (kind, file) in super::providers::hook_files() {
+            let Some(current) = self.user_file(file) else {
+                break;
+            };
+            let legacy = file.legacy_file.map(|name| current.with_file_name(name));
+            for path in std::iter::once(current).chain(legacy) {
+                let _edit = EDITS.lock().unwrap_or_else(|p| p.into_inner());
+                match user_file::repair(&path, file, kind) {
+                    Ok(true) => {
+                        eprintln!(
+                            "[hostd] removed status hooks with a missing forwarder from {}",
+                            path.display()
+                        );
+                        repaired.push(path);
+                    }
+                    Ok(false) => {}
+                    // The error can quote the file, so it is not logged.
+                    Err(_) => eprintln!(
+                        "[hostd] {} was not checked for dead status hooks.",
+                        path.display()
+                    ),
+                }
+            }
+        }
+        repaired
+    }
+
+    /// Runs the repair once, off the caller's thread. A failure never reaches
+    /// the caller.
+    pub(crate) fn repair_dead_in_background(self) {
+        if !self.serves_this_user() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("hook-repair".to_owned())
+            .spawn(move || {
+                self.repair_dead();
+            });
+        if let Err(error) = spawned {
+            eprintln!("[hostd] status hooks were not checked: {error}");
+        }
     }
 }
 

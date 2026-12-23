@@ -697,7 +697,10 @@ fn installed_user_hooks_give_the_launch_its_ingress() {
         ),
         None,
     ));
-    h.service.set_app_controls(server);
+    h.service.set_app_controls(Arc::clone(&server));
+    // By URL, so that a value inherited from the shell running the tests does
+    // not count.
+    let (ingress, _) = server.hook_ingress().expect("ingress");
     let ingress_of = |thread: &str| {
         let mut env_file = cli.path.clone().into_os_string();
         env_file.push(".env");
@@ -720,12 +723,12 @@ fn installed_user_hooks_give_the_launch_its_ingress() {
     };
 
     let before = ingress_of("before");
-    assert!(!before.contains("http://"), "{before}");
+    assert!(!before.contains(&ingress), "{before}");
     h.service
         .inner
         .hook_plugins()
         .install("grok", &json!({"kind": "native"}))
         .expect("install");
     let after = ingress_of("after");
-    assert!(after.contains("http://127.0.0.1:"), "{after}");
+    assert!(after.contains(&ingress), "{after}");
 }

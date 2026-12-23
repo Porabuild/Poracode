@@ -140,6 +140,16 @@ that environment the forwarder posts nothing. The managed entries are recognized
 by their `agent-plugins/<kind>/` command path, which also covers installs written
 by the Node host, so keep that path shape.
 
+At each start the host also clears, in the background, entries whose forwarder
+no longer exists: a CLI may treat a failing hook as a refusal and block every
+tool call. An entry goes only when its whole command is one the app writes, the
+script path in it is absolute and the file is definitely not there. This covers
+the current and legacy files of the `UserHooks` providers and the files earlier
+hosts merged into (`providers::hook_files`, which includes Cursor's and Codex's
+`hooks.json`). Only a host whose data root is a `.poracode*` folder directly in
+the user's home does it, so test and smoke hosts never touch those files. WSL
+files are not repaired.
+
 Gaps: Codex (needs a private `CODEX_HOME`) and WSL have no hooks to install.
 
 The Node sidecar uses `PORACODE_NODE_PATH` or `node` on `PATH`. Gap: the host no

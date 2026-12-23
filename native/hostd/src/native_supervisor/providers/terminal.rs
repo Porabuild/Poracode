@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::native_supervisor::hook_plugins::UserHooks;
+use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
 
 mod antigravity;
 pub(super) use antigravity::antigravity_model_args;
@@ -199,6 +199,14 @@ impl TerminalProvider {
             .any(|phrase| text.contains(phrase))
     }
 }
+
+/// The hooks files in the user's home that terminal providers have written.
+pub(super) const HOOK_FILES: [(&str, &HookFile); 4] = [
+    ("codex", &codex::LEFTOVER_HOOKS),
+    ("commandcode", &commandcode::USER_HOOKS.file),
+    ("copilot", &copilot::USER_HOOKS.file),
+    ("grok", &grok::USER_HOOKS.file),
+];
 
 /// Providers without an interactive CLI launch have no entry.
 pub(crate) fn terminal_provider(provider: &str) -> Option<&'static TerminalProvider> {

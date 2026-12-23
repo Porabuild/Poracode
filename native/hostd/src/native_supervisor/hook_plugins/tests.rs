@@ -256,3 +256,145 @@ fn entries_an_earlier_host_wrote_are_replaced() {
         assert!(!command.contains("poracode-hook.cmd"), "{command}");
     }
 }
+
+/// A forwarder under `root`; only `live` ones are created.
+fn forwarder(root: &Path, kind: &str, name: &str, live: bool) -> String {
+    let path = root.join("agent-plugins").join(kind).join(name);
+    if live {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(&path, "").expect("script");
+    }
+    path.to_str().expect("UTF-8").to_owned()
+}
+
+fn seed(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+    std::fs::write(path, text).expect("seed");
+}
+
+#[test]
+fn a_dead_legacy_file_is_removed_and_a_live_one_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plugins = plugins(dir.path());
+    let hooks = dir.path().join("home/.copilot/hooks");
+    let gone = dir.path().join("old");
+    let other = dir.path().join("other-channel");
+    let dead = forwarder(&gone, "copilot", "lightcode-hook.ps1", false);
+    let dead_sh = forwarder(&gone, "copilot", "lightcode-hook.sh", false);
+    let legacy = hooks.join("lightcode-status.json");
+    seed(
+        &legacy,
+        &json!({ "version": 1, "hooks": { "preToolUse": [{
+            "type": "command", "timeoutSec": 5,
+            "bash": format!("'{dead_sh}' preToolUse"),
+            "powershell": format!("& '{dead}' preToolUse"),
+        }] } })
+        .to_string(),
+    );
+    let live = forwarder(&other, "copilot", "poracode-hook.exe", true);
+    let current = hooks.join("poracode-status.json");
+    let kept = json!({ "version": 1, "hooks": { "preToolUse": [
+        { "type": "command", "bash": format!("'{live}' preToolUse") },
+        // One shell's script still exists.
+        { "type": "command", "bash": format!("'{live}' x"), "powershell": format!("& '{dead}' x") },
+    ] } })
+    .to_string();
+    seed(&current, &kept);
+
+    assert_eq!(plugins.repair_dead(), [legacy.clone()]);
+    assert!(!legacy.exists());
+    assert_eq!(std::fs::read_to_string(&current).expect("read"), kept);
+}
+
+#[test]
+fn only_dead_entries_leave_a_users_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plugins = plugins(dir.path());
+    let gone = dir.path().join("old");
+    let dead = forwarder(&gone, "cursor", "lightcode-hook.cmd", false);
+    let cursor = dir.path().join("home/.cursor/hooks.json");
+    let theirs = [
+        "say done".to_owned(),
+        // Ours chained with the user's own command.
+        format!("\"{dead}\" stop && say done"),
+        // Not a path this can resolve.
+        "~/.lightcode/agent-plugins/cursor/lightcode-hook.sh stop".to_owned(),
+        "agent-plugins/cursor/lightcode-hook.sh stop".to_owned(),
+    ];
+    let mut entries: Vec<Value> = theirs
+        .iter()
+        .map(|command| json!({ "command": command }))
+        .collect();
+    entries.push(json!({ "command": format!("cmd.exe /d /s /c call \"{dead}\" stop") }));
+    seed(
+        &cursor,
+        &json!({ "version": 1, "hooks": {
+            "stop": entries,
+            "preToolUse": [{ "command": format!("cmd.exe /d /s /c call \"{dead}\" preToolUse"), "matcher": "*" }],
+        } })
+        .to_string(),
+    );
+    let codex = dir.path().join("home/.codex/hooks.json");
+    let script = forwarder(&gone, "codex", "forward.mjs", false);
+    seed(
+        &codex,
+        &json!({ "hooks": { "Stop": [{ "hooks": [
+            { "type": "command", "command": format!("node {} Stop", Value::from(script)) },
+        ] }] } })
+        .to_string(),
+    );
+
+    assert_eq!(plugins.repair_dead(), [codex.clone(), cursor.clone()]);
+    let kept: Vec<Value> = theirs
+        .iter()
+        .map(|command| json!({ "command": command }))
+        .collect();
+    assert_eq!(
+        json_file(&cursor),
+        json!({ "version": 1, "hooks": { "stop": kept } })
+    );
+    assert_eq!(json_file(&codex), json!({ "hooks": {} }));
+}
+
+#[test]
+fn a_file_that_does_not_parse_is_not_repaired() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plugins = plugins(dir.path());
+    let dead = forwarder(
+        &dir.path().join("old"),
+        "cursor",
+        "lightcode-hook.sh",
+        false,
+    );
+    let cursor = dir.path().join("home/.cursor/hooks.json");
+    let broken = format!(
+        "// mine\n{}",
+        json!({ "hooks": { "stop": [{ "command": format!("'{dead}' stop") }] } })
+    );
+    seed(&cursor, &broken);
+
+    assert!(plugins.repair_dead().is_empty());
+    assert_eq!(std::fs::read_to_string(&cursor).expect("read"), broken);
+}
+
+#[test]
+fn only_a_host_with_an_app_root_in_the_home_repairs_at_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut plugins = plugins(dir.path());
+    let home = dir.path().join("home");
+    let serves = |plugins: &mut HookPlugins, root: PathBuf| {
+        std::fs::create_dir_all(&root).expect("root");
+        plugins.data_dir = root;
+        plugins.serves_this_user()
+    };
+    std::fs::create_dir_all(&home).expect("home");
+    assert!(serves(&mut plugins, home.join(".poracode.host-v1")));
+    assert!(serves(&mut plugins, home.join(".poracode-nightly.host-v1")));
+    // What tests and smoke sessions use.
+    assert!(!serves(&mut plugins, dir.path().join("profile.host-v1")));
+    assert!(!serves(&mut plugins, dir.path().join(".poracode.host-v1")));
+    assert!(!serves(
+        &mut plugins,
+        home.join(".poracode-smoke/run/data.host-v1")
+    ));
+}

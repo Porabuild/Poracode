@@ -2028,6 +2028,7 @@ fn build_native_supervisor(
         Some(Arc::clone(settings)),
     ));
     supervisor.use_user_worktree_folder();
+    supervisor.repair_user_hooks(root);
     supervisor
 }
 

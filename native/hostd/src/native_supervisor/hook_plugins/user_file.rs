@@ -10,7 +10,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use super::{HookLines, UserHooks};
+use super::{HookFile, HookLines, UserHooks};
 
 const BOM: char = '\u{feff}';
 
@@ -28,7 +28,7 @@ impl<'de> Deserialize<'de> for Members {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Members, A::Error> {
-                let mut members = Vec::new();
+                let mut members: Vec<(String, Box<RawValue>)> = Vec::new();
                 while let Some(member) = map.next_entry()? {
                     members.push(member);
                 }
@@ -123,21 +123,146 @@ fn runs_forwarder(value: &Value, managed: &Regex) -> bool {
         .any(|(_, field)| field.as_str().is_some_and(|text| managed.is_match(text)))
 }
 
-/// `entry` without this host's commands: `None` when nothing else was in it,
+/// The file name a forwarder was staged under, by this host or an earlier one.
+fn is_forwarder_name(script: &str) -> bool {
+    let name = script.rsplit(['/', '\\']).next().unwrap_or(script);
+    let (stem, extension) = name.split_once('.').unwrap_or((name, ""));
+    match stem {
+        "forward" => extension == "mjs",
+        "poracode-hook" | "lightcode-hook" => {
+            matches!(extension, "" | "exe" | "cmd" | "ps1" | "sh")
+        }
+        _ => false,
+    }
+}
+
+struct Word<'a> {
+    text: &'a str,
+    quoted: bool,
+}
+
+/// A command split into bare and whole quoted words; `None` for anything a
+/// shell would read otherwise.
+fn words(command: &str) -> Option<Vec<Word<'_>>> {
+    let mut words = Vec::new();
+    let mut rest = command.trim();
+    while let Some(first) = rest.chars().next() {
+        let quoted = matches!(first, '\'' | '"');
+        let (text, after) = if quoted {
+            rest[1..].split_once(first)?
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let (text, after) = rest.split_at(end);
+            if text.contains(['\'', '"']) {
+                return None;
+            }
+            (text, after)
+        };
+        // A quote glued to more text is one longer word to a shell.
+        if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+            return None;
+        }
+        words.push(Word { text, quoted });
+        rest = after.trim_start();
+    }
+    Some(words)
+}
+
+/// A program's name without its folder or `.exe`, in lowercase.
+fn program(word: &Word<'_>) -> String {
+    let name = word.text.rsplit(['/', '\\']).next().unwrap_or(word.text);
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name)
+}
+
+/// The words after the launcher the app may put before a script.
+fn after_launcher<'a, 'b>(words: &'a [Word<'b>]) -> &'a [Word<'b>] {
+    const CMD: [&str; 5] = ["cmd.exe", "/d", "/s", "/c", "call"];
+    const POWERSHELL: [&str; 4] = ["-noprofile", "-executionpolicy", "bypass", "-file"];
+    let spelled = |words: &[Word<'_>], expected: &[&str]| {
+        words.len() > expected.len()
+            && words
+                .iter()
+                .zip(expected)
+                .all(|(word, expected)| !word.quoted && word.text.eq_ignore_ascii_case(expected))
+    };
+    let skip = match words {
+        _ if spelled(words, &["&"]) => 1,
+        _ if spelled(words, &CMD) => CMD.len(),
+        [shell, rest @ ..]
+            if matches!(program(shell).as_str(), "pwsh" | "powershell")
+                && spelled(rest, &POWERSHELL) =>
+        {
+            1 + POWERSHELL.len()
+        }
+        [node, script, ..] if program(node) == "node" && script.text.ends_with("forward.mjs") => 1,
+        _ => 0,
+    };
+    &words[skip..]
+}
+
+/// The forwarder a command runs, when the whole command is one the app writes:
+/// a launcher it knows, the script and at most the event name. A command with
+/// anything else in it is the user's.
+fn forwarder_path<'a>(command: &'a str, managed: &Regex) -> Option<&'a str> {
+    let words = words(command)?;
+    let (script, event) = after_launcher(&words).split_first()?;
+    let plain = |word: &Word<'_>| {
+        !word.quoted
+            && word
+                .text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    (event.len() <= 1
+        && event.iter().all(plain)
+        && managed.is_match(script.text)
+        && is_forwarder_name(script.text))
+    .then_some(script.text)
+}
+
+/// Only a definite "not found" on a volume that is there counts: an
+/// unreachable or unreadable path may still hold the script.
+fn is_gone(script: &str) -> bool {
+    let missing = |path: &Path| {
+        path.is_absolute()
+            && path.ancestors().last().is_some_and(Path::exists)
+            && matches!(std::fs::metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
+    };
+    // A command written as a JSON string literal doubles its backslashes.
+    missing(Path::new(script)) && missing(Path::new(&script.replace(r"\\", r"\")))
+}
+
+/// Whether every command of `hook` runs a forwarder that is no longer there.
+fn forwarder_is_gone(hook: &Value, managed: &Regex) -> bool {
+    let commands: Vec<&str> = ["command", "bash", "powershell"]
+        .iter()
+        .filter_map(|key| hook[*key].as_str())
+        .collect();
+    !commands.is_empty()
+        && commands
+            .iter()
+            .all(|command| forwarder_path(command, managed).is_some_and(is_gone))
+}
+
+/// Picks the hooks an edit takes out.
+type Unwanted<'a> = &'a dyn Fn(&Value) -> bool;
+
+/// `entry` without the unwanted hooks: `None` when nothing else was in it,
 /// else its text, unchanged when it held none of them.
-fn without_managed(entry: &str, managed: &Regex, depth: usize) -> Result<Option<String>, String> {
+fn without(entry: &str, unwanted: Unwanted<'_>, depth: usize) -> Result<Option<String>, String> {
     let value: Value = serde_json::from_str(entry).map_err(|error| error.to_string())?;
     let Some(nested) = value["hooks"].as_array() else {
-        return Ok((!runs_forwarder(&value, managed)).then(|| entry.to_owned()));
+        return Ok((!unwanted(&value)).then(|| entry.to_owned()));
     };
-    if !nested.iter().any(|hook| runs_forwarder(hook, managed)) {
+    if !nested.iter().any(unwanted) {
         return Ok(Some(entry.to_owned()));
     }
     let mut members = Members::parse(entry, "A hook entry")?;
     let mut kept = Vec::new();
     for hook in list(members.get("hooks").unwrap_or("[]"), "A hook entry")? {
         let value: Value = serde_json::from_str(hook.get()).map_err(|error| error.to_string())?;
-        if !runs_forwarder(&value, managed) {
+        if !unwanted(&value) {
             kept.push(hook.get().to_owned());
         }
     }
@@ -148,13 +273,13 @@ fn without_managed(entry: &str, managed: &Regex, depth: usize) -> Result<Option<
     Ok(Some(members.render(depth)))
 }
 
-/// The entries of one event without this host's commands, and whether any
-/// were removed.
-fn pruned(text: &str, event: &str, managed: &Regex) -> Result<(Vec<String>, bool), String> {
+/// The entries of one event without the unwanted hooks, and whether any were
+/// removed.
+fn pruned(text: &str, event: &str, unwanted: Unwanted<'_>) -> Result<(Vec<String>, bool), String> {
     let mut kept = Vec::new();
     let mut removed = false;
     for entry in list(text, &format!("hooks.{event}"))? {
-        match without_managed(entry.get(), managed, 3)? {
+        match without(entry.get(), unwanted, 3)? {
             Some(next) => {
                 removed |= next != entry.get();
                 kept.push(next);
@@ -196,15 +321,16 @@ pub(super) fn add(
     kind: &str,
 ) -> Result<String, String> {
     let managed = managed(kind)?;
+    let ours = |hook: &Value| runs_forwarder(hook, &managed);
     let mut root = root(current)?;
-    for (key, value) in hooks.required {
+    for (key, value) in hooks.file.required {
         if root.get(key).is_none() {
             root.set(key, value.to_string())?;
         }
     }
     let mut events = hooks_of(&root)?;
     for event in hooks.events {
-        let (mut entries, _) = pruned(events.get(event).unwrap_or("[]"), event, &managed)?;
+        let (mut entries, _) = pruned(events.get(event).unwrap_or("[]"), event, &ours)?;
         entries.push(render_value(&(hooks.entry)(lines, event), 3)?);
         events.set(event, render_list(&entries, 2))?;
     }
@@ -216,9 +342,10 @@ pub(super) fn add(
 pub(super) fn installed(text: &str, hooks: &UserHooks, kind: &str) -> bool {
     let check = || -> Result<bool, String> {
         let managed = managed(kind)?;
+        let ours = |hook: &Value| runs_forwarder(hook, &managed);
         let events = hooks_of(&root(Some(text))?)?;
         for event in hooks.events {
-            let (_, found) = pruned(events.get(event).unwrap_or("[]"), event, &managed)?;
+            let (_, found) = pruned(events.get(event).unwrap_or("[]"), event, &ours)?;
             if !found {
                 return Ok(false);
             }
@@ -234,15 +361,14 @@ enum Removal {
     Write(String),
 }
 
-fn removal(current: &str, hooks: &UserHooks, kind: &str) -> Result<Removal, String> {
-    let managed = managed(kind)?;
+fn removal(current: &str, file: &HookFile, unwanted: Unwanted<'_>) -> Result<Removal, String> {
     let mut root = root(Some(current))?;
     let mut events = hooks_of(&root)?;
     let names: Vec<String> = events.0.iter().map(|(name, _)| name.clone()).collect();
     let mut changed = false;
     for event in names {
         // A list this host never wrote to is none of its business.
-        let Ok((entries, removed)) = pruned(events.get(&event).unwrap_or("[]"), &event, &managed)
+        let Ok((entries, removed)) = pruned(events.get(&event).unwrap_or("[]"), &event, unwanted)
         else {
             continue;
         };
@@ -259,16 +385,16 @@ fn removal(current: &str, hooks: &UserHooks, kind: &str) -> Result<Removal, Stri
     if !changed {
         return Ok(Removal::Nothing);
     }
-    if events.0.is_empty() {
+    let emptied = events.0.is_empty();
+    if emptied && !file.keep_empty_hooks {
         root.remove("hooks");
     } else {
         root.set("hooks", events.render(1))?;
     }
-    let only_required = root
-        .0
-        .iter()
-        .all(|(key, _)| hooks.required.iter().any(|(name, _)| name == key));
-    Ok(if hooks.own_file && only_required {
+    let nothing_else = root.0.iter().all(|(key, _)| {
+        (emptied && key == "hooks") || file.required.iter().any(|(name, _)| name == key)
+    });
+    Ok(if file.own_file && nothing_else {
         Removal::Delete
     } else {
         Removal::Write(finish(&root, Some(current)))
@@ -284,19 +410,32 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Removes this host's hooks from the file at `path`, if it has any.
-pub(super) fn clear(path: &Path, hooks: &UserHooks, kind: &str) -> Result<(), String> {
+/// Takes the unwanted hooks out of the file at `path`; `true` when it changed.
+fn take_out(path: &Path, file: &HookFile, unwanted: Unwanted<'_>) -> Result<bool, String> {
     let Some(current) = read(path)? else {
-        return Ok(());
+        return Ok(false);
     };
-    let removal = removal(&current, hooks, kind)
+    let removal = removal(&current, file, unwanted)
         .map_err(|error| format!("{} was not changed: {error}", path.display()))?;
     match removal {
-        Removal::Nothing => Ok(()),
+        Removal::Nothing => return Ok(false),
         Removal::Delete => std::fs::remove_file(path)
-            .map_err(|error| format!("{} could not be removed: {error}", path.display())),
-        Removal::Write(next) => write(path, &next),
+            .map_err(|error| format!("{} could not be removed: {error}", path.display()))?,
+        Removal::Write(next) => write(path, &next)?,
     }
+    Ok(true)
+}
+
+/// Removes this host's hooks from the file at `path`, if it has any.
+pub(super) fn clear(path: &Path, file: &HookFile, kind: &str) -> Result<(), String> {
+    let managed = managed(kind)?;
+    take_out(path, file, &|hook| runs_forwarder(hook, &managed)).map(|_| ())
+}
+
+/// Removes the app's hooks whose forwarder no longer exists, and no others.
+pub(super) fn repair(path: &Path, file: &HookFile, kind: &str) -> Result<bool, String> {
+    let managed = managed(kind)?;
+    take_out(path, file, &|hook| forwarder_is_gone(hook, &managed))
 }
 
 /// Replaces the file in one step, keeping its permissions. A link is written
