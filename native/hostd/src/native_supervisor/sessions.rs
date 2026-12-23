@@ -56,6 +56,7 @@ use crate::scrollback::{
 
 mod activity;
 pub(crate) mod child_launch;
+pub(crate) mod child_mcp;
 mod controlled;
 mod delegated;
 mod failed_start;

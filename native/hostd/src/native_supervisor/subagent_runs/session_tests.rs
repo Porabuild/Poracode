@@ -80,6 +80,7 @@ impl Fixture {
                 config,
                 turn: json!({}),
                 access: Access::ReadOnly,
+                mcp: Default::default(),
             },
             prompt: prompt.to_owned(),
             agent: Target {
@@ -88,6 +89,7 @@ impl Fixture {
                 effort: None,
                 fast: None,
                 context_size: None,
+                runtime_variant: None,
             },
         }
     }
@@ -102,6 +104,7 @@ impl Fixture {
                     attempts,
                     retry_any: false,
                     resumed: false,
+                    spec: Default::default(),
                     emit: Box::new(|_| {}),
                 },
             )
@@ -181,6 +184,7 @@ fn stopping_the_parent_leaves_no_child_running() {
                 ],
                 retry_any: true,
                 resumed: false,
+                spec: Default::default(),
                 emit: Box::new(|_| {}),
             },
         )
@@ -199,6 +203,7 @@ fn stopping_the_parent_leaves_no_child_running() {
                     attempts: vec![fixture.attempt("codex", "review", None)],
                     retry_any: false,
                     resumed: false,
+                    spec: Default::default(),
                     emit: Box::new(|_| {}),
                 },
             )

@@ -3,6 +3,7 @@
 //! would, in the parent's folder, with no more permission than the parent has.
 
 use super::super::providers::child_access::{self, Access, Parent};
+use super::child_mcp::{BUILT_IN_SWITCHES, ChildAgent, ChildGrants};
 use super::instance_launch::{InstanceLaunch, InstanceRequest, apply_instance};
 use super::*;
 
@@ -18,6 +19,9 @@ pub(crate) struct ParentThread {
     /// The project folder, or the thread's worktree of it.
     pub(crate) location: Value,
     pub(crate) revoked: Arc<AtomicBool>,
+    /// Built-in servers and tools this thread is not given.
+    pub(crate) disabled_servers: Vec<String>,
+    pub(crate) disabled_tools: HashMap<String, Vec<String>>,
 }
 
 impl ParentThread {
@@ -40,6 +44,10 @@ pub(crate) struct ChildRequest<'a> {
     pub(crate) effort: Option<&'a str>,
     pub(crate) fast: Option<bool>,
     pub(crate) context_size: Option<&'a str>,
+    /// Runtime of a provider that has more than one.
+    pub(crate) runtime_variant: Option<&'a str>,
+    /// What the child's tools are labelled with.
+    pub(crate) title: Option<&'a str>,
     /// Provider session to pick up.
     pub(crate) resume: Option<&'a str>,
 }
@@ -49,6 +57,8 @@ pub(crate) struct ChildLaunch {
     pub(crate) config: ProviderSessionConfig,
     pub(crate) turn: Value,
     pub(crate) access: Access,
+    /// Kept while the child's session is open.
+    pub(crate) mcp: ChildGrants,
 }
 
 impl ThreadSessionService {
@@ -79,6 +89,8 @@ impl ThreadSessionService {
             cwd: session.cwd.clone(),
             location: session.skill_location.clone(),
             revoked: grant.revocation(),
+            disabled_servers: session.disabled_built_in_mcp_servers.clone(),
+            disabled_tools: session.disabled_built_in_mcp_tools.clone(),
         })
     }
 
@@ -149,11 +161,22 @@ impl ThreadSessionService {
         if let Some(size) = request.context_size {
             config["contextSize"] = json!(size);
         }
+        if let Some(variant) = request.runtime_variant {
+            config["runtimeVariant"] = json!(variant);
+        }
+        let plan = super::super::providers::structured_session_plan(
+            plan,
+            request.runtime_variant,
+            request.resume,
+        );
         for key in [
             "executionEnvironment",
             "mcpServerOverrides",
             "pluginOverrides",
-        ] {
+        ]
+        .into_iter()
+        .chain(BUILT_IN_SWITCHES)
+        {
             if let Some(value) = parent.config.get(key) {
                 config[key] = value.clone();
             }
@@ -196,25 +219,16 @@ impl ThreadSessionService {
             &config,
             &parent.cwd,
         )?;
-        let wsl =
-            parent.location["kind"] == "wsl" || config["executionEnvironment"]["kind"] == "wsl";
-        // Saved servers reach a child the way they reach a thread on the host.
-        let mut user_mcp_servers = if wsl {
-            Vec::new()
-        } else {
-            self.inner.resolve_mcp_servers(
-                &settings,
-                &parent.thread_id,
-                &config,
-                McpScope::Local,
-                McpAgent {
-                    provider_id: &plan.provider_id,
-                    wsl_distro: None,
-                },
-                &mut Vec::new(),
-            )?
-        };
-        super::super::user_mcp::prepare_relays(&mut user_mcp_servers, plan.lane)?;
+        let (servers, grants) = self.child_mcp(
+            &settings,
+            parent,
+            &ChildAgent {
+                thread_id: child_id,
+                title: request.title,
+                config: &config,
+                plan: &plan,
+            },
+        )?;
         self.prepare_skills(
             request.provider,
             &parent.location,
@@ -269,7 +283,8 @@ impl ThreadSessionService {
         session.approval_mode = text("approvalPolicy");
         session.sandbox_mode = text("sandboxMode");
         session.reasoning_effort = text("effort");
-        session.user_mcp_servers = user_mcp_servers;
+        session.mcp_servers = servers.built_in;
+        session.user_mcp_servers = servers.saved;
         session.launch_plan = Some(plan);
         session.extra = extra;
         session.resume_session_id = request.resume.map(str::to_owned);
@@ -277,6 +292,7 @@ impl ThreadSessionService {
             config: session,
             turn: config,
             access,
+            mcp: grants,
         })
     }
 }

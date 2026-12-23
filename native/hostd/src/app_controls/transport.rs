@@ -372,12 +372,40 @@ impl AppControlsMcpServer {
                     native.steer_delegated(&thread, grant_id, run_id, prompt, name)
                 };
                 let crew = crate::native_supervisor::crossagent_crew::Crew::parse(&thread.config);
+                let launcher = || -> crate::native_supervisor::crossagent_workflow::Launch {
+                    let native = Arc::downgrade(&native);
+                    let (thread_id, grant_id) = (thread.thread_id.clone(), grant_id.to_owned());
+                    Box::new(move |delegation| {
+                        let native = native
+                            .upgrade()
+                            .ok_or("Crossagent session is unavailable.")?;
+                        // Read again, so a later task never gets what the parent
+                        // has since given up.
+                        let parent = native
+                            .crossagent_parent(&thread_id, &grant_id)
+                            .ok_or("Crossagent session is unavailable.")?;
+                        native
+                            .delegate(&parent, &grant_id, std::slice::from_ref(delegation))?
+                            .pop()
+                            .ok_or_else(|| "The workflow task did not start.".to_owned())
+                    })
+                };
                 let context = crossagent_mcp::CrossagentContext {
                     crew: crew.as_ref(),
                     registry: &registry,
                     runs: Some(native.subagent_runs().as_ref()),
                     delegate: Some(&delegate),
                     steer: Some(&steer),
+                    preferences: Some(native.crossagent_preferences()),
+                    workflows: Some(crossagent_mcp::WorkflowHost {
+                        workflows: native.workflows(),
+                        revoked: Arc::clone(&thread.revoked),
+                        launcher: &launcher,
+                        supported: crate::native_supervisor::crossagent_workflow::supported(
+                            &thread.location,
+                            &thread.config,
+                        ),
+                    }),
                 };
                 crossagent_mcp::call(
                     name,
@@ -385,7 +413,7 @@ impl AppControlsMcpServer {
                     parent,
                     &identity.disabled_tools,
                     &context,
-                    || native.crossagent_snapshot(),
+                    &|tags| native.crossagent_catalog(tags),
                 )
             }
             _ => {

@@ -78,6 +78,16 @@ the visible question and field contracts.
 Live replies bind the parent thread and request incarnation before dispatch.
 Forwarded prompts reuse the subagent run's owner and request routing.
 
+Delegation is the separate Crossagents server, not an app-controls tool. The host
+advertises every name in `BUILT_IN_MCP_SERVER_TOOL_NAMES.crossagents`. Saved
+task-tag routes and remembered choices are written through the settings owner in
+the format the settings screen reads. A delegated child gets the parent's saved
+and built-in MCP servers under the parent's switches, never Crossagents.
+`run_workflow` refuses Windows hosts and WSL parents, and workflows do not
+survive a host restart. Gaps: `list_agents` does not add the crew's role list,
+and a continued crew session does not check that its context length is still
+offered.
+
 Project Notes use `get_project_notes` and `update_project_notes`. Desktop,
 web/PWA, iOS, and Android share the host revision check. Once a project has a
 guarded save, older clients may read it and cannot replace it without a revision.
