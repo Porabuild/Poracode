@@ -1,0 +1,202 @@
+//! Pi sessions against a scripted `pi --mode rpc`, on every desktop OS.
+
+use std::fs;
+
+use tempfile::TempDir;
+
+use super::muse_msp::Events;
+use super::*;
+use crate::native_supervisor::execd_client::ExecdClientConfig;
+use crate::native_supervisor::sidecar_host::SidecarHostConfig;
+
+/// Session identity and default replies behind a case's own `handle`.
+const PRELUDE: &str = r#"
+const fs = require('node:fs');
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+const accept = ({ id, type }, data) =>
+  send({ type: 'response', id, command: type, success: true, data });
+const event = (type, fields) => send({ type, ...fields });
+const text = (delta) =>
+  event('message_update', { assistantMessageEvent: { type: 'text_delta', delta } });
+const settle = () => { event('agent_end', { messages: [] }); event('agent_settled'); };
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  fs.appendFileSync(__filename + '.trace', line + '\n');
+  const message = JSON.parse(line);
+  if (handle(message)) return;
+  if (message.id !== undefined) accept(message, { sessionId: 'p1' });
+});
+"#;
+
+struct PiHost {
+    session: Arc<dyn ProviderSessionHandle>,
+    events: Arc<Events>,
+    trace: std::path::PathBuf,
+    /// Dropping the executor stops its agent processes.
+    _executor: ProviderExecutor,
+    _dir: TempDir,
+}
+
+fn pi_host(handle: &str) -> PiHost {
+    let dir = TempDir::new().expect("tempdir");
+    let script = dir.path().join("pi-rpc.js");
+    fs::write(&script, format!("{handle}\n{PRELUDE}")).expect("script");
+    let trace = dir.path().join("pi-rpc.js.trace");
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let executor = ProviderExecutor::new(
+        execd,
+        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+        Arc::new(
+            ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
+                .expect("valid default manifests"),
+        ),
+    );
+    let config = ProviderSessionConfig::new("pi", "thread", dir.path().to_string_lossy().as_ref())
+        .with_command_override("node")
+        .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    let events = Arc::new(Events::default());
+    let session = executor
+        .open_session(config, events.clone())
+        .expect("session");
+    PiHost {
+        session,
+        events,
+        trace,
+        _executor: executor,
+        _dir: dir,
+    }
+}
+
+impl PiHost {
+    fn start(&self, turn_id: &str, prompt: &str) {
+        self.session
+            .start_turn(turn_id, prompt, None)
+            .expect("enqueue");
+    }
+
+    fn wait_received(&self, kind: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let found = fs::read_to_string(&self.trace)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|line| line["type"] == kind);
+            if let Some(found) = found {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "pi never received {kind}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+const DIALOG: &str = r#"
+function handle(message) {
+  if (message.type === 'prompt') {
+    accept(message);
+    event('agent_start');
+    event('extension_ui_request', { id: 'n1', method: 'notify', message: 'Heads up' });
+    event('extension_ui_request', {
+      id: 'd1', method: 'confirm', title: 'Run it?', message: 'rm -r build',
+    });
+    return true;
+  }
+  if (message.type === 'extension_ui_response') { settle(); return true; }
+  if (message.type === 'abort') return true;
+}
+"#;
+
+#[test]
+fn an_extension_dialog_is_shown_and_its_answer_reaches_pi() {
+    let pi = pi_host(DIALOG);
+    pi.start("one", "hello");
+    let request = pi.events.of_type("request.opened");
+    assert_eq!(request["requestType"], "tool_user_input");
+    assert_eq!(
+        request["payload"]["details"]["userInputForm"]["questions"][0],
+        json!({"id":"d1","header":"Run it?","question":"rm -r build",
+            "options":[{"optionId":"yes","label":"yes"},{"optionId":"no","label":"no"}]})
+    );
+    assert_eq!(pi.events.of_type("warning")["message"], "Heads up");
+    let id = request["requestId"].as_str().expect("request id");
+    pi.session
+        .respond_server_request(id, json!({"answers":{"d1":"yes"}}))
+        .expect("answer");
+    assert_eq!(pi.events.turn_ended("one"), "completed");
+    let reply = pi.wait_received("extension_ui_response");
+    assert_eq!(
+        reply,
+        json!({"type":"extension_ui_response","id":"d1","confirmed":true})
+    );
+}
+
+#[test]
+fn stop_cancels_an_open_extension_dialog() {
+    let pi = pi_host(DIALOG);
+    pi.start("one", "hello");
+    pi.events.of_type("request.opened");
+    pi.session.interrupt(Some("one")).expect("stop");
+    assert_eq!(pi.events.turn_ended("one"), "cancelled");
+    assert_eq!(
+        pi.wait_received("extension_ui_response"),
+        json!({"type":"extension_ui_response","id":"d1","cancelled":true})
+    );
+}
+
+#[test]
+fn a_retried_run_settles_only_when_pi_says_so() {
+    let pi = pi_host(
+        r#"
+function handle(message) {
+  if (message.type !== 'prompt') return false;
+  accept(message);
+  event('agent_start');
+  event('message_end', {
+    message: { role: 'assistant', stopReason: 'error', errorMessage: 'overloaded' },
+  });
+  event('agent_end', { messages: [], willRetry: true });
+  event('auto_retry_start', { errorMessage: 'overloaded' });
+  setTimeout(() => {
+    event('agent_start');
+    text('second try');
+    event('message_end', { message: { role: 'assistant', stopReason: 'stop' } });
+    settle();
+  }, 100);
+  return true;
+}
+"#,
+    );
+    pi.start("one", "hello");
+    assert_eq!(pi.events.turn_ended("one"), "completed");
+    assert!(
+        pi.events
+            .all()
+            .iter()
+            .any(|event| event["delta"] == "second try")
+    );
+}
+
+#[test]
+fn a_failed_run_and_a_command_without_a_run_both_settle() {
+    let pi = pi_host(
+        r#"
+function handle(message) {
+  if (message.type !== 'prompt') return false;
+  accept(message);
+  if (message.message === '/reload') return true;
+  event('agent_start');
+  event('auto_retry_end', { success: false, finalError: 'out of retries' });
+  settle();
+  return true;
+}
+"#,
+    );
+    pi.start("one", "hello");
+    assert_eq!(pi.events.turn_ended("one"), "failed");
+    assert_eq!(pi.events.of_type("error")["message"], "out of retries");
+    pi.start("two", "/reload");
+    assert_eq!(pi.events.turn_ended("two"), "completed");
+}

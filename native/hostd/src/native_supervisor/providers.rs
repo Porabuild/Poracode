@@ -136,6 +136,7 @@ mod opencode_goals;
 mod opencode_packages;
 mod opencode_profile;
 mod pi;
+mod pi_dialogs;
 mod pipe_io;
 pub(crate) mod profile_launch;
 mod request_broker;

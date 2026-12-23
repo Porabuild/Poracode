@@ -2260,6 +2260,7 @@ mod acp_terminals;
 mod acp_tool_calls;
 mod codex_app_server;
 mod muse_msp;
+mod pi_session;
 
 #[cfg(unix)]
 mod turns;

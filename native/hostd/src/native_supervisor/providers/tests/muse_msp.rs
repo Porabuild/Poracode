@@ -45,7 +45,7 @@ const completeTurn = (io, turnId = 'turn-1', terminal = 'completed') =>
 "#;
 
 #[derive(Default)]
-struct Events {
+pub(super) struct Events {
     events: Mutex<Vec<Value>>,
     changed: Condvar,
 }
@@ -58,7 +58,7 @@ impl ProviderEventSink for Events {
 }
 
 impl Events {
-    fn wait_for(&self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
+    pub(super) fn wait_for(&self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + WAIT;
         let mut events = lock_unpoisoned(&self.events);
         loop {
@@ -75,18 +75,18 @@ impl Events {
         }
     }
 
-    fn of_type(&self, kind: &str) -> Value {
+    pub(super) fn of_type(&self, kind: &str) -> Value {
         self.wait_for(kind, |event| event["type"] == kind)
     }
 
-    fn turn_ended(&self, turn_id: &str) -> String {
+    pub(super) fn turn_ended(&self, turn_id: &str) -> String {
         let ended = self.wait_for(turn_id, |event| {
             event["type"] == "turn.completed" && event["turnId"] == turn_id
         });
         ended["state"].as_str().unwrap_or_default().to_owned()
     }
 
-    fn all(&self) -> Vec<Value> {
+    pub(super) fn all(&self) -> Vec<Value> {
         lock_unpoisoned(&self.events).clone()
     }
 }

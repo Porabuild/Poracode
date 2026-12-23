@@ -1,6 +1,11 @@
 //! Pi sessions.
 
+use super::pi_dialogs::PiDialogs;
 use super::*;
+
+/// How long an accepted prompt may take to start an agent run. An extension
+/// command starts none, and nothing then reports it as settled.
+const NO_RUN_GRACE: Duration = Duration::from_millis(1500);
 
 // ---------------------------------------------------------------------------
 // PiJsonl lane
@@ -10,6 +15,47 @@ const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high"
 
 fn thinking_level(effort: &str) -> Option<&str> {
     PI_THINKING_LEVELS.contains(&effort).then_some(effort)
+}
+
+/// Why the running attempt failed. A later successful attempt clears it.
+#[derive(Default)]
+struct PiFailure {
+    message: Option<String>,
+    /// Already shown as the run streamed.
+    reported: bool,
+}
+
+impl PiFailure {
+    fn observe(&mut self, event_type: &str, event: &Value) {
+        match event_type {
+            "message_end" if event["message"]["role"] == "assistant" => {
+                let message = &event["message"];
+                match message["stopReason"].as_str() {
+                    // Failures before the stream starts arrive only here.
+                    Some("error") => {
+                        let reason = message["errorMessage"]
+                            .as_str()
+                            .filter(|reason| !reason.is_empty());
+                        if let Some(reason) = reason {
+                            self.message = Some(reason.to_owned());
+                            self.reported = false;
+                        } else {
+                            self.message
+                                .get_or_insert_with(|| "Pi model request failed.".to_owned());
+                        }
+                    }
+                    Some("stop" | "length" | "toolUse") => *self = Self::default(),
+                    _ => {}
+                }
+            }
+            "auto_retry_end" if event["success"] == false => {
+                if let Some(reason) = event["finalError"].as_str() {
+                    self.message.get_or_insert_with(|| reason.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The model and thinking level the running agent was last told to use.
@@ -94,6 +140,14 @@ pub(super) fn open_pi_session(
     let pipe = spawn_pipe_for_config(execd, "pi", command, args, config, mcp_env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
+    let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
+    let dialogs = PiDialogs::new(
+        Arc::clone(&broker),
+        writer_for_handle.clone(),
+        &config.thread_id,
+        Arc::clone(&sink),
+    );
+    let pipe_core = Arc::clone(&writer_for_handle.core);
 
     let mut client = PiClient::new(reader, writer);
     let pi_oob_waiters = client.oob_waiters();
@@ -133,7 +187,7 @@ pub(super) fn open_pi_session(
                         ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        let mut streamed_error = None;
+                        let mut failure = PiFailure::default();
                         let mut on_event = |event: &PiEvent| match event {
                             PiEvent::MessageUpdate(update) => {
                                 match &update.assistant_message_event {
@@ -144,7 +198,8 @@ pub(super) fn open_pi_session(
                                         mapper.emit_reasoning_delta(worker_sink.as_ref(), delta);
                                     }
                                     PiAssistantMessageEvent::Error { message, .. } => {
-                                        streamed_error = Some(message.clone());
+                                        failure.message.get_or_insert_with(|| message.clone());
+                                        failure.reported = true;
                                         mapper.emit_error(worker_sink.as_ref(), message);
                                     }
                                     PiAssistantMessageEvent::Other { .. } => {}
@@ -171,19 +226,42 @@ pub(super) fn open_pi_session(
                                     end.result.clone(),
                                 );
                             }
-                            PiEvent::AgentEnd(_) | PiEvent::Other { .. } => {}
+                            PiEvent::AgentEnd(end) => {
+                                if let Some(reason) = end.final_error() {
+                                    failure.message.get_or_insert_with(|| reason.to_owned());
+                                }
+                            }
+                            PiEvent::Other { event_type, raw } => {
+                                if event_type == "extension_ui_request" {
+                                    dialogs.handle(raw);
+                                } else {
+                                    failure.observe(event_type, raw);
+                                }
+                            }
+                        };
+                        let mut waiting_since = None;
+                        let mut no_run = || {
+                            let since = *waiting_since.get_or_insert_with(Instant::now);
+                            while !pipe_has_data(&pipe_core) {
+                                // A command waiting on a dialog is still running.
+                                if since.elapsed() >= NO_RUN_GRACE && !dialogs.open() {
+                                    return true;
+                                }
+                                thread::sleep(Duration::from_millis(20));
+                            }
+                            false
                         };
                         let result = selection
                             .apply(&mut client, turn_config.as_deref())
-                            .and_then(|()| client.prompt(&prompt, &mut on_event));
+                            .and_then(|()| {
+                                client.prompt_until(&prompt, &mut on_event, &mut no_run)
+                            });
                         match result {
-                            Ok(end) => {
+                            Ok(_) => {
                                 let state = if worker_cancel.load(Ordering::Acquire) {
                                     "cancelled"
-                                } else if let Some(reason) =
-                                    end.final_error().or(streamed_error.as_deref())
-                                {
-                                    if streamed_error.is_none() {
+                                } else if let Some(reason) = &failure.message {
+                                    if !failure.reported {
                                         mapper.emit_error(worker_sink.as_ref(), reason);
                                     }
                                     "failed"
@@ -193,7 +271,7 @@ pub(super) fn open_pi_session(
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
-                                if streamed_error.is_none() {
+                                if !failure.reported {
                                     mapper.emit_error(worker_sink.as_ref(), &err.to_string());
                                 }
                                 mapper.emit_turn_completed(
@@ -246,7 +324,7 @@ pub(super) fn open_pi_session(
         lane: RuntimeLane::PiJsonl,
         tx: Mutex::new(Some(tx)),
         worker: Mutex::new(Some(worker)),
-        broker: PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink)),
+        broker,
         pipe_writer: writer_for_handle,
         cancel_fn: Box::new(|writer, _, _| writer.write_line(r#"{"type":"abort"}"#)),
         steer_fn: Some(steer_fn),

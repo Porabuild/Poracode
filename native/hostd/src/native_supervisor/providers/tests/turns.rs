@@ -119,9 +119,9 @@ fn a_model_error_keeps_the_pi_session() {
       prompts=$((prompts+1))
       printf '{"type":"response","id":%s,"success":true}\n' "$id"
       if [ "$prompts" = 1 ]; then
-        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"overloaded"}]}'
+        printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"overloaded"}]}' '{"type":"agent_settled"}'
       else
-        printf '%s\n' '{"type":"agent_end","messages":[]}'
+        printf '%s\n' '{"type":"agent_end","messages":[]}' '{"type":"agent_settled"}'
       fi ;;
 "#;
     let agent = agent("pi", cases, |_| {});
@@ -215,7 +215,7 @@ const PI: &str = r#"
       printf '{"type":"response","id":%s,"success":true}\n' "$id" ;;
     *'"type":"prompt"'*)
       printf '{"type":"response","id":%s,"success":true}\n' "$id"
-      printf '%s\n' '{"type":"agent_end","messages":[]}' ;;
+      printf '%s\n' '{"type":"agent_end","messages":[]}' '{"type":"agent_settled"}' ;;
 "#;
 
 #[test]
