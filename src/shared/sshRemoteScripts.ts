@@ -230,10 +230,13 @@ mkdir -p "$STAGE"
 mv "$ARCHIVE" "$STAGE.tar.gz"
 tar -xzf "$STAGE.tar.gz" -C "$STAGE"
 rm -f "$STAGE.tar.gz"
-for _pc_bin in "$STAGE"/bin/poracode-hostd "$STAGE"/hostd/*/* "$STAGE"/wsl-helpers/*/*/* "$STAGE"/execd/*/*; do
-  if [ -f "$_pc_bin" ]; then
-    chmod +x "$_pc_bin" 2>/dev/null || true
-  fi
+# A published release keeps its programs under resources/.
+for _pc_root in "$STAGE" "$STAGE/resources"; do
+  for _pc_bin in "$_pc_root"/bin/poracode-hostd "$_pc_root"/hostd/*/* "$_pc_root"/wsl-helpers/*/*/* "$_pc_root"/execd/*/*; do
+    if [ -f "$_pc_bin" ]; then
+      chmod +x "$_pc_bin" 2>/dev/null || true
+    fi
+  done
 done
 if ! poracode_resolve_native_hostd "$STAGE" >/dev/null 2>&1; then
   ensure_poracode_node || {
