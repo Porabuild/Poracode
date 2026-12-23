@@ -199,20 +199,15 @@ impl AppControlsMcpServer {
     }
 
     fn memory_status(&self, caller: &Caller) -> Result<Value, String> {
-        let settings = self.memory_settings()?;
-        let mut status = self.memory_op(
-            "read_memory_status",
+        host_memory::status(
+            &self.db,
+            &self.memory_settings()?,
             &json!({
                 "threadId": caller.thread_id,
                 "projectId": caller.project_id,
                 "repoKey": host_memory::repo_key(&self.db, &caller.project_id)?,
             }),
-        )?;
-        status["enabled"] = json!(settings.enabled);
-        status["learning"] = json!(settings.learning);
-        status["syncEnabled"] = json!(settings.sync_enabled);
-        status["captureTiming"] = json!(settings.capture_timing);
-        Ok(status)
+        )
     }
 
     fn list_memory(&self, args: &Value, caller: &Caller) -> Result<Value, String> {

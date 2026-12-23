@@ -11,6 +11,8 @@ use crate::app_controls::{
 };
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
+use crate::durable::DurableServices;
+use crate::host_memory::MemorySettings;
 use crate::http::launch_plan_json;
 use crate::managed_upload::{MAX_CHUNK_BYTES, MAX_PARALLEL_CHUNKS, MAX_UPLOAD_BYTES};
 use poracode_hostdb_writer::writer::now_iso;
@@ -2116,16 +2118,10 @@ fn handle_mcp_settings_operation(req: &V3Request<'_>, ctx: &V3DispatchContext<'_
     }
 }
 
-fn memory_settings(ctx: &V3DispatchContext<'_>) -> Result<Value, V3Response> {
+fn memory_settings(ctx: &V3DispatchContext<'_>) -> Result<MemorySettings, V3Response> {
     let (settings, _) = crate::settings_authority::read_compat_shared_object(ctx.settings, ctx.db)
         .map_err(|_| V3Response::error(500, "database_error", "The host database read failed."))?;
-    let memory = &settings["memory"];
-    Ok(json!({
-        "enabled": memory["enabled"].as_bool().unwrap_or(false),
-        "learning": memory["learning"].as_bool().unwrap_or(true),
-        "syncEnabled": memory["syncEnabled"].as_bool().unwrap_or(true),
-        "captureTiming": memory["captureTiming"].as_str().filter(|timing| matches!(*timing, "settle-90s" | "custom" | "lifecycle")).unwrap_or("settle-2m"),
-    }))
+    Ok(MemorySettings::from_shared(&settings))
 }
 
 fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -2155,16 +2151,14 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     }
     let res = match action {
         "status" => {
-            let mut status = match memory_settings(ctx) {
+            let settings = match memory_settings(ctx) {
                 Ok(settings) => settings,
                 Err(resp) => return resp,
             };
-            db.execute_op("read_memory_status", &read).map(|row| {
-                if let (Value::Object(fields), Value::Object(counts)) = (&mut status, row) {
-                    fields.extend(counts);
-                }
-                status
-            })
+            match crate::host_memory::status(db, &settings, &read) {
+                Ok(status) => Ok(status),
+                Err(message) => return V3Response::error(400, "database_error", &message),
+            }
         }
         "list" => db.execute_op("read_memory_entries", &read),
         "save" | "delete" => match edit_memory_catalog(db, action, &body) {
@@ -2176,6 +2170,17 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         },
         "thread-mode" => db.execute_op("set_memory_thread_state", &body),
         "suggestions" => db.execute_op("read_memory_suggestions", &body),
+        "undo"
+            if ctx
+                .durable
+                .is_some_and(DurableServices::memory_dream_running) =>
+        {
+            return V3Response::error(
+                409,
+                "memory_dream_running",
+                "Wait for the current Dream run to finish before undoing.",
+            );
+        }
         "undo" => db.execute_op("undo_memory_dream", &body),
         _ => {
             return V3Response::error(
@@ -2250,7 +2255,7 @@ fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
         Ok(settings) => settings,
         Err(resp) => return resp,
     };
-    if settings["enabled"] != true || settings["syncEnabled"] != true {
+    if !settings.enabled || !settings.sync_enabled {
         return V3Response::json(
             200,
             json!({"synced":false,"state":{"entries":[],"tombstones":[]}}),

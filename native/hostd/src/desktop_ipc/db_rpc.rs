@@ -565,14 +565,15 @@ fn dispatch_memory_command(
     let now = now_iso_utc();
     match action {
         "status" | "list" => {
-            let op = if action == "status" {
-                "read_memory_status"
-            } else {
-                "read_memory_entries"
-            };
             let mut request = payload.clone();
             request["repoKey"] = json!(host_memory::repo_key_of(db, payload));
-            Ok(ok(db.execute_op(op, &request)?))
+            if action == "list" {
+                return Ok(ok(db.execute_op("read_memory_entries", &request)?));
+            }
+            db.memory_settings()
+                .and_then(|settings| host_memory::status(db, &settings, &request))
+                .map(ok)
+                .map_err(DbRpcError::InvalidPayload)
         }
         "save" => {
             let entry = payload
@@ -1260,5 +1261,33 @@ mod tests {
             json!({"action": "status", "projectId": "p1"}),
         );
         assert_eq!(status["entryCount"], 2);
+    }
+
+    #[test]
+    fn memory_status_reports_the_settings_and_the_last_dream_counts() {
+        let (_dir, db, events) = test_db();
+        let opts = DbRpcOptions::default();
+        let status = || {
+            let payload = json!({"action": "status"});
+            dispatch_db_rpc(&db, &events, "memoryCommand", &payload, &opts, None)
+                .expect("status")
+                .result
+        };
+        let before = status();
+        assert_eq!(before["enabled"], false);
+        assert_eq!(before["learning"], true);
+        assert_eq!(before["syncEnabled"], true);
+        assert_eq!(before["captureTiming"], "settle-2m");
+        assert_eq!(before["lastDreamCounts"], Value::Null);
+
+        let run = json!({"id": "r", "startedAt": "2026-01-01T00:00:00.000Z",
+            "finishedAt": "2026-01-01T00:00:00.000Z", "undo": "{}", "undone": false,
+            "report": "Promoted 2. Suggested 1 skill. Retired 3."});
+        db.execute_op("insert_memory_dream_run", &json!({ "run": run }))
+            .expect("run");
+        assert_eq!(
+            status()["lastDreamCounts"],
+            json!({"promoted": 2, "suggested": 1, "retired": 3})
+        );
     }
 }

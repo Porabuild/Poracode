@@ -219,6 +219,12 @@ impl DurableServices {
         )
     }
 
+    /// Stand in for a Dream that is still running.
+    #[cfg(test)]
+    pub(crate) fn hold_memory_dream(&self) -> impl Drop + '_ {
+        lock_unpoisoned(&self.memory_dream.last)
+    }
+
     fn dream_once(&self, manual: bool, now_ms_val: u64) -> Result<Value, String> {
         let op = |name: &str, params: &Value| {
             self.db

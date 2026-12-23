@@ -96,6 +96,21 @@ fn op(db: &EmbeddedDb, name: &str, params: &Value) -> Result<Value, String> {
     db.execute_op(name, params).map_err(|error| error.message)
 }
 
+/// The stored counts for `request`, with the settings every client reads
+/// beside them.
+pub(crate) fn status(
+    db: &EmbeddedDb,
+    settings: &MemorySettings,
+    request: &Value,
+) -> Result<Value, String> {
+    let mut status = op(db, "read_memory_status", request)?;
+    status["enabled"] = json!(settings.enabled);
+    status["learning"] = json!(settings.learning);
+    status["syncEnabled"] = json!(settings.sync_enabled);
+    status["captureTiming"] = json!(settings.capture_timing);
+    Ok(status)
+}
+
 /// Make `dir` read as a clone of `github.com/acme/app`.
 #[cfg(test)]
 #[allow(clippy::expect_used)]
