@@ -45,6 +45,7 @@ use crate::framed_ipc::{
     FRAMED_IPC_MAX_FRAME_BYTES, FRAMED_IPC_PROTOCOL_VERSION, FRAMED_IPC_ROLE_HOST,
     FRAMED_IPC_ROLE_SUPERVISOR, FramedIpcError, FramedIpcHello,
 };
+use crate::native_supervisor::generation::model_run_timeout;
 
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
 /// Bound on the peer hello exchange.
@@ -520,7 +521,7 @@ impl SupervisorBridgeClient {
     /// [`SupervisorBridgeError::Reply`], and a closed or broken connection
     /// becomes [`SupervisorBridgeError::Closed`] for every pending request.
     pub fn request(&self, method: &str, payload: Value) -> Result<Value, SupervisorBridgeError> {
-        self.request_with_timeout(method, payload, RPC_TIMEOUT)
+        self.request_with_timeout(method, payload, reply_timeout(method))
     }
 
     fn request_with_timeout(
@@ -596,6 +597,12 @@ impl Drop for SupervisorBridgeClient {
     fn drop(&mut self) {
         let _ = self.close();
     }
+}
+
+/// How long to wait for the reply to `method`. A model run gets its own
+/// deadline first, so the supervisor's answer is what ends it.
+fn reply_timeout(method: &str) -> Duration {
+    model_run_timeout(method).unwrap_or_default() + RPC_TIMEOUT
 }
 
 #[cfg(test)]
@@ -794,6 +801,17 @@ mod tests {
             "ok": true,
             "data": data,
         }));
+    }
+
+    #[test]
+    fn a_model_run_is_awaited_for_longer_than_it_may_take() {
+        for (method, run) in [
+            ("generateMemoryText", 120),
+            ("judgeExperimentSnapshot", 300),
+        ] {
+            assert!(reply_timeout(method) > Duration::from_secs(run), "{method}");
+        }
+        assert_eq!(reply_timeout("ping"), RPC_TIMEOUT);
     }
 
     #[test]

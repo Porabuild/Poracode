@@ -47,6 +47,21 @@ pub const GENERATION_METHODS: [&str; 10] = [
     "cancelJudgeExperiment",
 ];
 
+/// How long one model run behind `method` may take, or `None` for a method
+/// that runs no model.
+pub(crate) fn model_run_timeout(method: &str) -> Option<Duration> {
+    Some(match method {
+        "generateTitle" => TITLE_GEN_TIMEOUT,
+        "evaluateScheduleCompletion" => SCHEDULE_EVAL_TIMEOUT,
+        "extractContext" => EXTRACTION_TIMEOUT,
+        "generateCommitMessage" => COMMIT_MESSAGE_TIMEOUT,
+        "generateMemoryText" => MEMORY_GEN_TIMEOUT,
+        "generatePrSummary" => PR_SUMMARY_TIMEOUT,
+        "judgeExperimentSnapshot" => JUDGE_TIMEOUT,
+        _ => return None,
+    })
+}
+
 pub(super) fn admission_limit(document: &Value, key: &str) -> Result<u64, String> {
     let Some(policy) = document.get("hostResourceAdmission") else {
         return Ok(0);
