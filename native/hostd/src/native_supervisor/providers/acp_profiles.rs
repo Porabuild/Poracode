@@ -1,6 +1,6 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
-use poracode_supervisor::acp_client::SessionUpdate;
+use poracode_supervisor::acp_client::{DroppedSessionCheck, SessionUpdate};
 
 use super::ProviderEventSink;
 use super::acp_config_options::FastBinding;
@@ -127,6 +127,15 @@ pub(super) fn prepare_workspace(provider_id: &str) -> Option<fn(&super::Provider
 pub(super) fn fast_model(provider_id: &str) -> Option<fn(&str, Option<bool>) -> String> {
     match provider_id {
         "grok" => Some(super::grok_acp::fast_model),
+        _ => None,
+    }
+}
+
+/// How to recognize an agent that dropped a live session it can still reopen.
+/// The session is then reopened and the prompt sent once more.
+pub(super) fn dropped_session(provider_id: &str) -> Option<DroppedSessionCheck> {
+    match provider_id {
+        "antigravity" => Some(super::antigravity_acp::dropped_session),
         _ => None,
     }
 }

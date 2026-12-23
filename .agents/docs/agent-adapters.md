@@ -75,10 +75,13 @@ session started with them gets no answer from the host, and a turn that crosses
 the full-bypass line starts the process again and resumes the conversation
 (`providers/bypass_relaunch.rs`). `ProviderSessionHandle::needs_relaunch` tells
 the sessions layer not to steer such a turn into the running process.
+`dropped_session` recognizes an agent that lost a live session it can still
+reopen: the worker reopens it and sends the prompt once more, or ends the
+session when it cannot (`providers/acp_recovery.rs`).
 
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering
-profiles, dropped-session recovery) were deleted with the Node supervisor, and
+profiles) were deleted with the Node supervisor, and
 the Rust host has no general form of them beyond the ones above. Check the
 provider module before relying on a behavior one of them used to provide.
 

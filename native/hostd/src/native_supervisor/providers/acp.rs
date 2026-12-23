@@ -522,6 +522,22 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         client.session_prompt_with_handler_on_sent(session_id, content, on_update, handler, on_sent)
     }
 
+    pub(super) fn set_dropped_session_check(&mut self, check: DroppedSessionCheck) {
+        match self {
+            Self::Generic(c) => c.set_dropped_session_check(check),
+            Self::Antigravity(c) => c.acp_mut().set_dropped_session_check(check),
+            Self::Grok(c) => c.acp_mut().set_dropped_session_check(check),
+        }
+    }
+
+    pub(super) fn take_dropped_session(&mut self) -> bool {
+        match self {
+            Self::Generic(c) => c.take_dropped_session(),
+            Self::Antigravity(c) => c.acp_mut().take_dropped_session(),
+            Self::Grok(c) => c.acp_mut().take_dropped_session(),
+        }
+    }
+
     /// The answer to a steer that the agent has not given yet.
     pub(super) fn steer_reply(
         &mut self,
@@ -780,6 +796,12 @@ fn open_acp_process(
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
     };
 
+    if let Some(check) =
+        acp_profiles::dropped_session(manifest.map_or(&config.provider_id, |m| &m.id))
+    {
+        backend.set_dropped_session_check(check);
+    }
+
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
     let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
     let reply_writer = writer_for_handle.clone();
@@ -932,6 +954,17 @@ fn open_acp_process(
     let worker_terminals = Arc::clone(&terminals);
     let dispatch_gate = Arc::new(Mutex::new(AcpDispatch::default()));
     let worker_gate = Arc::clone(&dispatch_gate);
+    let mut recovery = acp_recovery::Recovery {
+        init: init.clone(),
+        cwd: config.cwd.clone(),
+        servers: sent_mcp,
+        sign_in_check,
+        session_id: acp_session_id.clone(),
+        gate: Arc::clone(&dispatch_gate),
+        reopened: None,
+        again: None,
+        retried: None,
+    };
     let steers = AcpSteers::new(
         oob_waiters,
         Arc::clone(&dispatch_gate),
@@ -948,37 +981,41 @@ fn open_acp_process(
                 if backend.has_buffered_input() || pipe_has_data(&pipe_core) {
                     wake_pipe_worker(&pipe_tx, &pipe_pending);
                 }
-                let cmd = match activity.quiet_at {
-                    Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now()))
-                    {
-                        Ok(cmd) => cmd,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            // A silent build or test is still the agent working.
-                            let in_command = mapper
-                                .acp_tools
-                                .values()
-                                .any(|(item_type, _)| *item_type == "command_execution");
-                            if in_command {
-                                activity.keep_open();
-                            } else {
-                                activity.quiet_at = None;
-                                if let Some(turn) =
-                                    lock_unpoisoned(&worker_gate).self_started.take()
-                                {
-                                    mapper.emit_turn_completed(
-                                        worker_sink.as_ref(),
-                                        &turn,
-                                        "completed",
-                                    );
+                let cmd = match recovery.again.take() {
+                    Some(cmd) => cmd,
+                    None => match activity.quiet_at {
+                        Some(at) => {
+                            match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                                Ok(cmd) => cmd,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    // A silent build or test is still the agent working.
+                                    let in_command = mapper
+                                        .acp_tools
+                                        .values()
+                                        .any(|(item_type, _)| *item_type == "command_execution");
+                                    if in_command {
+                                        activity.keep_open();
+                                    } else {
+                                        activity.quiet_at = None;
+                                        if let Some(turn) =
+                                            lock_unpoisoned(&worker_gate).self_started.take()
+                                        {
+                                            mapper.emit_turn_completed(
+                                                worker_sink.as_ref(),
+                                                &turn,
+                                                "completed",
+                                            );
+                                        }
+                                    }
+                                    continue;
                                 }
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             }
-                            continue;
                         }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    },
-                    None => match rx.recv() {
-                        Ok(cmd) => cmd,
-                        Err(_) => break,
+                        None => match rx.recv() {
+                            Ok(cmd) => cmd,
+                            Err(_) => break,
+                        },
                     },
                 };
                 match cmd {
@@ -989,8 +1026,20 @@ fn open_acp_process(
                         turn_config,
                         ..
                     } => {
+                        let _ = backend.take_dropped_session();
+                        if let Some(opened) = recovery.reopened.take() {
+                            session_modes = acp_modes::SessionModes::new(
+                                opened.modes.as_ref(),
+                                opened.config_options.as_ref(),
+                            );
+                            acp_options = opened.config_options;
+                            selected_model = None;
+                            selected_effort = None;
+                        }
+                        // A prompt sent again keeps the turn it opened.
+                        let retry = recovery.is_retry(&turn_id);
                         // What the agent already said belongs before this turn.
-                        for _ in 0..1024 {
+                        for _ in 0..if retry { 0 } else { 1024 } {
                             if !(backend.has_buffered_input() || pipe_has_data(&pipe_core)) {
                                 break;
                             }
@@ -1021,8 +1070,10 @@ fn open_acp_process(
                         {
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "completed");
                         }
-                        mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        if goal_commands {
+                        if !retry {
+                            mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        }
+                        if goal_commands && !retry {
                             acp_meta_tools::goal_command(
                                 &prompt,
                                 &mut mapper,
@@ -1094,9 +1145,24 @@ fn open_acp_process(
                             &mut backend,
                             &mut handler,
                         ) {
+                            let attempt = acp_recovery::Attempt {
+                                turn_id: &turn_id,
+                                prompt: &prompt,
+                                segments: segments.as_ref(),
+                                config: turn_config.as_deref(),
+                            };
+                            let dropped =
+                                recovery.after_failure(attempt, true, &mut backend, &mut handler);
+                            if matches!(dropped, acp_recovery::Dropped::Reopened) {
+                                continue;
+                            }
                             lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
                             mapper.emit_error(worker_sink.as_ref(), &error);
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
+                            if matches!(dropped, acp_recovery::Dropped::Lost) {
+                                exit_reason = Some(error);
+                                break;
+                            }
                             continue;
                         }
                         if model_id.is_some()
@@ -1157,7 +1223,7 @@ fn open_acp_process(
                                 // The model may already have changed before the effort failed.
                                 selected_model = None;
                                 selected_effort = None;
-                                if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
+                                if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
                                     mapper.emit_turn_completed(
                                         worker_sink.as_ref(),
                                         &turn_id,
@@ -1165,12 +1231,32 @@ fn open_acp_process(
                                     );
                                     continue;
                                 }
+                                let attempt = acp_recovery::Attempt {
+                                    turn_id: &turn_id,
+                                    prompt: &prompt,
+                                    segments: segments.as_ref(),
+                                    config: turn_config.as_deref(),
+                                };
+                                let dropped = recovery.after_failure(
+                                    attempt,
+                                    true,
+                                    &mut backend,
+                                    &mut handler,
+                                );
+                                if matches!(dropped, acp_recovery::Dropped::Reopened) {
+                                    continue;
+                                }
+                                lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
                                 mapper.emit_error(worker_sink.as_ref(), &error);
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
                                     &turn_id,
                                     "failed",
                                 );
+                                if matches!(dropped, acp_recovery::Dropped::Lost) {
+                                    exit_reason = Some(error);
+                                    break;
+                                }
                                 continue;
                             }
                             selected_model = model.map(str::to_owned);
@@ -1191,7 +1277,15 @@ fn open_acp_process(
                         worker_terminals.resume();
                         let mut dispatch = Some(gate);
                         let mut on_sent = || drop(dispatch.take());
+                        let mut answered = false;
                         let mut on_update = |update: &SessionUpdate| {
+                            answered |= matches!(
+                                update.kind,
+                                SessionUpdateKind::AgentMessageChunk(_)
+                                    | SessionUpdateKind::AgentThoughtChunk(_)
+                                    | SessionUpdateKind::ToolCall { .. }
+                                    | SessionUpdateKind::ToolCallUpdate { .. }
+                            );
                             activity.apply(
                                 update,
                                 acp_activity::SessionView {
@@ -1246,6 +1340,23 @@ fn open_acp_process(
                                 );
                             }
                             Err(err) => {
+                                let stopped = lock_unpoisoned(&worker_gate).interrupted.as_deref()
+                                    == Some(turn_id.as_str());
+                                let attempt = acp_recovery::Attempt {
+                                    turn_id: &turn_id,
+                                    prompt: &prompt,
+                                    segments: segments.as_ref(),
+                                    config: turn_config.as_deref(),
+                                };
+                                let dropped = recovery.after_failure(
+                                    attempt,
+                                    !answered && !stopped,
+                                    &mut backend,
+                                    &mut handler,
+                                );
+                                if matches!(dropped, acp_recovery::Dropped::Reopened) {
+                                    continue;
+                                }
                                 let failure = acp_errors::failure(&err, sign_in_check);
                                 let message = failure.message;
                                 if failure.auth_required {
@@ -1259,8 +1370,10 @@ fn open_acp_process(
                                     "failed",
                                 );
                                 // The agent is still there after a rejected
-                                // prompt; only a lost transport ends the session.
-                                if matches!(err, AcpClientError::Io(_) | AcpClientError::Closed) {
+                                // prompt; only a lost transport or session ends it.
+                                if matches!(dropped, acp_recovery::Dropped::Lost)
+                                    || matches!(err, AcpClientError::Io(_) | AcpClientError::Closed)
+                                {
                                     exit_reason = Some(message);
                                     break;
                                 }

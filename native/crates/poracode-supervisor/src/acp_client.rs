@@ -573,6 +573,10 @@ impl AcpClientHandler for NoopHandler {}
 /// A reply read off the wire: its id and outcome.
 type InboundResponse = (Value, Result<Value, String>);
 
+/// Whether an agent's error says it no longer holds the session it was asked
+/// about, given the error's code, message and data.
+pub type DroppedSessionCheck = fn(code: i64, message: &str, data: Option<&Value>) -> bool;
+
 /// A blocking ACP client over a [`Read`]/[`Write`] pair.
 ///
 /// Reads are line-framed. The client serializes its own request ids and
@@ -587,6 +591,8 @@ pub struct AcpClient<R, W> {
     oob_waiters: crate::json_lines::OobResponseWaiters,
     /// Command lists that arrived while a request had nobody to hear them.
     unheard: VecDeque<SessionUpdate>,
+    dropped_check: Option<DroppedSessionCheck>,
+    session_dropped: bool,
 }
 
 impl<R: Read, W: Write> AcpClient<R, W> {
@@ -598,6 +604,8 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             next_id: 1,
             oob_waiters: Arc::new(Mutex::new(HashMap::new())),
             unheard: VecDeque::new(),
+            dropped_check: None,
+            session_dropped: false,
         }
     }
 
@@ -607,6 +615,16 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     /// The writer side, for tests and diagnostics.
+    /// Recognize errors of an agent that drops live sessions.
+    pub fn set_dropped_session_check(&mut self, check: DroppedSessionCheck) {
+        self.dropped_check = Some(check);
+    }
+
+    /// Whether a request was answered that way since the last call.
+    pub fn take_dropped_session(&mut self) -> bool {
+        std::mem::take(&mut self.session_dropped)
+    }
+
     pub fn writer(&self) -> &W {
         &self.writer
     }
@@ -1069,7 +1087,19 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                 )));
             }
             if let Some(error) = message.get("error") {
-                return Err(parse_rpc_error(error));
+                let error = parse_rpc_error(error);
+                if let AcpClientError::Rpc {
+                    code,
+                    message,
+                    data,
+                } = &error
+                    && self
+                        .dropped_check
+                        .is_some_and(|check| check(*code, message, data.as_ref()))
+                {
+                    self.session_dropped = true;
+                }
+                return Err(error);
             }
             let result = message.get("result").ok_or_else(|| {
                 AcpClientError::InvalidMessage(

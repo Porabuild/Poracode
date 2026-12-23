@@ -1,6 +1,9 @@
 //! Antigravity's ACP quirks.
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use serde_json::{Value, json};
 
@@ -27,6 +30,34 @@ pub(super) const MCP: McpAssumption = McpAssumption {
     http: true,
     stdio_may_fail: false,
 };
+
+static REBUILD_OR_NOT_FOUND: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)\bfailed to rebuild agent\b|\bsession not found\b").ok());
+static NOT_ON_DISK: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)\bgemini_home\b|no session with this id exists").ok());
+static SESSION: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)\bsession\b").ok());
+
+/// `agy` defers the rebuild a model switch needs to the next prompt, and when
+/// that fails it deletes the in-memory session while the process and the
+/// conversation on disk live on. A conversation missing on disk cannot be
+/// reopened and does not count.
+pub(super) fn dropped_session(code: i64, message: &str, data: Option<&Value>) -> bool {
+    const RESOURCE_NOT_FOUND: i64 = -32002;
+    let details = ["details", "detail", "message", "uri", "reason"]
+        .iter()
+        .filter_map(|key| data?[*key].as_str());
+    let text = std::iter::once(message)
+        .chain(details)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let matches = |pattern: &LazyLock<Option<Regex>>| {
+        pattern
+            .as_ref()
+            .is_some_and(|pattern| pattern.is_match(&text))
+    };
+    !matches(&NOT_ON_DISK)
+        && (matches(&REBUILD_OR_NOT_FOUND) || (code == RESOURCE_NOT_FOUND && matches(&SESSION)))
+}
 
 /// Show `agy`'s `update_steps` tool as a todo list.
 #[derive(Default)]
@@ -130,5 +161,22 @@ mod tests {
         let mut other = json!({"sessionUpdate":"tool_call", "toolCallId":"b", "title":"Run ls"});
         steps.update(&mut other);
         assert_eq!(other["title"], "Run ls");
+    }
+
+    #[test]
+    fn only_a_session_dropped_from_memory_is_reopened() {
+        let rebuild = json!({"details": "Failed to rebuild agent: received 1000 (OK)"});
+        assert!(dropped_session(-32603, "Internal error", Some(&rebuild)));
+        assert!(dropped_session(-32603, "Session not found", None));
+        let resource = json!({"uri": "session abc"});
+        assert!(dropped_session(
+            -32002,
+            "Resource not found",
+            Some(&resource)
+        ));
+        let missing = "Session not found in the current GEMINI_HOME";
+        assert!(!dropped_session(-32002, missing, None));
+        assert!(!dropped_session(-32002, "Resource not found: file", None));
+        assert!(!dropped_session(-32603, "Internal error", None));
     }
 }

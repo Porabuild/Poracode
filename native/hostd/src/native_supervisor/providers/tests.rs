@@ -2253,6 +2253,7 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
 mod acp_bypass_launch;
 mod acp_config_options;
 mod acp_config_sync;
+mod acp_dropped_session;
 mod acp_errors;
 mod acp_files;
 mod acp_meta_tools;

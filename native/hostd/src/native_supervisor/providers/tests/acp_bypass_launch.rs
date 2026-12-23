@@ -47,7 +47,7 @@ lines.on('line', (line) => {
 "#;
 
 #[derive(Default)]
-struct Sink(Mutex<Vec<Value>>, Condvar);
+pub(super) struct Sink(Mutex<Vec<Value>>, Condvar);
 
 impl ProviderEventSink for Sink {
     fn on_runtime_event(&self, event: Value) {
@@ -57,7 +57,7 @@ impl ProviderEventSink for Sink {
 }
 
 impl Sink {
-    fn wait(&self, what: &str, kind: &str, count: usize) -> Value {
+    pub(super) fn wait(&self, what: &str, kind: &str, count: usize) -> Value {
         let found = |events: &[Value]| {
             events
                 .iter()
@@ -77,7 +77,7 @@ impl Sink {
         found(&events).expect("event")
     }
 
-    fn count(&self, kind: &str) -> usize {
+    pub(super) fn count(&self, kind: &str) -> usize {
         lock_unpoisoned(&self.0)
             .iter()
             .filter(|event| event["type"] == kind)
@@ -113,7 +113,7 @@ fn open(policy: &str) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::T
     (session, sink, dir)
 }
 
-fn said(sink: &Sink, turn: usize) -> String {
+pub(super) fn said(sink: &Sink, turn: usize) -> String {
     let delta = sink.wait("answer", "content.delta", turn);
     delta["delta"].as_str().unwrap_or_default().to_owned()
 }
