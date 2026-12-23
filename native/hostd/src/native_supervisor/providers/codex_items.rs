@@ -68,8 +68,8 @@ pub(super) fn codex_reply_form(item: &Value) -> Option<(Value, String)> {
     (!questions.is_empty()).then(|| (json!({"questions":questions}), lines.join("\n\n")))
 }
 
-/// Ends a turn. A reply that is still owed outlasts the idle state the end of
-/// the turn would otherwise leave.
+/// Ends a turn. Questions it asked still need a reply once it is over; the chat
+/// itself is idle, as nothing runs until the user answers.
 pub(super) fn complete_codex_turn(
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
@@ -78,7 +78,7 @@ pub(super) fn complete_codex_turn(
 ) {
     mapper.emit_turn_result(sink, turn_id, state);
     if mapper.codex_items.reply_pending && state != "failed" {
-        sink.on_status_change(ThreadStatus::NeedsReply, ThreadAttention::NeedsReply);
+        sink.on_status_change(ThreadStatus::Idle, ThreadAttention::NeedsReply);
     }
     // After the status, which a queued follow-up started here replaces.
     sink.on_turn_completed(turn_id, Some(state));

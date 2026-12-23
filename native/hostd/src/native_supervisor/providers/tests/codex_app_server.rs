@@ -49,7 +49,7 @@ const beginTurn = (io, threadId = 't1') => {
 struct Events {
     events: Mutex<Vec<Value>>,
     session_refs: Mutex<Vec<String>>,
-    statuses: Mutex<Vec<ThreadStatus>>,
+    statuses: Mutex<Vec<(ThreadStatus, ThreadAttention)>>,
     changed: Condvar,
 }
 
@@ -59,8 +59,8 @@ impl ProviderEventSink for Events {
         self.changed.notify_all();
     }
 
-    fn on_status_change(&self, status: ThreadStatus, _attention: ThreadAttention) {
-        lock_unpoisoned(&self.statuses).push(status);
+    fn on_status_change(&self, status: ThreadStatus, attention: ThreadAttention) {
+        lock_unpoisoned(&self.statuses).push((status, attention));
     }
 
     fn on_session_ref(&self, session_ref: &str) {
@@ -95,7 +95,7 @@ impl Events {
     }
 
     /// The status follows the event that ends the turn on the same thread.
-    fn wait_for_status(&self, status: ThreadStatus) {
+    fn wait_for_status(&self, status: (ThreadStatus, ThreadAttention)) {
         let deadline = Instant::now() + WAIT;
         while !lock_unpoisoned(&self.statuses).contains(&status) {
             assert!(Instant::now() < deadline, "no {status:?} status");
@@ -615,7 +615,9 @@ fn codex_message_questions_open_a_reply_form_and_ask_for_one() {
     );
     let completed = server.events.of_type("item.completed");
     assert_eq!(completed["payload"]["replyForm"], form);
-    server.events.wait_for_status(ThreadStatus::NeedsReply);
+    server
+        .events
+        .wait_for_status((ThreadStatus::Idle, ThreadAttention::NeedsReply));
 }
 
 const FORM_TURN: &str = r#"
