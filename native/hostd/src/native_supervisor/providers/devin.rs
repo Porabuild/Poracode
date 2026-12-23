@@ -495,7 +495,10 @@ mod tests {
             .map(Value::to_string)
             .collect::<String>();
         assert!(events.contains("Fix it"), "{events}");
-        assert!(events.contains("newText"), "{events}");
+        assert!(
+            events.contains(r#""editOldText":"a","editNewText":"b""#),
+            "{events}"
+        );
     }
 
     #[test]
