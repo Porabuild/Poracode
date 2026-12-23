@@ -31,9 +31,10 @@ impl ForgeService {
                 u
             }
             ForgeKind::Gitea | ForgeKind::Forgejo => {
-                let g_state = if state == "open" { "open" } else { "all" };
+                // Merged and closed-unmerged requests are both "closed" to the host.
+                let g_state = if state == "merged" { "closed" } else { state };
                 format!(
-                    "{root}/repos/{}/pulls?state={g_state}&limit=50",
+                    "{root}/repos/{}/pulls?state={g_state}&sort=recentupdate&limit=100",
                     repo.repository
                 )
             }
@@ -79,7 +80,15 @@ impl ForgeService {
                 {
                     return None;
                 }
-                let raw_state = item["state"].as_str().unwrap_or("open");
+                let merged = item["merged"] == true;
+                if (state == "merged" && item["merged"] == false) || (state == "closed" && merged) {
+                    return None;
+                }
+                let raw_state = if merged {
+                    "merged"
+                } else {
+                    item["state"].as_str().unwrap_or("open")
+                };
                 let is_draft = item["draft"].as_bool().unwrap_or(false)
                     || item["work_in_progress"].as_bool().unwrap_or(false)
                     || item["isDraft"].as_bool().unwrap_or(false);

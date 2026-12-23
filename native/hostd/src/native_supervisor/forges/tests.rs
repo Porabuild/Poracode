@@ -1373,6 +1373,8 @@ fn restack_rejects_cross_repository_pr() {
 
 /// Which forge a self-hosted remote is.
 mod logins;
+/// Self-contained REST forges against a local server.
+mod rest;
 /// Replies as clients receive them, checked against the wire schemas.
 mod wire;
 
