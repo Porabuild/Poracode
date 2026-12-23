@@ -2502,6 +2502,7 @@ mod tests {
     struct RecordedRequest {
         method: String,
         target: String,
+        head: String,
         body: String,
     }
 
@@ -2574,6 +2575,7 @@ mod tests {
                     recorded_clone.lock().unwrap().push(RecordedRequest {
                         method,
                         target,
+                        head: head.to_ascii_lowercase(),
                         body,
                     });
 
@@ -2938,6 +2940,13 @@ mod tests {
 
         let reqs = mock.requests();
         assert_eq!(reqs.len(), 16);
+        // An action without a body still states its length.
+        assert!(reqs[5].target.ends_with("/pullrequests/42/approve"));
+        assert!(reqs[5].head.contains("content-length: 0\r\n"));
+        assert!(
+            reqs.iter()
+                .all(|request| !request.head.contains("transfer-encoding"))
+        );
         assert_eq!(reqs[0].method, "POST");
         assert!(
             reqs[0]
