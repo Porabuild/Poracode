@@ -28,8 +28,8 @@ use super::detection::binary::{
 };
 use super::detection::capabilities::apply_status_overlay;
 use super::detection::providers::{
-    ConfiguredAgentInstance, configured_agent_instances, detected_executable, managed_install,
-    probe_acp_generic, probe_provider_runtime,
+    ConfiguredAgentInstance, configured_agent_instances, configured_agent_instances_in,
+    detected_executable, managed_install, probe_acp_generic, probe_provider_runtime,
 };
 use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_atomic,
@@ -43,6 +43,8 @@ use crate::events::EventBus;
 mod accounts;
 mod model_providers;
 mod update_run;
+#[cfg(any(windows, test))]
+mod wsl_detection;
 use update_run::UpdateTarget;
 
 const ACP_REGISTRY_URL: &str =
@@ -2097,7 +2099,12 @@ impl DetectionUsageService {
             if env_kind == "wsl" {
                 #[cfg(windows)]
                 if let Some(distro) = wsl_distro.as_deref() {
-                    let batch = probe_wsl_distro_batch(distro, &[spec], &BTreeSet::new());
+                    let batch = wsl_detection::probe_wsl_distro_batch(
+                        distro,
+                        &[wsl_detection::WslAgent::builtin(spec)],
+                        &BTreeSet::new(),
+                        &wsl_detection::run_wsl_script,
+                    );
                     return batch
                         .first()
                         .and_then(|s| s["version"].as_str())
@@ -2182,9 +2189,14 @@ impl DetectionUsageService {
         let updated_status = if env_kind == "wsl" {
             #[cfg(windows)]
             if let Some(distro) = wsl_distro {
-                probe_wsl_distro_batch(distro, &[spec], &BTreeSet::new())
-                    .into_iter()
-                    .next()
+                wsl_detection::probe_wsl_distro_batch(
+                    distro,
+                    &[wsl_detection::WslAgent::builtin(spec)],
+                    &BTreeSet::new(),
+                    &wsl_detection::run_wsl_script,
+                )
+                .into_iter()
+                .next()
             } else {
                 None
             }
@@ -3493,193 +3505,6 @@ fn build_update_value(spec: &AgentDetectionSpec) -> Value {
     Value::Object(update)
 }
 
-#[allow(dead_code)]
-fn quote_posix_sh(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-#[cfg(windows)]
-fn is_wsl_provider_path(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("/mnt/") && !path.chars().any(char::is_control)
-}
-
-/// A stopped distro boots before its first command answers.
-#[cfg(windows)]
-const WSL_START_ALLOWANCE: Duration = Duration::from_secs(15);
-
-#[cfg(windows)]
-fn probe_wsl_distro_batch(
-    distro: &str,
-    specs: &[&'static AgentDetectionSpec],
-    disabled_agents: &BTreeSet<String>,
-) -> Vec<Value> {
-    if specs.is_empty() || super::wsl::validate_distro_name(distro).is_err() {
-        return Vec::new();
-    }
-    let mut script = String::from(super::wsl::WSL_PROVIDER_PATH);
-    let mut out = Vec::with_capacity(specs.len());
-    let mut active_indices = Vec::new();
-
-    for (idx, spec) in specs.iter().enumerate() {
-        if disabled_agents.contains(spec.kind) {
-            let mut obj = Map::new();
-            obj.insert("kind".into(), json!(spec.kind));
-            obj.insert("label".into(), json!(spec.label));
-            obj.insert("installed".into(), json!(true));
-            obj.insert("authState".into(), json!("unknown"));
-            obj.insert("capabilities".into(), build_spec_capabilities(spec));
-            obj.insert("envKind".into(), json!("wsl"));
-            obj.insert("envDistro".into(), json!(distro));
-            out.push((idx, Value::Object(obj)));
-            continue;
-        }
-        active_indices.push((idx, *spec));
-        script.push_str("( p=\"\"; v=\"\"; a=\"unknown\";\n");
-        for managed in managed_install(spec.kind).map_or(&[][..], |install| install.wsl_home) {
-            let q = quote_posix_sh(managed);
-            script.push_str(&format!(
-                "if [ -z \"$p\" ] && [ -x \"$HOME\"/{q} ]; then p=\"$HOME\"/{q}; fi\n"
-            ));
-        }
-        for bin in spec.binaries {
-            let q = quote_posix_sh(bin);
-            script.push_str(&format!(
-                "if [ -z \"$p\" ]; then p=$(command -v {q} 2>/dev/null || true); fi\n"
-            ));
-        }
-        script.push_str("case \"$p\" in \"\"|/mnt/*) p=\"\" ;; /*) [ -f \"$p\" ] && [ -x \"$p\" ] || p=\"\" ;; *) p=\"\" ;; esac\n");
-        script.push_str("if [ -n \"$p\" ]; then\n");
-        let env_prefix: String = spec
-            .base_spawn_env
-            .iter()
-            .map(|(k, v)| format!("{k}={} ", quote_posix_sh(v)))
-            .collect();
-        let ver_args: String = spec
-            .version_args
-            .iter()
-            .map(|a| quote_posix_sh(a))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let limit = VERSION_PROBE_TIMEOUT.as_secs();
-        script.push_str(&format!(
-            "  if command -v timeout >/dev/null 2>&1; then raw=$({env_prefix}timeout {limit} \"$p\" {ver_args} 2>&1 </dev/null || true); else raw=$({env_prefix}\"$p\" {ver_args} 2>&1 </dev/null || true); fi\n"
-        ));
-        script.push_str("  v=$(printf '%s' \"$raw\" | tr '\\r\\n|' '   ' | cut -c1-120)\n");
-        for var in spec.auth_env_vars {
-            script.push_str(&format!(
-                "  if [ -n \"${{{var}:-}}\" ]; then a=\"authenticated\"; fi\n"
-            ));
-        }
-        for file in spec.auth_files {
-            let qf = quote_posix_sh(file);
-            script.push_str(&format!(
-                "  if [ \"$a\" != \"authenticated\" ] && [ -f \"$HOME\"/{qf} ] && [ -s \"$HOME\"/{qf} ]; then a=\"authenticated\"; fi\n"
-            ));
-        }
-        script.push_str(&format!(
-            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||missing\\n'\nfi ) &\n"
-        ));
-    }
-    script.push_str("wait\nexit 0\n");
-
-    let mut parsed_rows: HashMap<usize, (bool, Option<String>, Option<String>, String)> =
-        HashMap::new();
-    if !active_indices.is_empty() {
-        use std::os::windows::process::CommandExt;
-        let Ok(system) = super::binary_exec::wsl_system_directory() else {
-            return Vec::new();
-        };
-        let mut cmd = Command::new(system.join("wsl.exe"));
-        cmd.args(["-d", distro, "--exec", "/bin/sh", "-c", &script])
-            .env_remove("WSLENV")
-            .env_remove("PATH")
-            .current_dir(&system);
-        cmd.creation_flags(super::binary_exec::CREATE_NO_WINDOW);
-        let deadline = VERSION_PROBE_TIMEOUT + WSL_START_ALLOWANCE;
-        if let Ok(output) = run_command_with_timeout(cmd, deadline) {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                let Some(rest) = line.strip_prefix("__PORA_") else {
-                    continue;
-                };
-                let mut parts = rest.splitn(5, '|');
-                let Some(idx) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
-                    continue;
-                };
-                let installed = parts.next() == Some("1");
-                let exec_path = parts
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| is_wsl_provider_path(s))
-                    .map(str::to_owned);
-                let installed = installed && exec_path.is_some();
-                let version = parts.next().and_then(extract_semver_like);
-                let auth_state = parts
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("unknown")
-                    .to_owned();
-                parsed_rows.insert(idx, (installed, exec_path, version, auth_state));
-            }
-        }
-    }
-
-    for (idx, spec) in active_indices {
-        let (installed, exec_path, version, auth_state) =
-            parsed_rows
-                .remove(&idx)
-                .unwrap_or((false, None, None, "missing".to_owned()));
-        let mut caps = build_spec_capabilities(spec);
-        if let Some(wsl_modes) = spec.wsl_presentation_modes
-            && let Some(cap_obj) = caps.as_object_mut()
-        {
-            cap_obj.insert(
-                "presentationModes".into(),
-                Value::Array(wsl_modes.iter().map(|m| json!(m)).collect()),
-            );
-        }
-        let update_val = build_update_value(spec);
-        let mut obj = Map::new();
-        obj.insert("kind".into(), json!(spec.kind));
-        obj.insert("label".into(), json!(spec.label));
-        obj.insert("installed".into(), json!(installed));
-        if let Some(bin) = exec_path {
-            obj.insert("executablePath".into(), json!(bin));
-        }
-        if let Some(ver) = version {
-            obj.insert("version".into(), json!(ver));
-        }
-        obj.insert("authState".into(), json!(auth_state));
-        if spec.auth_logout_supported {
-            obj.insert("authLogoutSupported".into(), json!(true));
-        }
-        if let Some(login) = spec.login_command {
-            obj.insert("loginCommand".into(), json!(login));
-        }
-        if update_val.as_object().is_some_and(|m| !m.is_empty()) {
-            obj.insert("update".into(), update_val);
-        }
-        obj.insert("capabilities".into(), caps);
-        obj.insert("envKind".into(), json!("wsl"));
-        obj.insert("envDistro".into(), json!(distro));
-        out.push((idx, Value::Object(obj)));
-    }
-
-    out.sort_by_key(|(idx, _)| *idx);
-    out.into_iter().map(|(_, v)| v).collect()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_native_discovery_sweep(
     base_dir: &Path,
@@ -3857,7 +3682,17 @@ fn run_native_discovery_sweep(
                 break;
             };
             probed_distros.insert(distro.clone());
-            let batch = probe_wsl_distro_batch(distro, &filtered_specs, &disabled_agents);
+            let agents = wsl_detection::wsl_agents(
+                &filtered_specs,
+                configured_agent_instances_in(base_dir, &shared_settings, Some(distro)),
+                scope_kinds.as_ref(),
+            );
+            let batch = wsl_detection::probe_wsl_distro_batch(
+                distro,
+                &agents,
+                &disabled_agents,
+                &wsl_detection::run_wsl_script,
+            );
             for status in batch {
                 if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
                     break;

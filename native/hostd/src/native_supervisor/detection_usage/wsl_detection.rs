@@ -1,0 +1,319 @@
+//! Agent detection inside WSL distributions: one script per distribution finds
+//! every agent, reads its version and checks its credentials.
+
+use super::*;
+
+/// A stopped distro boots before its first command answers.
+const WSL_START_ALLOWANCE: Duration = Duration::from_secs(15);
+
+/// Runs a POSIX script in a distribution and returns what it printed.
+pub(super) type ScriptRunner<'a> = dyn Fn(&str, &str) -> Option<String> + 'a;
+
+#[cfg(windows)]
+pub(super) fn run_wsl_script(distro: &str, script: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let system = super::super::binary_exec::wsl_system_directory().ok()?;
+    let mut cmd = Command::new(system.join("wsl.exe"));
+    // The script travels on stdin: many agents overrun a Windows command line.
+    cmd.args(["-d", distro, "--exec", "/bin/sh", "-s"])
+        .env_remove("WSLENV")
+        .env_remove("PATH")
+        .current_dir(&system);
+    cmd.creation_flags(super::super::binary_exec::CREATE_NO_WINDOW);
+    let output = super::super::binary_exec::run_command_with_input(
+        cmd,
+        VERSION_PROBE_TIMEOUT + WSL_START_ALLOWANCE,
+        script.as_bytes(),
+        &tokio::sync::Notify::new(),
+    )
+    .ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// One agent to look for in a distribution.
+pub(super) struct WslAgent {
+    spec: Option<&'static AgentDetectionSpec>,
+    /// A profile or custom agent, configured as this distribution runs it.
+    instance: Option<ConfiguredAgentInstance>,
+}
+
+impl WslAgent {
+    pub(super) fn builtin(spec: &'static AgentDetectionSpec) -> Self {
+        Self {
+            spec: Some(spec),
+            instance: None,
+        }
+    }
+
+    fn kind(&self) -> &str {
+        match (&self.instance, self.spec) {
+            (Some(instance), _) => &instance.kind,
+            (None, Some(spec)) => spec.kind,
+            (None, None) => "",
+        }
+    }
+
+    fn label(&self) -> &str {
+        match (&self.instance, self.spec) {
+            (Some(instance), _) => &instance.label,
+            (None, Some(spec)) => spec.label,
+            (None, None) => "",
+        }
+    }
+}
+
+/// Everything detection looks for in one distribution, narrowed to `scope`.
+pub(super) fn wsl_agents(
+    specs: &[&'static AgentDetectionSpec],
+    instances: Vec<ConfiguredAgentInstance>,
+    scope: Option<&BTreeSet<String>>,
+) -> Vec<WslAgent> {
+    let mut agents: Vec<WslAgent> = specs.iter().map(|spec| WslAgent::builtin(spec)).collect();
+    for instance in instances {
+        if scope.is_some_and(|filter| !filter.contains(&instance.kind))
+            || super::super::claude_profile::lacks_wsl_support(&instance.driver)
+        {
+            continue;
+        }
+        let spec = find_detection_spec(&instance.driver);
+        if spec.is_some() || instance.driver == "acp-generic" {
+            agents.push(WslAgent {
+                spec,
+                instance: Some(instance),
+            });
+        }
+    }
+    agents
+}
+
+pub(super) fn quote_posix_sh(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+pub(super) fn is_wsl_provider_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("/mnt/") && !path.chars().any(char::is_control)
+}
+
+/// The script block that reports one agent as `__PORA_<idx>|found|path|version|auth`.
+/// Blocks run side by side, so a slow CLI does not add its wait to the others.
+fn agent_block(idx: usize, agent: &WslAgent) -> String {
+    let mut script = String::from("( p=\"\"; v=\"\"; a=\"unknown\";\n");
+    let mut lookup = |bin: &str| {
+        let q = quote_posix_sh(bin);
+        script.push_str(&format!(
+            "if [ -z \"$p\" ]; then p=$(command -v {q} 2>/dev/null || true); fi\n"
+        ));
+    };
+    if let Some(bin) = agent.instance.as_ref().and_then(|i| i.binary.as_deref())
+        && !bin.starts_with('-')
+    {
+        lookup(bin);
+    }
+    if let Some(spec) = agent.spec {
+        for managed in managed_install(spec.kind).map_or(&[][..], |install| install.wsl_home) {
+            let q = quote_posix_sh(managed);
+            script.push_str(&format!(
+                "if [ -z \"$p\" ] && [ -x \"$HOME\"/{q} ]; then p=\"$HOME\"/{q}; fi\n"
+            ));
+        }
+        for bin in spec.binaries {
+            let q = quote_posix_sh(bin);
+            script.push_str(&format!(
+                "if [ -z \"$p\" ]; then p=$(command -v {q} 2>/dev/null || true); fi\n"
+            ));
+        }
+    }
+    script.push_str("case \"$p\" in \"\"|/mnt/*) p=\"\" ;; /*) [ -f \"$p\" ] && [ -x \"$p\" ] || p=\"\" ;; *) p=\"\" ;; esac\n");
+    script.push_str("if [ -n \"$p\" ]; then\n");
+    if let Some(spec) = agent.spec {
+        let env_prefix: String = spec
+            .base_spawn_env
+            .iter()
+            .map(|(k, v)| format!("{k}={} ", quote_posix_sh(v)))
+            .collect();
+        let ver_args: String = spec
+            .version_args
+            .iter()
+            .map(|a| quote_posix_sh(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let limit = VERSION_PROBE_TIMEOUT.as_secs();
+        script.push_str(&format!(
+            "  if command -v timeout >/dev/null 2>&1; then raw=$({env_prefix}timeout {limit} \"$p\" {ver_args} 2>&1 </dev/null || true); else raw=$({env_prefix}\"$p\" {ver_args} 2>&1 </dev/null || true); fi\n"
+        ));
+        script.push_str("  v=$(printf '%s' \"$raw\" | tr '\\r\\n|' '   ' | cut -c1-120)\n");
+    }
+    // A profile signs in under its own home, so the default account's files and
+    // variables say nothing about it.
+    if let Some(spec) = agent.spec.filter(|_| agent.instance.is_none()) {
+        for var in spec.auth_env_vars {
+            script.push_str(&format!(
+                "  if [ -n \"${{{var}:-}}\" ]; then a=\"authenticated\"; fi\n"
+            ));
+        }
+        for file in spec.auth_files {
+            let qf = quote_posix_sh(file);
+            script.push_str(&format!(
+                "  if [ \"$a\" != \"authenticated\" ] && [ -f \"$HOME\"/{qf} ] && [ -s \"$HOME\"/{qf} ]; then a=\"authenticated\"; fi\n"
+            ));
+        }
+    }
+    script.push_str(&format!(
+        "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||missing\\n'\nfi ) &\n"
+    ));
+    script
+}
+
+struct Found {
+    path: Option<String>,
+    version: Option<String>,
+    auth_state: String,
+}
+
+fn parse_batch(text: &str) -> HashMap<usize, Found> {
+    let mut rows = HashMap::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("__PORA_") else {
+            continue;
+        };
+        let mut parts = rest.splitn(5, '|');
+        let Some(idx) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
+            continue;
+        };
+        let installed = parts.next() == Some("1");
+        let path = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| installed && is_wsl_provider_path(s))
+            .map(str::to_owned);
+        let version = parts.next().and_then(extract_semver_like);
+        let auth_state = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown")
+            .to_owned();
+        rows.insert(
+            idx,
+            Found {
+                path,
+                version,
+                auth_state,
+            },
+        );
+    }
+    rows
+}
+
+pub(super) fn probe_wsl_distro_batch(
+    distro: &str,
+    agents: &[WslAgent],
+    disabled_agents: &BTreeSet<String>,
+    run: &ScriptRunner<'_>,
+) -> Vec<Value> {
+    if agents.is_empty() || super::super::wsl::validate_distro_name(distro).is_err() {
+        return Vec::new();
+    }
+    let mut script = String::from(super::super::wsl::WSL_PROVIDER_PATH);
+    let mut searched = false;
+    for (idx, agent) in agents.iter().enumerate() {
+        if !disabled_agents.contains(agent.kind()) {
+            script.push_str(&agent_block(idx, agent));
+            searched = true;
+        }
+    }
+    script.push_str("wait\nexit 0\n");
+    let mut found = if searched {
+        run(distro, &script).map_or_else(HashMap::new, |text| parse_batch(&text))
+    } else {
+        HashMap::new()
+    };
+    agents
+        .iter()
+        .enumerate()
+        .map(|(idx, agent)| {
+            let mut status = if disabled_agents.contains(agent.kind()) {
+                let mut status = json!({
+                    "kind": agent.kind(),
+                    "label": agent.label(),
+                    "installed": true,
+                    "authState": "unknown",
+                });
+                if let Some(spec) = agent.spec {
+                    status["capabilities"] = build_spec_capabilities(spec);
+                } else if let Some(instance) = &agent.instance {
+                    status["capabilities"] = custom_agent_status(instance)["capabilities"].take();
+                }
+                status
+            } else {
+                found_status(agent, found.remove(&idx))
+            };
+            status["envKind"] = json!("wsl");
+            status["envDistro"] = json!(distro);
+            status
+        })
+        .collect()
+}
+
+/// A custom agent's static description, before anything runs it.
+fn custom_agent_status(instance: &ConfiguredAgentInstance) -> Value {
+    let mut unprobed = instance.clone();
+    unprobed.binary = None;
+    probe_acp_generic(&unprobed)
+}
+
+fn found_status(agent: &WslAgent, found: Option<Found>) -> Value {
+    let (path, version, auth_state) = found.map_or((None, None, "missing".to_owned()), |found| {
+        (found.path, found.version, found.auth_state)
+    });
+    let installed = path.is_some();
+    let mut status = match (agent.spec, &agent.instance) {
+        (Some(spec), _) => {
+            let mut caps = build_spec_capabilities(spec);
+            if let Some(wsl_modes) = spec.wsl_presentation_modes {
+                caps["presentationModes"] = json!(wsl_modes);
+            }
+            let mut status = json!({
+                "kind": agent.kind(),
+                "label": agent.label(),
+                "authState": auth_state,
+                "capabilities": caps,
+            });
+            if spec.auth_logout_supported {
+                status["authLogoutSupported"] = json!(true);
+            }
+            if let Some(login) = spec.login_command {
+                status["loginCommand"] = json!(login);
+            }
+            let update = build_update_value(spec);
+            if update.as_object().is_some_and(|m| !m.is_empty()) {
+                status["update"] = update;
+            }
+            status
+        }
+        (None, Some(instance)) => {
+            let mut status = custom_agent_status(instance);
+            status["authState"] = json!(if installed { "unknown" } else { "missing" });
+            status
+        }
+        (None, None) => json!({}),
+    };
+    status["installed"] = json!(installed);
+    if let Some(path) = path {
+        status["executablePath"] = json!(path);
+    }
+    if let Some(version) = version {
+        status["version"] = json!(version);
+    }
+    status
+}

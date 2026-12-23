@@ -328,6 +328,7 @@ fn parse_single_agent_instance(
     fallback_id: Option<&str>,
     entry: &Value,
     seen_kinds: &mut HashSet<String>,
+    distro: Option<&str>,
 ) -> Option<ConfiguredAgentInstance> {
     if entry["enabled"].as_bool() == Some(false) {
         return None;
@@ -354,9 +355,13 @@ fn parse_single_agent_instance(
 
     let cfg = entry.get("config");
     let has_env_cmds = cfg.and_then(|c| c.get("environmentCommands")).is_some();
+    // An agent installed per environment keeps one command for each of them.
     let native_cmd_cfg = if has_env_cmds {
         cfg.and_then(|c| c.get("environmentCommands"))
-            .and_then(|ec| ec.get("native"))
+            .and_then(|ec| match distro {
+                Some(distro) => ec.get("wsl").and_then(|wsl| wsl.get(distro)),
+                None => ec.get("native"),
+            })
     } else {
         cfg
     };
@@ -457,8 +462,18 @@ pub fn configured_agent_instances(
     root: &std::path::Path,
     shared_settings: &Value,
 ) -> Vec<ConfiguredAgentInstance> {
+    configured_agent_instances_in(root, shared_settings, None)
+}
+
+/// [`configured_agent_instances`] as a WSL distribution runs them, when one is
+/// named.
+pub fn configured_agent_instances_in(
+    root: &std::path::Path,
+    shared_settings: &Value,
+    distro: Option<&str>,
+) -> Vec<ConfiguredAgentInstance> {
     let secrets = crate::secret_keyring::SecretKeyring::for_root(root);
-    let mut instances = parse_configured_agent_instances(shared_settings);
+    let mut instances = parse_instances(shared_settings, distro);
     for instance in &mut instances {
         instance
             .env
@@ -477,6 +492,10 @@ pub fn configured_agent_instances(
 }
 
 pub fn parse_configured_agent_instances(shared_settings: &Value) -> Vec<ConfiguredAgentInstance> {
+    parse_instances(shared_settings, None)
+}
+
+fn parse_instances(shared_settings: &Value, distro: Option<&str>) -> Vec<ConfiguredAgentInstance> {
     let Some(raw_instances) = shared_settings.get("agentInstances") else {
         return Vec::new();
     };
@@ -484,13 +503,16 @@ pub fn parse_configured_agent_instances(shared_settings: &Value) -> Vec<Configur
     let mut seen_kinds = HashSet::new();
     if let Some(map) = raw_instances.as_object() {
         for (key, entry) in map {
-            if let Some(parsed) = parse_single_agent_instance(Some(key), entry, &mut seen_kinds) {
+            if let Some(parsed) =
+                parse_single_agent_instance(Some(key), entry, &mut seen_kinds, distro)
+            {
                 out.push(parsed);
             }
         }
     } else if let Some(arr) = raw_instances.as_array() {
         for entry in arr {
-            if let Some(parsed) = parse_single_agent_instance(None, entry, &mut seen_kinds) {
+            if let Some(parsed) = parse_single_agent_instance(None, entry, &mut seen_kinds, distro)
+            {
                 out.push(parsed);
             }
         }

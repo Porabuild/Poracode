@@ -1,4 +1,7 @@
 use super::super::providers::account_support::credential_support;
+#[cfg(windows)]
+use super::wsl_detection::is_wsl_provider_path;
+use super::wsl_detection::{WslAgent, probe_wsl_distro_batch, wsl_agents};
 use super::*;
 
 #[test]
@@ -1450,13 +1453,16 @@ fn wsl_provider_paths_reject_interop_and_shell_results() {
 #[cfg(windows)]
 #[test]
 fn probe_wsl_distro_batch_emits_env_distro_and_rejects_invalid_distro() {
-    let claude = find_detection_spec("claude").expect("claude spec");
+    let claude = [WslAgent::builtin(
+        find_detection_spec("claude").expect("claude spec"),
+    )];
     let disabled: BTreeSet<String> = ["claude".to_owned()].into_iter().collect();
+    let no_wsl = |_: &str, _: &str| panic!("a disabled agent is not looked for");
 
-    let invalid = probe_wsl_distro_batch("-invalid", &[claude], &disabled);
+    let invalid = probe_wsl_distro_batch("-invalid", &claude, &disabled, &no_wsl);
     assert!(invalid.is_empty());
 
-    let valid = probe_wsl_distro_batch("Ubuntu", &[claude], &disabled);
+    let valid = probe_wsl_distro_batch("Ubuntu", &claude, &disabled, &no_wsl);
     assert_eq!(valid.len(), 1);
     assert_eq!(valid[0]["envKind"], json!("wsl"));
     assert_eq!(valid[0]["envDistro"], json!("Ubuntu"));
@@ -1581,4 +1587,63 @@ fn a_slow_version_probe_still_reports_the_version() {
     let spec = find_detection_spec("codex").expect("codex");
     let status = probe_spec_native(spec, Some(&[bin_dir]));
     assert_eq!(status["version"], json!("0.99.4"));
+}
+
+#[test]
+fn wsl_detection_covers_profiles_and_custom_agents_as_the_distro_runs_them() {
+    let dir = tempfile::tempdir().expect("root");
+    let settings = json!({"agentInstances": {
+        "work": {"id": "work", "driver": "codex", "displayName": "Work", "config": {"homeDir": "~/.codex-work"}},
+        "custom": {"id": "custom", "driver": "acp-generic", "config": {"environmentCommands": {
+            "native": {"binary": "C:/agents/custom.exe"},
+            "wsl": {"Ubuntu": {"binary": "/opt/custom/agent", "version": "2.1.0"}}
+        }}},
+        "private": {"id": "private", "driver": "claude", "config": {"configDir": "~/.claude-private"}}
+    }});
+    let instances = configured_agent_instances_in(dir.path(), &settings, Some("Ubuntu"));
+    let scope: BTreeSet<String> = ["codex:work", "acp-generic:custom", "claude:private"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let agents = wsl_agents(&[], instances, Some(&scope));
+    let script = std::cell::RefCell::new(String::new());
+    let run = |distro: &str, text: &str| {
+        assert_eq!(distro, "Ubuntu");
+        text.clone_into(&mut script.borrow_mut());
+        // Blocks answer in the order they finish.
+        let index = |needle: &str| {
+            let block = text
+                .split("\n( ")
+                .find(|b| b.contains(needle))
+                .expect("block");
+            let start = block.find("__PORA_").expect("marker") + "__PORA_".len();
+            block[start..].split('|').next().expect("index").to_owned()
+        };
+        Some(format!(
+            "__PORA_{}|1|/opt/custom/agent||unknown\n__PORA_{}|1|/usr/bin/codex|codex-cli 0.150.0|unknown\n",
+            index("'/opt/custom/agent'"),
+            index("command -v 'codex'"),
+        ))
+    };
+
+    let rows = probe_wsl_distro_batch("Ubuntu", &agents, &BTreeSet::new(), &run);
+
+    let row = |kind: &str| rows.iter().find(|row| row["kind"] == kind);
+    let work = row("codex:work").expect("codex profile row");
+    assert_eq!(work["label"], "Work");
+    assert_eq!(work["installed"], true);
+    assert_eq!(work["version"], "0.150.0");
+    assert_eq!(work["executablePath"], "/usr/bin/codex");
+    assert_eq!(work["envKind"], "wsl");
+    assert_eq!(work["envDistro"], "Ubuntu");
+    let custom = row("acp-generic:custom").expect("custom agent row");
+    assert_eq!(custom["installed"], true);
+    assert_eq!(custom["version"], "2.1.0");
+    assert_eq!(custom["executablePath"], "/opt/custom/agent");
+    assert_eq!(custom["capabilities"]["presentationModes"], json!(["gui"]));
+    // This provider's profiles cannot launch in a distribution.
+    assert!(row("claude:private").is_none());
+    let script = script.into_inner();
+    assert!(!script.contains("C:/agents"), "{script}");
+    assert!(!script.contains("auth.json"), "{script}");
 }
