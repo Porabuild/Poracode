@@ -253,7 +253,7 @@ impl SidecarManager {
     /// 1. `explicit` path if provided and exists as a file,
     /// 2. `PORACODE_SIDECAR_PATH` environment variable,
     /// 3. `sidecarEntry.cjs` (or `main/sidecarEntry.cjs`) next to `current_exe()`,
-    /// 4. `dist/main/sidecarEntry.cjs`,
+    /// 4. `dist/main/sidecarEntry.cjs` relative to the host installation,
     /// 5. `out/main/sidecarEntry.cjs`.
     pub fn resolve_sidecar_script(explicit: Option<&Path>) -> Option<PathBuf> {
         if let Some(path) = explicit {
@@ -857,30 +857,16 @@ impl Drop for SidecarManager {
 }
 
 fn candidate_search_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        let mut cur: Option<&Path> = Some(cwd.as_path());
-        for _ in 0..MAX_ANCESTOR_SEARCH_DEPTH {
-            if let Some(dir) = cur {
-                if !roots.iter().any(|existing| existing == dir) {
-                    roots.push(dir.to_path_buf());
-                }
-                cur = dir.parent();
-            }
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let mut cur = exe.parent();
-        for _ in 0..MAX_ANCESTOR_SEARCH_DEPTH {
-            if let Some(dir) = cur {
-                if !roots.iter().any(|existing| existing == dir) {
-                    roots.push(dir.to_path_buf());
-                }
-                cur = dir.parent();
-            }
-        }
-    }
-    roots
+    // The host may have started in a project. A helper receiving saved
+    // credentials must never be selected by the project's working directory.
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    exe.ancestors()
+        .skip(1)
+        .take(MAX_ANCESTOR_SEARCH_DEPTH)
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 fn is_js_script(path: &Path) -> bool {
@@ -940,7 +926,7 @@ fn electron_asar_path(path: &Path) -> PathBuf {
     }
 }
 
-fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
+pub(super) fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     let mut command = sidecar_command(config)?;
     bypass_loopback_proxy(&mut command, std::env::vars_os());
     super::remove_host_only_env(&mut command, std::env::vars_os().map(|(key, _)| key));
@@ -1636,6 +1622,14 @@ process.stdin.resume();"#,
                 "sidecar profile environment contains a reserved key"
             );
         }
+    }
+
+    #[test]
+    fn sidecar_discovery_starts_at_the_host_installation() {
+        let exe = std::env::current_exe().expect("host executable");
+        let roots = candidate_search_roots();
+        assert_eq!(roots.first().map(PathBuf::as_path), exe.parent());
+        assert!(roots.iter().all(|dir| exe.starts_with(dir)));
     }
 
     #[test]

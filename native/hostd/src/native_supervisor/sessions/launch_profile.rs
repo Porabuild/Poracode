@@ -12,6 +12,7 @@ pub(super) struct AgentInstanceLaunch {
     pub(super) binary: Option<String>,
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
+    pub(super) cli_env: BTreeMap<String, String>,
     pub(super) claude_config: Value,
     pub(super) claude: Option<super::super::claude_profile::ClaudeProfileLaunch>,
     pub(super) codex: Option<CodexProfileLaunch>,
@@ -40,12 +41,7 @@ impl ThreadSessionService {
         {
             return Ok(None);
         }
-        let saved = account
-            .key_settings
-            .iter()
-            .filter_map(|kind| settings["agentSettings"][kind]["sdkApiKey"].as_str())
-            .find(|key| !key.trim().is_empty());
-        let Some(saved) = saved else {
+        let Some(saved) = account.saved_key(settings) else {
             return Ok(None);
         };
         let mut env = BTreeMap::from([(account.key_env.to_owned(), saved.to_owned())]);
@@ -84,6 +80,15 @@ impl ThreadSessionService {
             }
             return Ok(None);
         };
+        if let Some(driver) = crate::agent_profiles::profile_driver(provider)
+            && driver.credential_env_var.is_some()
+            && instance["driver"]
+                .as_str()
+                .and_then(crate::agent_profiles::profile_driver)
+                .is_none_or(|selected| selected.driver != driver.driver)
+        {
+            return Err("The selected profile belongs to another provider.".into());
+        }
         if matches!(provider, "codex" | "claude") && instance["driver"] != provider {
             return Err("The selected profile belongs to another provider.".into());
         }
@@ -162,6 +167,7 @@ impl ThreadSessionService {
             },
             claude: None,
             codex: None,
+            cli_env: BTreeMap::new(),
             binary,
             args,
             env,
@@ -197,7 +203,7 @@ impl ThreadSessionService {
             }
             distro = Some(selected);
         }
-        codex_profile_launch(local, resolve_codex_profile_home(&home, distro)?)
+        codex_profile_launch(local, resolve_profile_home(&home, distro)?)
     }
 }
 
@@ -326,10 +332,7 @@ pub(super) fn codex_wsl_profile_path(
     Ok(resolved)
 }
 
-pub(super) fn resolve_codex_profile_home(
-    home: &str,
-    distro: Option<&str>,
-) -> Result<String, String> {
+pub(crate) fn resolve_profile_home(home: &str, distro: Option<&str>) -> Result<String, String> {
     let home = home.trim();
     if home.is_empty() || home.contains('\0') {
         return Err("Invalid Codex profile home".into());

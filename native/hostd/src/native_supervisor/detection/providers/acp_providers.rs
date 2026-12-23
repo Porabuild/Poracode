@@ -608,13 +608,15 @@ pub fn probe_copilot(
 
 // ── 3. Qwen ─────────────────────────────────────────────────────────────────
 
-const QWEN_DEFAULT_MODEL_ID: &str = "qwen3.8-max";
+const QWEN_DEFAULT_MODEL_ID: &str = "qwen3.8-flash";
 const QWEN_RETIRED_PREVIEW_ID: &str = "qwen3.8-max-preview";
 
 fn qwen_curated_label(id: &str) -> Option<&'static str> {
     match id {
         "coder-model" => Some("Coder Model"),
+        "qwen4-max" => Some("Qwen4 Max"),
         "qwen3.8-max" => Some("Qwen3.8 Max"),
+        "qwen3.8-flash" => Some("Qwen3.8 Flash"),
         "qwen3.7-max" => Some("Qwen3.7 Max"),
         "qwen3.7-plus" => Some("Qwen3.7 Plus"),
         "qwen3.6-flash" => Some("Qwen3.6 Flash"),
@@ -645,13 +647,21 @@ pub(crate) fn session_model_id(provider: &str) -> Option<fn(&str) -> &str> {
 }
 
 fn strip_qwen_provider_suffix(id: &str) -> (&str, Option<&str>) {
-    if let Some(base) = id.strip_suffix("(openai)") {
+    let (base, provider) = if let Some(base) = id.strip_suffix("(openai)") {
         (base, Some("openai"))
     } else if let Some(base) = id.strip_suffix("(qwen-oauth)") {
         (base, Some("qwen-oauth"))
     } else {
         (id, None)
-    }
+    };
+    // Keep saved selections stable while sending the native 1.0 selector back over ACP.
+    let model = match base {
+        "qfmodel" => "qwen3.8-flash",
+        "qmodel_38max" => "qwen3.8-max",
+        "qmodel_latest" => "qwen4-max",
+        _ => base,
+    };
+    (model, provider)
 }
 
 fn strip_qwen_provider_tag(label: &str) -> (Option<&str>, &str) {
@@ -704,14 +714,11 @@ pub fn normalize_qwen_probe_result(acp: &AcpProbeResult) -> ProbedCapabilities {
         normalized_models.push((make_model_option(base_id, &label, desc, None), sub));
     }
 
-    let default_model = normalized_models
-        .iter()
-        .find(|(m, _)| m["id"].as_str() == Some(QWEN_DEFAULT_MODEL_ID))
-        .map(|(m, _)| m.clone())
-        .unwrap_or_else(|| make_model_option(QWEN_DEFAULT_MODEL_ID, "Qwen3.8 Max", None, None));
-
-    let mut seen_model_ids = HashSet::from([QWEN_DEFAULT_MODEL_ID.to_owned()]);
-    let mut models = vec![default_model];
+    // A configured endpoint can advertise only its own models. Keep the
+    // preferred model first when offered, but never invent a selector value.
+    normalized_models.sort_by_key(|(model, _)| model["id"] != QWEN_DEFAULT_MODEL_ID);
+    let mut seen_model_ids = HashSet::new();
+    let mut models = Vec::new();
     for (m, _) in &normalized_models {
         if let Some(id) = m["id"].as_str()
             && seen_model_ids.insert(id.to_owned())
@@ -722,17 +729,19 @@ pub fn normalize_qwen_probe_result(acp: &AcpProbeResult) -> ProbedCapabilities {
 
     let mut model_sub_provider = Map::new();
     let mut sub_by_model: HashMap<String, (String, String)> = HashMap::new();
-    sub_by_model.insert(
-        QWEN_DEFAULT_MODEL_ID.to_owned(),
-        (
-            "alibaba-token-plan".to_owned(),
-            "Alibaba Token Plan".to_owned(),
-        ),
-    );
-    model_sub_provider.insert(
-        QWEN_DEFAULT_MODEL_ID.to_owned(),
-        Value::String("alibaba-token-plan".to_owned()),
-    );
+    if seen_model_ids.contains(QWEN_DEFAULT_MODEL_ID) {
+        sub_by_model.insert(
+            QWEN_DEFAULT_MODEL_ID.to_owned(),
+            (
+                "alibaba-token-plan".to_owned(),
+                "Alibaba Token Plan".to_owned(),
+            ),
+        );
+        model_sub_provider.insert(
+            QWEN_DEFAULT_MODEL_ID.to_owned(),
+            Value::String("alibaba-token-plan".to_owned()),
+        );
+    }
     for (m, sub) in &normalized_models {
         if let (Some(id), Some((sid, slabel))) = (m["id"].as_str(), sub) {
             sub_by_model.insert(id.to_owned(), (sid.clone(), slabel.clone()));
@@ -845,7 +854,7 @@ pub fn probe_qwen(
     let mut caps = ProbedCapabilities {
         models: vec![make_model_option(
             QWEN_DEFAULT_MODEL_ID,
-            "Qwen3.8 Max",
+            "Qwen3.8 Flash",
             None,
             None,
         )],
@@ -880,11 +889,7 @@ pub fn probe_qwen(
             let norm = normalize_qwen_probe_result(&acp);
             if !norm.models.is_empty() {
                 caps.models = norm.models;
-            }
-            if norm.sub_providers.is_some() {
                 caps.sub_providers = norm.sub_providers;
-            }
-            if norm.model_sub_provider.is_some() {
                 caps.model_sub_provider = norm.model_sub_provider;
             }
             if norm.efforts.is_some() {
@@ -942,12 +947,6 @@ pub fn probe_qwen(
             "name": "Login",
             "type": "terminal",
         })]),
-        update: Some(json!({
-            "builtIn": { "binary": "qwen", "args": ["update"] },
-            "verifyBuiltInVersionChange": true,
-            "npm": "@qwen-code/qwen-code",
-            "brew": "qwen-code",
-        })),
         capabilities: caps,
         ..ProviderStatusOverlay::default()
     }
@@ -1286,13 +1285,67 @@ fn apply_grok_catalog(caps: &mut ProbedCapabilities, acp: &AcpProbeResult) {
     }
 }
 
+const GROK_UNIFIED_RELEASES: &[&str] = &[
+    "https://x.ai/cli/unified/latest",
+    "https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest",
+];
+
+const GROK_UNIFIED_WINDOWS_RELEASES: &[&str] = &[
+    "https://x.ai/cli/unified/latest-windows",
+    "https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest-windows",
+];
+
+pub(crate) fn grok_release_urls(
+    status: &Value,
+    legacy: &'static [&'static str],
+) -> Option<&'static [&'static str]> {
+    // The Windows channel advances only after signed builds are available.
+    let unified = if status["envKind"] == "windows" {
+        GROK_UNIFIED_WINDOWS_RELEASES
+    } else {
+        GROK_UNIFIED_RELEASES
+    };
+    let cli = &status["runtimeVariants"]["acp"];
+    let installed = cli["installed"]
+        .as_bool()
+        .or_else(|| status["installed"].as_bool())?;
+    if !installed {
+        return Some(unified);
+    }
+    let version = cli["version"]
+        .as_str()
+        .or_else(|| status["version"].as_str())?;
+    let major = version
+        .trim_start_matches('v')
+        .split('.')
+        .next()?
+        .parse::<u32>()
+        .ok()?;
+    Some(if major >= 2 { unified } else { legacy })
+}
+
+// The unified CLI can reject a session despite a legacy CLI auth file.
+fn grok_session_identity(
+    local: (String, Option<Value>),
+    session: Option<&str>,
+) -> (String, Option<Value>) {
+    match session {
+        Some("missing") => ("missing".into(), None),
+        Some("authenticated") => ("authenticated".into(), local.1),
+        _ => local,
+    }
+}
+
 pub fn probe_grok(
     bin: Option<&Path>,
     passive_startup: bool,
     version: Option<&str>,
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
-    let env = instance_env.cloned().unwrap_or_default();
+    let mut env = instance_env.cloned().unwrap_or_default();
+    for name in ["CURSOR_API_KEY", "GROK_BUILD_API_KEY", "CURSOR_AUTH_TOKEN"] {
+        env.insert(name.into(), String::new());
+    }
     let scoped_home = env.get("GROK_HOME").is_some_and(|v| !v.trim().is_empty());
     let env_value = |key: &str| {
         env.get(key).cloned().or_else(|| {
@@ -1306,7 +1359,7 @@ pub fn probe_grok(
     let has_api_key = ["GROK_API_KEY", "XAI_API_KEY"]
         .iter()
         .any(|key| env_value(key).is_some_and(|v| !v.trim().is_empty()));
-    let (auth_state, provider_metadata) = if has_api_key {
+    let local_identity = if has_api_key {
         ("authenticated".to_owned(), None)
     } else {
         let path = env_value("GROK_AUTH_PATH")
@@ -1325,6 +1378,37 @@ pub fn probe_grok(
         )
     };
 
+    let unified = version
+        .and_then(|v| {
+            v.trim_start_matches('v')
+                .split('.')
+                .next()?
+                .parse::<u32>()
+                .ok()
+        })
+        .is_some_and(|major| major >= 2);
+    let probe = bin
+        .filter(|_| !passive_startup && (local_identity.0 == "authenticated" || unified))
+        .and_then(|exe| {
+            let socket = crate::native_supervisor::providers::grok::leader_socket(&env);
+            let mut args = vec!["--no-auto-update", "agent", "stdio"];
+            if let Some(path) = socket.as_deref() {
+                args.splice(0..0, ["--leader-socket", path]);
+            }
+            let opts = AcpProbeOptions {
+                args: &args,
+                env: env.clone(),
+                timeout: Duration::from_secs(20),
+                authenticate_cached_token: true,
+                extract_model_thought_levels_fn: Some(extract_grok_thought_levels),
+                ..AcpProbeOptions::default()
+            };
+            probe_acp_capabilities(exe, &opts)
+        });
+    let (auth_state, provider_metadata) = grok_session_identity(
+        local_identity,
+        probe.as_ref().and_then(|p| p.auth_state.as_deref()),
+    );
     let mut caps = ProbedCapabilities {
         models: if auth_state == "authenticated" {
             [
@@ -1367,22 +1451,12 @@ pub fn probe_grok(
             ("grok-4.5".to_owned(), json!(["low", "medium", "high"])),
         ]));
     }
-    if let Some(exe) = bin.filter(|_| !passive_startup && auth_state == "authenticated") {
-        let opts = AcpProbeOptions {
-            args: &["--no-auto-update", "agent", "stdio"],
-            env: env.clone(),
-            timeout: Duration::from_secs(20),
-            authenticate_cached_token: true,
-            extract_model_thought_levels_fn: Some(extract_grok_thought_levels),
-            ..AcpProbeOptions::default()
-        };
-        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
-            if !acp.models.is_empty() {
-                apply_grok_catalog(&mut caps, &acp);
-            }
-            if !acp.slash_commands.is_empty() {
-                caps.slash_commands = Some(acp.slash_commands);
-            }
+    if let Some(acp) = probe.filter(|_| auth_state == "authenticated") {
+        if !acp.models.is_empty() {
+            apply_grok_catalog(&mut caps, &acp);
+        }
+        if !acp.slash_commands.is_empty() {
+            caps.slash_commands = Some(acp.slash_commands);
         }
     }
     let mut term_cat = base_cap_json(&caps);
@@ -1429,12 +1503,6 @@ pub fn probe_grok(
         })]),
         auth_logout_supported: Some(true),
         provider_metadata,
-        update: Some(json!({
-            "builtIn": { "binary": "grok", "args": ["update"] },
-            "homebrewCask": "grok-build",
-            "npm": "@xai-official/grok",
-            "latestVersionUrls": ["https://x.ai/cli/stable", "https://x.ai/cli/unified/latest"],
-        })),
         capabilities: caps,
         ..ProviderStatusOverlay::default()
     }
@@ -1798,19 +1866,20 @@ fn format_deepseek_model_label(id: &str, raw_label: &str) -> String {
     }
 }
 
-fn deepseek_has_credentials(raw: &str) -> bool {
-    let Ok(data) = serde_saphyr::from_str::<Value>(raw) else {
-        return false;
-    };
+fn deepseek_credential_model(raw: &str) -> Option<&'static str> {
+    let data = serde_saphyr::from_str::<Value>(raw).ok()?;
     if data["version"] != 1 {
-        return false;
+        return None;
     }
     let nonempty = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
     let account = &data["records"]["deepseek-account-platform/default"];
+    if account["kind"] == "grant" && nonempty(&account["payload"]["token"]) {
+        return Some(DEEPSEEK_ACCOUNT_FLASH);
+    }
     data["refs"]
         .as_object()
         .is_some_and(|refs| refs.values().any(nonempty))
-        || (account["kind"] == "grant" && nonempty(&account["payload"]["token"]))
+        .then_some(DEEPSEEK_OFFICIAL_FLASH)
 }
 
 fn deepseek_env_has_key(raw: &str) -> bool {
@@ -1835,11 +1904,15 @@ pub fn probe_deepseek(
         .map(std::path::PathBuf::from)
         .or_else(|| user_home_dir().map(|h| h.join(".dsh")));
 
-    let file_authed = dsh_home.as_ref().is_some_and(|h| {
-        fs::read_to_string(h.join(".credentials.yaml")).is_ok_and(|y| deepseek_has_credentials(&y))
-            || fs::read_to_string(h.join(".env")).is_ok_and(|e| deepseek_env_has_key(&e))
+    let credential_model = dsh_home.as_ref().and_then(|h| {
+        let raw = fs::read_to_string(h.join(".credentials.yaml")).ok()?;
+        deepseek_credential_model(&raw)
     });
-    let auth_state = if any_env_nonempty(&["DEEPSEEK_API_KEY"], &env) || file_authed {
+    let api_key = any_env_nonempty(&["DEEPSEEK_API_KEY"], &env)
+        || dsh_home.as_ref().is_some_and(|h| {
+            fs::read_to_string(h.join(".env")).is_ok_and(|e| deepseek_env_has_key(&e))
+        });
+    let auth_state = if api_key || credential_model.is_some() {
         "authenticated".to_owned()
     } else {
         "unknown".to_owned()
@@ -1847,7 +1920,11 @@ pub fn probe_deepseek(
 
     let mut caps = ProbedCapabilities {
         models: vec![make_model_option(
-            DEEPSEEK_OFFICIAL_FLASH,
+            if api_key {
+                DEEPSEEK_OFFICIAL_FLASH
+            } else {
+                credential_model.unwrap_or(DEEPSEEK_OFFICIAL_FLASH)
+            },
             "DeepSeek V4.1 Flash",
             None,
             None,
@@ -2331,14 +2408,18 @@ mod tests {
             "version: 2\nrefs: {key: future}",
             "version: 1\nrecords:\n  deepseek-account-platform/device:\n    kind: grant\n    payload: {token: device}",
         ] {
-            assert!(!deepseek_has_credentials(invalid));
+            assert!(deepseek_credential_model(invalid).is_none());
         }
-        assert!(deepseek_has_credentials(
-            "version: 1\nrefs: {CUSTOM: fixture}"
-        ));
-        assert!(deepseek_has_credentials(
-            "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload: {token: fixture}"
-        ));
+        assert_eq!(
+            deepseek_credential_model("version: 1\nrefs: {CUSTOM: fixture}"),
+            Some(DEEPSEEK_OFFICIAL_FLASH)
+        );
+        assert_eq!(
+            deepseek_credential_model(
+                "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload: {token: fixture}"
+            ),
+            Some(DEEPSEEK_ACCOUNT_FLASH)
+        );
         assert!(!deepseek_env_has_key("# DEEPSEEK_API_KEY=fixture"));
         assert!(!deepseek_env_has_key("DEEPSEEK_API_KEY=''"));
         assert!(deepseek_env_has_key("export DEEPSEEK_API_KEY='fixture'"));
@@ -2441,6 +2522,23 @@ mod tests {
     }
 
     #[test]
+    fn grok_rejected_session_overrides_stale_local_sign_in() {
+        let local = (
+            "authenticated".to_owned(),
+            Some(json!({"authenticatedAs":"old"})),
+        );
+        assert_eq!(grok_session_identity(local.clone(), None), local);
+        assert_eq!(
+            grok_session_identity(local, Some("missing")),
+            ("missing".to_owned(), None)
+        );
+        assert_eq!(
+            grok_session_identity(("missing".into(), None), Some("authenticated")).0,
+            "authenticated"
+        );
+    }
+
+    #[test]
     fn grok_authenticated_catalog_is_available_without_launching_cli() {
         let dir = tempfile::tempdir().expect("temporary home");
         let mut env = BTreeMap::from([(
@@ -2537,6 +2635,39 @@ mod tests {
         );
     }
     #[test]
+    fn qwen_probe_only_offers_models_the_session_can_select() {
+        let mut probe = AcpProbeResult {
+            models: vec![json!({"id":"qwen3.8-flash(openai)"})],
+            ..Default::default()
+        };
+        let caps = normalize_qwen_probe_result(&probe);
+        assert_eq!(caps.models.len(), 1);
+        assert_eq!(caps.models[0]["id"], "qwen3.8-flash");
+        assert_eq!(caps.models[0]["label"], "Qwen3.8 Flash");
+        probe.models.push(json!({"id":"qwen3.8-max(openai)"}));
+        let caps = normalize_qwen_probe_result(&probe);
+        assert_eq!(caps.models[0]["id"], QWEN_DEFAULT_MODEL_ID);
+        assert_eq!(caps.models[1]["id"], "qwen3.8-max");
+
+        assert_eq!(
+            strip_qwen_provider_suffix("qfmodel(openai)"),
+            ("qwen3.8-flash", Some("openai"))
+        );
+        assert_eq!(
+            strip_qwen_provider_suffix("qmodel_latest(qwen-oauth)"),
+            ("qwen4-max", Some("qwen-oauth"))
+        );
+        probe.models = vec![json!({"id":"qfmodel","label":"qfmodel"})];
+        let caps = normalize_qwen_probe_result(&probe);
+        assert_eq!(caps.models.len(), 1);
+        assert_eq!(caps.models[0]["label"], "Qwen3.8 Flash");
+        assert_eq!(
+            caps.models[0]["id"],
+            session_model_id("qwen").unwrap()("qfmodel")
+        );
+    }
+
+    #[test]
     fn qwen_qoder_copilot_and_acp_generic_match_node_defaults_and_auth() {
         let qwen_uninstalled = probe_qwen(None, None, None);
         assert_eq!(qwen_uninstalled.auth_state.as_deref(), Some("missing"));
@@ -2553,7 +2684,7 @@ mod tests {
                 .model_sub_provider
                 .as_ref()
                 .unwrap()
-                .get("qwen3.8-max"),
+                .get(QWEN_DEFAULT_MODEL_ID),
             Some(&json!("alibaba-token-plan"))
         );
 

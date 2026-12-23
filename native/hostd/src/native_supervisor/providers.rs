@@ -82,6 +82,7 @@ mod fx_acp;
 mod kimi_acp;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
+mod qoder_acp;
 use codex_voice_transcript::CodexVoiceTranscript;
 
 pub(crate) mod account_support;
@@ -89,6 +90,7 @@ mod acp;
 mod acp_content;
 mod acp_steering;
 mod acp_terminals;
+mod acp_usage;
 mod canonical_mapper;
 mod claude_account;
 mod claude_stream;
@@ -113,7 +115,9 @@ mod opencode_goals;
 mod opencode_packages;
 mod opencode_rows;
 mod opencode_subagents;
+mod opencode_usage;
 mod pi;
+mod pi_extensions;
 mod pipe_io;
 mod request_broker;
 mod sidecar_bridge;
@@ -121,6 +125,7 @@ mod sidecar_events;
 pub(crate) mod skill_support;
 mod stdio_handle;
 mod terminal;
+mod usage;
 mod worker;
 
 use acp::*;
@@ -151,14 +156,76 @@ use stdio_handle::*;
 /// runtime also takes the environment of the selected agent instance.
 pub(super) struct SidecarAccount {
     pub(super) key_env: &'static str,
+    pub(super) aliases: &'static [&'static str],
     /// Agent settings entries that can hold the key; the first filled one wins.
     pub(super) key_settings: &'static [&'static str],
+}
+
+impl SidecarAccount {
+    pub(super) fn saved_key<'a>(&self, settings: &'a Value) -> Option<&'a str> {
+        self.key_settings
+            .iter()
+            .filter_map(|kind| settings["agentSettings"][kind]["sdkApiKey"].as_str())
+            .find(|key| !key.trim().is_empty())
+    }
+
+    pub(super) fn profile_key<'a>(&self, env: &'a BTreeMap<String, String>) -> Option<&'a str> {
+        std::iter::once(self.key_env)
+            .chain(self.aliases.iter().copied())
+            .filter_map(|name| env.get(name))
+            .map(|value| value.trim())
+            .find(|key| !key.is_empty())
+    }
+}
+
+pub(super) use terminal::grok;
+
+/// An isolated CLI account uses the same home in terminal, chat, and discovery.
+pub(super) type CliProfileEnv =
+    fn(&std::path::Path, &str, Option<&str>, bool) -> Result<BTreeMap<String, String>, String>;
+
+pub(super) fn cli_profile_env(driver: &str) -> Option<CliProfileEnv> {
+    match driver {
+        cursor_sdk::PROVIDER => Some(grok::profile_env),
+        _ => None,
+    }
+}
+
+/// A combined provider can route a structured session to a separate SDK driver.
+pub(super) fn structured_target(target: &str, config: &Value, resume: Option<&str>) -> String {
+    let (driver, suffix) = target.split_at(target.find(':').unwrap_or(target.len()));
+    match driver {
+        cursor_sdk::PROVIDER if cursor_sdk::use_sdk(config, resume) => {
+            format!("{}{suffix}", cursor_sdk::DRIVER)
+        }
+        _ => target.to_owned(),
+    }
+}
+
+pub(super) fn restore_sdk_variant(driver: &str, status: &mut Value, previous: &[Value]) {
+    if driver == cursor_sdk::PROVIDER {
+        cursor_sdk::restore_variant(status, previous);
+    }
+}
+
+/// Query independent SDK installations only during active native discovery.
+pub(super) fn probe_sdk_variant(
+    driver: &str,
+    status: &mut Value,
+    sidecar: &super::sidecar_host::SidecarHostConfig,
+    root: &std::path::Path,
+    settings: &Value,
+    profile: Option<&BTreeMap<String, String>>,
+) {
+    if driver == cursor_sdk::PROVIDER {
+        cursor_sdk::probe(status, sidecar, root, settings, profile);
+    }
 }
 
 /// Providers whose SDK signs in some other way have no entry.
 pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount> {
     Some(match provider {
-        "cursor" => &cursor_sdk::ACCOUNT,
+        cursor_sdk::DRIVER => &cursor_sdk::ACCOUNT,
         _ => return None,
     })
 }
@@ -199,7 +266,7 @@ pub fn default_class1_acp_manifests() -> Vec<AcpProviderManifest> {
             supports_mcp: true,
             supports_steering: false,
             supports_session_resume: true,
-            hook_supported: false,
+            hook_supported: true,
         },
         AcpProviderManifest {
             id: "qoder".to_owned(),
@@ -281,7 +348,7 @@ pub fn default_class1_acp_manifests() -> Vec<AcpProviderManifest> {
             binary: "kimi".to_owned(),
             acp_args: vec!["acp".to_owned()],
             supports_mcp: true,
-            supports_steering: false,
+            supports_steering: true,
             supports_session_resume: true,
             hook_supported: false,
         },

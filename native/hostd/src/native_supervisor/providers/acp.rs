@@ -4,12 +4,20 @@ use super::*;
 
 pub(super) struct HostAcpHandler {
     pub(super) broker: Arc<PendingRequestBroker>,
+    pub(super) services: AcpClientCapabilities,
     pub(super) terminals: Arc<AcpTerminalRegistry>,
     /// Set per turn: answer plain permission requests without asking.
     pub(super) auto_approve: bool,
 }
 
 impl HostAcpHandler {
+    fn terminal_service(&self) -> Result<&AcpTerminalRegistry, RpcError> {
+        if !self.services.terminal {
+            return Err(RpcError::new(-32601, "Client service unavailable"));
+        }
+        Ok(&self.terminals)
+    }
+
     /// The file the agent names, as the host opens it.
     fn host_path(&self, path: &str) -> Result<String, RpcError> {
         match &self.terminals.wsl {
@@ -89,6 +97,9 @@ impl AcpClientHandler for HostAcpHandler {
     }
 
     fn fs_read_text_file(&mut self, params: Value) -> Result<Value, RpcError> {
+        if !self.services.fs_read {
+            return Err(RpcError::new(-32601, "Client service unavailable"));
+        }
         let path_str = params
             .get("path")
             .and_then(Value::as_str)
@@ -120,6 +131,9 @@ impl AcpClientHandler for HostAcpHandler {
     }
 
     fn fs_write_text_file(&mut self, params: Value) -> Result<Value, RpcError> {
+        if !self.services.fs_write {
+            return Err(RpcError::new(-32601, "Client service unavailable"));
+        }
         let path_str = params
             .get("path")
             .and_then(Value::as_str)
@@ -142,23 +156,23 @@ impl AcpClientHandler for HostAcpHandler {
     }
 
     fn terminal_create(&mut self, params: Value) -> Result<Value, RpcError> {
-        self.terminals.create(&params)
+        self.terminal_service()?.create(&params)
     }
 
     fn terminal_output(&mut self, params: Value) -> Result<Value, RpcError> {
-        self.terminals.output(&params)
+        self.terminal_service()?.output(&params)
     }
 
     fn terminal_wait_for_exit(&mut self, params: Value) -> Result<Value, RpcError> {
-        self.terminals.wait_for_exit(&params)
+        self.terminal_service()?.wait_for_exit(&params)
     }
 
     fn terminal_kill(&mut self, params: Value) -> Result<Value, RpcError> {
-        self.terminals.kill(&params)
+        self.terminal_service()?.kill(&params)
     }
 
     fn terminal_release(&mut self, params: Value) -> Result<Value, RpcError> {
-        self.terminals.release(&params)
+        self.terminal_service()?.release(&params)
     }
 }
 
@@ -275,6 +289,11 @@ pub(super) fn map_acp_session_update(
             }
         }
         SessionUpdateKind::Other(kind) => {
+            if kind == "usage_update"
+                && let Some(event) = acp_usage::context(&mapper.thread_id, &update.payload)
+            {
+                sink.on_runtime_event(event);
+            }
             if kind == "plan"
                 && let Some(entries) = update.payload["entries"]
                     .as_array()
@@ -295,6 +314,128 @@ pub(super) fn map_acp_session_update(
             }
         }
     }
+}
+
+fn prompt_error(error: &AcpClientError) -> String {
+    if let AcpClientError::Rpc {
+        message,
+        data: Some(data),
+        ..
+    } = error
+    {
+        let message = message.trim().to_ascii_lowercase();
+        if (message.is_empty()
+            || message == "internal error"
+            || message.starts_with("internal error:"))
+            && let Some(detail) = ["details", "detail"]
+                .iter()
+                .filter_map(|field| data[*field].as_str().map(str::trim))
+                .find(|value| !value.is_empty())
+        {
+            return crate::host_admin::redact_diagnostic_line(detail)
+                .chars()
+                .take(2048)
+                .collect();
+        }
+    }
+    error.to_string()
+}
+
+#[test]
+fn generic_prompt_errors_surface_only_the_redacted_detail() {
+    let rpc = |message: &str, data: Value| AcpClientError::Rpc {
+        code: -32603,
+        message: message.to_owned(),
+        data: Some(data),
+    };
+    assert_eq!(
+        prompt_error(&rpc(
+            "Internal error",
+            json!({"details":" 401 Bearer private ", "debug":"hidden"})
+        )),
+        "401 Bearer [redacted]"
+    );
+    assert_eq!(
+        prompt_error(&rpc(
+            "internal error: RPC",
+            json!({"details":" ", "detail":"No model"})
+        )),
+        "No model"
+    );
+    let specific = rpc("Quota exceeded", json!({"details":"other"}));
+    assert_eq!(prompt_error(&specific), specific.to_string());
+    let structured = rpc("Internal error", json!({"details":{"key":"private"}}));
+    assert_eq!(prompt_error(&structured), structured.to_string());
+}
+
+fn turn_outcome(
+    stop_reason: &str,
+    activity: bool,
+    cancelled: bool,
+    empty_error: Option<&'static str>,
+) -> Result<&'static str, &'static str> {
+    if stop_reason == "end_turn"
+        && !activity
+        && !cancelled
+        && let Some(message) = empty_error
+    {
+        return Err(message);
+    }
+    Ok(acp_stop_reason_to_turn_state(stop_reason))
+}
+
+#[test]
+fn silent_completion_only_fails_for_an_uninterrupted_turn_with_an_error_policy() {
+    let policy = Some("no response");
+    assert_eq!(
+        turn_outcome("end_turn", false, false, policy),
+        Err("no response")
+    );
+    assert_eq!(
+        turn_outcome("end_turn", true, false, policy),
+        Ok("completed")
+    );
+    assert_eq!(
+        turn_outcome("end_turn", false, true, policy),
+        Ok("completed")
+    );
+    assert_eq!(
+        turn_outcome("end_turn", false, false, None),
+        Ok("completed")
+    );
+    assert_eq!(
+        turn_outcome("cancelled", false, false, policy),
+        Ok("cancelled")
+    );
+}
+
+#[test]
+fn disabled_client_services_reject_even_unadvertised_calls() -> Result<(), String> {
+    use crate::native_supervisor::execd_client::ExecdClientConfig;
+    struct Sink;
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, _: Value) {}
+    }
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path()))?;
+    let mut handler = HostAcpHandler {
+        broker: PendingRequestBroker::new("thread", Arc::new(Sink)),
+        services: AcpClientCapabilities::default(),
+        terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
+        auto_approve: true,
+    };
+    for result in [
+        handler.fs_read_text_file(Value::Null),
+        handler.fs_write_text_file(Value::Null),
+        handler.terminal_create(Value::Null),
+        handler.terminal_output(Value::Null),
+        handler.terminal_wait_for_exit(Value::Null),
+        handler.terminal_kill(Value::Null),
+        handler.terminal_release(Value::Null),
+    ] {
+        assert_eq!(result.err().map(|e| e.code), Some(-32601));
+    }
+    Ok(())
 }
 
 pub(super) fn acp_stop_reason_to_turn_state(stop_reason: &str) -> &'static str {
@@ -483,18 +624,16 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
             let Some(id) = option.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            // Qoder exposes a current model but no selectable models on some accounts.
-            if is_model
-                && desired == "auto"
-                && option["options"].as_array().is_some_and(Vec::is_empty)
-                && option["currentValue"]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty())
-            {
-                continue;
-            }
             let value = acp_select_value(option.get("options"), desired)
                 .or_else(|| {
+                    // A cold catalog can offer only the provider default. Keep the
+                    // session's actual selection until a concrete model is chosen.
+                    if is_model && matches!(desired, "default" | "auto") {
+                        return option["currentValue"]
+                            .as_str()
+                            .filter(|v| !v.is_empty())
+                            .map(str::to_owned);
+                    }
                     if is_model && antigravity {
                         antigravity_variant(option.get("options"), desired, effort?)
                     } else {
@@ -540,15 +679,23 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
     pub(super) fn steer_reply(
         &mut self,
         steer_id: &str,
+        wire: SteeringWire,
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
-    ) -> Result<PromptResponse, AcpClientError> {
+    ) -> Result<SteerReply<PromptResponse>, AcpClientError> {
         let client = match self {
             Self::Generic(client) => client,
             Self::Antigravity(client) => client.acp_mut(),
             Self::Grok(client) => client.acp_mut(),
         };
-        client.session_prompt_reply(steer_id, on_update, handler)
+        match wire {
+            SteeringWire::Prompt(_) => client
+                .session_prompt_reply(steer_id, on_update, handler)
+                .map(SteerReply::Prompt),
+            SteeringWire::Extension { .. } => client
+                .extension_reply(steer_id, on_update, handler)
+                .map(SteerReply::Raw),
+        }
     }
 
     /// Selects a mode through its config option when the agent has one.
@@ -604,10 +751,11 @@ pub(super) struct AcpDispatch {
 }
 
 impl AcpDispatch {
-    pub(super) fn begin(&mut self, turn_id: &str) -> bool {
+    pub(super) fn begin(&mut self, turn_id: &str, stopped: &AtomicBool) -> bool {
         let Some(id) = self.queued.take(turn_id) else {
             return false;
         };
+        stopped.store(false, Ordering::Release);
         self.running = Some(id);
         true
     }
@@ -645,6 +793,11 @@ pub(super) fn open_acp_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let provider = manifest.map_or_else(
+        || config.provider_id.split(':').next().unwrap_or_default(),
+        |m| m.id.as_str(),
+    );
+    let extra_env = acp_profiles::launch_env(provider, config.approval_mode.as_deref());
     let (command, mut args) = match lane {
         RuntimeLane::Acp => {
             let m = manifest.ok_or_else(|| "missing ACP manifest".to_owned())?;
@@ -693,10 +846,13 @@ pub(super) fn open_acp_session(
             if let Some(effort) = &config.reasoning_effort {
                 launch = launch.with_reasoning_effort(effort);
             }
-            let args = config
+            let mut args = config
                 .args_override
                 .clone()
                 .unwrap_or_else(|| launch.args());
+            if let Some(socket) = super::grok::leader_socket(&config.env) {
+                args.splice(0..0, ["--leader-socket".to_owned(), socket]);
+            }
             (launch.binary, args)
         }
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
@@ -722,7 +878,7 @@ pub(super) fn open_acp_session(
     };
 
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
-    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, BTreeMap::new())?;
+    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, extra_env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
 
@@ -737,7 +893,14 @@ pub(super) fn open_acp_session(
 
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
     let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
+    let hide_update = acp_profiles::hide_update(provider);
+    let mut goals = acp_profiles::goals(provider);
+    let empty_response_error = acp_profiles::empty_response_error(provider);
+    let usage_profile = acp_profiles::usage(provider);
+    let provider_usd = acp_profiles::provider_usd(provider);
+    let mut fresh_usage = config.resume_session_id.is_none();
     let mut handler = HostAcpHandler {
+        services: acp_profiles::client_services(provider),
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
         auto_approve: false,
@@ -747,13 +910,14 @@ pub(super) fn open_acp_session(
         .initialize_with_capabilities(
             &config.client_name,
             &config.client_version,
-            AcpClientCapabilities::all(),
+            handler.services,
         )
         .inspect_err(|_| {
             let _ = writer_for_handle.close();
         })?;
     let requested_mcp: Vec<_> = config.mcp_servers.iter().chain(user_mcp.iter()).collect();
     let advertised = &init.agent_capabilities.mcp_capabilities;
+    let session_cwd = acp_profiles::session_cwd(provider, &config.cwd);
     let (opened, sent_mcp) = mcp_delivery::open_with_servers(
         &requested_mcp,
         advertised.http,
@@ -762,7 +926,7 @@ pub(super) fn open_acp_session(
         |servers| {
             backend.open_or_resume_session(
                 &init,
-                &config.cwd,
+                &session_cwd,
                 servers,
                 config.resume_session_id.as_deref(),
                 &mut handler,
@@ -793,8 +957,7 @@ pub(super) fn open_acp_session(
     let launch_policy = config.approval_mode.clone();
     let mut acp_options = opened.config_options;
     let mut active_selection = acp_selection::Selection::from_session(config);
-    let model_id = manifest
-        .and_then(|m| super::super::detection::providers::acp_providers::session_model_id(&m.id));
+    let controls = manifest.and_then(|m| acp_profiles::controls(&m.id));
     let initial_model = config.model.clone();
     let initial_effort = config.reasoning_effort.clone();
     let launch_model = lane == RuntimeLane::GrokAcp
@@ -822,8 +985,7 @@ pub(super) fn open_acp_session(
             acp_content::prompt_blocks(prompt, segments, &cwd, wsl.as_ref(), &capabilities)
         })
     };
-    let steering = acp_profiles::steering(manifest.map_or(&config.provider_id, |m| &m.id))
-        .filter(|profile| (profile.offered)(&init));
+    let steering = acp_profiles::steering(provider).filter(|profile| (profile.offered)(&init));
     let oob_waiters = backend.oob_waiters();
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
@@ -852,6 +1014,7 @@ pub(super) fn open_acp_session(
         Arc::clone(&cancel_requested),
     );
     let worker_steers = Arc::clone(&steers);
+    let worker_cancelled = Arc::clone(&cancel_requested);
     let worker_broker = Arc::clone(&broker);
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
@@ -927,7 +1090,7 @@ pub(super) fn open_acp_session(
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
                             continue;
                         }
-                        if model_id.is_some()
+                        if controls.is_some()
                             || selected_model.as_deref() != model
                             || selected_effort.as_deref() != effort
                         {
@@ -940,15 +1103,15 @@ pub(super) fn open_acp_session(
                                 continue;
                             }
                             let selection_result =
-                                if let (Some(normalize), AcpBackend::Generic(client)) =
-                                    (model_id, &mut backend)
+                                if let (Some(binding), AcpBackend::Generic(client)) =
+                                    (controls, &mut backend)
                                 {
                                     let selection = turn_config
                                         .as_deref()
                                         .map(acp_selection::Selection::from_config);
                                     acp_selection::apply(
                                         &mut acp_options,
-                                        normalize,
+                                        binding,
                                         &mut active_selection,
                                         selection.as_ref(),
                                         |id, value| {
@@ -1004,7 +1167,7 @@ pub(super) fn open_acp_session(
                             selected_effort = effort.map(str::to_owned);
                         }
                         let mut gate = lock_unpoisoned(&worker_gate);
-                        if !gate.begin(&turn_id) {
+                        if !gate.begin(&turn_id, &worker_cancelled) {
                             drop(gate);
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
                             continue;
@@ -1018,12 +1181,30 @@ pub(super) fn open_acp_session(
                         worker_terminals.resume();
                         let mut dispatch = Some(gate);
                         let mut on_sent = || drop(dispatch.take());
+                        let mut had_activity = false;
                         let mut on_update = |update: &SessionUpdate| {
+                            if update.session_id != worker_sid
+                                || hide_update(
+                                    &update.kind,
+                                    worker_cancelled.load(Ordering::Acquire),
+                                )
+                            {
+                                return;
+                            }
+                            had_activity |= match &update.kind {
+                                SessionUpdateKind::Other(kind) => kind == "plan",
+                                _ => true,
+                            };
                             if update.kind
                                 == SessionUpdateKind::Other("current_mode_update".to_owned())
                                 && let Some(mode) = update.payload["currentModeId"].as_str()
                             {
                                 session_modes.current = Some(mode.to_owned());
+                            }
+                            if let Some(goals) = &mut goals
+                                && goals.map_tool(update, &worker_thread_id, worker_sink.as_ref())
+                            {
+                                return;
                             }
                             map_acp_session_update(
                                 update,
@@ -1047,22 +1228,68 @@ pub(super) fn open_acp_session(
                             &mut on_sent,
                         );
                         drop(dispatch);
+                        let mut sample_index = 0;
                         let result = worker_steers.settle(
                             result,
-                            &mut AcpTurn {
-                                backend: &mut backend,
-                                session_id: &worker_sid,
-                                on_update: &mut on_update,
-                                handler: &mut handler,
+                            |request| match request {
+                                SteerRequest::Await(id, wire) => {
+                                    backend.steer_reply(id, wire, &mut on_update, &mut handler)
+                                }
+                                SteerRequest::Retry(content) => backend
+                                    .send_prompt_with_handler(
+                                        &worker_sid,
+                                        content,
+                                        &mut on_update,
+                                        &mut handler,
+                                        &mut || {},
+                                    )
+                                    .map(SteerReply::Prompt),
+                            },
+                            |err| matches!(err, AcpClientError::Io(_) | AcpClientError::Closed),
+                            AcpClientError::InvalidMessage,
+                            |sample| {
+                                let sample = match sample {
+                                    SteerSample::Prompt(prompt) => &prompt.usage,
+                                    SteerSample::Buffered(response) => &response["usage"],
+                                };
+                                let key = (sample_index > 0)
+                                    .then(|| format!("{turn_id}:steer-{sample_index}"));
+                                let prompt = acp_usage::Prompt {
+                                    profile: usage_profile,
+                                    session: &worker_sid,
+                                    thread: &worker_thread_id,
+                                    turn: &turn_id,
+                                    model,
+                                    sample_key: key.as_deref(),
+                                    provider_usd,
+                                };
+                                if prompt.emit(sample, worker_sink.as_ref(), fresh_usage) {
+                                    fresh_usage = false;
+                                }
+                                sample_index += 1;
                             },
                         );
                         match result {
                             Ok(resp) => {
-                                let state = acp_stop_reason_to_turn_state(&resp.stop_reason);
+                                let state = turn_outcome(
+                                    &resp.stop_reason,
+                                    had_activity,
+                                    worker_cancelled.load(Ordering::Acquire),
+                                    empty_response_error,
+                                )
+                                .unwrap_or_else(|message| {
+                                    mapper.emit_error(worker_sink.as_ref(), message);
+                                    "failed"
+                                });
+                                if state == "completed"
+                                    && let Some(goals) = &mut goals
+                                {
+                                    goals.command(&prompt, &worker_thread_id, worker_sink.as_ref());
+                                }
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
-                                let message = err.to_string();
+                                let message = prompt_error(&err);
                                 mapper.emit_error(worker_sink.as_ref(), &message);
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
@@ -1076,6 +1303,9 @@ pub(super) fn open_acp_session(
                                     break;
                                 }
                             }
+                        }
+                        if let Some(goals) = &mut goals {
+                            goals.pending.clear();
                         }
                         worker_terminals.clear_released();
                     }

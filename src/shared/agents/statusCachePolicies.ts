@@ -28,7 +28,7 @@ export const geminiStatusCachePolicy = { kind: "gemini", minimumVersion: 93 };
 
 export const grokStatusCachePolicy = {
   kind: "grok",
-  minimumVersion: 94,
+  minimumVersion: 97,
   retiredKinds: ["cursor", "acp-generic:cursor"],
 } as const;
 
@@ -42,4 +42,4 @@ export const piStatusCachePolicy = { kind: "pi", minimumVersion: 93 };
 
 export const qoderStatusCachePolicy = { kind: "qoder", minimumVersion: 94 };
 
-export const qwenStatusCachePolicy = { kind: "qwen", minimumVersion: 94 };
+export const qwenStatusCachePolicy = { kind: "qwen", minimumVersion: 97 };

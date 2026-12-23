@@ -18,7 +18,7 @@ mod copilot;
 mod devin;
 mod fx;
 mod gemini;
-mod grok;
+pub(crate) mod grok;
 mod kimi;
 mod muse;
 mod opencode;

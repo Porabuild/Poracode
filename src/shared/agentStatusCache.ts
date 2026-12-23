@@ -61,7 +61,8 @@ import {
 // v94 re-probes providers with revised model, effort or permission metadata.
 // v95 refreshes login commands and versions parsed with trailing punctuation.
 // v96 restores Devin Fusion/SWE collapsed modelFamilies descriptors and SWE sub-provider grouping.
-export const STATUS_CACHE_VERSION = 96;
+// v97 refreshes native launches, Qwen Preview models and Grok SDK runtime detection.
+export const STATUS_CACHE_VERSION = 97;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

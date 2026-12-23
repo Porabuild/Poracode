@@ -208,6 +208,9 @@ pub struct InitializeResponse {
     /// Authentication methods offered by the agent, kept opaque.
     #[serde(default)]
     pub auth_methods: Vec<Value>,
+    /// Extensions on the initialization result itself, separate from agentCapabilities.
+    #[serde(default, rename = "_meta")]
+    pub meta: Value,
 }
 
 /// A validated `session/prompt` response.
@@ -216,6 +219,9 @@ pub struct InitializeResponse {
 pub struct PromptResponse {
     /// Why the turn stopped (`end_turn`, `max_tokens`, `cancelled`, ...).
     pub stop_reason: String,
+    /// Optional token counts. A malformed sample must not invalidate the turn.
+    #[serde(default)]
+    pub usage: Value,
 }
 
 /// One variable in a stdio MCP server environment.
@@ -927,8 +933,18 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
     ) -> Result<PromptResponse, AcpClientError> {
-        let result = self.receive_response(&json!(request_id), on_update, handler)?;
+        let result = self.extension_reply(request_id, on_update, handler)?;
         parse_prompt_response(result)
+    }
+
+    /// Read a pending extension response while continuing to dispatch session updates.
+    pub fn extension_reply(
+        &mut self,
+        request_id: &str,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Value, AcpClientError> {
+        self.receive_response(&json!(request_id), on_update, handler)
     }
 
     /// Cancel the in-flight turn for a session.
@@ -1958,7 +1974,7 @@ mod tests {
         lines.push(json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "result": { "stopReason": "end_turn" }
+            "result": { "stopReason": "end_turn", "usage": {"totalTokens": 42} }
         }));
         let mut client = scripted(&lines);
         let mut seen = Vec::new();
@@ -1970,6 +1986,7 @@ mod tests {
             .expect("session/prompt");
 
         assert_eq!(response.stop_reason, "end_turn");
+        assert_eq!(response.usage["totalTokens"], 42);
         assert_eq!(seen.len(), 6);
         assert_eq!(seen[0].session_id, "session-1");
         assert_eq!(

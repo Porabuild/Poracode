@@ -6,13 +6,7 @@ import { CursorSdkRuntimeSetup } from "../../../views/SettingsOverlay/parts/Curs
 import { cursorRuntimeInstallState } from "../../../views/SettingsOverlay/parts/cursorRuntimeInstall";
 import { useAgentSettingsHost, useHostAgentInstances } from "./AgentSettingsHostContext";
 
-export function CursorProviderSettings(props: {
-  agentKind: string;
-  statuses?: readonly AgentStatus[] | undefined;
-  wslDistros: string[];
-}) {
-  const { t } = useLingui();
-  const { agentKind, statuses, wslDistros } = props;
+export function useRefreshSdkPackage(agentKind: string, wslDistros: string[]) {
   const settingsHost = useAgentSettingsHost();
   const agentInstances = useHostAgentInstances();
   const profileKinds = Object.values(agentInstances)
@@ -23,6 +17,21 @@ export function CursorProviderSettings(props: {
         !!instance.environment?.CURSOR_API_KEY?.value,
     )
     .map((instance) => agentProfileKind(instance.driver, instance.id));
+  return () =>
+    settingsHost.rediscoverAgents(wslDistros, {
+      agentKinds: [...new Set([GROK_AGENT_KIND, ...profileKinds, agentKind])],
+    });
+}
+
+export function CursorProviderSettings(props: {
+  agentKind: string;
+  statuses?: readonly AgentStatus[] | undefined;
+  wslDistros: string[];
+}) {
+  const { t } = useLingui();
+  const { agentKind, statuses, wslDistros } = props;
+  const settingsHost = useAgentSettingsHost();
+  const refreshPackageStatus = useRefreshSdkPackage(agentKind, wslDistros);
   const status =
     statuses?.find((candidate) => cursorRuntimeInstallState(candidate).sdkInstalled) ??
     statuses?.[0];
@@ -47,8 +56,6 @@ export function CursorProviderSettings(props: {
   const models = capabilities?.models.length;
   const refreshStatus = () =>
     settingsHost.rediscoverAgents(wslDistros, { agentKinds: [agentKind] });
-  const refreshPackageStatus = () =>
-    settingsHost.rediscoverAgents(wslDistros, { agentKinds: [agentKind, ...profileKinds] });
 
   return (
     <div className="border-t border-border/10 pt-3">

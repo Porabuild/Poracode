@@ -481,6 +481,28 @@ fn acp_missing_legacy_selector_allows_only_provider_defaults() {
 }
 
 #[test]
+fn cold_catalog_default_keeps_the_negotiated_model() {
+    use super::{AcpBackend, AcpClient, json};
+    let mut backend = AcpBackend::Generic(AcpClient::new(&[][..], Vec::new()));
+    let mut options = Some(json!([{"type":"select","id":"model","category":"model",
+        "currentValue":"vendor/model","options":[{"value":"vendor/model"}]}]));
+    for model in ["default", "auto"] {
+        backend
+            .sync_selection("s", &mut options, Some(model), None)
+            .expect("keep session default");
+    }
+    assert!(
+        backend
+            .sync_selection("s", &mut options, Some("unknown"), None)
+            .is_err()
+    );
+    let AcpBackend::Generic(client) = backend else {
+        unreachable!()
+    };
+    assert!(client.writer().is_empty());
+}
+
+#[test]
 fn acp_select_auto_preserves_fixed_model_and_applies_effort() {
     use super::{AcpBackend, AcpClient, Value, json};
     let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
@@ -578,8 +600,11 @@ fn acp_cancel_cannot_dispatch_a_stopped_prompt_or_interrupt_its_successor() {
     dispatch.queued.insert("first".into());
     assert!(!dispatch.cancel("first"));
     dispatch.queued.insert("next".into());
-    assert!(!dispatch.begin("first"));
-    assert!(dispatch.begin("next"));
+    let stopped = std::sync::atomic::AtomicBool::new(true);
+    assert!(!dispatch.begin("first", &stopped));
+    assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+    assert!(dispatch.begin("next", &stopped));
+    assert!(!stopped.load(std::sync::atomic::Ordering::Acquire));
     assert!(!dispatch.cancel("first"));
     assert!(dispatch.cancel("next"));
 }

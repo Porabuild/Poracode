@@ -27,7 +27,11 @@ describe("isAgentStatusCacheEntryCompatible", () => {
     expect(isAgentStatusCacheEntryCompatible("devin:work", 96)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("grok", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("grok", 93)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("grok", 94)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("grok", 94)).toBe(false);
+    for (const kind of ["grok", "grok:work", "qwen", "qwen:work"]) {
+      expect(isAgentStatusCacheEntryCompatible(kind, 96)).toBe(false);
+      expect(isAgentStatusCacheEntryCompatible(kind, 97)).toBe(true);
+    }
     expect(isAgentStatusCacheEntryCompatible("opencode", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("opencode", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("copilot", 92)).toBe(false);

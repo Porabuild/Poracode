@@ -716,6 +716,52 @@ describe("CursorProviderSettings", () => {
     expect(screen.getAllByText("Authenticated · work@yieldmo.com").length).toBeGreaterThan(0);
   });
 
+  it("refreshes the shared SDK after updating from a profile with a stale base status", async () => {
+    useSharedSettings.setState({
+      agentInstances: {
+        work: {
+          id: "work",
+          driver: "grok",
+          environment: { CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true } },
+        },
+      },
+    });
+    const profile = { ...runtimeStatus, kind: "grok:work" };
+    const base = {
+      ...runtimeStatus,
+      runtimeVariants: { acp: runtimeStatus.runtimeVariants!.acp! },
+    };
+    render(
+      <GrokProviderSettings
+        agentKind="grok:work"
+        statuses={[profile]}
+        hostStatuses={[base, profile]}
+        wslDistros={[]}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build SDK to v1.5.3" }));
+    const updated = {
+      ...runtimeStatus,
+      runtimeVariants: {
+        ...runtimeStatus.runtimeVariants,
+        sdk: { ...runtimeStatus.runtimeVariants!.sdk!, version: "1.5.3" },
+      },
+    };
+    bridgeMock.refreshAgentStatuses.mockResolvedValueOnce({
+      windows: [updated, { ...updated, kind: profile.kind }],
+      wsl: [],
+      fromCache: false,
+    } as never);
+    await act(async () => runAgentInstallCommandMock.mock.calls[0]![0].onCommandComplete?.(0));
+
+    expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalledWith([], {
+      agentKinds: ["grok", "grok:work"],
+    });
+    expect(toastMock.success).toHaveBeenCalledWith("Grok Build SDK updated to v1.5.3.");
+    expect(toastMock.danger).not.toHaveBeenCalled();
+  });
+
   it("uses the environment with the installed SDK", async () => {
     const acpOnly: AgentStatus = {
       ...runtimeStatus,
