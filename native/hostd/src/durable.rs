@@ -38,7 +38,6 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 mod control;
 mod forge_activity;
 mod git_read;
-mod git_state;
 mod housekeeping;
 mod memory_capture;
 mod memory_model;
@@ -74,10 +73,6 @@ use schedules::*;
 pub const MEMORY_CAPTURE_MAX_ROWS_PER_PASS: u32 = 500;
 /// B4 bound: maximum byte budget per memory capture pass (2 MiB).
 pub const MEMORY_CAPTURE_MAX_BYTES_PER_PASS: usize = 2 * 1024 * 1024;
-/// Maximum projects retained in the bounded git-state LRU cache.
-pub const MAX_GIT_CACHE_PROJECTS: usize = 128;
-/// Maximum threads retained in the git-summaries projection cache.
-pub const MAX_GIT_SUMMARY_THREADS: usize = 2048;
 
 /// Discovery filename written under the host data root (`host-control.json`).
 pub const HOST_CONTROL_DISCOVERY_FILE: &str = "host-control.json";
@@ -216,7 +211,6 @@ pub struct DurableServices {
     events: Arc<EventBus>,
     native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
-    git_cache: Mutex<GitStateCache>,
     git_read: git_read::GitRead,
     memory_state: Mutex<MemoryLoopState>,
     memory_wakeup: Arc<(Mutex<u64>, Condvar)>,
@@ -266,10 +260,6 @@ impl DurableServices {
             events,
             native_supervisor: None,
             supervisor_bridge: None,
-            git_cache: Mutex::new(GitStateCache::with_capacity(
-                MAX_GIT_CACHE_PROJECTS,
-                MAX_GIT_SUMMARY_THREADS,
-            )),
             git_read: git_read::GitRead::default(),
             memory_state: Mutex::new(MemoryLoopState::default()),
             memory_wakeup: Arc::new((Mutex::new(0), Condvar::new())),
@@ -340,31 +330,6 @@ impl DurableServices {
     /// The held custody guard for this owner incarnation.
     pub fn custody(&self) -> CustodyGuard {
         self.custody
-    }
-
-    /// Apply a git-state patch into the bounded LRU cache and broadcast to `EventBus`.
-    pub fn apply_git_patch(&self, patch: &Value) {
-        let mut cache = lock_unpoisoned(&self.git_cache);
-        cache.apply_patch(patch, &self.events);
-    }
-
-    /// Read git summaries for a list of thread ids from the bounded cache.
-    pub fn git_summaries_for(&self, thread_ids: &[&str]) -> Value {
-        let cache = lock_unpoisoned(&self.git_cache);
-        cache.summaries_for_threads(thread_ids)
-    }
-
-    pub fn git_summaries_in_order(&self, thread_ids: &[&str]) -> Value {
-        let ids: std::collections::HashSet<&str> = thread_ids.iter().copied().collect();
-        let cache = lock_unpoisoned(&self.git_cache);
-        Value::Object(
-            cache
-                .thread_summaries
-                .iter()
-                .filter(|(id, _)| ids.contains(id.as_str()))
-                .map(|(id, summary)| (id.clone(), summary.clone()))
-                .collect(),
-        )
     }
 
     pub fn set_upgrade_configuration(&self, digest: Option<String>) {

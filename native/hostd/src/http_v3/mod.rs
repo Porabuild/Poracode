@@ -525,31 +525,13 @@ impl<'a> V3DispatchContext<'a> {
         })
     }
 
-    /// Merge supplemental git summaries from desktop IPC cache and durable `GitStateCache`.
+    /// The host's git summaries of these threads, else the desktop window's.
     pub(crate) fn supplemental_git_summaries(&self, thread_ids: &[&str]) -> Value {
-        let mut merged = match self.durable.map(|d| d.git_summaries_for(thread_ids)) {
-            Some(Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
-        };
-        if let Some(support) = self.service_support
-            && let Some(Value::Object(map)) = support.git_summaries_for(thread_ids)
-        {
-            merged.extend(map);
-        }
-        Value::Object(merged)
+        self.events.git_summaries_for(thread_ids)
     }
 
     pub(crate) fn ordered_git_summaries(&self, thread_ids: &[&str]) -> Value {
-        let mut merged = match self.durable.map(|d| d.git_summaries_in_order(thread_ids)) {
-            Some(Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
-        };
-        if let Some(support) = self.service_support
-            && let Some(Value::Object(map)) = support.git_summaries_in_order(thread_ids)
-        {
-            merged.extend(map);
-        }
-        Value::Object(merged)
+        self.events.git_summaries_in_order(thread_ids)
     }
 
     /// Optional variant of [`Self::call_supervisor`] returning `None` when

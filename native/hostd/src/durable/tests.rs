@@ -279,42 +279,6 @@ fn test_services_with_options(dir: &Path, staging: bool) -> (Arc<DurableServices
 }
 
 #[test]
-fn git_cache_enforces_lru_bounds_and_publishes_patches() {
-    let bus = EventBus::new();
-    let mut cache = GitStateCache::with_capacity(2, 2);
-    cache.apply_patch(
-        &json!({"projectKey":"p1","threadSummaries":{"t1":{"branch":"main"}}}),
-        &bus,
-    );
-    cache.apply_patch(
-        &json!({"projectKey":"p2","threadSummaries":{"t2":{"branch":"feat"}}}),
-        &bus,
-    );
-    cache.apply_patch(
-        &json!({"projectKey":"p3","threadSummaries":{"t3":{"branch":"fix"}}}),
-        &bus,
-    );
-    assert_eq!(cache.project_count(), 2);
-    assert_eq!(cache.thread_summary_count(), 2);
-    assert!(cache.snapshot().get("p1").is_none());
-    assert!(cache.snapshot().get("p2").is_some());
-    assert!(cache.snapshot().get("p3").is_some());
-    assert!(
-        cache
-            .summaries_for_threads(&["t1", "t3"])
-            .get("t1")
-            .is_none()
-    );
-    assert!(
-        cache
-            .summaries_for_threads(&["t1", "t3"])
-            .get("t3")
-            .is_some()
-    );
-    assert!(bus.current_seq() >= 6);
-}
-
-#[test]
 fn memory_capture_enforces_500_row_and_2mib_bounds_and_skips_pre_opt_in() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (svc, mut lease) = test_services(tmp.path());

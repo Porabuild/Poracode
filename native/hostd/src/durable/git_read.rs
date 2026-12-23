@@ -13,6 +13,7 @@ use super::*;
 
 mod pulls;
 mod refresh;
+mod summaries;
 #[cfg(test)]
 mod tests;
 mod turns;
@@ -24,7 +25,9 @@ const FETCH_MS: u64 = 3 * 60_000;
 /// A finished turn wants fresher remote refs than the poll does.
 const TURN_FETCH_MS: u64 = 30_000;
 /// Bounds the git and forge processes the read model runs at once.
-const WORKERS: usize = 2;
+const READERS: usize = 2;
+/// Changes this close together reach clients as one set of summaries.
+const SUMMARY_DEBOUNCE_MS: u64 = 500;
 
 #[derive(Default)]
 struct TargetWork {
@@ -68,6 +71,9 @@ struct State {
     fetch_errors: HashMap<String, String>,
     turns: TurnRefresh,
     subscription: Option<String>,
+    summaries_due: Option<u64>,
+    /// The threads the summaries cover may have changed.
+    threads_changed: bool,
     /// Counts what a waiting worker has to look at again.
     changes: u64,
 }
@@ -128,6 +134,7 @@ impl State {
 
 pub(super) struct GitRead {
     state: Mutex<State>,
+    summaries: Mutex<summaries::Summaries>,
     wake: Condvar,
     host_id: OnceLock<String>,
     started: Instant,
@@ -137,6 +144,7 @@ impl Default for GitRead {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
+            summaries: Mutex::default(),
             wake: Condvar::new(),
             host_id: OnceLock::new(),
             started: Instant::now(),
@@ -178,7 +186,8 @@ impl DurableServices {
         })
     }
 
-    /// Follow what clients ask for and when agent turns end.
+    /// Follow what clients ask for, when agent turns end and what changes the
+    /// summaries.
     fn watch_git_read(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         self.events.on_git_interests(Box::new(move |interests| {
@@ -187,14 +196,25 @@ impl DurableServices {
             }
         }));
         let weak = Arc::downgrade(self);
+        self.events.on_git_change(Box::new(move |immediate| {
+            if let Some(svc) = weak.upgrade() {
+                svc.summaries_changed(svc.git_read.now(), immediate);
+            }
+        }));
+        let weak = Arc::downgrade(self);
         let sink: V3LiveSink = Arc::new(move |message, _| {
             let BusMessage::Shared(_, event) = message else {
                 return;
             };
-            if event["type"] == "thread-state"
-                && let Some(svc) = weak.upgrade()
-            {
-                svc.observe_git_turn(event, svc.git_read.now());
+            let Some(svc) = weak.upgrade() else {
+                return;
+            };
+            match event["type"].as_str() {
+                Some("thread-state") => svc.observe_git_turn(event, svc.git_read.now()),
+                Some("remote-threads-changed" | "remote-projects-changed") => {
+                    svc.observe_git_threads(svc.git_read.now());
+                }
+                _ => {}
             }
         });
         let subscription = self
@@ -221,8 +241,27 @@ impl DurableServices {
         });
     }
 
-    /// Queue what `now` makes due and return when to look again.
+    fn observe_git_threads(&self, now: u64) {
+        self.git_read.change(|state| state.threads_changed = true);
+        self.summaries_changed(now, false);
+    }
+
+    /// Publish the summaries soon; the first change sets the time.
+    fn summaries_changed(&self, now: u64, immediate: bool) {
+        let due = if immediate {
+            now
+        } else {
+            now + SUMMARY_DEBOUNCE_MS
+        };
+        self.git_read.change(|state| {
+            state.summaries_due = Some(state.summaries_due.map_or(due, |old| old.min(due)));
+        });
+    }
+
+    /// Queue what `now` makes due, publish due summaries and return when to
+    /// look again.
     fn advance_git_read(&self, now: u64) -> Option<u64> {
+        self.publish_due_git_summaries(now);
         let settled = lock_unpoisoned(&self.git_read.state).turns.settled(now);
         let checkouts: Vec<_> = settled
             .into_iter()
@@ -248,7 +287,7 @@ impl DurableServices {
             }
             state.next_poll = Some(now + POLL_MS);
         }
-        [state.next_poll, state.turns.deadline()]
+        [state.next_poll, state.turns.deadline(), state.summaries_due]
             .into_iter()
             .flatten()
             .min()
@@ -299,29 +338,35 @@ fn is_turn_status(status: &str) -> bool {
     )
 }
 
+/// One thread keeps time, so a slow remote never delays a timer or a summary;
+/// the readers run the queued work.
 pub(super) fn spawn_git_read(svc: &Arc<DurableServices>) -> Result<Vec<JoinHandle<()>>, String> {
     svc.watch_git_read();
-    (0..WORKERS)
+    (0..=READERS)
         .map(|index| {
             let svc = Arc::clone(svc);
             thread::Builder::new()
                 .name(format!("hostd-git-read-{index}"))
-                .spawn(move || run(&svc))
+                .spawn(move || run(&svc, index == 0))
                 .map_err(|error| format!("failed to spawn hostd-git-read: {error}"))
         })
         .collect()
 }
 
-fn run(svc: &DurableServices) {
+fn run(svc: &DurableServices, keeps_time: bool) {
     let read = &svc.git_read;
     while !svc.shutdown.is_triggered() {
         let seen = lock_unpoisoned(&read.state).changes;
         let now = read.now();
-        let deadline = svc.advance_git_read(now);
-        if svc.run_git_work(now) {
+        let deadline = if keeps_time {
+            svc.advance_git_read(now)
+        } else if svc.run_git_work(now) {
             continue;
-        }
+        } else {
+            None
+        };
         let state = lock_unpoisoned(&read.state);
+        // A change since `seen` was read must not be slept through.
         let unchanged = |state: &mut State| state.changes == seen && !svc.shutdown.is_triggered();
         match deadline {
             Some(due) => {

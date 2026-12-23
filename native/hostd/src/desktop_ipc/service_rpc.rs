@@ -264,7 +264,6 @@ pub struct EmbeddedServiceSupport {
     pub events: Arc<EventBus>,
     update_status: Mutex<Option<Value>>,
     renderer_window_present: AtomicBool,
-    git_summaries: Mutex<Option<Value>>,
 }
 
 impl EmbeddedServiceSupport {
@@ -282,7 +281,6 @@ impl EmbeddedServiceSupport {
             events,
             update_status: Mutex::new(None),
             renderer_window_present: AtomicBool::new(false),
-            git_summaries: Mutex::new(None),
         }
     }
 
@@ -297,34 +295,6 @@ impl EmbeddedServiceSupport {
     /// Whether any desktop renderer window is currently present.
     pub fn renderer_window_present(&self) -> bool {
         self.renderer_window_present.load(Ordering::SeqCst)
-    }
-
-    pub fn git_summaries_for(&self, ids: &[&str]) -> Option<Value> {
-        let summaries = self
-            .git_summaries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let map = summaries.as_ref()?.as_object()?;
-        Some(Value::Object(
-            ids.iter()
-                .filter_map(|id| map.get(*id).map(|value| ((*id).to_owned(), value.clone())))
-                .collect(),
-        ))
-    }
-
-    pub fn git_summaries_in_order(&self, ids: &[&str]) -> Option<Value> {
-        let ids: std::collections::HashSet<&str> = ids.iter().copied().collect();
-        let summaries = self
-            .git_summaries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let map = summaries.as_ref()?.as_object()?;
-        Some(Value::Object(
-            map.iter()
-                .filter(|(id, _)| ids.contains(id.as_str()))
-                .map(|(id, summary)| (id.clone(), summary.clone()))
-                .collect(),
-        ))
     }
 
     /// Read shared settings from [`EmbeddedDb`].
@@ -471,20 +441,14 @@ impl EmbeddedServiceSupport {
         self.renderer_window_present
             .store(present, Ordering::SeqCst);
         if !present {
-            *self
-                .git_summaries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            self.events.set_git_supplemental(None);
         }
         Ok(())
     }
 
     /// Store supplemental git summaries pushed by the desktop renderer.
     pub fn publish_remote_git_summaries(&self, summaries: &Value) -> Result<(), ServiceRpcError> {
-        *self
-            .git_summaries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summaries.clone());
+        self.events.set_git_supplemental(Some(summaries));
         Ok(())
     }
 }
@@ -2026,7 +1990,8 @@ mod tests {
         let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
         let auth = Arc::new(AuthStore::open(&dir.path().join("remote-access-auth.json")));
         let events = Arc::new(EventBus::new());
-        let support = EmbeddedServiceSupport::new(dir.path().to_path_buf(), db, auth, events);
+        let support =
+            EmbeddedServiceSupport::new(dir.path().to_path_buf(), db, auth, events.clone());
 
         let updated = support
             .set_shared_settings(&json!({ "themeMode": "dark" }))
@@ -2039,14 +2004,14 @@ mod tests {
             .publish_remote_git_summaries(&json!({ "p1": { "branch": "main" } }))
             .expect("publish git summaries");
         assert_eq!(
-            support.git_summaries_for(&["p1", "missing"]),
-            Some(json!({ "p1": { "branch": "main" } }))
+            events.git_summaries_for(&["p1", "missing"]),
+            json!({ "p1": { "branch": "main" } })
         );
         support
             .set_renderer_window_present(false)
             .expect("clear window present");
         assert!(!support.renderer_window_present());
-        assert!(support.git_summaries_for(&["p1"]).is_none());
+        assert_eq!(events.git_summaries_for(&["p1"]), json!({}));
 
         let revoked = support
             .revoke_remote_access_session("missing-session")

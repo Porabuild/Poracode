@@ -303,3 +303,80 @@ fn a_review_bundle_lasts_as_long_as_somebody_has_it_open() {
     assert!(held()["freshness"].get("files").is_none());
     assert_eq!(held()["details"]["title"], "Add it");
 }
+
+const LATER: u64 = 10_000_000;
+
+#[test]
+fn thread_summaries_follow_the_model_the_desktop_window_and_the_threads() {
+    let host = host();
+    let (send, published) = std::sync::mpsc::channel();
+    let send = Mutex::new(send);
+    let sink: V3LiveSink = Arc::new(move |message, _| {
+        if let BusMessage::Shared(_, event) = message
+            && event["type"] == "remote-git-summaries"
+        {
+            let _ = lock_unpoisoned(&send).send(event["summaries"].clone());
+        }
+    });
+    host.svc
+        .events
+        .subscribe_v3_sink_and_plan(false, None, None, None, sink);
+    let thread = |id: &str, archived: bool| {
+        host.svc
+            .db
+            .upsert_thread(
+                &json!({
+                    "id": id, "projectId": "p", "title": id, "agentKind": "codex",
+                    "config": {}, "status": "inactive", "attention": "none",
+                    "canResumeWithConfig": false, "archived": archived, "done": false,
+                    "starred": false, "presentationMode": "gui",
+                    "worktreePath": "/wt/other", "createdAt": AT, "updatedAt": AT
+                }),
+                0,
+                &host.svc.events,
+            )
+            .expect("thread");
+    };
+    thread("u", false);
+    host.svc.watch_git_read();
+    let next = || {
+        host.svc.publish_due_git_summaries(LATER);
+        published.try_iter().last()
+    };
+
+    host.record(&[interest(Some(WORKTREE))]);
+    host.work(0);
+    let summaries = next().expect("published");
+    assert_eq!(
+        summaries,
+        json!({"t": {
+            "isRepo": true, "branch": "feat/x", "ahead": 1, "behind": 0,
+            "totalInsertions": 0, "totalDeletions": 0,
+            "pr": {"number": 7, "state": "open", "title": "Add it", "isDraft": false,
+                "url": "https://forge/o/r/pull/7"}
+        }})
+    );
+
+    // The host's own reading wins; the window covers what the host has not read.
+    let pushed = json!({"t": {"branch": "stale"}, "u": {"branch": "pushed"},
+        "gone": {"branch": "deleted"}});
+    host.svc.events.set_git_supplemental(Some(&pushed));
+    let summaries = next().expect("published");
+    assert_eq!(summaries["t"]["branch"], "feat/x");
+    assert_eq!(summaries["u"]["branch"], "pushed");
+    assert!(summaries.get("gone").is_none());
+    assert_eq!(
+        host.svc.events.git_summaries_for(&["t", "u"])["u"]["branch"],
+        "pushed"
+    );
+    assert!(next().is_none(), "nothing changed");
+
+    host.svc.events.set_git_supplemental(None);
+    assert!(next().expect("published").get("u").is_none());
+
+    thread("t", true);
+    host.svc
+        .events
+        .publish(json!({"type": "remote-threads-changed", "threadIds": ["t"]}));
+    assert_eq!(next().expect("published"), json!({}));
+}

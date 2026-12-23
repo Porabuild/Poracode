@@ -257,6 +257,7 @@ pub struct EventBus {
     git: std::sync::OnceLock<std::sync::Weak<dyn GitObserver>>,
     git_model: git_model::SharedGitModel,
     git_interest_hook: std::sync::OnceLock<GitInterestHook>,
+    git_change_hook: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>>,
     inner: Mutex<Inner>,
     pub(crate) browser: crate::ws::BrowserWatches,
     pub(crate) relay: crate::cross_host::ReadRelay,
@@ -279,6 +280,7 @@ impl EventBus {
             git: Default::default(),
             git_model: Default::default(),
             git_interest_hook: Default::default(),
+            git_change_hook: Default::default(),
             inner: Mutex::new(Inner {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 seq: 0,

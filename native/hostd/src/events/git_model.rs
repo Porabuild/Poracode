@@ -2,7 +2,7 @@
 //! `remote-git-state` goes through it, so patches carry one revision sequence
 //! and the next shell snapshot agrees with them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
@@ -43,6 +43,10 @@ pub(crate) struct GitModel {
     /// Order of status reads, and the newest one published per target.
     reads: u64,
     published: HashMap<String, u64>,
+    /// Per-thread summaries the host projects from the model.
+    summaries: Map<String, Value>,
+    /// Summaries the desktop window pushes for checkouts the host has not read.
+    supplemental: Map<String, Value>,
 }
 
 impl GitModel {
@@ -54,6 +58,14 @@ impl GitModel {
 
     pub(crate) fn entry(&self, name: &str, key: &str) -> Option<&Value> {
         self.sections.get(section_index(name)?)?.get(key)
+    }
+
+    fn thread_summaries(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.summaries.iter().chain(
+            self.supplemental
+                .iter()
+                .filter(|(thread, _)| !self.summaries.contains_key(*thread)),
+        )
     }
 
     fn apply(&mut self, patch: &mut Value) {
@@ -171,6 +183,70 @@ impl EventBus {
         };
         model.apply(&mut patch);
         self.publish(json!({ "type": "remote-git-state", "patch": patch }));
+        drop(model);
+        self.git_changed(false);
+    }
+
+    /// Called after the model or the desktop's summaries change; `true` asks
+    /// for them to be published without waiting.
+    pub(crate) fn on_git_change(&self, hook: Box<dyn Fn(bool) + Send + Sync>) {
+        let _ = self.git_change_hook.set(hook);
+    }
+
+    fn git_changed(&self, immediate: bool) {
+        if let Some(hook) = self.git_change_hook.get() {
+            hook(immediate);
+        }
+    }
+
+    /// Replace the desktop window's summaries; `None` once no window polls.
+    pub(crate) fn set_git_supplemental(&self, summaries: Option<&Value>) {
+        self.git_model().supplemental = summaries
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        self.git_changed(true);
+    }
+
+    /// Store the host's projection and return what clients should hold for
+    /// `threads`, the host's entries taking precedence.
+    pub(crate) fn merge_git_summaries(
+        &self,
+        host: Map<String, Value>,
+        threads: &HashSet<&str>,
+    ) -> Map<String, Value> {
+        let mut model = self.git_model();
+        model.summaries = host;
+        model
+            .thread_summaries()
+            .filter(|(thread, _)| threads.contains(thread.as_str()))
+            .map(|(thread, summary)| (thread.clone(), summary.clone()))
+            .collect()
+    }
+
+    pub(crate) fn git_summaries_for(&self, threads: &[&str]) -> Value {
+        let model = self.git_model();
+        let entry = |thread: &&str| {
+            let summary = model
+                .summaries
+                .get(*thread)
+                .or_else(|| model.supplemental.get(*thread))?;
+            Some(((*thread).to_owned(), summary.clone()))
+        };
+        Value::Object(threads.iter().filter_map(entry).collect())
+    }
+
+    /// Like [`Self::git_summaries_for`], in the order the summaries are held.
+    pub(crate) fn git_summaries_in_order(&self, threads: &[&str]) -> Value {
+        let threads: HashSet<&str> = threads.iter().copied().collect();
+        let model = self.git_model();
+        Value::Object(
+            model
+                .thread_summaries()
+                .filter(|(thread, _)| threads.contains(thread.as_str()))
+                .map(|(thread, summary)| (thread.clone(), summary.clone()))
+                .collect(),
+        )
     }
 
     pub(crate) fn read_git<T>(&self, read: impl FnOnce(&GitModel) -> T) -> T {
