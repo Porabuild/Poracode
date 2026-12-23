@@ -1,4 +1,4 @@
-//! Native agent detection, usage, ACP registry, hooks, LSP,
+//! Native agent detection, usage, ACP registry, hooks
 //! and HexVoice service (`DetectionUsageService`) for `poracode-hostd`.
 //!
 //! PROVIDER ISOLATION: All built-in provider metadata is declared in the
@@ -10,12 +10,12 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::agent_cli::AgentTarget;
@@ -34,6 +34,7 @@ use super::detection::providers::{
 use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_with_versions,
 };
+use super::lsp::LanguageServers;
 use super::providers::account_support::package_support;
 use super::session_import::{ImportStore, SessionImportScanner, import_events, import_stores};
 use super::usage::UsageService;
@@ -52,7 +53,6 @@ pub(super) use wsl_detection::run_wsl_script;
 
 const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
 const HEX_JOBS_MAX_ENTRIES: usize = 16;
 const HEX_JOB_TERMINAL_TTL_MS: u128 = 300_000;
@@ -947,86 +947,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     },
 ];
 
-// --- Declarative LSP Server Registry ---
-
-struct LspServerSpec {
-    language_id: &'static str,
-    commands: &'static [(&'static str, &'static [&'static str])],
-}
-
-const LSP_SERVER_SPECS: &[LspServerSpec] = &[
-    LspServerSpec {
-        language_id: "typescript",
-        commands: &[
-            ("node_modules/.bin/typescript-language-server", &["--stdio"]),
-            ("typescript-language-server", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "python",
-        commands: &[("pyright-langserver", &["--stdio"]), ("pylsp", &[])],
-    },
-    LspServerSpec {
-        language_id: "go",
-        commands: &[("gopls", &["serve"])],
-    },
-    LspServerSpec {
-        language_id: "css",
-        commands: &[
-            ("node_modules/.bin/vscode-css-language-server", &["--stdio"]),
-            ("vscode-css-language-server", &["--stdio"]),
-            ("css-languageserver", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "html",
-        commands: &[
-            (
-                "node_modules/.bin/vscode-html-language-server",
-                &["--stdio"],
-            ),
-            ("vscode-html-language-server", &["--stdio"]),
-            ("html-languageserver", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "json",
-        commands: &[
-            (
-                "node_modules/.bin/vscode-json-language-server",
-                &["--stdio"],
-            ),
-            ("vscode-json-language-server", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "rust",
-        commands: &[("rust-analyzer", &[])],
-    },
-];
-
-struct LspSession {
-    language_id: String,
-    stdin: Arc<Mutex<ChildStdin>>,
-    child: Arc<Mutex<Child>>,
-    pending_responses: Arc<Mutex<HashMap<String, mpsc::Sender<Value>>>>,
-    shutdown: Arc<AtomicBool>,
-    reader_thread: Option<JoinHandle<()>>,
-}
-
-impl LspSession {
-    fn terminate(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct HexVoiceJob {
     pub(super) id: String,
@@ -1287,7 +1207,7 @@ pub struct DetectionUsageService {
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
     /// Sign-ins that finished or were cancelled; their ids cannot start again.
     retired_logins: Mutex<VecDeque<String>>,
-    lsp_sessions: Mutex<HashMap<String, LspSession>>,
+    language_servers: LanguageServers,
     session_import: SessionImportScanner,
     hex_jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
     hex_voice: super::hex_voice::HexVoiceRuntime,
@@ -1326,6 +1246,7 @@ impl DetectionUsageService {
             base_dir,
             db,
             settings: None,
+            language_servers: LanguageServers::new(Arc::clone(&events)),
             events,
             http_agent,
             acp_registry_url: ACP_REGISTRY_URL.to_owned(),
@@ -1341,7 +1262,6 @@ impl DetectionUsageService {
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
             retired_logins: Mutex::new(VecDeque::new()),
-            lsp_sessions: Mutex::new(HashMap::new()),
             session_import: SessionImportScanner::default(),
             hex_jobs: Arc::new(Mutex::new(HashMap::new())),
             hex_voice,
@@ -1406,11 +1326,7 @@ impl DetectionUsageService {
                 flag.store(true, Ordering::Release);
             }
         }
-        if let Ok(mut sessions) = self.lsp_sessions.lock() {
-            for (_, mut session) in sessions.drain() {
-                session.terminate();
-            }
-        }
+        self.language_servers.shutdown();
         self.hex_voice.clean_shutdown();
         if let Ok(mut jobs) = self.hex_jobs.lock() {
             jobs.clear();
@@ -1448,9 +1364,9 @@ impl DetectionUsageService {
             "uninstallAgentHookPlugin" => Self::change_agent_hook_plugin(),
             "listImportableSessions" => self.list_importable_sessions(params),
             "importSessionTranscript" => self.import_session_transcript(params),
-            "lspStart" => self.lsp_start(params),
-            "lspStop" => self.lsp_stop(params),
-            "lspSendMessage" => self.lsp_send_message(params),
+            "lspStart" => self.language_servers.start(params),
+            "lspStop" => self.language_servers.stop(params),
+            "lspSendMessage" => self.language_servers.send(params),
             "hexVoice" => self.hex_voice(params),
             _ => Err(format!("Unsupported detection/usage method: {method}")),
         }
@@ -2667,233 +2583,6 @@ impl DetectionUsageService {
         params: &Value,
     ) -> Result<(usize, Vec<Value>), String> {
         import_events(&self.session_import_stores()?, params)
-    }
-
-    // --- LSP (Content-Length JSON-RPC over stdio) ---
-
-    fn lsp_start(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?
-            .to_owned();
-        let language_id = params["languageId"]
-            .as_str()
-            .ok_or_else(|| "languageId is required".to_owned())?
-            .to_owned();
-        let project_loc = params
-            .get("projectLocation")
-            .ok_or_else(|| "projectLocation is required".to_owned())?;
-        let cwd = match project_loc["kind"].as_str() {
-            Some("posix" | "windows") => project_loc["path"].as_str().map(PathBuf::from),
-            Some("wsl") => project_loc["uncPath"]
-                .as_str()
-                .or_else(|| project_loc["linuxPath"].as_str())
-                .map(PathBuf::from),
-            _ => None,
-        };
-
-        {
-            let guard = self.lsp_sessions.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.contains_key(&session_id) {
-                return Ok(Value::Null);
-            }
-        }
-
-        let Some(spec) = LSP_SERVER_SPECS
-            .iter()
-            .find(|s| s.language_id == language_id)
-        else {
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "status": "error",
-                "languageId": language_id,
-                "error": format!("No language server configured for \"{language_id}\""),
-            }));
-            return Err("Language server is unavailable.".to_owned());
-        };
-
-        let Some((bin, args)) = resolve_lsp_command(spec, cwd.as_deref()) else {
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "status": "error",
-                "languageId": language_id,
-                "error": format!("Language server binary not found for \"{language_id}\""),
-            }));
-            return Err("Language server is unavailable.".to_owned());
-        };
-
-        self.events.publish(json!({
-            "type": "lsp-status",
-            "sessionId": session_id,
-            "status": "starting",
-            "languageId": language_id,
-        }));
-
-        let owned_args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        let mut cmd = command_for_binary(&bin, &owned_args);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(dir) = &cwd
-            && dir.is_dir()
-        {
-            cmd.current_dir(dir);
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed starting language server: {e}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Missing LSP stdin pipe".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Missing LSP stdout pipe".to_owned())?;
-
-        let pending_responses: Arc<Mutex<HashMap<String, mpsc::Sender<Value>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let events = Arc::clone(&self.events);
-        let sid_clone = session_id.clone();
-        let lang_clone = language_id.clone();
-        let pending_clone = Arc::clone(&pending_responses);
-        let shutdown_clone = Arc::clone(&shutdown);
-
-        let reader_thread = thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            while !shutdown_clone.load(Ordering::Acquire) {
-                match read_lsp_frame(&mut reader) {
-                    Ok(Some(msg)) => {
-                        if let Some(id_val) = msg.get("id").filter(|v| !v.is_null())
-                            && msg.get("method").is_none()
-                        {
-                            let id_key = id_val.to_string();
-                            if let Ok(mut pending) = pending_clone.lock()
-                                && let Some(tx) = pending.remove(&id_key)
-                            {
-                                let _ = tx.send(msg);
-                                continue;
-                            }
-                        }
-                        events.publish(json!({
-                            "type": "lsp-message",
-                            "sessionId": sid_clone,
-                            "message": msg,
-                        }));
-                    }
-                    Ok(None) | Err(_) => break,
-                }
-            }
-            if !shutdown_clone.load(Ordering::Acquire) {
-                events.publish(json!({
-                    "type": "lsp-status",
-                    "sessionId": sid_clone,
-                    "status": "stopped",
-                    "languageId": lang_clone,
-                }));
-            }
-        });
-
-        let session = LspSession {
-            language_id: language_id.clone(),
-            stdin: Arc::new(Mutex::new(stdin)),
-            child: Arc::new(Mutex::new(child)),
-            pending_responses,
-            shutdown,
-            reader_thread: Some(reader_thread),
-        };
-        if let Ok(mut guard) = self.lsp_sessions.lock() {
-            guard.insert(session_id.clone(), session);
-        }
-        self.events.publish(json!({
-            "type": "lsp-status",
-            "sessionId": session_id,
-            "status": "ready",
-            "languageId": language_id,
-        }));
-        Ok(Value::Null)
-    }
-
-    fn lsp_stop(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?;
-        let removed = self
-            .lsp_sessions
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(session_id));
-        if let Some(mut session) = removed {
-            let lang = session.language_id.clone();
-            session.terminate();
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "languageId": lang,
-                "status": "stopped",
-            }));
-        }
-        Ok(Value::Null)
-    }
-
-    fn lsp_send_message(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?;
-        let message = params
-            .get("message")
-            .ok_or_else(|| "message is required".to_owned())?;
-
-        let (stdin_arc, pending_arc) = {
-            let guard = self.lsp_sessions.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(session) = guard.get(session_id) else {
-                return Ok(Value::Null);
-            };
-            (
-                Arc::clone(&session.stdin),
-                Arc::clone(&session.pending_responses),
-            )
-        };
-
-        let rx = if let Some(id_val) = message.get("id").filter(|v| !v.is_null())
-            && message.get("method").is_some()
-        {
-            let (tx, rx) = mpsc::channel();
-            if let Ok(mut pending) = pending_arc.lock() {
-                pending.insert(id_val.to_string(), tx);
-            }
-            Some((id_val.to_string(), rx))
-        } else {
-            None
-        };
-
-        let frame = encode_lsp_frame(message)?;
-        {
-            let mut stdin = stdin_arc
-                .lock()
-                .map_err(|_| "LSP stdin lock poisoned".to_owned())?;
-            stdin
-                .write_all(&frame)
-                .and_then(|()| stdin.flush())
-                .map_err(|e| format!("Failed writing LSP message: {e}"))?;
-        }
-
-        if let Some((id_key, rx)) = rx {
-            match rx.recv_timeout(Duration::from_secs(15)) {
-                Ok(resp) => Ok(resp),
-                Err(_) => {
-                    if let Ok(mut pending) = pending_arc.lock() {
-                        pending.remove(&id_key);
-                    }
-                    Ok(Value::Null)
-                }
-            }
-        } else {
-            Ok(Value::Null)
-        }
     }
 
     // --- HexVoice ---
@@ -4322,81 +4011,6 @@ fn read_config_defaults_from_spec(spec: &AgentDetectionSpec) -> Map<String, Valu
         }
     }
     defaults
-}
-
-// --- LSP Framing & Resolution ---
-
-pub fn encode_lsp_frame(message: &Value) -> Result<Vec<u8>, String> {
-    let body = serde_json::to_vec(message).map_err(|e| e.to_string())?;
-    let header = format!("Content-Length: {}\r\n\r\n", body.len());
-    let mut frame = Vec::with_capacity(header.len() + body.len());
-    frame.extend_from_slice(header.as_bytes());
-    frame.extend_from_slice(&body);
-    Ok(frame)
-}
-
-pub fn read_lsp_frame<R: BufRead>(reader: &mut R) -> Result<Option<Value>, String> {
-    let mut content_length: Option<usize> = None;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if bytes == 0 {
-            return Ok(None);
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = trimmed.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-            && let Ok(len) = value.trim().parse::<usize>()
-        {
-            content_length = Some(len);
-        }
-    }
-    let len =
-        content_length.ok_or_else(|| "Missing Content-Length header in LSP frame".to_owned())?;
-    if len > MAX_LSP_FRAME_BYTES {
-        return Err("LSP frame exceeds maximum size".to_owned());
-    }
-    let mut body = vec![0u8; len];
-    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
-    let val: Value =
-        serde_json::from_slice(&body).map_err(|e| format!("Invalid LSP JSON body: {e}"))?;
-    Ok(Some(val))
-}
-
-fn resolve_lsp_command(
-    spec: &LspServerSpec,
-    project_cwd: Option<&Path>,
-) -> Option<(PathBuf, &'static [&'static str])> {
-    for (cmd, args) in spec.commands {
-        if cmd.starts_with("node_modules/")
-            && let Some(cwd) = project_cwd
-        {
-            let local = cwd.join(cmd);
-            #[cfg(windows)]
-            for ext in ["cmd", "exe", "bat", ""] {
-                let candidate = if ext.is_empty() {
-                    local.clone()
-                } else {
-                    local.with_extension(ext)
-                };
-                if candidate.is_file() {
-                    return Some((candidate, *args));
-                }
-            }
-            #[cfg(not(windows))]
-            if local.is_file() {
-                return Some((local, *args));
-            }
-        }
-        if let Some(bin) = resolve_binary(cmd) {
-            return Some((bin, *args));
-        }
-    }
-    None
 }
 
 pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {

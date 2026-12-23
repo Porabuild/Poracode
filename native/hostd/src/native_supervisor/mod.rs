@@ -35,6 +35,7 @@ pub mod generation;
 pub mod git_admission;
 pub mod git_workspace;
 mod hex_voice;
+mod lsp;
 pub mod mcp;
 mod pi_mcp;
 mod plugin_mcp;

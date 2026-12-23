@@ -301,7 +301,8 @@ fn disabled_status_uses_static_model_catalogs() {
 }
 use crate::native_supervisor::usage::USAGE_CACHE_VERSION;
 use base64::Engine as _;
-use std::io::Cursor;
+use std::io::Write;
+use std::sync::mpsc;
 
 fn test_service() -> (tempfile::TempDir, DetectionUsageService) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -421,28 +422,6 @@ fn usage_scanner_reads_cached_snapshots() {
     assert_eq!(filtered["snapshots"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["snapshots"][0]["providerId"], "claude");
     svc.clean_shutdown();
-}
-
-#[test]
-fn lsp_content_length_json_rpc_framing_roundtrip() {
-    let msg1 = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
-    let msg2 = json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "uri": "file:///a.rs" } });
-
-    let mut wire = encode_lsp_frame(&msg1).expect("encode 1");
-    wire.extend_from_slice(&encode_lsp_frame(&msg2).expect("encode 2"));
-
-    let mut reader = BufReader::new(Cursor::new(wire));
-    let decoded1 = read_lsp_frame(&mut reader)
-        .expect("read 1")
-        .expect("some 1");
-    let decoded2 = read_lsp_frame(&mut reader)
-        .expect("read 2")
-        .expect("some 2");
-    let eof = read_lsp_frame(&mut reader).expect("read eof");
-
-    assert_eq!(decoded1, msg1);
-    assert_eq!(decoded2, msg2);
-    assert!(eof.is_none());
 }
 
 #[test]
