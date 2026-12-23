@@ -74,6 +74,10 @@ pub(super) struct Shape {
 impl Shape {
     /// Rewrite one session update. `false` would drop it.
     pub(super) fn update(&mut self, update: &mut Value) -> bool {
+        if update["sessionUpdate"] == "config_option_update" {
+            offered_thought_levels(&mut update["configOptions"]);
+            return true;
+        }
         let opening = update["sessionUpdate"] == "tool_call";
         if !opening && update["sessionUpdate"] != "tool_call_update" {
             return true;
@@ -141,6 +145,75 @@ impl Shape {
     }
 }
 
+/// Older managed aliases that have no tiers, whatever else they list.
+const UNTIERED_MODELS: [&str; 2] = [
+    "kimi-for-coding-highspeed",
+    "kimi-code/kimi-for-coding-highspeed",
+];
+
+/// Kimi lists `on`, meaning "thinking, no tier chosen", beside real tiers, and
+/// keeps the previous model's tier for a turn after a switch. The thread adopts
+/// the current value as its effort, so only choices of this model may stay.
+fn offered_thought_levels(options: &mut Value) {
+    let Some(options) = options.as_array_mut() else {
+        return;
+    };
+    let model = options
+        .iter()
+        .find(|option| option["category"] == "model" || option["id"] == "model")
+        .and_then(|option| option["currentValue"].as_str());
+    let legacy = model.is_some_and(|model| UNTIERED_MODELS.contains(&model));
+    let Some(select) = options
+        .iter_mut()
+        .find(|option| option["category"] == "thought_level" || option["id"] == "thinking")
+    else {
+        return;
+    };
+    let Some(entries) = select["options"].as_array() else {
+        return;
+    };
+    let levels: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry["value"].as_str().map(str::to_owned))
+        .collect();
+    let has = |level: &str| levels.iter().any(|known| known == level);
+    let tiers: Vec<&str> = levels
+        .iter()
+        .map(String::as_str)
+        .filter(|level| *level != "on")
+        .collect();
+    let offered: Vec<&str> = if legacy && has("on") {
+        vec!["on"]
+    } else if tiers.len() > 1 {
+        tiers
+            .into_iter()
+            .filter(|level| !legacy || *level != "off")
+            .collect()
+    } else if legacy {
+        tiers
+    } else if has("off") && has("on") {
+        return;
+    } else if has("on") {
+        vec!["on"]
+    } else {
+        tiers
+    };
+    if offered.len() == levels.len() {
+        return;
+    }
+    let kept = |value: &Value| value.as_str().is_none_or(|v| offered.contains(&v));
+    let entries: Vec<Value> = entries
+        .iter()
+        .filter(|entry| kept(&entry["value"]))
+        .cloned()
+        .collect();
+    let drop_current = !kept(&select["currentValue"]);
+    select["options"] = Value::Array(entries);
+    if drop_current && let Some(select) = select.as_object_mut() {
+        select.remove("currentValue");
+    }
+}
+
 fn summary_of(output: &str) -> Option<String> {
     let found = SUMMARY.as_ref()?.captures(output)?[1].trim().to_owned();
     (!found.is_empty()).then_some(found)
@@ -192,5 +265,50 @@ mod tests {
         );
         assert_eq!(requires_prompt(&json!({"outcome":"injected"})), Ok(false));
         assert!(requires_prompt(&json!({"outcome":"unknown"})).is_err());
+    }
+
+    #[test]
+    fn a_live_thought_level_keeps_only_the_models_choices() {
+        let shaped = |model: &str, levels: &[&str], current: &str| {
+            let options: Vec<Value> = levels.iter().map(|v| json!({ "value": v })).collect();
+            let mut update = json!({"sessionUpdate":"config_option_update", "configOptions":[
+                {"id":"model","category":"model","currentValue":model},
+                {"id":"thinking","category":"thought_level","currentValue":current,
+                    "options":options},
+            ]});
+            assert!(Shape::default().update(&mut update));
+            let select = &update["configOptions"][1];
+            let offered: Vec<String> = select["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["value"].as_str().map(str::to_owned))
+                .collect();
+            (offered, select["currentValue"].as_str().map(str::to_owned))
+        };
+        assert_eq!(
+            shaped("kimi-code/k3", &["low", "high", "max", "on"], "on"),
+            (vec!["low".into(), "high".into(), "max".into()], None)
+        );
+        assert_eq!(
+            shaped("kimi-code/k3", &["low", "high", "max", "on"], "high").1,
+            Some("high".into())
+        );
+        assert_eq!(
+            shaped(
+                "kimi-code/kimi-for-coding-highspeed",
+                &["off", "max", "on"],
+                "max"
+            ),
+            (vec!["on".into()], None)
+        );
+        assert_eq!(
+            shaped("external", &["off", "on"], "off"),
+            (vec!["off".into(), "on".into()], Some("off".into()))
+        );
+        assert_eq!(
+            shaped("external", &["low", "on"], "low"),
+            (vec!["on".into()], None)
+        );
     }
 }

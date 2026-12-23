@@ -905,9 +905,13 @@ pub(super) fn map_tool_call(
     )
     .or_else(|| content_text(&call));
 
-    mapper.close_assistant(sink);
-    mapper.close_reasoning(sink);
-    mapper.close_plan(sink);
+    let aside = update["_meta"][acp_meta_tools::ASIDE_META] == true
+        && mapper.open_tools.contains_key(tool_call_id);
+    if !aside {
+        mapper.close_assistant(sink);
+        mapper.close_reasoning(sink);
+        mapper.close_plan(sink);
+    }
     let done = status != "running";
     if done {
         mapper.close_child(tool_call_id, sink, status == "error");

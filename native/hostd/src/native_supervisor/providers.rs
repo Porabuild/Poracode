@@ -27,8 +27,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_supervisor::acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
-    DroppedSessionCheck, EnvVariable, HttpHeader, InitializeResponse, McpServer, PromptResponse,
-    RpcError, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    DroppedSessionCheck, EnvVariable, Extension, HttpHeader, InitializeResponse, McpServer,
+    PromptResponse, RpcError, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
 use poracode_supervisor::antigravity_client::{
@@ -74,7 +74,9 @@ mod acp_profiles;
 mod acp_selection;
 mod antigravity_acp;
 mod antigravity_acp_shape;
+mod antigravity_background;
 mod antigravity_reader;
+mod antigravity_task_reports;
 mod antigravity_turn_hold;
 mod bypass_relaunch;
 #[path = "codex_bundled_sidecars.rs"]
@@ -128,11 +130,13 @@ mod codex_sub_agents;
 mod codex_terminals;
 mod codex_voice;
 mod deepseek;
+mod deepseek_acp_shape;
 mod deepseek_model_providers;
 mod devin;
 mod devin_acp_shape;
 mod devin_profile;
 mod devin_steering;
+mod devin_view;
 mod fx_account;
 mod gemini_account;
 mod gemini_import;
@@ -172,6 +176,7 @@ mod pi_extensions;
 mod pipe_io;
 pub(crate) mod profile_launch;
 mod qwen_acp_shape;
+mod qwen_acp_tasks;
 mod request_broker;
 mod sdk_runtime;
 pub(crate) mod session_import;

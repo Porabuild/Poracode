@@ -15,6 +15,8 @@ pub(super) struct HostAcpHandler {
     pub(super) normalize_call: Option<fn(&mut Value)>,
     /// Shared with the update handlers, which show it each update.
     pub(super) reply_watch: Option<SharedReplyWatch>,
+    /// The provider's reading of messages outside the protocol.
+    pub(super) extension: Option<Box<dyn acp_profiles::ExtensionReader>>,
 }
 
 pub(super) type SharedReplyWatch = Arc<Mutex<Box<dyn acp_profiles::ReplyWatch>>>;
@@ -97,6 +99,22 @@ impl AcpClientHandler for HostAcpHandler {
             }));
         }
         Ok(json!({ "outcome": { "outcome": "cancelled" } }))
+    }
+
+    fn extension_notification(&mut self, method: &str, params: &Value) -> Extension {
+        self.extension
+            .as_mut()
+            .map_or_else(Extension::default, |reader| {
+                reader.notification(method, params)
+            })
+    }
+
+    fn extension_response(&mut self, method: &str, outcome: Result<Value, String>) -> Extension {
+        self.extension
+            .as_mut()
+            .map_or_else(Extension::default, |reader| {
+                reader.response(method, outcome)
+            })
     }
 
     fn elicitation(&mut self, params: Value) -> Result<Value, RpcError> {
@@ -381,6 +399,7 @@ fn disabled_client_services_reject_even_unadvertised_calls() -> Result<(), Strin
         normalize_request: None,
         normalize_call: None,
         reply_watch: None,
+        extension: None,
     };
     assert!(!handler.defer_reply(&json!(1), "terminal/wait_for_exit", &Value::Null));
     for result in [
@@ -458,6 +477,13 @@ pub(super) fn acp_select_value(options: Option<&Value>, desired: &str) -> Option
 }
 
 impl<R: Read, W: Write> AcpBackend<R, W> {
+    /// Antigravity and Grok have their own handshakes and no such extensions.
+    pub(super) fn set_initialize_meta(&mut self, meta: Value) {
+        if let Self::Generic(client) = self {
+            client.set_initialize_meta(meta);
+        }
+    }
+
     pub(super) fn initialize_with_capabilities(
         &mut self,
         client_name: &str,
@@ -993,7 +1019,13 @@ fn open_acp_process(
         normalize_call: acp_profiles::tool_call_normalizer(provider),
         agent_dirs: acp_profiles::home_dirs(provider),
         reply_watch: None,
+        extension: None,
     };
+    let extension_shape = acp_profiles::extensions(provider).map(|extensions| {
+        handler.extension = Some(extensions.reader);
+        backend.set_initialize_meta(extensions.initialize_meta);
+        extensions.shape
+    });
 
     let init = backend
         .initialize_with_capabilities(
@@ -1065,7 +1097,7 @@ fn open_acp_process(
         acp_profiles::tool_call_normalizer(provider),
     );
     activity.reader = acp_profiles::update_reader(provider);
-    activity.shape = acp_profiles::update_shape(provider, config);
+    activity.shape = extension_shape.or_else(|| acp_profiles::update_shape(provider, config));
     activity.only_session =
         (!acp_profiles::reads_child_sessions(provider)).then(|| acp_session_id.clone());
     activity.publish_controls(sink.as_ref(), acp_options.as_ref());

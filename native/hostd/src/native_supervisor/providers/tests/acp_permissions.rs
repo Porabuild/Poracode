@@ -59,6 +59,7 @@ impl Session {
             normalize_request: None,
             normalize_call: acp_profiles::tool_call_normalizer(provider),
             reply_watch: None,
+            extension: None,
         };
         Self {
             _dir: dir,

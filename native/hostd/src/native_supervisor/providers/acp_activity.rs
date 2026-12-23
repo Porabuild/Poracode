@@ -250,6 +250,9 @@ impl SessionActivity {
             SessionUpdateKind::AgentMessageChunk(_) | SessionUpdateKind::AgentThoughtChunk(_)
                 if self.muted =>
             {
+                if let Some(reader) = &mut self.reader {
+                    reader.read_muted(update, view.mapper, view.sink);
+                }
                 return;
             }
             SessionUpdateKind::ToolCall { tool_call_id }

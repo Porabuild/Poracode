@@ -563,6 +563,16 @@ pub trait AcpClientHandler {
         false
     }
 
+    /// A notification outside the protocol.
+    fn extension_notification(&mut self, _method: &str, _params: &Value) -> Extension {
+        Extension::default()
+    }
+
+    /// The answer to a request an [`Extension`] asked for.
+    fn extension_response(&mut self, _method: &str, _outcome: Result<Value, String>) -> Extension {
+        Extension::default()
+    }
+
     /// Reply to a `terminal/kill` request.
     fn terminal_kill(&mut self, _params: Value) -> Result<Value, RpcError> {
         Err(RpcError::method_not_found("terminal/kill"))
@@ -578,6 +588,17 @@ pub trait AcpClientHandler {
     fn elicitation(&mut self, _params: Value) -> Result<Value, RpcError> {
         Ok(json!({ "action": "decline" }))
     }
+}
+
+/// What a handler makes of a vendor message: session updates to show, and a
+/// request of its own to send.
+#[derive(Debug, Default)]
+pub struct Extension {
+    /// `session/update` parameters.
+    pub updates: Vec<Value>,
+    /// A method and its parameters, answered through
+    /// [`AcpClientHandler::extension_response`].
+    pub request: Option<(String, Value)>,
 }
 
 /// An [`AcpClientHandler`] that supports no client-side methods.
@@ -613,6 +634,9 @@ pub struct AcpClient<R, W> {
     /// Prompts whose wait ended before their answer.
     unanswered: HashSet<String>,
     late_reply: bool,
+    /// Extension requests waiting for their answer: id to method.
+    asked: HashMap<String, String>,
+    initialize_meta: Option<Value>,
 }
 
 impl<R: Read, W: Write> AcpClient<R, W> {
@@ -629,6 +653,8 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             config_options_shape: None,
             unanswered: HashSet::new(),
             late_reply: false,
+            asked: HashMap::new(),
+            initialize_meta: None,
         }
     }
 
@@ -638,6 +664,12 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     /// The writer side, for tests and diagnostics.
+    /// Send `meta` as the `_meta` of `initialize`, for an agent that turns
+    /// its own extensions on there.
+    pub fn set_initialize_meta(&mut self, meta: Value) {
+        self.initialize_meta = Some(meta);
+    }
+
     /// Recognize errors of an agent that drops live sessions.
     pub fn set_dropped_session_check(&mut self, check: DroppedSessionCheck) {
         self.dropped_check = Some(check);
@@ -692,7 +724,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         client_info: &ClientInfo,
         capabilities: AcpClientCapabilities,
     ) -> Result<InitializeResponse, AcpClientError> {
-        let params = json!({
+        let mut params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {
                 "fs": {
@@ -704,6 +736,9 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             },
             "clientInfo": client_info
         });
+        if let Some(meta) = &self.initialize_meta {
+            params["_meta"] = meta.clone();
+        }
         let result = self.request("initialize", params)?;
         let response: InitializeResponse = serde_json::from_value(result).map_err(|error| {
             AcpClientError::InvalidMessage(format!("invalid ACP initialize response: {error}"))
@@ -1222,6 +1257,10 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                 let mut update = parse_session_update(params)?;
                 self.shape_config_options(&mut update.payload);
                 on_update(&update);
+            } else {
+                let params = object.get("params").unwrap_or(&Value::Null);
+                let made = handler.extension_notification(method_name, params);
+                self.run_extension(made, on_update)?;
             }
             return Ok(None);
         }
@@ -1233,7 +1272,37 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             Some(error) => Err(parse_rpc_error(error).to_string()),
             None => Ok(object.get("result").cloned().unwrap_or(Value::Null)),
         };
+        if let Some(method) = self.asked.remove(&response_id.to_string()) {
+            let made = handler.extension_response(&method, outcome);
+            self.run_extension(made, on_update)?;
+            return Ok(None);
+        }
         Ok(Some((response_id.clone(), outcome)))
+    }
+
+    fn run_extension(
+        &mut self,
+        made: Extension,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+    ) -> Result<(), AcpClientError> {
+        for params in &made.updates {
+            on_update(&parse_session_update(params)?);
+        }
+        let Some((method, params)) = made.request else {
+            return Ok(());
+        };
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
+            AcpClientError::InvalidMessage("JSON-RPC request id overflow".to_owned())
+        })?;
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))?;
+        self.asked.insert(json!(id).to_string(), method);
+        Ok(())
     }
 
     fn read_message(&mut self) -> Result<Value, AcpClientError> {

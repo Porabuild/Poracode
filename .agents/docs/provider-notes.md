@@ -102,8 +102,8 @@ deleted adapter. The Rust host shows a launch as a sub-agent row and, while
 exactly one such row is open, nests under it the calls whose id names another
 conversation (`providers/antigravity_reader.rs`). The row stays open until the
 turn ends. Gap: the Rust host reads no sub-agent transcripts, so it shows no
-reports, does not attribute calls between parallel sub-agents and cannot keep a
-row open across turns. The wire carries the launch
+sub-agent reports, does not attribute calls between parallel sub-agents and
+cannot keep a sub-agent row open across turns. The wire carries the launch
 as a `tool_call` titled `Running invoke_subagent` (1.4.1–1.5.2, empty `rawInput`)
 or `Run invoke_subagent` (1.5.18+, carrying either a `Subagents` array or a flat
 single-subagent `{ Prompt, Role, TypeName }` spec), closes it within
@@ -128,10 +128,14 @@ quiet once the turn completed - late reports genuinely land after `end_turn`,
 so the wait is bounded, not zero.
 
 **Background-task reports.** 1.5.2 reports a finished task to the planner as a
-`<SYSTEM_MESSAGE>` beginning `Task id "<id>/task-N" finished with result:`; the
-`# Background Task Update` prose that `antigravity/acpTaskNotifications.ts`
-parses did not appear in 39 real 1.5.2 sessions, so that parser and the
-`WaitMsBeforeAsync` launch marker are inert there (not yet reworked).
+`<SYSTEM_MESSAGE>` beginning `Task id "<id>/task-N" finished with result:`.
+`providers/antigravity_task_reports.rs` reads that form and the older
+`<task_notification>`, `<received_message>`, `# Background Task Update` and
+`**Background task ...**` forms out of reply text, across chunk boundaries.
+`providers/antigravity_background.rs` keeps a command row open after a launch
+receipt and ends it from the report; a report for a task with no row (a
+restarted host, whose rows are gone) gets a row of its own. Reports still count
+after a Stop. The background-task dock and schedule timers are not ported.
 
 **Settings.** Over ACP the server exposes exactly three session config options
 (`model`, `thought_level`, `mode`), which the composer renders dynamically. It
@@ -305,10 +309,13 @@ the sidecar. The SDK-only-install default is also missing.
 ## Devin
 
 `providers/devin_acp_shape.rs` reads the `cognition.ai` goal and sub-agent
-fields and normalizes the tool rows described below. Devin's worker reads only
-while a prompt runs and rows close with their turn, so a background sub-agent
-that reports later has no card left to fill. Gap: the parallel-launch hold,
-message splitting and `goalPauseInterruptsTurn` described below are not ported.
+fields and normalizes the tool rows described below. Devin sends sub-agent
+metadata and streaming message ids only to a client that advertises
+`cognition.ai/subagentSupport`, `partialContent` and `messageGrouping`, so
+`DevinClient::initialize` does. A bound background launch keeps its row past the
+turn, and the worker also reads between prompts (`providers/devin_view.rs`), so
+a later report fills that row; lead text that arrives then opens a turn of its
+own. Pausing a goal interrupts the turn in `sessions/input.rs`.
 
 - Exec input streams after the call opens, and commands run in Poracode-hosted
   terminals without content references; the adapter declares
@@ -460,6 +467,26 @@ The client-filesystem capability also stays disabled: the 2.5.3 client-read path
 still forwards non-ENOENT errors to native plan-file handling. The stdio MCP
 relay remains provider-declared and retries only the exact legacy rejection;
 2.5.3's Windows stdio-script fix does not change that compatibility contract.
+
+Gap: a detached `Agent` task ends without any ACP update; its state is only in
+Kimi's task files and wire journal. The Rust host does not read them, so the row
+of a background sub-agent is never completed.
+
+## Qwen Code
+
+Qwen reports the end of a background sub-agent or shell outside `session/update`.
+`providers/qwen_acp_tasks.rs` asks for its `activeWorkHeartbeat`, reads
+`_qwencode/end_turn` and `qwen/notify/channel/active-work`, and then asks
+`qwen/status/session/tasks` which tasks ended; `providers/qwen_acp_shape.rs`
+takes the report text from the reply. Gap: sub-agent progress, the goal pause
+when the last background task completes, and nesting the report under its row
+are not ported.
+
+## DeepSeek Harness
+
+The harness forwards each tool call as its bare name with `kind: "other"`, and
+its goal only in the goal tools' results. `providers/deepseek_acp_shape.rs` adds
+the kind, title and file location and drives the goal card.
 
 ## Shared ACP agent processes
 

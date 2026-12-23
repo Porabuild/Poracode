@@ -16,6 +16,9 @@ pub(super) struct Shape {
     goal: Option<String>,
     /// The launching call of each background task.
     tasks: HashMap<String, String>,
+    /// A task whose messages are arriving, and what it said to the user. The
+    /// empty chunk that follows them ends it.
+    reporting: Option<(String, Option<String>)>,
 }
 
 /// The id a launch names its background task by; Qwen 0.21 renamed the field.
@@ -95,6 +98,7 @@ impl Shape {
         }
         self.paused_goal(update);
         self.finished_task(update);
+        self.report_end(update);
         if let Some(parent) = update["_meta"]["parentToolCallId"].as_str() {
             let parent = parent.to_owned();
             update["_meta"][PARENT_CALL_META] = json!(parent);
@@ -128,6 +132,10 @@ impl Shape {
     /// the call that launched it.
     fn finished_task(&mut self, update: &mut Value) {
         let task = &update["_meta"]["backgroundTask"];
+        let said = (update["_meta"]["source"] == "background_notification_response")
+            .then(|| update["content"]["text"].as_str())
+            .flatten()
+            .filter(|text| !text.is_empty());
         let status = match task["status"]
             .as_str()
             .map(str::to_ascii_lowercase)
@@ -135,22 +143,75 @@ impl Shape {
         {
             Some("completed" | "paused") => "completed",
             Some("failed" | "cancelled" | "canceled") => "failed",
-            _ => return,
+            _ => {
+                // Still to be ended, by the boundary after its messages.
+                if let Some(task) = task["taskId"]
+                    .as_str()
+                    .filter(|task| self.tasks.contains_key(*task))
+                {
+                    let said = said.map(str::to_owned).or_else(|| {
+                        self.reporting
+                            .take()
+                            .filter(|(held, _)| held == task)
+                            .and_then(|(_, said)| said)
+                    });
+                    self.reporting = Some((task.to_owned(), said));
+                }
+                return;
+            }
         };
-        let Some(call) = task["taskId"]
-            .as_str()
-            .and_then(|task| self.tasks.remove(task))
-        else {
+        let Some(task) = task["taskId"].as_str() else {
+            return;
+        };
+        self.reporting.take_if(|(held, _)| held == task);
+        let Some(call) = self.tasks.remove(task) else {
             return;
         };
         let mut finish = json!({ "toolCallId": call, "status": status });
-        if update["_meta"]["source"] == "background_notification_response"
-            && let Some(reply) = update["content"]["text"].as_str()
-            && !reply.is_empty()
-        {
+        if let Some(reply) = said {
             finish["rawOutput"] = json!(reply);
         }
         update["_meta"][FINISH_CALL_META] = finish;
+    }
+
+    /// An empty chunk closes the messages of a task that reported no status.
+    fn report_end(&mut self, update: &mut Value) {
+        let boundary = update["sessionUpdate"] == "agent_message_chunk"
+            && update["content"]["text"] == ""
+            && update["_meta"]["backgroundTask"].is_null();
+        if !boundary {
+            return;
+        }
+        let Some((task, said)) = self.reporting.take() else {
+            return;
+        };
+        let Some(call) = self.tasks.remove(&task) else {
+            return;
+        };
+        let mut finish = json!({ "toolCallId": call, "status": "completed" });
+        if let Some(reply) = said {
+            finish["rawOutput"] = json!(reply);
+        }
+        update["_meta"][FINISH_CALL_META] = finish;
+    }
+
+    pub(super) fn has_tasks(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    /// The call a task listed by the agent runs under.
+    pub(super) fn task_call(&self, task: &str, tool_use: Option<&str>) -> Option<String> {
+        self.tasks.get(task).cloned().or_else(|| {
+            tool_use
+                .filter(|call| self.agents.contains_key(*call))
+                .map(str::to_owned)
+        })
+    }
+
+    /// Stops waiting for a task that is being ended.
+    pub(super) fn forget_task(&mut self, task: &str) {
+        self.tasks.remove(task);
+        self.reporting.take_if(|(held, _)| held == task);
     }
 
     fn agent_call(&mut self, update: &mut Value) {

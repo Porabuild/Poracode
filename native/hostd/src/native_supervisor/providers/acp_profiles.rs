@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use poracode_supervisor::acp_client::{DroppedSessionCheck, SessionUpdate};
+use poracode_supervisor::acp_client::{DroppedSessionCheck, Extension, SessionUpdate};
+use serde_json::Value;
 
 use super::ProviderEventSink;
 use super::acp_config_options::FastBinding;
@@ -199,6 +200,27 @@ pub(super) fn misreports_first_model(provider_id: &str) -> bool {
     provider_id == "copilot"
 }
 
+/// Reads an agent's messages outside the protocol.
+pub(super) trait ExtensionReader: Send {
+    fn notification(&mut self, method: &str, params: &Value) -> Extension;
+    fn response(&mut self, method: &str, outcome: Result<Value, String>) -> Extension;
+}
+
+/// What an agent with messages of its own needs: the `_meta` of `initialize`
+/// that turns them on, their reader, and the update shape that shares its state.
+pub(super) struct Extensions {
+    pub(super) initialize_meta: Value,
+    pub(super) reader: Box<dyn ExtensionReader>,
+    pub(super) shape: UpdateShape,
+}
+
+pub(super) fn extensions(provider_id: &str) -> Option<Extensions> {
+    match provider_id {
+        "qwen" => Some(super::qwen_acp_tasks::extensions()),
+        _ => None,
+    }
+}
+
 /// Rewrites the session's updates before anything reads them; `false` drops
 /// one.
 pub(super) type UpdateShape =
@@ -209,6 +231,10 @@ pub(super) fn update_shape(
     config: &super::ProviderSessionConfig,
 ) -> Option<UpdateShape> {
     match provider_id {
+        "deepseek" => Some(Box::new(|update| {
+            super::deepseek_acp_shape::describe(&mut update.payload);
+            true
+        })),
         "gemini" => {
             let plans = super::gemini_acp_shape::PlanFiles::of(config);
             let mut shape = super::gemini_acp_shape::Shape::new(plans);
@@ -231,10 +257,6 @@ pub(super) fn update_shape(
         }
         "kimi" => {
             let mut shape = super::kimi_acp::Shape::default();
-            Some(Box::new(move |update| shape.update(&mut update.payload)))
-        }
-        "qwen" => {
-            let mut shape = super::qwen_acp_shape::Shape::default();
             Some(Box::new(move |update| shape.update(&mut update.payload)))
         }
         "grok" => {
@@ -370,6 +392,15 @@ pub(super) trait UpdateReader: Send {
     ) {
     }
 
+    /// Text of a stopped turn, which is not shown.
+    fn read_muted(
+        &mut self,
+        _update: &SessionUpdate,
+        _mapper: &mut CanonicalTurnMapper,
+        _sink: &dyn ProviderEventSink,
+    ) {
+    }
+
     /// A turn is about to complete.
     fn turn_ended(&mut self, _mapper: &mut CanonicalTurnMapper, _sink: &dyn ProviderEventSink) {}
 }
@@ -378,6 +409,7 @@ pub(super) trait UpdateReader: Send {
 pub(super) fn update_reader(manifest_id: &str) -> Option<Box<dyn UpdateReader>> {
     match manifest_id {
         "commandcode" => Some(Box::new(super::commandcode_acp::SubAgentSteps::default())),
+        "deepseek" => Some(Box::new(super::deepseek_acp_shape::Goals::default())),
         "antigravity" => Some(Box::new(super::antigravity_reader::Reader::default())),
         "fx" => Some(Box::new(super::fx_acp_shape::Messages::default())),
         "qoder" => Some(Box::new(super::qoder_acp::Goals::default())),

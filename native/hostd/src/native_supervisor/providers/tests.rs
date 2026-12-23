@@ -2368,13 +2368,16 @@ mod acp_sessions;
 mod acp_terminals;
 mod acp_tool_calls;
 mod acp_turn_hold;
+mod antigravity_reports;
 mod codex_app_server;
 mod commandcode_steps;
+mod devin_background;
 mod fx_acp;
 mod gemini_env;
 mod muse_msp;
 mod opencode_transcript;
 mod pi_session;
+mod qwen_task_ends;
 
 #[cfg(unix)]
 mod turns;

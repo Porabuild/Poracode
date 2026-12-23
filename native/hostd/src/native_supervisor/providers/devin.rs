@@ -197,6 +197,7 @@ pub(super) fn open_devin_session(
         normalize_request: None,
         normalize_call: None,
         reply_watch: None,
+        extension: None,
     }));
     let init = client
         .initialize(&config.client_name, &config.client_version)
@@ -272,6 +273,18 @@ pub(super) fn open_devin_session(
         Arc::clone(&cancel_requested),
     );
     let worker_cancelled = Arc::clone(&cancel_requested);
+    let worker_broker = Arc::clone(&broker);
+    let pipe_core = Arc::clone(&writer_for_handle.core);
+    let pipe_pending = install_pipe_wake(&pipe_core, tx.clone());
+    let pipe_tx = tx.clone();
+    let mut view = devin_view::DevinView::new(
+        &session.session_id,
+        mapper,
+        Arc::clone(&sink),
+        terminals,
+        Arc::clone(&dispatch_gate),
+        Arc::clone(&cancel_requested),
+    );
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
     let worker_sid = session.session_id.clone();
@@ -305,8 +318,26 @@ pub(super) fn open_devin_session(
         .name(format!("provider-devin-{}", config.thread_id))
         .spawn(move || {
             let mut exit_reason: Option<String> = None;
-            let mut shape = devin_acp_shape::Shape::default();
-            while let Ok(cmd) = rx.recv() {
+            loop {
+                if client.has_buffered_input() || pipe_has_data(&pipe_core) {
+                    wake_pipe_worker(&pipe_tx, &pipe_pending);
+                }
+                let cmd = match view.activity.quiet_at {
+                    Some(at) => {
+                        match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                            Ok(cmd) => cmd,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                view.quiet();
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    None => match rx.recv() {
+                        Ok(cmd) => cmd,
+                        Err(_) => break,
+                    },
+                };
                 match cmd {
                     WorkerCommand::Prompt {
                         turn_id,
@@ -315,8 +346,21 @@ pub(super) fn open_devin_session(
                         turn_config,
                         ..
                     } => {
-                        shape.turn_started();
-                        mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        // What the agent already said belongs before this turn.
+                        for _ in 0..1024 {
+                            if !(client.has_buffered_input() || pipe_has_data(&pipe_core)) {
+                                break;
+                            }
+                            // A lost agent is reported by the prompt below.
+                            if !matches!(view.pump(&mut client), Ok(true)) {
+                                break;
+                            }
+                        }
+                        view.end_self_started("completed");
+                        view.activity.muted = false;
+                        view.shape.turn_started();
+                        view.mapper
+                            .emit_turn_started(worker_sink.as_ref(), &turn_id);
                         if let Some(turn_config) = turn_config.as_deref()
                             && let Err(err) = configure_devin_session(
                                 &mut client,
@@ -331,15 +375,11 @@ pub(super) fn open_devin_session(
                             )
                         {
                             if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    "cancelled",
-                                );
+                                view.complete_turn(&turn_id, "cancelled");
                                 continue;
                             }
-                            mapper.emit_error(worker_sink.as_ref(), &err);
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
+                            view.mapper.emit_error(worker_sink.as_ref(), &err);
+                            view.complete_turn(&turn_id, "failed");
                             continue;
                         }
                         if let Some(selected) =
@@ -359,39 +399,21 @@ pub(super) fn open_devin_session(
                         let mut gate = lock_unpoisoned(&worker_gate);
                         if !gate.begin(&turn_id, &worker_cancelled) {
                             drop(gate);
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
+                            view.complete_turn(&turn_id, "cancelled");
+                            continue;
+                        }
+                        // A Stop left permission requests refused.
+                        if !worker_broker.resume() {
+                            gate.running = None;
+                            drop(gate);
+                            view.complete_turn(&turn_id, "cancelled");
                             continue;
                         }
                         let mut dispatch = Some(gate);
                         let mut saw_error = false;
-                        let mut on_event = |event: &DevinEvent| match event {
-                            DevinEvent::Error(err) => {
-                                saw_error = true;
-                                mapper.emit_error(worker_sink.as_ref(), &err.message);
-                            }
-                            DevinEvent::SessionUpdate { kind, raw } if kind == "usage_update" => {
-                                if let Some(event) = acp_usage::context(&worker_thread_id, raw) {
-                                    worker_sink.on_runtime_event(event);
-                                }
-                            }
-                            DevinEvent::TextDelta { .. }
-                            | DevinEvent::ReasoningDelta { .. }
-                            | DevinEvent::ToolCall(_)
-                            | DevinEvent::SessionUpdate { .. } => {
-                                if let Some(update) =
-                                    transcript_update(&mut shape, &worker_sid, event)
-                                {
-                                    map_acp_session_update(
-                                        &update,
-                                        &mut mapper,
-                                        worker_sink.as_ref(),
-                                        &terminals,
-                                    );
-                                }
-                            }
-                            DevinEvent::TurnCompleted(_)
-                            | DevinEvent::ServerRequest { .. }
-                            | DevinEvent::Notification { .. } => {}
+                        let mut on_event = |event: &DevinEvent| {
+                            saw_error |= matches!(event, DevinEvent::Error(_));
+                            view.show(event);
                         };
                         let result = client.send_prompt_content(
                             &worker_sid,
@@ -457,17 +479,14 @@ pub(super) fn open_devin_session(
                                         }
                                     }
                                 };
-                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                                view.complete_turn(&turn_id, state);
                             }
                             Err(err) => {
                                 if !saw_error {
-                                    mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                    view.mapper
+                                        .emit_error(worker_sink.as_ref(), &err.to_string());
                                 }
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    "failed",
-                                );
+                                view.complete_turn(&turn_id, "failed");
                                 if matches!(err, DevinClientError::Io(_) | DevinClientError::Closed)
                                 {
                                     exit_reason = Some(err.to_string());
@@ -479,13 +498,39 @@ pub(super) fn open_devin_session(
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("Devin rollback is unsupported.".to_owned()));
                     }
-                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::PipeReady => {
+                        pipe_pending.store(false, Ordering::Release);
+                        if worker_cancelled.load(Ordering::Acquire)
+                            && lock_unpoisoned(&worker_gate).self_started.is_some()
+                        {
+                            view.end_self_started("cancelled");
+                        }
+                        if !client.has_buffered_input() && !pipe_has_data(&pipe_core) {
+                            continue;
+                        }
+                        match view.pump(&mut client) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                exit_reason = Some(DevinClientError::Closed.to_string());
+                                break;
+                            }
+                            Err(error @ DevinClientError::Io(_)) => {
+                                exit_reason = Some(error.to_string());
+                                break;
+                            }
+                            // One bad message does not end the session.
+                            Err(error) => {
+                                eprintln!("[devin] ignored a message between turns: {error}")
+                            }
+                        }
+                    }
                     WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => {
                         let _ = client.close_session(&worker_sid);
                         break;
                     }
                 }
             }
+            view.close();
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),
@@ -539,7 +584,7 @@ pub(super) fn open_devin_session(
 }
 
 /// What one event shows in the chat, with Devin's own fields read.
-fn transcript_update(
+pub(super) fn transcript_update(
     shape: &mut devin_acp_shape::Shape,
     session_id: &str,
     event: &DevinEvent,
@@ -801,6 +846,7 @@ mod tests {
             normalize_request: None,
             normalize_call: None,
             reply_watch: None,
+            extension: None,
         });
         let request = json!({
             "toolCall": {"toolCallId":"call", "title":"Run tests", "kind":"execute"},
