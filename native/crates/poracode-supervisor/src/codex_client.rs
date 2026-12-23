@@ -20,6 +20,7 @@ use std::io::{self, BufReader, Read, Write};
 /// Maximum size of a JSONL frame on the provider transport.
 pub const MAX_IDLE_JSON_LINE_BYTES: usize = crate::json_lines::MAX_JSON_LINE_BYTES;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -578,6 +579,8 @@ pub enum CodexClientError {
     },
     /// The stream ended before the response arrived.
     Closed,
+    /// The app-server did not answer this method in time.
+    TimedOut(String),
 }
 
 impl CodexClientError {
@@ -607,6 +610,12 @@ impl fmt::Display for CodexClientError {
                 write!(f, "app-server JSON-RPC error {code}: {message}")
             }
             Self::Closed => write!(f, "app-server closed the Codex stream"),
+            Self::TimedOut(method) => {
+                write!(
+                    f,
+                    "Timed out waiting for Codex app-server response to {method}."
+                )
+            }
         }
     }
 }
@@ -732,6 +741,26 @@ pub struct CodexClient<R, W> {
     next_id: u64,
     pending_notifications: VecDeque<CodexNotification>,
     oob_waiters: crate::json_lines::OobResponseWaiters,
+    read_deadline: Option<ReadDeadline<R>>,
+    /// While a request is deadlined, the deadline to put back afterwards.
+    armed: Option<Option<Instant>>,
+    /// Requests given up on, whose replies may still arrive.
+    abandoned: HashSet<u64>,
+}
+
+/// Sets the reader's deadline and returns the one it replaced.
+pub type ReadDeadline<R> = fn(&mut R, Option<Instant>) -> Option<Instant>;
+
+/// How long the app-server may take to answer a request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// A cold resume restores model context and starts MCP servers.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn request_timeout(method: &str) -> Duration {
+    match method {
+        "thread/resume" => RESUME_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    }
 }
 
 impl<R: Read, W: Write> CodexClient<R, W> {
@@ -743,7 +772,55 @@ impl<R: Read, W: Write> CodexClient<R, W> {
             next_id: 1,
             pending_notifications: VecDeque::new(),
             oob_waiters: Arc::new(Mutex::new(HashMap::new())),
+            read_deadline: None,
+            armed: None,
+            abandoned: HashSet::new(),
         }
+    }
+
+    /// Stop waiting for a request the app-server does not answer. Turns and
+    /// idle reads stay unbounded.
+    pub fn bound_requests(&mut self, set: ReadDeadline<R>) {
+        self.read_deadline = Some(set);
+    }
+
+    /// An earlier deadline the caller holds stays in force.
+    fn arm(&mut self, method: &str) {
+        let Some(set) = self.read_deadline else {
+            return;
+        };
+        let deadline = Instant::now() + request_timeout(method);
+        let previous = set(self.reader.get_mut(), Some(deadline));
+        if let Some(earlier) = previous.filter(|earlier| *earlier < deadline) {
+            set(self.reader.get_mut(), Some(earlier));
+        }
+        self.armed = Some(previous);
+    }
+
+    fn disarm(&mut self) {
+        if let (Some(set), Some(previous)) = (self.read_deadline, self.armed.take()) {
+            set(self.reader.get_mut(), previous);
+        }
+    }
+
+    /// Name the request a deadline cut short, and remember to drop its reply.
+    fn settle<T>(
+        &mut self,
+        id: u64,
+        method: &str,
+        result: Result<T, CodexClientError>,
+    ) -> Result<T, CodexClientError> {
+        match result {
+            Err(CodexClientError::Io(error)) if error.kind() == io::ErrorKind::TimedOut => {
+                self.abandoned.insert(id);
+                Err(CodexClientError::TimedOut(method.to_owned()))
+            }
+            other => other,
+        }
+    }
+
+    fn is_abandoned_reply(&mut self, id: &Value) -> bool {
+        id.as_u64().is_some_and(|id| self.abandoned.remove(&id))
     }
 
     /// Borrow the out-of-band response waiter map for async `turn/steer` delivery.
@@ -1019,6 +1096,29 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         let request_params = params.to_params()?;
         let request_id = self.reserve_id()?;
         self.send_request(request_id, "turn/start", request_params)?;
+        self.arm("turn/start");
+        let outcome = self.follow_turn(
+            params,
+            request_id,
+            on_notification,
+            handler,
+            on_started,
+            can_retarget,
+        );
+        self.disarm();
+        self.settle(request_id, "turn/start", outcome)
+    }
+
+    /// Read until the turn `request_id` asked for completes.
+    fn follow_turn(
+        &mut self,
+        params: &CodexTurnStartParams,
+        request_id: u64,
+        on_notification: &mut dyn FnMut(&CodexNotification),
+        handler: &mut dyn CodexServerRequestHandler,
+        on_started: &mut dyn FnMut(&str),
+        can_retarget: &mut dyn FnMut(&str, &str) -> bool,
+    ) -> Result<CodexTurnOutcome, CodexClientError> {
         let mut expected_turn_id: Option<String> = None;
         let mut completion: Option<CodexTurn> = None;
         let mut notified_turn_id = None;
@@ -1080,6 +1180,9 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     {
                         continue;
                     } else if id.as_u64() != Some(request_id) {
+                        if self.is_abandoned_reply(&id) {
+                            continue;
+                        }
                         let oob_outcome = outcome.map_err(|e| e.to_string());
                         if crate::json_lines::try_deliver_oob_response(
                             &self.oob_waiters,
@@ -1092,6 +1195,8 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                             "unexpected JSON-RPC response id {id}, expected {request_id}"
                         )));
                     } else {
+                        // The turn itself may run for as long as it needs.
+                        self.disarm();
                         let started = parse_turn_start_result(&outcome?)?;
                         if completion
                             .as_ref()
@@ -1219,11 +1324,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     return parse_notification(&method, &params).map(Some);
                 }
                 CodexMessage::Response { id, outcome } => {
-                    if crate::json_lines::try_deliver_oob_response(
-                        &self.oob_waiters,
-                        &id,
-                        outcome.map_err(|error| error.to_string()),
-                    ) {
+                    if self.is_abandoned_reply(&id)
+                        || crate::json_lines::try_deliver_oob_response(
+                            &self.oob_waiters,
+                            &id,
+                            outcome.map_err(|error| error.to_string()),
+                        )
+                    {
                         continue;
                     }
                     return Err(invalid(format!(
@@ -1268,11 +1375,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                 on_notification(&parse_notification(&method, &params)?);
             }
             CodexMessage::Response { id, outcome } => {
-                if !crate::json_lines::try_deliver_oob_response(
-                    &self.oob_waiters,
-                    &id,
-                    outcome.map_err(|error| error.to_string()),
-                ) {
+                if !self.is_abandoned_reply(&id)
+                    && !crate::json_lines::try_deliver_oob_response(
+                        &self.oob_waiters,
+                        &id,
+                        outcome.map_err(|error| error.to_string()),
+                    )
+                {
                     return Err(invalid(format!("unexpected JSON-RPC response id {id}")));
                 }
             }
@@ -1283,6 +1392,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexClientError> {
         let id = self.reserve_id()?;
         self.send_request(id, method, params)?;
+        self.arm(method);
+        let response = self.await_response(id, method);
+        self.disarm();
+        self.settle(id, method, response)
+    }
+
+    fn await_response(&mut self, id: u64, method: &str) -> Result<Value, CodexClientError> {
         let mut handler = NoopServerRequestHandler;
         loop {
             let message = self.read_message()?;
@@ -1313,6 +1429,9 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     outcome,
                 } => {
                     if response_id.as_u64() != Some(id) {
+                        if self.is_abandoned_reply(&response_id) {
+                            continue;
+                        }
                         if crate::json_lines::try_deliver_oob_response(
                             &self.oob_waiters,
                             &response_id,
@@ -1789,6 +1908,87 @@ pub fn serve_codex_transport() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// An app-server that says nothing more once its script runs out: a read
+    /// under a deadline times out, as the host's pipe does.
+    #[derive(Default)]
+    struct Stalling {
+        /// `None` is a wait that outlives the deadline.
+        script: VecDeque<Option<Value>>,
+        deadline: Option<Instant>,
+        /// The deadline in force at each message handed out, in seconds.
+        allowed: Vec<Option<u64>>,
+    }
+
+    impl Read for Stalling {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            match self.script.pop_front() {
+                Some(Some(message)) => {
+                    let line = format!("{message}\n");
+                    assert!(line.len() <= out.len());
+                    out[..line.len()].copy_from_slice(line.as_bytes());
+                    self.allowed.push(self.deadline.map(|deadline| {
+                        deadline
+                            .duration_since(Instant::now())
+                            .as_secs_f64()
+                            .round() as u64
+                    }));
+                    Ok(line.len())
+                }
+                _ if self.deadline.is_some() => Err(io::ErrorKind::TimedOut.into()),
+                _ => Ok(0),
+            }
+        }
+    }
+
+    fn stalling(script: Vec<Option<Value>>) -> CodexClient<Stalling, Vec<u8>> {
+        let server = Stalling {
+            script: script.into(),
+            ..Stalling::default()
+        };
+        let mut client = CodexClient::new(server, Vec::new());
+        client.bound_requests(|server, deadline| std::mem::replace(&mut server.deadline, deadline));
+        client
+    }
+
+    #[test]
+    fn a_request_left_unanswered_times_out_and_its_late_reply_is_dropped() {
+        let mut client = stalling(vec![
+            None,
+            Some(json!({"id":1, "result":{}})),
+            Some(json!({"id":2, "result":{}})),
+        ]);
+        let error = client.thread_unsubscribe("t1").expect_err("no reply");
+        assert_eq!(
+            error.to_string(),
+            "Timed out waiting for Codex app-server response to thread/unsubscribe."
+        );
+        assert_eq!(client.reader_mut().deadline, None);
+        client.thread_unsubscribe("t1").expect("the next request");
+    }
+
+    #[test]
+    fn a_resume_is_given_longer_and_a_started_turn_has_no_limit() {
+        let mut client = stalling(vec![Some(json!({"id":1, "result":{}}))]);
+        client.request("thread/resume", json!({})).expect("resumed");
+        assert_eq!(client.reader_mut().allowed, [Some(120)]);
+
+        let turn = |status| json!({"threadId":"t1", "turn":{"id":"u1", "status":status}});
+        let mut client = stalling(vec![
+            Some(json!({"id":1, "result":{"turn":{"id":"u1", "status":"inProgress"}}})),
+            Some(json!({"method":"turn/completed", "params":turn("completed")})),
+        ]);
+        client
+            .turn_start(&CodexTurnStartParams::text("t1", "hello"), &mut |_| {})
+            .expect("completed");
+        assert_eq!(client.reader_mut().allowed, [Some(30), None]);
+
+        let mut client = stalling(vec![None]);
+        let error = client
+            .turn_start(&CodexTurnStartParams::text("t1", "hello"), &mut |_| {})
+            .expect_err("never started");
+        assert!(matches!(error, CodexClientError::TimedOut(method) if method == "turn/start"));
+    }
 
     fn scripted(lines: &[Value]) -> CodexClient<Cursor<Vec<u8>>, Vec<u8>> {
         let mut input = Vec::new();
