@@ -11,6 +11,8 @@ type Reply = dyn Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send 
 struct FakeRuntime {
     calls: Mutex<Vec<(Place, Invocation)>>,
     reply: Box<Reply>,
+    env: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
 }
 
 impl ForgeRuntime for FakeRuntime {
@@ -23,11 +25,11 @@ impl ForgeRuntime for FakeRuntime {
     }
 
     fn environment(&self, _place: &Place) -> BTreeMap<String, String> {
-        BTreeMap::new()
+        self.env.clone()
     }
 
-    fn read_file(&self, _place: &Place, _path: &str) -> Result<Option<String>, String> {
-        Ok(None)
+    fn read_file(&self, _place: &Place, path: &str) -> Result<Option<String>, String> {
+        Ok(self.files.get(path).cloned())
     }
 }
 
@@ -50,10 +52,26 @@ fn fail(code: i32, stderr: &str) -> Result<ToolOutput, RunError> {
 fn fake(
     reply: impl Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send + Sync + 'static,
 ) -> (ForgeService, Arc<FakeRuntime>, tempfile::TempDir) {
+    fake_machine(&[], &[], reply)
+}
+
+/// A machine with these environment variables and files.
+fn fake_machine(
+    env: &[(&str, &str)],
+    files: &[(&str, &str)],
+    reply: impl Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send + Sync + 'static,
+) -> (ForgeService, Arc<FakeRuntime>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
+    let pairs = |list: &[(&str, &str)]| {
+        list.iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    };
     let runtime = Arc::new(FakeRuntime {
         calls: Mutex::new(Vec::new()),
         reply: Box::new(reply),
+        env: pairs(env),
+        files: pairs(files),
     });
     let service = ForgeService::with_runtime(
         dir.path().to_path_buf(),
@@ -1353,5 +1371,7 @@ fn restack_rejects_cross_repository_pr() {
     assert!(err.contains("fork"), "{err}");
 }
 
+/// Which forge a self-hosted remote is.
+mod logins;
 /// Replies as clients receive them, checked against the wire schemas.
 mod wire;

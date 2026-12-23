@@ -32,8 +32,11 @@ mod credentials;
 mod gh;
 mod github;
 mod http;
+mod logins;
 mod mappers;
 mod metadata;
+#[cfg(test)]
+pub(in crate::native_supervisor) mod mock_http;
 mod pulls;
 mod remote;
 mod rest;
@@ -48,6 +51,7 @@ mod util;
 use accounts::*;
 pub use capabilities::ForgeKind;
 use gh::*;
+use logins::HostLogin;
 use mappers::*;
 pub use remote::*;
 pub(in crate::native_supervisor) use runtime::*;
@@ -429,29 +433,54 @@ impl ForgeService {
             .clone();
 
         let requested = requested_account(params)?;
-        if let Some(account) = &requested {
+        // A public host names its forge; only others depend on what is configured.
+        let unknown = known_forge(&selected.host).is_none();
+        let logins = if unknown {
+            self.host_logins(&place)?
+        } else {
+            Vec::new()
+        };
+        let mut matching: Vec<&HostLogin> = logins
+            .iter()
+            .filter(|login| login.serves(&selected))
+            .collect();
+        // The longest base path names the deployment.
+        matching.sort_by_key(|login| std::cmp::Reverse(login.host.len()));
+
+        let requested_host = requested
+            .as_ref()
+            .map(|account| normalize_forge_host(&account.host))
+            .transpose()?;
+        if let (Some(account), Some(wanted)) = (&requested, &requested_host) {
             // An unknown SSH host can be an alias of the account's.
-            let may_be_alias = known_forge(&selected.host).is_none()
+            let may_be_alias = unknown
                 && remote_output
                     .lines()
                     .filter_map(parse_git_remote_fetch_line)
                     .any(|(name, url)| name == selected.remote && is_ssh_remote(&url));
-            if !may_be_alias && !selected.is_on(&normalize_forge_host(&account.host)?) {
+            let configured = matching
+                .iter()
+                .any(|login| &login.host == wanted && login.forge.as_str() == account.forge);
+            if !may_be_alias && !selected.is_on(wanted) && !configured {
                 return Err(HOST_MISMATCH.to_owned());
             }
         }
 
-        let host = if let Some(acc) = &requested {
-            normalize_forge_host(&acc.host)?
-        } else {
-            selected.host.clone()
-        };
+        let login = matching.first();
+        let host = requested_host
+            .clone()
+            .or_else(|| login.map(|login| login.host.clone()))
+            .unwrap_or_else(|| selected.host.clone());
 
-        let forge = requested
-            .as_ref()
-            .and_then(|acc| ForgeKind::from_str_opt(&acc.forge))
-            .or_else(|| known_forge(&host))
-            .unwrap_or(ForgeKind::GitHub);
+        let forge = match &requested {
+            Some(account) => ForgeKind::from_str_opt(&account.forge),
+            None => login.map(|login| login.forge),
+        }
+        .or_else(|| known_forge(&host))
+        .unwrap_or(ForgeKind::GitHub);
+        if requested.is_some() && known_forge(&host).is_some_and(|known| known != forge) {
+            return Err(HOST_MISMATCH.to_owned());
+        }
 
         let subpath = Url::parse(&host)
             .ok()
@@ -490,7 +519,13 @@ impl ForgeService {
                                 } else {
                                     &push.path
                                 };
-                                (push.host == selected.host || push.is_on(&host))
+                                let alias = is_ssh_remote(url)
+                                    && logins.iter().any(|login| {
+                                        login.forge == forge
+                                            && login.host == host
+                                            && login.is_ssh_host_of(&push.host)
+                                    });
+                                (push.host == selected.host || push.is_on(&host) || alias)
                                     && if forge == ForgeKind::GitHub {
                                         push_repo.eq_ignore_ascii_case(&repository)
                                     } else {
