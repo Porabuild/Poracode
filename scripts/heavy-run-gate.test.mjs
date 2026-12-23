@@ -8,7 +8,11 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_FAST_SLOTS,
   DEFAULT_SLOTS,
+  SPARE_SLOT_FREE_BYTES,
   acquire,
+  acquireSync,
+  allocatableBytes,
+  createSpareSlot,
   defaultCargoBuildJobs,
   gateBypassReason,
   isStale,
@@ -99,6 +103,84 @@ await test("acquire waits for a release", async (t) => {
   assert.match(logs[1], /slot acquired after 1s/);
 });
 
+await test("a second heavy run starts only when the machine has memory for it", async (t) => {
+  const root = tempRoot(t);
+  const machine = { cpus: 16, wsl: false };
+  const roomy = () => createSpareSlot({}, { ...machine, freeBytes: () => SPARE_SLOT_FREE_BYTES });
+  const first = tryAcquire(root, 1, owner());
+
+  const second = await acquire(root, 1, owner(), { spare: roomy() });
+  assert.match(second.dir, /slot-1$/u);
+  assert.equal(second.peers, 2, "both runs must split the local worker budget");
+  assert.equal(tryAcquire(root, 1, owner()).dir, undefined, "older checkouts still queue");
+
+  // A run that takes the default slot must notice the spare holder.
+  release(first);
+  const next = tryAcquire(root, 1, owner());
+  assert.equal(next.peers, 2);
+  release(second);
+
+  const sync = acquireSync(root, 1, owner(), { spare: roomy() });
+  assert.match(sync.dir, /slot-1$/u);
+  release(sync);
+});
+
+for (const [name, spare, reason] of [
+  [
+    "without enough memory",
+    createSpareSlot({}, { cpus: 16, wsl: false, freeBytes: () => 0 }),
+    /1 heavy run\(s\) already active.*0\.0 GB is free/u,
+  ],
+  ["without a spare slot", undefined, /1 heavy run\(s\) already active/u],
+])
+  await test(`a run ${name} leaves the default slot alone while the spare is held`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+    const root = tempRoot(t);
+    const first = tryAcquire(root, 1, owner());
+    const second = tryAcquire(root, 2, owner());
+    release(first);
+    const logs = [];
+    const waiting = acquire(root, 1, owner(), { spare, log: (line) => logs.push(line) });
+    assert.match(logs[0], reason);
+    assert.equal(fs.existsSync(first.dir), false);
+
+    // With no run left there is nothing to share memory with.
+    release(second);
+    t.mock.timers.tick(500);
+    const slot = await waiting;
+    assert.equal(slot.dir, first.dir);
+    assert.equal(slot.peers, 1);
+  });
+
+await test("a second heavy run waits while memory is short and rechecks later", () => {
+  let free = SPARE_SLOT_FREE_BYTES - 1;
+  let clock = 1_000;
+  let reads = 0;
+  const spare = createSpareSlot(
+    {},
+    { cpus: 16, wsl: false, now: () => clock, freeBytes: () => ((reads += 1), free) },
+  );
+  assert.equal(spare.admits(), false);
+  assert.match(spare.note, /allocatable memory/u);
+  free = SPARE_SLOT_FREE_BYTES;
+  assert.equal(spare.admits(), false, "memory is not polled on every queue tick");
+  assert.equal(reads, 1);
+  clock += 30_000;
+  assert.equal(spare.admits(), true);
+  assert.equal(spare.note, "");
+});
+
+await test("the extra slot is off wherever a second run is unsafe or unwanted", () => {
+  const machine = { cpus: 16, wsl: false };
+  assert.ok(createSpareSlot({}, machine));
+  assert.equal(createSpareSlot({ PORACODE_HEAVY_GATE_SLOTS: "1" }, machine), undefined);
+  assert.equal(createSpareSlot({ CARGO_TARGET_DIR: "shared" }, machine), undefined);
+  assert.equal(createSpareSlot({}, { ...machine, cpus: 8 }), undefined);
+  assert.equal(createSpareSlot({}, { ...machine, wsl: true }), undefined);
+  assert.equal(createSpareSlot({}, { ...machine, lane: "fast" }), undefined);
+  assert.ok(allocatableBytes() > 0, "the host must be able to report allocatable memory");
+});
+
 await test("bypass rules, slot parsing, fast lane isolation, and cargo job caps", () => {
   assert.equal(DEFAULT_SLOTS, 1);
   assert.equal(DEFAULT_FAST_SLOTS, 1);
@@ -137,6 +219,13 @@ await test("bypass rules, slot parsing, fast lane isolation, and cargo job caps"
   assert.equal(defaultCargoBuildJobs({}, { cpus: 4, slots: 2 }), "2");
   assert.equal(localCargoEnv({}, { cpus: 16, slots: 1 }).CARGO_BUILD_JOBS, "4");
   assert.equal(localCargoEnv({ CARGO_BUILD_JOBS: "3" }, { cpus: 16 }).CARGO_BUILD_JOBS, "3");
+  assert.equal(localCargoEnv({}).CARGO_PROFILE_CI_RELEASE_INCREMENTAL, "true");
+  assert.equal(localCargoEnv({ CI: "true" }).CARGO_PROFILE_CI_RELEASE_INCREMENTAL, undefined);
+  assert.equal(
+    localCargoEnv({ CARGO_PROFILE_CI_RELEASE_INCREMENTAL: "false" })
+      .CARGO_PROFILE_CI_RELEASE_INCREMENTAL,
+    "false",
+  );
 });
 
 await test("WSL path translation and shared guest gate root resolution", (t) => {

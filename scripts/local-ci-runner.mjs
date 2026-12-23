@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   acquire,
+  createSpareSlot,
   defaultCargoBuildJobs,
   gateBypassReason,
   release,
@@ -60,13 +61,14 @@ export async function runJobs(jobs, filters = [], sha = null, lockRoot = resolve
   }
   // Acquire before setting CI for the child commands. CI on a developer's
   // machine shares the worktree budget even when the jobs emulate Actions.
-  const slot = await acquire(lockRoot, resolveSlots(), {
+  const owner = {
     pid: process.pid,
     platform: process.platform,
     cwd: process.cwd(),
     command: "ci:local",
     startedAt: new Date().toISOString(),
-  });
+  };
+  const slot = await acquire(lockRoot, resolveSlots(), owner, { spare: createSpareSlot() });
   startHeartbeat(slot);
   try {
     runSelectedJobs(selected, os, sha, slot.peers);

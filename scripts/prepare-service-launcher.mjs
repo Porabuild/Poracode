@@ -64,7 +64,10 @@ export function prepareServiceLauncher({
   const triple = architecture === "x64" ? "x86_64-pc-windows-msvc" : "aarch64-pc-windows-msvc";
   const runBuild = (gateEnv = {}) =>
     withTemporaryCargoTarget(repoRoot, "service-launcher-build-", (buildDirectory) => {
-      const cargoEnv = nativeCargoEnv({ ...process.env, ...gateEnv });
+      const cargoEnv = {
+        ...nativeCargoEnv({ ...process.env, ...gateEnv }),
+        CARGO_BUILD_BUILD_DIR: buildDirectory,
+      };
       const compiled = join(buildDirectory, triple, "launcher", "poracode-service-launcher.exe");
       run(
         "cargo",

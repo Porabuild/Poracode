@@ -34,7 +34,7 @@ What `bun run check:changed` runs automatically:
    - Turbo-cached `bun run typecheck` ONLY when root TS/JS/config files changed (skipped for Rust-only, docs-only, mobile-only, or script-only diffs).
    - Lightweight `scripts/provider-isolation-audit.mjs` on `src/` diffs; full `bun run architecture:check` when agent docs, `package.json`, or audit scripts changed; `bun run protocol:remote:v3:check` and `bun run typecheck:website` when relevant files changed.
 2. **Affected `node --test` files** (direct, sibling, and doc/workflow/smoke-script mappings) plus advisory `node scripts/rust-review.mjs` on `.rs` diffs.
-3. **Heavy lane (`PORACODE_HEAVY_GATE_SLOTS`, default 1)** — serialized across worktrees with capped local Vitest workers and `CARGO_BUILD_JOBS`:
+3. **Heavy lane (`PORACODE_HEAVY_GATE_SLOTS`, default 1, plus a second run when the machine has 12+ logical CPUs and 20 GB of allocatable memory)** — shared across worktrees with capped local Vitest workers and `CARGO_BUILD_JOBS`:
    - Direct + sibling Vitest unit tests (`foo.ts` -> `foo.test.ts(x)` plus explicit static-asset consumers), NEVER transitive `vitest related` fan-out and NEVER `test:all`.
    - Affected TUI typecheck/tests when `tui/` changed.
    - Host-OS-only Rust checks when `native/` changed: `cargo clippy --locked -p <touched_crates> --all-targets -- -D warnings` and `cargo test --locked -p <touched_crates>` (debug profile, incremental ON; skips foreign-OS-only crates like `poracode-wslfs`/`poracode-wslexec` on Windows/macOS and `poracode-pty-job-owner`/`poracode-service-launcher` on Linux/macOS).

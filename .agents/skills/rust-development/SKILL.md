@@ -28,7 +28,7 @@ description: Required for Poracode Rust changes, reviews, TypeScript migrations,
 
 ## Keep the edit loop short
 
-Use the pinned toolchain from `native/` and reuse each OS's persistent Cargo cache. Run one Cargo command at a time per worktree and avoid parallel builds contending for the same target. Never run `cargo test --workspace`, `CARGO_INCREMENTAL=0`, or local WSL2/Linux VM Cargo loops unless the user explicitly asks. Start with the affected package and test filter (replace angle-bracket arguments with real names):
+Use the pinned toolchain from `native/` and reuse the checkout's own `native/target` ([build isolation](../../docs/native-helpers.md)); never share a Cargo build directory between worktrees. Run one Cargo command at a time per worktree and avoid parallel builds contending for the same target. Never run `cargo test --workspace`, `CARGO_INCREMENTAL=0`, or local WSL2/Linux VM Cargo loops unless the user explicitly asks. Start with the affected package and test filter (replace angle-bracket arguments with real names):
 
 ```sh
 cargo check --locked -p <package>
