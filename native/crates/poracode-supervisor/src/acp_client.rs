@@ -110,6 +110,9 @@ pub struct AgentCapabilities {
     /// Session lifecycle capabilities (`resume`, `close`, ...).
     #[serde(default)]
     pub session_capabilities: SessionCapabilities,
+    /// Vendor extensions the agent advertises.
+    #[serde(default, rename = "_meta", skip_serializing_if = "Value::is_null")]
+    pub meta: Value,
 }
 
 /// Session lifecycle capabilities advertised during `initialize`.
@@ -913,9 +916,19 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             handler,
             on_sent,
         )?;
-        serde_json::from_value(result).map_err(|error| {
-            AcpClientError::InvalidMessage(format!("invalid ACP session/prompt response: {error}"))
-        })
+        parse_prompt_response(result)
+    }
+
+    /// Wait for the answer to a `session/prompt` written outside this client,
+    /// dispatching what the agent sends meanwhile. Remove its waiter first.
+    pub fn session_prompt_reply(
+        &mut self,
+        request_id: &str,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<PromptResponse, AcpClientError> {
+        let result = self.receive_response(&json!(request_id), on_update, handler)?;
+        parse_prompt_response(result)
     }
 
     /// Cancel the in-flight turn for a session.
@@ -962,7 +975,15 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             "params": params
         }))?;
         on_sent();
+        self.receive_response(&json!(id), on_update, handler)
+    }
 
+    fn receive_response(
+        &mut self,
+        id: &Value,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Value, AcpClientError> {
         loop {
             let message = self.read_message()?;
             let object = message.as_object().ok_or_else(|| {
@@ -1000,7 +1021,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             let response_id = object.get("id").ok_or_else(|| {
                 AcpClientError::InvalidMessage("JSON-RPC response is missing an id".to_owned())
             })?;
-            if response_id.as_u64() != Some(id) {
+            if response_id != id {
                 // Grok can send a synthetic reload reply between prompt turns.
                 if response_id.as_str() == Some("skills-reload") {
                     continue;
@@ -1332,6 +1353,12 @@ pub fn validate_transport_message(message: &Value) -> Result<(), String> {
 #[serde(rename_all = "camelCase")]
 struct NewSessionResponse {
     session_id: String,
+}
+
+fn parse_prompt_response(result: Value) -> Result<PromptResponse, AcpClientError> {
+    serde_json::from_value(result).map_err(|error| {
+        AcpClientError::InvalidMessage(format!("invalid ACP session/prompt response: {error}"))
+    })
 }
 
 fn ensure_session_id(session_id: &str) -> Result<(), AcpClientError> {
@@ -2247,6 +2274,31 @@ mod tests {
         );
         assert!(result.is_ok());
         assert!(dispatched.get());
+    }
+
+    #[test]
+    fn a_steer_reply_is_awaited_after_the_prompt_it_joined() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}),
+            json!({
+                "jsonrpc":"2.0",
+                "method":"session/update",
+                "params":{"sessionId":"s1","update":{
+                    "sessionUpdate":"agent_message_chunk",
+                    "content":{"type":"text","text":"steered"}
+                }}
+            }),
+            json!({"jsonrpc":"2.0","id":"poracode-steer-1","result":{"stopReason":"end_turn"}}),
+        ]);
+        let mut updates = 0;
+        let mut on_update = |_: &SessionUpdate| updates += 1;
+        client
+            .session_prompt("s1", &[ContentBlock::text("hello")], &mut on_update)
+            .expect("prompt");
+        client
+            .session_prompt_reply("poracode-steer-1", &mut on_update, &mut NoopHandler)
+            .expect("steer reply");
+        assert_eq!(updates, 1);
     }
 
     #[test]

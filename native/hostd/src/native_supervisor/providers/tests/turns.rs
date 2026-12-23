@@ -368,3 +368,106 @@ fn an_acp_plan_shows_its_steps() {
         expected.map(|(kind, status)| (kind.to_owned(), status.to_owned()))
     );
 }
+
+const ACP_WITH_STEERING: &str = r#"
+    *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"factory":{"promptWhileRunning":true}}}}' ;;
+    *'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+"#;
+
+/// Starts a turn and steers it as soon as the agent has its prompt.
+fn steer(agent: &Agent, segments: Option<&Value>) {
+    agent
+        .session
+        .start_turn("one", "hello", None)
+        .expect("enqueue");
+    let deadline = Instant::now() + WAIT;
+    while agent
+        .session
+        .steer_segmented_turn("one", "also this", None, segments)
+        .is_err()
+    {
+        assert!(Instant::now() < deadline, "the turn never accepted a steer");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits for the steered turn to end and returns the prompts the agent got.
+fn prompts_after_turn(agent: &Agent) -> Vec<Value> {
+    let ended = |event: &Value| event["type"] == "turn.completed" && event["turnId"] == "one";
+    assert!(
+        agent
+            .sink
+            .wait_until(WAIT, |events| events.iter().any(ended)),
+        "the turn never ended: {:?}",
+        agent.sink.snapshot()
+    );
+    let mut received = agent.received();
+    received.retain(|message| message["method"] == "session/prompt");
+    received
+}
+
+/// An agent whose first prompt stays open until `answers` runs for the steer.
+fn steered_agent(answers: &str) -> Agent {
+    let cases = format!(
+        r#"{ACP_WITH_STEERING}
+    *poracode-steer-*)
+      steer="$id"
+{answers} ;;
+    *'"method":"session/prompt"'*)
+      prompts=$((prompts+1))
+      if [ "$prompts" = 1 ]; then first="$id"
+      else reply '"result":{{"stopReason":"end_turn"}}'; fi ;;
+"#
+    );
+    agent("factory", &cases, |_| {})
+}
+
+#[test]
+fn a_steer_answered_with_the_turn_is_sent_once() {
+    let agent = steered_agent(
+        r#"      id="$first"; reply '"result":{"stopReason":"end_turn"}'
+      id="$steer"; reply '"result":{"stopReason":"end_turn"}'"#,
+    );
+    steer(&agent, None);
+    let prompts = prompts_after_turn(&agent);
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(
+        prompts[1]["params"]["_meta"],
+        json!({"factory":{"delivery":"steer"}})
+    );
+    assert!(agent.session.steer_turn("one", "late", None).is_err());
+}
+
+#[test]
+fn a_refused_steer_is_sent_again_in_the_same_turn() {
+    let agent = steered_agent(
+        r#"      id="$steer"; reply '"error":{"code":-32000,"message":"turn closed"}'
+      id="$first"; reply '"result":{"stopReason":"end_turn"}'"#,
+    );
+    steer(&agent, None);
+    let prompts = prompts_after_turn(&agent);
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    assert!(prompts[2]["params"]["_meta"].is_null());
+}
+
+#[test]
+fn a_steer_with_a_file_becomes_the_next_prompt() {
+    let cases = format!(
+        r#"{ACP_WITH_STEERING}
+    *'"method":"session/prompt"'*)
+      while [ ! -e "$trace.go" ]; do sleep 0.05; done
+      reply '"result":{{"stopReason":"end_turn"}}' ;;
+"#
+    );
+    let agent = agent("factory", &cases, |_| {});
+    let segments = json!([{"kind":"file","path":"notes.txt"}]);
+    steer(&agent, Some(&segments));
+    let mut go = agent.trace.clone().into_os_string();
+    go.push(".go");
+    fs::write(go, "").expect("release the first prompt");
+    let prompts = prompts_after_turn(&agent);
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    let content = prompts[1]["params"]["prompt"].as_array().map(Vec::len);
+    assert_eq!(content, Some(2));
+    assert!(prompts[1]["params"]["_meta"].is_null());
+}

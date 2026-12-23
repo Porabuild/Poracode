@@ -629,6 +629,45 @@ pub fn resolve_launch_command(command: &str, args: &[String]) -> (String, Vec<St
     (prog.to_string_lossy().into_owned(), final_args)
 }
 
+/// Resolve a command an agent asks the host to run. Without arguments, agents
+/// send a whole shell line, such as `git status && ls`, as the command.
+pub fn resolve_shell_line(command: &str, args: &[String]) -> (String, Vec<String>) {
+    if !args.is_empty() || resolve_binary(command).is_some() {
+        return resolve_launch_command(command, args);
+    }
+    #[cfg(windows)]
+    {
+        use base64::Engine as _;
+
+        let shell = resolve_binary("pwsh")
+            .unwrap_or_else(|| windows_system_command(r"WindowsPowerShell\v1.0\powershell.exe"));
+        // -EncodedCommand otherwise reports 1 for any failing native command.
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; {command}\nif (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}"
+        );
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+        let args = [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+        ];
+        let args = args.map(str::to_owned).into_iter().chain([encoded]);
+        (shell.to_string_lossy().into_owned(), args.collect())
+    }
+    #[cfg(not(windows))]
+    {
+        let bash = Path::new("/bin/bash");
+        let shell = if bash.is_file() {
+            "/bin/bash"
+        } else {
+            "/bin/sh"
+        };
+        (shell.to_owned(), vec!["-c".to_owned(), command.to_owned()])
+    }
+}
+
 /// Whether launching `command` goes through a Windows shell, which re-parses
 /// the arguments.
 pub fn launches_through_shell(command: &str) -> bool {

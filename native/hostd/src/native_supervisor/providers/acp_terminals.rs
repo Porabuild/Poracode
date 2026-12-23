@@ -205,14 +205,17 @@ impl AcpTerminalRegistry {
                 target.cwd = target
                     .linux_path(cwd)
                     .map_err(|err| RpcError::new(-32602, err))?;
-                let launch = target
-                    .process(command, &args, &env)
-                    .map_err(|err| RpcError::new(-32000, err))?;
+                let launch = if args.is_empty() {
+                    let line = ["-c".to_owned(), command.to_owned()];
+                    target.process("/bin/bash", &line, &env)
+                } else {
+                    target.process(command, &args, &env)
+                }
+                .map_err(|err| RpcError::new(-32000, err))?;
                 (launch.program, launch.args, launch.cwd, launch.env)
             }
             None => {
-                let (program, args) =
-                    super::super::binary_exec::resolve_launch_command(command, &args);
+                let (program, args) = super::super::binary_exec::resolve_shell_line(command, &args);
                 (program, args, cwd.to_owned(), env)
             }
         };

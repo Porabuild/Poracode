@@ -203,6 +203,20 @@ pub(super) fn finish_opencode_turn(
     finished
 }
 
+/// Ends the turn that OpenCode reports as interrupted.
+///
+/// After a Stop, only the stopped turn may end: the report can arrive once a
+/// newer turn is active. OpenCode also interrupts a run by itself, for example
+/// when the user declines a tool call, and that ends the running turn.
+pub(super) fn finish_interrupted_opencode_turn(
+    active: &mut Option<String>,
+    slot: &Mutex<Option<String>>,
+    stopped: &Mutex<VecDeque<String>>,
+) -> Option<String> {
+    let stopped = lock_unpoisoned(stopped).pop_front();
+    finish_opencode_turn(active, slot, stopped.as_deref())
+}
+
 pub(super) struct OpenCodeSessionHandle {
     pub(super) provider_id: String,
     pub(super) thread_id: String,
@@ -225,6 +239,7 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) command_gate: Mutex<()>,
     pub(super) active_turn_id: Arc<Mutex<Option<String>>>,
     pub(super) interrupted_turns: Arc<Mutex<VecDeque<String>>>,
+    pub(super) children: Arc<Mutex<OpenCodeChildren>>,
     pub(super) pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
     pub(super) sse_thread: Mutex<Option<JoinHandle<()>>>,
     pub(super) stdout_thread: Mutex<Option<JoinHandle<()>>>,
@@ -485,7 +500,12 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
                 }
             }
         }
+        let children = lock_unpoisoned(&self.children).running();
         let interrupted = self.client.interrupt_session(&self.opencode_session_id);
+        for child in children {
+            // One refusal must not spare the other subagents.
+            let _ = self.client.interrupt_session(&child);
+        }
         if !matches!(interrupted, Ok(true)) {
             lock_unpoisoned(&self.interrupted_turns).retain(|id| id != turn_id);
         }
@@ -872,6 +892,8 @@ pub(super) fn open_opencode_session(
     let sse_turn_slot = Arc::clone(&active_turn_id);
     let sse_interrupted_turns = Arc::clone(&interrupted_turns);
     let sse_requests = Arc::clone(&pending_requests);
+    let children = Arc::new(Mutex::new(OpenCodeChildren::default()));
+    let sse_children = Arc::clone(&children);
     let sse_exited = Arc::clone(&exited_emitted);
 
     let sse_thread = thread::Builder::new()
@@ -908,11 +930,14 @@ pub(super) fn open_opencode_session(
                     .or(sse.event.as_deref())
                     .unwrap_or("");
                 let data = envelope.get("data").unwrap_or(&envelope);
+                lock_unpoisoned(&sse_children).observe(&sse_sid, event_type, data);
                 if let Some(ev_sid) = data
                     .get("sessionID")
                     .or_else(|| data.get("info").and_then(|i| i.get("sessionID")))
                     .and_then(Value::as_str)
                     && ev_sid != sse_sid
+                    && !(opencode_child_request_event(event_type)
+                        && lock_unpoisoned(&sse_children).contains(ev_sid))
                 {
                     continue;
                 }
@@ -997,7 +1022,8 @@ pub(super) fn open_opencode_session(
                             {
                                 mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                             }
-                            let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            // `session.tool.called` carries no name; the mapper keeps the first.
+                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
                             mapper.emit_tool_call(
                                 sse_sink.as_ref(),
                                 id,
@@ -1080,14 +1106,11 @@ pub(super) fn open_opencode_session(
                         }
                     }
                     "session.execution.interrupted" => {
-                        let expected = lock_unpoisoned(&sse_interrupted_turns).pop_front();
-                        if let Some(expected) = expected
-                            && let Some(tid) = finish_opencode_turn(
-                                &mut active_turn,
-                                &sse_turn_slot,
-                                Some(&expected),
-                            )
-                        {
+                        if let Some(tid) = finish_interrupted_opencode_turn(
+                            &mut active_turn,
+                            &sse_turn_slot,
+                            &sse_interrupted_turns,
+                        ) {
                             mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "interrupted");
                         }
                     }
@@ -1141,7 +1164,7 @@ pub(super) fn open_opencode_session(
                         let form = &data["form"];
                         if let Some(raw_id) = form["id"].as_str()
                             && let Some(sid) = form["sessionID"].as_str()
-                            && sid == sse_sid
+                            && (sid == sse_sid || lock_unpoisoned(&sse_children).contains(sid))
                         {
                             let req_id = format!("opencode-form:{raw_id}");
                             lock_unpoisoned(&sse_requests).insert(
@@ -1216,6 +1239,7 @@ pub(super) fn open_opencode_session(
         pipe_writer: writer,
         active_turn_id,
         interrupted_turns,
+        children,
         pending_requests,
         sse_thread: Mutex::new(Some(sse_thread)),
         stdout_thread: Mutex::new(Some(stdout_thread)),

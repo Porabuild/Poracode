@@ -192,6 +192,9 @@ impl CanonicalTurnMapper {
             } else {
                 name.to_owned()
             };
+            if let Some((_, known)) = self.open_tools.get_mut(provider_tool_id) {
+                known.clone_from(&effective_name);
+            }
             let mut payload = json!({
                 "name": effective_name,
                 "status": status,

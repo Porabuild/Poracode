@@ -293,8 +293,11 @@ pub(super) fn open_devin_session(
                                         _,
                                     ) => "running",
                                 };
-                                let name =
-                                    tc.title.as_deref().or(tc.kind.as_deref()).unwrap_or("tool");
+                                let name = match tc.title.as_deref() {
+                                    Some(title) => title,
+                                    None if mapper.open_tools.contains_key(&tc.tool_call_id) => "",
+                                    None => tc.kind.as_deref().unwrap_or(""),
+                                };
                                 mapper.emit_tool_call(
                                     worker_sink.as_ref(),
                                     &tc.tool_call_id,
