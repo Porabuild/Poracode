@@ -531,6 +531,10 @@ export const SHARED_MESSAGE_DESCRIPTORS: Record<MessageKey, MessageDescriptor> =
   "supervisor.sdkProfileKeyRequired": msg({
     message: "The selected SDK profile requires {variable}.",
   }),
+  "supervisor.mcpUnsupportedByVersion": msg({
+    message:
+      "This {agent} version cannot use MCP servers, so this chat started without them: {servers}.",
+  }),
   "cursor.retiredSession": msg({
     message:
       "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available.",

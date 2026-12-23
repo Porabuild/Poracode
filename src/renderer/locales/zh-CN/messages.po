@@ -21003,6 +21003,10 @@ msgstr "这些服务器来自插件。请在「插件」中启用或禁用，此
 msgid "Thinking"
 msgstr "思考"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "此版本的 {agent} 无法使用 MCP 服务器，因此本次聊天在没有以下服务器的情况下启动：{servers}。"
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "此智能体无法执行完成检查。请选择其他智能体或移除停止条件。"

@@ -309,6 +309,8 @@ const messages = {
   "cursor.apiKeyRequired":
     "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY.",
   "supervisor.sdkProfileKeyRequired": "The selected SDK profile requires {variable}.",
+  "supervisor.mcpUnsupportedByVersion":
+    "This {agent} version cannot use MCP servers, so this chat started without them: {servers}.",
   "cursor.retiredSession":
     "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available.",
   "cursor.terminalUnavailable":
@@ -502,6 +504,13 @@ const acpAuthenticationUnverifiedPattern =
   /^(.+) reported authentication success, but Poracode could not verify it\. Configure \1 directly, then try again\.$/;
 const followUpQueueItemNotFoundPattern = /^Queued follow-up not found: (.+)\.$/;
 const sdkProfileKeyPattern = /^The selected SDK profile requires ([A-Z0-9_]+)\.$/;
+const mcpUnsupportedPattern =
+  /^This (.+) version cannot use MCP servers, so this chat started without them: (.+)\.$/;
+
+function mcpUnsupportedParams(raw: string): Record<string, string> {
+  const [, agent = "", servers = ""] = raw.match(mcpUnsupportedPattern) ?? [];
+  return { agent, servers };
+}
 
 const errorPatterns: Array<{
   test: RegExp;
@@ -521,6 +530,11 @@ const errorPatterns: Array<{
     test: sdkProfileKeyPattern,
     key: "supervisor.sdkProfileKeyRequired",
     params: (raw) => ({ variable: raw.match(sdkProfileKeyPattern)?.[1] ?? "" }),
+  },
+  {
+    test: mcpUnsupportedPattern,
+    key: "supervisor.mcpUnsupportedByVersion",
+    params: mcpUnsupportedParams,
   },
   { test: /^Steer was cancelled before the message was sent\.$/, key: "supervisor.steer.cleared" },
   { test: /^Steer was replaced by a newer message\.$/, key: "supervisor.steer.replaced" },
@@ -825,6 +839,9 @@ export function friendlyErrorWithDetail(err: unknown): { summary: string; detail
 export function localizeHostMessage(raw: string, resolve: MessageResolver = msg): string {
   const variable = raw.match(sdkProfileKeyPattern)?.[1];
   if (variable) return resolve("supervisor.sdkProfileKeyRequired", { variable }) ?? raw;
+  if (mcpUnsupportedPattern.test(raw)) {
+    return resolve("supervisor.mcpUnsupportedByVersion", mcpUnsupportedParams(raw)) ?? raw;
+  }
   return localizeMessageSource(raw, resolve) ?? raw;
 }
 

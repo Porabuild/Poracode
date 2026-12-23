@@ -21004,6 +21004,10 @@ msgstr "Bu sunucular eklentilerden gelir. Bunları Eklentiler’den açın veya 
 msgid "Thinking"
 msgstr "Düşünme"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "Bu {agent} sürümü MCP sunucularını kullanamadığı için bu sohbet onlar olmadan başlatıldı: {servers}."
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "Bu ajan tamamlanma kontrolünü desteklemiyor. Başka bir ajan seçin veya durdurma koşulunu kaldırın."

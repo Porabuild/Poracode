@@ -866,3 +866,25 @@ handle = (message, io) => {
         event["itemId"] == "tool-spawn-1/c1/m1" && event["delta"] == "Hello"
     });
 }
+
+#[test]
+fn a_muse_without_the_mcp_grant_starts_and_names_the_servers_it_lacks() {
+    let docs = UserMcpServer::from_builtin(&McpServer::Stdio {
+        name: "docs".to_owned(),
+        command: "docs-server".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+    });
+    let host = muse_host("function handle() { return false; }", |config| {
+        config.user_mcp_servers = vec![docs];
+    });
+    let warning = host.events.of_type("warning");
+    assert_eq!(warning["presentation"], "notice");
+    assert_eq!(
+        warning["message"],
+        "This Muse version cannot use MCP servers, so this chat started without them: docs."
+    );
+    let trace = fs::read_to_string(&host.trace).expect("trace");
+    assert!(trace.contains("session/start"), "{trace}");
+    assert!(!trace.contains("docs-server"), "{trace}");
+}

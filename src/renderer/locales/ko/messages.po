@@ -21004,6 +21004,10 @@ msgstr "이 서버는 플러그인에서 제공됩니다. 플러그인에서 켜
 msgid "Thinking"
 msgstr "생각 중"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "이 {agent} 버전은 MCP 서버를 사용할 수 없어 다음 서버 없이 채팅을 시작했습니다: {servers}."
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "이 에이전트는 완료 확인을 지원하지 않습니다. 다른 에이전트를 선택하거나 중지 조건을 삭제하세요."

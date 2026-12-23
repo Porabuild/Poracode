@@ -21004,6 +21004,10 @@ msgstr "Các máy chủ này đến từ plugin. Bật hoặc tắt chúng từ 
 msgid "Thinking"
 msgstr "Đang suy nghĩ"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "Phiên bản {agent} này không dùng được máy chủ MCP nên cuộc trò chuyện đã bắt đầu mà không có: {servers}."
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "Tác nhân này không hỗ trợ kiểm tra hoàn tất. Chọn tác nhân khác hoặc bỏ điều kiện dừng."

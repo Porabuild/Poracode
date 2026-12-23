@@ -261,11 +261,11 @@ pub(super) fn open_muse_session(
             let _ = writer_for_handle.close();
             err.to_string()
         })?;
-    let mcp_servers = if initialized
+    let takes_mcp = initialized
         .granted_capabilities
         .iter()
-        .any(|cap| cap == "sessionMcp")
-    {
+        .any(|cap| cap == "sessionMcp");
+    let mcp_servers = if takes_mcp {
         muse_session_mcp(config).inspect_err(|_| {
             let _ = writer_for_handle.close();
         })?
@@ -351,6 +351,24 @@ pub(super) fn open_muse_session(
         subagents: Arc::clone(&children),
     };
     mapper.emit_session_started(sink.as_ref());
+    if request_mcp && !takes_mcp {
+        let names: Vec<&str> = config
+            .mcp_servers
+            .iter()
+            .map(|server| match server {
+                McpServer::Stdio { name, .. }
+                | McpServer::Http { name, .. }
+                | McpServer::Sse { name, .. } => name.as_str(),
+            })
+            .chain(
+                config
+                    .user_mcp_servers
+                    .iter()
+                    .map(|server| server.name.as_str()),
+            )
+            .collect();
+        mcp_delivery::warn_unsupported(sink.as_ref(), &config.thread_id, "Muse", &names);
+    }
     if config.resume_session_id.is_some() && !session.history_items.is_empty() {
         children.read_log();
         view.items.restore(

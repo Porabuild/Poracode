@@ -319,6 +319,16 @@ describe("SDK sign-in refusals", () => {
     }
   });
 
+  it("localizes the notice of an agent version that takes no MCP servers", () => {
+    const notice =
+      "This Muse version cannot use MCP servers, so this chat started without them: docs, poracode.";
+    const resolve: MessageResolver = (key, params) =>
+      key === "supervisor.mcpUnsupportedByVersion"
+        ? `${params?.agent}: ${params?.servers}`
+        : undefined;
+    expect(localizeHostMessage(notice, resolve)).toBe("Muse: docs, poracode");
+  });
+
   it("localizes the SDK's own missing-key error and keeps other text", () => {
     expect(
       localizeHostMessage(

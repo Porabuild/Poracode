@@ -21004,6 +21004,10 @@ msgstr "Estos servidores provienen de plugins. Actívalos o desactívalos en Plu
 msgid "Thinking"
 msgstr "Pensando"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "Esta versión de {agent} no puede usar servidores MCP, así que este chat se inició sin ellos: {servers}."
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "Este agente no admite comprobaciones de finalización. Elige otro o elimina la condición de parada."

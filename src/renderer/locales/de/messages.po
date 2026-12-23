@@ -21004,6 +21004,10 @@ msgstr "Diese Server stammen von Plugins. Aktiviere oder deaktiviere sie unter P
 msgid "Thinking"
 msgstr "Denkt …"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "Diese Version von {agent} kann keine MCP-Server verwenden, daher wurde dieser Chat ohne sie gestartet: {servers}."
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "Dieser Agent unterstützt keine Abschlussprüfungen. Wähle einen anderen Agenten oder entferne die Abbruchbedingung."

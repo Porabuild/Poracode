@@ -21004,6 +21004,10 @@ msgstr "Ці сервери надходять із плагінів. Увімк
 msgid "Thinking"
 msgstr "Міркування"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "Ця версія {agent} не може використовувати сервери MCP, тому чат запущено без них: {servers}."
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "Цей агент не підтримує перевірку завершення. Виберіть іншого агента або вилучіть умову зупинки."

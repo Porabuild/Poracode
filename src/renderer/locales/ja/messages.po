@@ -21002,6 +21002,10 @@ msgstr "これらのサーバーはプラグインが提供します。プラグ
 msgid "Thinking"
 msgstr "思考中"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "このバージョンの {agent} は MCP サーバーを使用できないため、次のサーバーなしでこのチャットを開始しました: {servers}。"
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "このエージェントは完了確認に対応していません。別のエージェントを選ぶか、停止条件を削除してください。"

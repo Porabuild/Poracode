@@ -21004,6 +21004,10 @@ msgstr "Te serwery pochodzą z wtyczek. Włączaj je lub wyłączaj w Wtyczkach;
 msgid "Thinking"
 msgstr "Myślenie"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "Ta wersja {agent} nie obsługuje serwerów MCP, więc czat uruchomiono bez nich: {servers}."
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
 msgstr "Ten agent nie obsługuje kontroli ukończenia. Wybierz innego agenta lub usuń warunek zatrzymania."
