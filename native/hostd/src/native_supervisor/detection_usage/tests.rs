@@ -52,14 +52,29 @@ fn gemini_startup_reuses_only_compatible_dynamic_inventory() {
 #[test]
 fn grok_startup_does_not_authenticate_but_refresh_can() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let bin = dir.path().join("grok-fixture");
-    let invoked = dir.path().join("grok-fixture.invoked");
+    // The managed profile resolves under HOME. Isolate it without changing other tests' environment.
+    if std::env::var_os("PORACODE_TEST_GROK_HOME").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--exact")
+            .arg(std::thread::current().name().expect("test name"))
+            .env("HOME", dir.path())
+            .env("PORACODE_TEST_GROK_HOME", dir.path())
+            .status()
+            .expect("run with isolated home");
+        assert!(status.success());
+        assert!(dir.path().join("grok-fixture.invoked").exists());
+        return;
+    }
+    let root = PathBuf::from(std::env::var_os("PORACODE_TEST_GROK_HOME").unwrap());
+    let bin = root.join("grok-fixture");
+    let invoked = root.join("grok-fixture.invoked");
     crate::test_script::write_executable(
         &bin,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
     );
     let spec = find_detection_spec("grok").expect("grok spec");
     let instance = ConfiguredAgentInstance {
+        id: "fixture".to_owned(),
         kind: "grok:fixture".to_owned(),
         driver: "grok".to_owned(),
         binary: Some(bin.to_string_lossy().into_owned()),
@@ -72,6 +87,16 @@ fn grok_startup_does_not_authenticate_but_refresh_can() {
         ]),
         ..ConfiguredAgentInstance::default()
     };
+    let env = super::super::providers::grok::profile_env(dir.path(), &instance.id, None, false)
+        .expect("profile");
+    let home = Path::new(&env["GROK_HOME"]);
+    assert!(home.starts_with(&root));
+    let missing =
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
+    assert_eq!(missing["authState"], "missing");
+    assert!(!invoked.exists());
+    std::fs::create_dir_all(home).expect("profile home");
+    std::fs::write(&env["GROK_AUTH_PATH"], r#"{"access_token":"fixture"}"#).expect("local login");
     let status =
         probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
     assert_eq!(status["authState"], "authenticated");

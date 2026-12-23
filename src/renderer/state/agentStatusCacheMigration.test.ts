@@ -16,16 +16,24 @@ describe("migrateAgentStatusCache", () => {
     });
   });
 
-  it("re-probes stale runtime profiles from v88 without losing discovery history", () => {
-    const stale = makeStatus({ kind: "grok:work" });
-    const other = makeStatus();
-    const state = { agentStatuses: [stale, other] };
-    expect(migrateAgentStatusCache(state, 88)).toMatchObject({
-      agentStatuses: [other],
-      hasCompletedDiscovery: true,
-    });
-    expect(migrateAgentStatusCache(state, 89).agentStatuses).toEqual([stale, other]);
-  });
+  it.each([88, 89, 91])(
+    "re-probes stale Grok and Qwen profiles from v%i without losing discovery history",
+    (version) => {
+      const grok = makeStatus({ kind: "grok:work" });
+      const qwen = makeStatus({ kind: "qwen" });
+      const other = makeStatus();
+      const state = {
+        agentStatuses: [grok, qwen, other],
+        wslAgentStatuses: [{ ...grok, envKind: "wsl" as const, envDistro: "Ubuntu" }],
+      };
+      expect(migrateAgentStatusCache(state, version)).toMatchObject({
+        agentStatuses: [other],
+        wslAgentStatuses: [],
+        hasCompletedDiscovery: true,
+      });
+      expect(migrateAgentStatusCache(state, 92)).toMatchObject(state);
+    },
+  );
 
   it("re-probes v90 devin entries on v91 migration while keeping other providers", () => {
     const devin = makeStatus({ kind: "devin", label: "Devin" });
