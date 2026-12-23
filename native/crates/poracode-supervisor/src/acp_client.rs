@@ -238,23 +238,11 @@ pub struct HttpHeader {
     pub value: String,
 }
 
-/// An MCP server passed to `session/new`.
+/// An MCP server passed to `session/new`. ACP requires every list, also when
+/// empty, and gives stdio servers no `type`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum McpServer {
-    /// A stdio MCP server.
-    Stdio {
-        /// Server name.
-        name: String,
-        /// Executable to run.
-        command: String,
-        /// Static arguments.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        args: Vec<String>,
-        /// Environment overrides.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        env: Vec<EnvVariable>,
-    },
     /// A streamable HTTP MCP server.
     Http {
         /// Server name.
@@ -262,7 +250,6 @@ pub enum McpServer {
         /// Server URL.
         url: String,
         /// Extra headers.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         headers: Vec<HttpHeader>,
     },
     /// An SSE MCP server.
@@ -272,8 +259,19 @@ pub enum McpServer {
         /// Server URL.
         url: String,
         /// Extra headers.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         headers: Vec<HttpHeader>,
+    },
+    /// A stdio MCP server.
+    #[serde(untagged)]
+    Stdio {
+        /// Server name.
+        name: String,
+        /// Executable to run.
+        command: String,
+        /// Static arguments.
+        args: Vec<String>,
+        /// Environment overrides.
+        env: Vec<EnvVariable>,
     },
 }
 
@@ -1922,6 +1920,11 @@ mod tests {
                     value: "Bearer token".to_owned(),
                 }],
             },
+            McpServer::Sse {
+                name: "events".to_owned(),
+                url: "https://example.test/sse".to_owned(),
+                headers: Vec::new(),
+            },
         ];
 
         let session_id = client
@@ -1933,17 +1936,14 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["method"], "session/new");
         assert_eq!(requests[0]["params"]["cwd"], "/work/project");
-        assert_eq!(requests[0]["params"]["mcpServers"][0]["type"], "stdio");
-        assert_eq!(requests[0]["params"]["mcpServers"][0]["name"], "poracode");
-        assert_eq!(requests[0]["params"]["mcpServers"][0]["args"][0], "--stdio");
-        assert_eq!(requests[0]["params"]["mcpServers"][1]["type"], "http");
         assert_eq!(
-            requests[0]["params"]["mcpServers"][1]["url"],
-            "https://example.test/mcp"
-        );
-        assert_eq!(
-            requests[0]["params"]["mcpServers"][1]["headers"][0]["value"],
-            "Bearer token"
+            requests[0]["params"]["mcpServers"],
+            json!([
+                {"name": "poracode", "command": "poracode-mcp", "args": ["--stdio"], "env": []},
+                {"type": "http", "name": "remote", "url": "https://example.test/mcp",
+                    "headers": [{"name": "Authorization", "value": "Bearer token"}]},
+                {"type": "sse", "name": "events", "url": "https://example.test/sse", "headers": []},
+            ])
         );
     }
 
