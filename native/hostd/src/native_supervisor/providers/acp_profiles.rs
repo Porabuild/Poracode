@@ -363,8 +363,40 @@ pub(super) fn env(manifest_id: &str) -> &'static [(&'static str, &'static str)] 
     }
 }
 
+/// The live session a reader belongs to.
+pub(super) struct ReaderSession<'a> {
+    pub(super) config: &'a super::ProviderSessionConfig,
+    pub(super) session_id: &'a str,
+    pub(super) sink: std::sync::Arc<dyn ProviderEventSink>,
+}
+
 /// A provider's reading of updates the shared mapping cannot show in full.
 pub(super) trait UpdateReader: Send {
+    /// The session is open. A reader that reports between updates keeps the
+    /// sink.
+    fn attach(&mut self, _session: ReaderSession<'_>) {}
+
+    /// Whether an update shows nothing because the reader already shows it
+    /// another way, so it must not start a turn.
+    fn swallows(&mut self, _update: &SessionUpdate) -> bool {
+        false
+    }
+
+    /// A prompt is about to be sent.
+    fn turn_started(&mut self) {}
+
+    /// A turn completed as `state` and its rows are settled.
+    fn turn_finished(
+        &mut self,
+        _state: &str,
+        _mapper: &mut CanonicalTurnMapper,
+        _sink: &dyn ProviderEventSink,
+    ) {
+    }
+
+    /// The agent is gone; nothing it started is running any more.
+    fn session_closing(&mut self) {}
+
     /// Returns true when it has shown the update itself.
     fn read(
         &mut self,

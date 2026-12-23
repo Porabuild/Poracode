@@ -1097,6 +1097,13 @@ fn open_acp_process(
         acp_profiles::tool_call_normalizer(provider),
     );
     activity.reader = acp_profiles::update_reader(provider);
+    if let Some(reader) = &mut activity.reader {
+        reader.attach(acp_profiles::ReaderSession {
+            config,
+            session_id: &acp_session_id,
+            sink: Arc::clone(&sink),
+        });
+    }
     activity.shape = extension_shape.or_else(|| acp_profiles::update_shape(provider, config));
     activity.only_session =
         (!acp_profiles::reads_child_sessions(provider)).then(|| acp_session_id.clone());
@@ -1207,7 +1214,8 @@ fn open_acp_process(
                                             lock_unpoisoned(&worker_gate).self_started.take()
                                         {
                                             activity.turn_ended(&mut mapper, worker_sink.as_ref());
-                                            mapper.emit_turn_completed(
+                                            activity.complete_turn(
+                                                &mut mapper,
                                                 worker_sink.as_ref(),
                                                 &turn,
                                                 "completed",
@@ -1278,8 +1286,14 @@ fn open_acp_process(
                             && turn != turn_id
                         {
                             activity.turn_ended(&mut mapper, worker_sink.as_ref());
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "completed");
+                            activity.complete_turn(
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                                &turn,
+                                "completed",
+                            );
                         }
+                        activity.turn_started();
                         if !retry {
                             mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         }
@@ -1592,7 +1606,12 @@ fn open_acp_process(
                                     );
                                 }
                                 activity.muted = matches!(state, "cancelled" | "interrupted");
-                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                                activity.complete_turn(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    state,
+                                );
                             }
                             Err(err)
                                 if lock_unpoisoned(&worker_gate).interrupted.as_deref()
@@ -1600,7 +1619,8 @@ fn open_acp_process(
                                     && acp_errors::is_abort(&err) =>
                             {
                                 activity.muted = true;
-                                mapper.emit_turn_completed(
+                                activity.complete_turn(
+                                    &mut mapper,
                                     worker_sink.as_ref(),
                                     &turn_id,
                                     "cancelled",
@@ -1631,7 +1651,8 @@ fn open_acp_process(
                                 } else {
                                     mapper.emit_error(worker_sink.as_ref(), &message);
                                 }
-                                mapper.emit_turn_completed(
+                                activity.complete_turn(
+                                    &mut mapper,
                                     worker_sink.as_ref(),
                                     &turn_id,
                                     "failed",
@@ -1660,7 +1681,12 @@ fn open_acp_process(
                             activity.quiet_at = None;
                             activity.muted = true;
                             activity.turn_ended(&mut mapper, worker_sink.as_ref());
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "cancelled");
+                            activity.complete_turn(
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                                &turn,
+                                "cancelled",
+                            );
                         }
                         if !backend.has_buffered_input() && !pipe_has_data(&pipe_core) {
                             continue;
@@ -1699,7 +1725,12 @@ fn open_acp_process(
                         {
                             activity.quiet_at = None;
                             activity.turn_ended(&mut mapper, worker_sink.as_ref());
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "completed");
+                            activity.complete_turn(
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                                &turn,
+                                "completed",
+                            );
                         }
                         match pumped {
                             Ok(true) => {}
@@ -1726,6 +1757,7 @@ fn open_acp_process(
                     }
                 }
             }
+            activity.session_closing();
             let detached: Vec<String> = mapper.acp_detached.keys().cloned().collect();
             if !detached.is_empty() {
                 for id in detached {
