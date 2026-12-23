@@ -419,7 +419,11 @@ fn a_session_on_an_sdk_runtime_opens_in_the_sidecar_with_its_own_key() {
     start("older", "grok", Some("sdk"), Some("acp-session")).expect("saved acp");
     start("profile", "grok:work", Some("sdk"), None).expect("profile");
     let error = start("keyless", "grok:keyless", Some("sdk"), None).expect_err("no key");
-    assert!(error.to_string().contains("CURSOR_API_KEY"), "{error:?}");
+    // Clients translate this refusal by its wording.
+    assert_eq!(
+        error.to_string(),
+        "The selected SDK profile requires CURSOR_API_KEY."
+    );
 
     let opened = h.backend.opened_configs();
     let lanes: Vec<_> = opened

@@ -20462,6 +20462,10 @@ msgid "The goal can't do that in its current state."
 msgstr "Mục tiêu không thể thực hiện thao tác này ở trạng thái hiện tại."
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY."
+msgstr "Grok Build SDK cần khóa API. Hãy cấu hình khóa trong Poracode hoặc đặt CURSOR_API_KEY."
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide."
 msgstr "Hướng dẫn không bao gồm mọi tệp đã thay đổi hoặc có đoạn trích không hợp lệ. Hãy viết lại hướng dẫn."
 
@@ -20752,6 +20756,10 @@ msgstr "Dự án đã chọn trên {label} không có lịch sử chung với kh
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The selected repository no longer matches this project's source remote. Refresh before continuing."
 msgstr "Kho mã đã chọn không còn khớp với nguồn từ xa của dự án. Làm mới trước khi tiếp tục."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The selected SDK profile requires {variable}."
+msgstr "Hồ sơ SDK đã chọn cần {variable}."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The selected source account does not match the project's remote."

@@ -524,6 +524,13 @@ export const SHARED_MESSAGE_DESCRIPTORS: Record<MessageKey, MessageDescriptor> =
   "grok.runtimeUnavailable": msg({
     message: "The selected Grok Build runtime is unavailable.",
   }),
+  "cursor.apiKeyRequired": msg({
+    message:
+      "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY.",
+  }),
+  "supervisor.sdkProfileKeyRequired": msg({
+    message: "The selected SDK profile requires {variable}.",
+  }),
   "cursor.retiredSession": msg({
     message:
       "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available.",

@@ -20462,6 +20462,10 @@ msgid "The goal can't do that in its current state."
 msgstr "У поточному стані цілі ця дія недоступна."
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY."
+msgstr "Для Grok Build SDK потрібен ключ API. Вкажіть його в Poracode або задайте CURSOR_API_KEY."
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide."
 msgstr "Посібник не охоплює всі змінені файли або містить неприпустимий уривок. Перепишіть його."
 
@@ -20752,6 +20756,10 @@ msgstr "Вибраний проєкт на {label} не має спільної 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The selected repository no longer matches this project's source remote. Refresh before continuing."
 msgstr "Вибраний репозиторій більше не відповідає віддаленому джерелу проєкту. Оновіть дані перед продовженням."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The selected SDK profile requires {variable}."
+msgstr "Для вибраного профілю SDK потрібна змінна {variable}."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The selected source account does not match the project's remote."
