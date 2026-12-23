@@ -18,35 +18,7 @@ impl ForgeService {
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
         }
-        let out = self.run_gh(
-            &repo,
-            &[
-                "api",
-                &format!("repos/{}/labels?per_page=100", repo.repository),
-            ],
-        )?;
-        let raw: Vec<Value> = serde_json::from_str(&out).unwrap_or_default();
-        let truncated = raw.len() >= 100;
-        let labels: Vec<Value> = raw
-            .into_iter()
-            .filter_map(|l| {
-                let name = l["name"].as_str()?.to_owned();
-                let color = l["color"]
-                    .as_str()
-                    .map(|c| c.trim_start_matches('#').to_ascii_lowercase());
-                let desc = l["description"].as_str().filter(|d| !d.is_empty());
-                let mut obj = Map::new();
-                obj.insert("name".into(), json!(name));
-                if let Some(c) = color {
-                    obj.insert("color".into(), json!(c));
-                }
-                if let Some(d) = desc {
-                    obj.insert("description".into(), json!(d));
-                }
-                Some(Value::Object(obj))
-            })
-            .collect();
-        Ok(json!({ "labels": labels, "truncated": truncated }))
+        self.gh_label_candidates(&repo)
     }
 
     pub(super) fn set_pr_labels(&self, params: &Value) -> Result<Value, String> {
@@ -149,37 +121,12 @@ impl ForgeService {
         }
         let query = params["query"]
             .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let out = self
-            .run_gh(
-                &repo,
-                &[
-                    "api",
-                    &format!("repos/{}/collaborators?per_page=100", repo.repository),
-                ],
-            )
-            .unwrap_or_else(|_| "[]".to_owned());
-        let raw: Vec<Value> = serde_json::from_str(&out).unwrap_or_default();
-        let truncated = raw.len() >= 100;
-        let reviewers: Vec<Value> = raw
-            .into_iter()
-            .filter_map(|u| {
-                let login = u["login"].as_str()?.to_owned();
-                if !query.is_empty() && !login.to_ascii_lowercase().contains(&query) {
-                    return None;
-                }
-                let mut obj = Map::new();
-                obj.insert("id".into(), json!(login));
-                obj.insert("login".into(), json!(login));
-                if let Some(avatar) = u["avatar_url"].as_str() {
-                    obj.insert("avatarUrl".into(), json!(avatar));
-                }
-                Some(Value::Object(obj))
-            })
-            .collect();
-        Ok(json!({ "reviewers": reviewers, "truncated": truncated }))
+            .map(str::trim)
+            .filter(|query| !query.is_empty());
+        let number = params["prNumber"]
+            .as_u64()
+            .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.gh_reviewer_candidates(&repo, number, query)
     }
 
     pub(super) fn request_pr_reviewers(&self, params: &Value) -> Result<Value, String> {

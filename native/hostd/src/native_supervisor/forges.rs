@@ -28,6 +28,7 @@ mod accounts;
 mod actions;
 mod attachments;
 mod azure;
+mod candidates;
 mod capabilities;
 mod credentials;
 mod gh;

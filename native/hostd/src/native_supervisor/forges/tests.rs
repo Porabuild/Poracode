@@ -1374,6 +1374,8 @@ fn restack_rejects_cross_repository_pr() {
 mod actions;
 /// Azure DevOps merge readiness against a local server.
 mod azure_readiness;
+/// GitHub's label and reviewer lists through `gh`.
+mod candidates;
 /// The GitCafe adapter against a local server.
 mod gitcafe_api;
 /// The Forgejo and Gitea adapter against a local server.
