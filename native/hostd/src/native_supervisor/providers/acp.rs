@@ -1172,12 +1172,10 @@ fn open_acp_process(
         acp_selection::fast_variant(fast_model, model, initial_fast, acp_options.as_ref())
     });
     let initial_effort = config.reasoning_effort.clone();
-    let launch_model = lane == RuntimeLane::GrokAcp
-        || (lane == RuntimeLane::Acp
-            && manifest.is_some_and(|manifest| manifest.id == "kimi")
-            && config.args_override.is_none());
     let misreports_model = acp_profiles::misreports_first_model(provider);
-    let mut selected_model = if launch_model {
+    // Grok starts on the model it was launched with. For the others only the
+    // session tells: Kimi takes a model flag and ignores it here.
+    let mut selected_model = if lane == RuntimeLane::GrokAcp {
         initial_model.clone()
     } else {
         None

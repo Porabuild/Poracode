@@ -265,8 +265,8 @@ fn candidates<'a>(statuses: &'a [Value], settings: &'a Value) -> Vec<Candidate<'
             .iter()
             .find(|instance| instance.kind == kind)
             .map_or(kind, |instance| instance.driver.as_str());
-        if (super::detection_usage::find_detection_spec(driver).is_none()
-            && !(driver == "acp-generic" && kind != driver))
+        let spec = super::detection_usage::find_detection_spec(driver);
+        if (spec.is_none() && !(driver == "acp-generic" && kind != driver))
             || status["installed"] != true
             || disabled.is_some_and(|list| list.iter().any(|v| v.as_str() == Some(kind)))
         {
@@ -292,7 +292,7 @@ fn candidates<'a>(statuses: &'a [Value], settings: &'a Value) -> Vec<Candidate<'
             (&variant["capabilities"], "structured")
         } else {
             if status["authState"] != "authenticated"
-                || (variants.is_some() && driver != "antigravity")
+                || (variants.is_some() && !spec.is_some_and(|spec| spec.delegates_one_shot))
             {
                 continue;
             }
@@ -638,6 +638,23 @@ mod tests {
         let settings = json!({"crossagentRoutingOverrides":[
             {"agentKind":"claude","modelId":"small","fast":true,"tags":["review"],"updatedAt":1}]});
         assert_eq!(top(&settings, &["review"])["source"], "built-in");
+    }
+
+    /// Its chat runtime is missing, so only the command itself could run.
+    #[test]
+    fn only_a_provider_that_allows_it_is_offered_through_its_one_shot_command() {
+        let offered = |kind: &str| {
+            let mut status = statuses().remove(0);
+            status["kind"] = json!(kind);
+            status["runtimeVariants"] = json!({"chat":{"presentationMode":"gui",
+                "installed":false,"authState":"unknown","capabilities":{}}});
+            candidates(&[status], &Value::Null)
+                .iter()
+                .map(|candidate| candidate.execution)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered("antigravity"), ["one-shot"]);
+        assert!(offered("grok").is_empty());
     }
 
     #[test]

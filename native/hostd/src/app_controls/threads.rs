@@ -114,19 +114,22 @@ impl AppControlsMcpServer {
             live.map_or(&thread["status"], |live| &live["status"])
                 .clone()
         };
-        let threads = match self.db.threads(args["projectId"].as_str())? {
+        let project = args["projectId"].as_str();
+        let threads = match self.read_op("read_threads", json!({}))? {
             Value::Array(threads) => threads,
             _ => return Err("Threads could not be listed.".to_owned()),
         };
         let matches: Vec<&Value> = threads
             .iter()
             .filter(|thread| {
-                caller.as_ref().is_none_or(|caller| {
-                    thread["projectId"] == caller["projectId"]
-                        && checkout(thread) == checkout(caller)
-                }) && args["status"]
-                    .as_str()
-                    .is_none_or(|wanted| status(thread) == wanted)
+                project.is_none_or(|project| thread["projectId"] == project)
+                    && caller.as_ref().is_none_or(|caller| {
+                        thread["projectId"] == caller["projectId"]
+                            && checkout(thread) == checkout(caller)
+                    })
+                    && args["status"]
+                        .as_str()
+                        .is_none_or(|wanted| status(thread) == wanted)
             })
             .collect();
         let projects: HashMap<String, Value> = match self.read_op("read_projects", json!({}))? {

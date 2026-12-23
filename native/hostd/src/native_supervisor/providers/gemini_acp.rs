@@ -19,7 +19,7 @@ static REJECTED: LazyLock<Option<Regex>> = LazyLock::new(|| {
 
 /// Gemini reports rejected keys and OAuth sign-ins with its own errors rather
 /// than `auth_required`.
-pub(super) fn rejected_sign_in(message: &str, data: Option<&Value>) -> bool {
+pub(super) fn rejected_sign_in(message: &str, data: Option<&Value>) -> Option<bool> {
     let data = data.unwrap_or(&Value::Null);
     let status = |key: &str| {
         data[key]
@@ -27,10 +27,11 @@ pub(super) fn rejected_sign_in(message: &str, data: Option<&Value>) -> bool {
             .or_else(|| data[key].as_str()?.trim().parse().ok())
     };
     if matches!(status("status").or_else(|| status("code")), Some(401 | 403)) {
-        return true;
+        return Some(true);
     }
     let fields = ["message", "details", "detail", "error"];
     std::iter::once(message)
         .chain(fields.iter().filter_map(|key| data[*key].as_str()))
         .any(|text| REJECTED.as_ref().is_some_and(|r| r.is_match(text)))
+        .then_some(true)
 }

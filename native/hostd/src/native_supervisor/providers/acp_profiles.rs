@@ -389,6 +389,7 @@ pub(super) fn goal_commands(provider_id: &str) -> Option<GoalCommand> {
 pub(super) fn sign_in_check(provider_id: &str) -> Option<SignInCheck> {
     match provider_id {
         "gemini" => Some(super::gemini_acp::rejected_sign_in),
+        "kimi" => Some(super::kimi_acp::rejected_sign_in),
         _ => None,
     }
 }

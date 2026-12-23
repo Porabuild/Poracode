@@ -58,6 +58,21 @@ fn a_provider_recognizes_its_own_sign_in_errors() {
 }
 
 #[test]
+fn a_plan_without_the_model_is_not_a_missing_sign_in() {
+    let check = super::super::acp_profiles::sign_in_check("kimi");
+    let reason = "Your current subscription does not have access to Kimi Code right now. \
+                  Upgrade your plan: https://www.kimi.com/code/#pricing";
+    let refused = rpc(-32000, &format!("Authentication required: {reason}"), None);
+    let found = failure(&refused, check);
+    assert!(!found.auth_required);
+    assert_eq!(found.message, reason);
+    let signed_out = rpc(-32000, "Authentication required: log in first", None);
+    let found = failure(&signed_out, check);
+    assert!(found.auth_required);
+    assert_eq!(found.message, "Authentication required: log in first");
+}
+
+#[test]
 fn a_rejected_mcp_credential_says_how_to_fix_it() {
     let error = rpc(-32603, "MCP load failed for docs: 401 Unauthorized", None);
     let message = failure(&error, None).message;

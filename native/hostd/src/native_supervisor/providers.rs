@@ -303,7 +303,7 @@ pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount>
 /// Every hooks file in the user's home that this app has written into, by
 /// provider.
 pub(super) fn hook_files() -> impl Iterator<Item = (&'static str, &'static HookFile)> {
-    let cursor = ("cursor", &cursor_sdk::LEFTOVER_HOOKS);
+    let cursor = (cursor_sdk::DRIVER, &cursor_sdk::LEFTOVER_HOOKS);
     terminal::HOOK_FILES.into_iter().chain([cursor])
 }
 pub(super) use terminal::{

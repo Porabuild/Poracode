@@ -252,3 +252,83 @@ fn the_fast_toggle_requests_the_fast_sibling_model() {
         seen.events
     );
 }
+
+/// Starts on its own default whatever it was launched with, and answers with
+/// the model it runs.
+const OWN_DEFAULT: &str = r#"
+const lines = require('readline').createInterface({ input: process.stdin });
+const send = (message) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+let model = 'default-model';
+const configOptions = () => [{ type: 'select', id: 'model', name: 'Model', category: 'model',
+  currentValue: model, options: ['default-model', 'picked'].map((value) => ({ value, name: value })) }];
+lines.on('line', (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1 } });
+  } else if (method === 'session/new') {
+    send({ id, result: { sessionId: 's1', configOptions: configOptions() } });
+  } else if (method === 'session/set_config_option') {
+    model = params.value;
+    send({ id, result: { configOptions: configOptions() } });
+  } else if (method === 'session/prompt') {
+    const content = { type: 'text', text: process.argv.slice(2).join(' ') + ' runs ' + model };
+    send({ method: 'session/update', params: { sessionId: 's1',
+      update: { sessionUpdate: 'agent_message_chunk', content } } });
+    send({ id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#;
+
+#[test]
+fn a_model_the_agent_ignored_at_launch_is_selected_in_the_session() {
+    let dir = tempfile::tempdir().expect("fixture");
+    std::fs::write(dir.path().join("agent.js"), OWN_DEFAULT).expect("agent script");
+    // The real launch arguments, which an override would replace.
+    #[cfg(windows)]
+    let command = {
+        let command = dir.path().join("agent.cmd");
+        std::fs::write(&command, "@node \"%~dp0agent.js\" %*\r\n").expect("command");
+        command
+    };
+    #[cfg(unix)]
+    let command = {
+        use std::os::unix::fs::PermissionsExt as _;
+        let command = dir.path().join("agent");
+        let run = "#!/bin/sh\nexec node \"$(dirname \"$0\")/agent.js\" \"$@\"\n";
+        std::fs::write(&command, run).expect("command");
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        command
+    };
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let home = dir.path().to_string_lossy().into_owned();
+    let config = ProviderSessionConfig::new("kimi", "thread", home.as_str())
+        .with_command_override(command.to_string_lossy().as_ref())
+        .with_model("picked")
+        .with_env("KIMI_CODE_HOME", home.as_str());
+    let manifests = default_class1_acp_manifests();
+    let sink = Arc::new(Sink::default());
+    let session = open_acp_session(
+        &execd,
+        RuntimeLane::Acp,
+        manifests.iter().find(|manifest| manifest.id == "kimi"),
+        &config,
+        Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
+    )
+    .expect("session");
+    session
+        .start_turn("one", "hello", Some(&json!({ "model": "picked" })))
+        .expect("enqueue");
+    sink.wait("turn end", |seen| {
+        of_type(seen, "turn.completed").count() == 1
+    });
+    let said: String = of_type(&lock_unpoisoned(&sink.0), "content.delta")
+        .filter_map(|event| event["delta"].as_str())
+        .collect();
+    let _ = session.close();
+    assert_eq!(said, "-m picked acp runs picked");
+}

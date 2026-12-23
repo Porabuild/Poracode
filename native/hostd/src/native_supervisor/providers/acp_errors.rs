@@ -6,11 +6,13 @@ use regex::Regex;
 
 use super::*;
 
-/// Whether an agent's own error says its sign-in was rejected, for agents
-/// that do not answer with the standard `auth_required` error.
-pub(super) type SignInCheck = fn(message: &str, data: Option<&Value>) -> bool;
+/// Whether an agent's own error says its sign-in was rejected. None leaves it
+/// to the standard `auth_required` error, which some agents also answer with
+/// when signing in again would not help.
+pub(super) type SignInCheck = fn(message: &str, data: Option<&Value>) -> Option<bool>;
 
 const AUTH_REQUIRED: i64 = -32000;
+const AUTH_REQUIRED_MESSAGE: &str = "Authentication required";
 
 static MCP_REJECTED: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)\bMCP\b[^\n]*\b(Unauthorized|401)\b").ok());
@@ -87,9 +89,15 @@ pub(super) fn failure(error: &AcpClientError, check: Option<SignInCheck>) -> Fai
         };
     };
     let data = data.as_ref();
-    let auth_required = (*code == AUTH_REQUIRED && message.starts_with("Authentication required"))
-        || check.is_some_and(|rejected| rejected(message, data));
+    let known = check.and_then(|rejected| rejected(message, data));
+    let auth_required =
+        known.unwrap_or(*code == AUTH_REQUIRED && message.starts_with(AUTH_REQUIRED_MESSAGE));
     let message = agent_message(message, data).unwrap_or_else(|| error.to_string());
+    // The reason behind it is the whole message once signing in is not it.
+    let message = match message.strip_prefix(AUTH_REQUIRED_MESSAGE) {
+        Some(reason) if known == Some(false) => reason.trim_start_matches([':', ' ']).to_owned(),
+        _ => message,
+    };
     Failure {
         message: with_mcp_sign_in_hint(message),
         auth_required,

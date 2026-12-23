@@ -27,6 +27,12 @@ pub(super) const STEERING: SteeringProfile = SteeringProfile {
     },
 };
 
+/// Kimi answers with `auth_required` for a plan without the chosen model too.
+/// Its own words name the plan and where to change it.
+pub(super) fn rejected_sign_in(message: &str, _: Option<&Value>) -> Option<bool> {
+    message.contains("subscription does not").then_some(false)
+}
+
 /// Full access is Kimi's auto mode, and Kimi's own requests always reach the
 /// user.
 pub(super) const MODES: ModeProfile = ModeProfile {
