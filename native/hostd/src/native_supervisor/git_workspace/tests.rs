@@ -2307,6 +2307,22 @@ fn an_unforced_worktree_removal_closes_what_runs_inside_first() {
 }
 
 #[test]
+fn glob_braces_name_alternatives() {
+    let matches = |pattern: &str, match_base: bool, path: &str| {
+        super::search::compile_glob_matcher(&[pattern.to_owned()], match_base)(path)
+    };
+    assert!(matches("**/*.{png,jpg}", false, "art/logo.jpg"));
+    assert!(!matches("**/*.{png,jpg}", false, "art/logo.gif"));
+    assert!(matches(".env.{local,development}", true, "app/.env.local"));
+    assert!(matches("{src,test}/{a,b{1..3}}.rs", false, "test/b2.rs"));
+    // A negation covers every alternative at once.
+    assert!(!matches("!{a,b}.md", false, "b.md"));
+    assert!(matches("!{a,b}.md", false, "c.md"));
+    // Without a comma or a range there is nothing to expand.
+    assert!(matches("{id}.ts", false, "{id}.ts"));
+}
+
+#[test]
 fn experiments_snapshot_stats_and_removal() {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");
