@@ -114,6 +114,25 @@ impl SkillSupport {
     }
 }
 
+const OPENCODE_ROOTS: &[SkillRoot] = &[
+    root(
+        "opencode",
+        "OpenCode",
+        Some(".config/opencode/skills"),
+        Some(".opencode/skills"),
+        Some(("OPENCODE_CONFIG_DIR", "skills")),
+    ),
+    root(
+        "opencode-skill",
+        "OpenCode",
+        Some(".config/opencode/skill"),
+        Some(".opencode/skill"),
+        Some(("OPENCODE_CONFIG_DIR", "skill")),
+    ),
+    AGENTS,
+    CLAUDE,
+];
+
 /// The support of a provider or provider profile (`name:profile`).
 pub(crate) fn skill_support(agent_kind: &str) -> Option<&'static SkillSupport> {
     let base = agent_kind
@@ -209,6 +228,7 @@ const FACTORY: SkillRoot = SkillRoot {
 
 use super::{
     claude_account, codex_account, codex_plugins, devin_profile, gemini_account, grok_profile,
+    opencode_native_plugins,
 };
 use Invocation::{Dollar, Prompt, Skill, Slash};
 
@@ -421,28 +441,13 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
             CODEX,
         ],
     ),
-    support(
-        "opencode",
-        Prompt,
-        &[
-            root(
-                "opencode",
-                "OpenCode",
-                Some(".config/opencode/skills"),
-                Some(".opencode/skills"),
-                Some(("OPENCODE_CONFIG_DIR", "skills")),
-            ),
-            root(
-                "opencode-skill",
-                "OpenCode",
-                Some(".config/opencode/skill"),
-                Some(".opencode/skill"),
-                Some(("OPENCODE_CONFIG_DIR", "skill")),
-            ),
-            AGENTS,
-            CLAUDE,
-        ],
-    ),
+    SkillSupport {
+        native_plugins: Some(NativePluginSource {
+            homes: &[],
+            list: opencode_native_plugins::list,
+        }),
+        ..support("opencode", Prompt, OPENCODE_ROOTS)
+    },
     support(
         "pi",
         Skill,
