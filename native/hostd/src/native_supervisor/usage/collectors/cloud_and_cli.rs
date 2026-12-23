@@ -102,8 +102,14 @@ fn resolve_grok_bearer(
         }
     }
     let path = grok_auth_path(ctx)?;
-    let token = grok_token::current(&ctx.http, token_endpoint, &path, ctx.now_ms, None)?;
-    Some((token, Some(path)))
+    if let Some(token) = grok_token::current(&ctx.http, token_endpoint, &path, ctx.now_ms, None) {
+        return Some((token, Some(path)));
+    }
+    let token = ctx
+        .wsl()?
+        .outputs(r#"cat "$HOME/.grok/auth.json" 2>/dev/null"#)
+        .find_map(|auth| grok_token::access_token(&auth))?;
+    Some((token, None))
 }
 
 fn grok_billing_has_data(billing: &Value, now_ms: u64) -> bool {
@@ -2063,6 +2069,23 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
 
 pub fn collect_muse(ctx: &CollectorContext) -> Value {
+    let native = collect_native_muse(ctx);
+    if native["status"] != "auth-missing" {
+        return native;
+    }
+    // Signed in only inside a distribution: its own CLI reports the quota.
+    ctx.wsl()
+        .into_iter()
+        .flat_map(|wsl| {
+            wsl.outputs("cd /tmp && MUSE_NO_AUTO_UPDATE=1 muse usage --json 2>/dev/null")
+        })
+        .filter_map(|printed| serde_json::from_str::<Value>(&printed).ok())
+        .map(|report| parse_muse_usage(&report, &ctx.provider_id, ctx.now_ms))
+        .find(|snapshot| snapshot["status"] != "auth-missing")
+        .unwrap_or(native)
+}
+
+fn collect_native_muse(ctx: &CollectorContext) -> Value {
     let Some(bin) = ctx.resolve_cli("muse") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
@@ -2632,6 +2655,7 @@ mod antigravity_tests {
             now_ms: 123,
             isolated_home: true,
             home: Some(dir.path().to_path_buf()),
+            wsl: None,
         };
         let snapshot = collect_antigravity(&ctx);
         assert_eq!(snapshot["providerId"], "antigravity");

@@ -33,6 +33,14 @@ impl Stored {
     }
 }
 
+/// Whether a token that cannot be renewed from here has already lapsed.
+pub(super) fn expired(credentials: &str, now_ms: u64) -> bool {
+    serde_json::from_str(credentials)
+        .ok()
+        .and_then(|credentials| Stored::parse(&credentials))
+        .is_some_and(|stored| stored.expires_within(now_ms, 0))
+}
+
 /// The credentials to use from the file at `path`, renewed first when the token
 /// expires within five minutes or is the one the server just `rejected`.
 pub(super) fn current(

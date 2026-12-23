@@ -14,6 +14,8 @@ pub mod oauth_providers;
 #[cfg(test)]
 mod test_server;
 mod token_file;
+mod wsl_signins;
+pub use wsl_signins::WslSignIns;
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -43,6 +45,8 @@ pub struct CollectorContext {
     /// Stands in for the whole machine: with a folder here, no process
     /// environment, OS credential store or installed CLI is consulted.
     pub home: Option<PathBuf>,
+    /// Distributions that may hold a sign-in Windows does not.
+    pub wsl: Option<Arc<WslSignIns>>,
 }
 
 /// Test builds never reach the user's home, environment or credential stores,
@@ -77,6 +81,11 @@ impl CollectorContext {
         (!self.isolated_home && self.real_machine())
             .then(|| env::var(key).ok())
             .flatten()
+    }
+
+    /// A profile names its own account, so it never borrows a distribution's.
+    fn wsl(&self) -> Option<&WslSignIns> {
+        self.wsl.as_deref().filter(|_| !self.isolated_home)
     }
 
     pub fn home_dir(&self) -> Option<PathBuf> {

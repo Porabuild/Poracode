@@ -87,6 +87,11 @@ fn parse(auth: &Value) -> Option<Stored> {
     })
 }
 
+/// The token in an `auth.json` that cannot be renewed from here.
+pub(super) fn access_token(auth: &str) -> Option<String> {
+    Some(parse(&serde_json::from_str(auth).ok()?)?.access)
+}
+
 /// The access token of the file at `path`, renewed first when it expires within
 /// five minutes or is the one the server just `rejected`. Renewal needs the
 /// CLI's refresh token and client id.

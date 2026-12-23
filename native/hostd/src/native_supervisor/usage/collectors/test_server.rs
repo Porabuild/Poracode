@@ -66,5 +66,6 @@ pub(super) fn context(provider_id: &str, root: &Path) -> CollectorContext {
         now_ms: 1_000_000,
         isolated_home: false,
         home: Some(root.to_path_buf()),
+        wsl: None,
     }
 }

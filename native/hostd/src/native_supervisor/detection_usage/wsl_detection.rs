@@ -18,7 +18,7 @@ pub(super) type LoginEnv = BTreeMap<String, String>;
 pub(super) type ScriptRunner<'a> = dyn Fn(&str, &str) -> Option<String> + 'a;
 
 #[cfg(windows)]
-pub(super) fn run_wsl_script(distro: &str, script: &str) -> Option<String> {
+pub(in crate::native_supervisor) fn run_wsl_script(distro: &str, script: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     let system = super::super::binary_exec::wsl_system_directory().ok()?;
     let mut cmd = Command::new(system.join("wsl.exe"));
@@ -225,7 +225,7 @@ fn parse_batch(text: &str) -> HashMap<usize, Found> {
 
 /// Put the login shell's Linux directories ahead of the fixed fallbacks. Windows
 /// drive entries hold Windows shims, which would hide a Linux install.
-fn login_path_prefix(login_env: &LoginEnv) -> String {
+pub(in crate::native_supervisor) fn login_path_prefix(login_env: &LoginEnv) -> String {
     let linux: Vec<&str> = login_env.get("PATH").map_or_else(Vec::new, |path| {
         path.split(':')
             .filter(|dir| dir.starts_with('/') && !dir.starts_with("/mnt/"))

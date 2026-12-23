@@ -243,7 +243,11 @@ fn resolve_claude_creds(
     if let Some(creds) = scoped_claude_keychain(ctx).filter(other) {
         return Some(creds);
     }
-    None
+    ctx.wsl()?
+        .outputs(r#"cat "$HOME/.claude/.credentials.json" 2>/dev/null"#)
+        .filter(|raw| !claude_token::expired(raw, ctx.now_ms))
+        .filter_map(|raw| parse_claude_creds_blob(&raw, email_fallback.clone()))
+        .find(other)
 }
 
 fn normalize_claude_percent(val: &Value) -> Option<f64> {
@@ -476,15 +480,30 @@ struct CodexCreds {
 }
 
 fn resolve_codex_creds(ctx: &CollectorContext) -> Option<CodexCreds> {
-    let auth_path = if let Some(home) = ctx.env_var("CODEX_HOME") {
+    let explicit = ctx.env_var("CODEX_HOME");
+    let auth_path = if let Some(home) = &explicit {
         PathBuf::from(home).join("auth.json")
     } else if ctx.isolated_home {
         return None;
     } else {
         ctx.home_dir()?.join(".codex").join("auth.json")
     };
-    let raw = fs::read_to_string(auth_path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
+    let native = fs::read_to_string(auth_path)
+        .ok()
+        .and_then(|raw| parse_codex_creds(&raw));
+    // A named home is authoritative, even when it holds no token.
+    native.or_else(|| {
+        if explicit.is_some() {
+            return None;
+        }
+        ctx.wsl()?
+            .outputs(r#"cat "$HOME/.codex/auth.json" 2>/dev/null"#)
+            .find_map(|raw| parse_codex_creds(&raw))
+    })
+}
+
+fn parse_codex_creds(raw: &str) -> Option<CodexCreds> {
+    let val: Value = serde_json::from_str(raw).ok()?;
     let access_token = val["tokens"]["access_token"]
         .as_str()
         .map(str::trim)
@@ -800,7 +819,7 @@ fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
             return Some(tok);
         }
     }
-    None
+    ctx.wsl()?.outputs("gh auth token 2>/dev/null").next()
 }
 
 #[test]
@@ -1274,23 +1293,34 @@ fn resolve_commandcode_token(ctx: &CollectorContext) -> Option<(String, Option<S
     {
         for rel in [".commandcode/auth.json", ".commandcode/credentials.json"] {
             if let Ok(raw) = fs::read_to_string(home.join(rel))
-                && let Ok(val) = serde_json::from_str::<Value>(&raw)
-                && let Some(key) = val["apiKey"]
-                    .as_str()
-                    .or_else(|| val["api_key"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                && let Some(found) = parse_commandcode_auth(&raw)
             {
-                let user_name = val["userName"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                return Some((key.to_owned(), user_name));
+                return Some(found);
             }
         }
     }
-    None
+    let wsl = ctx.wsl()?;
+    if let Some(key) = wsl.variable("COMMAND_CODE_API_KEY") {
+        return Some((key, None));
+    }
+    wsl.outputs(r#"cat "$HOME/.commandcode/auth.json" 2>/dev/null"#)
+        .find_map(|raw| parse_commandcode_auth(&raw))
+}
+
+/// The key and, when recorded, the account name.
+fn parse_commandcode_auth(raw: &str) -> Option<(String, Option<String>)> {
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let key = val["apiKey"]
+        .as_str()
+        .or_else(|| val["api_key"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let user_name = val["userName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some((key.to_owned(), user_name))
 }
 
 fn commandcode_plan_spec(plan_id: &str) -> Option<(&'static str, f64)> {
@@ -1920,6 +1950,7 @@ mod gemini_billing_tests {
             now_ms: 101,
             isolated_home: false,
             home: Some(dir.path().to_path_buf()),
+            wsl: None,
         };
         assert!(super::super::local_activity::read(&ctx).is_none());
         assert_eq!(super::collect_gemini(&ctx)["status"], "auth-missing");
@@ -1973,6 +2004,7 @@ mod gemini_billing_tests {
             now_ms: 0,
             isolated_home: true,
             home: Some(dir.path().to_path_buf()),
+            wsl: None,
         };
         assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         Ok(())
@@ -2003,6 +2035,7 @@ mod gemini_billing_tests {
             now_ms: 0,
             isolated_home: true,
             home: Some(dir.path().to_path_buf()),
+            wsl: None,
         };
         assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         std::fs::write(

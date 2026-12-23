@@ -46,6 +46,9 @@ mod update_run;
 #[cfg(any(windows, test))]
 mod wsl_detection;
 use update_run::UpdateTarget;
+pub(super) use wsl_detection::login_path_prefix;
+#[cfg(windows)]
+pub(super) use wsl_detection::run_wsl_script;
 
 const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
