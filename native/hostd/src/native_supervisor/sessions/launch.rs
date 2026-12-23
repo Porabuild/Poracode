@@ -293,9 +293,7 @@ impl ThreadSessionService {
         // admitted starts before it closes the thread.
         self.refuse_removed(&thread_id, payload)?;
         let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
-        let instance = if let Some(id) = instance_id
-            && (presentation_mode == PresentationMode::Gui || matches!(driver, "codex" | "claude"))
-        {
+        let instance = if let Some(id) = instance_id {
             if (matches!(driver, "codex" | "claude")
                 || super::super::providers::profile_launch::profile_provider(driver).is_some())
                 && (agent_instance_id
@@ -984,42 +982,48 @@ impl ThreadSessionService {
         let mut profile_args = Vec::new();
         let mut instance_args = Vec::new();
         let mut instance_env = BTreeMap::new();
-        if let Some(profile) = instance.as_ref().and_then(|i| i.claude.as_ref()) {
-            profile_env.clone_from(&profile.env);
-            if let Some(model) = &profile.model {
-                profile_args.extend(["--model".into(), model.clone()]);
+        let mut support_args = Vec::new();
+        let mut config = config;
+        if let Some(instance) = instance {
+            let support = instance.profile;
+            support_args = support.args;
+            if let Some(model) = &support.model {
+                pin_model(&mut config, model);
             }
-        }
-        if let Some(instance) = instance
-            && let Some(CodexProfileLaunch {
-                env: resolved_env,
-                args,
-                model,
-            }) = instance.codex
-        {
-            profile_env = resolved_env;
-            profile_args = args;
-            if let Some(model) = model {
-                profile_args.extend(["--model".into(), model]);
+            if let Some(profile) = &instance.claude {
+                profile_env.clone_from(&profile.env);
+                if let Some(model) = &profile.model {
+                    profile_args.extend(["--model".into(), model.clone()]);
+                }
             }
+            let codex = instance.codex.is_some();
+            if let Some(CodexProfileLaunch { env, args, model }) = instance.codex {
+                profile_env = env;
+                profile_args = args;
+                if let Some(model) = model {
+                    profile_args.extend(["--model".into(), model]);
+                }
+            }
+            profile_env.extend(support.env);
             if payload
                 .get("commandOverride")
                 .and_then(Value::as_str)
-                .is_none()
+                .is_none_or(str::is_empty)
                 && let Some(binary) = instance.binary
             {
                 command = binary;
             }
             instance_args = instance.args;
             instance_env.extend(instance.env.into_iter().filter(|(key, _)| {
-                !matches!(
-                    key.to_ascii_uppercase().as_str(),
-                    "CODEX_HOME"
-                        | "OPENAI_API_KEY"
-                        | "CODEX_API_KEY"
-                        | "CODEX_ACCESS_TOKEN"
-                        | "CODEX_OAUTH_TOKEN"
-                )
+                !codex
+                    || !matches!(
+                        key.to_ascii_uppercase().as_str(),
+                        "CODEX_HOME"
+                            | "OPENAI_API_KEY"
+                            | "CODEX_API_KEY"
+                            | "CODEX_ACCESS_TOKEN"
+                            | "CODEX_OAUTH_TOKEN"
+                    )
             }));
         }
         let TerminalMcpLaunch {
@@ -1131,7 +1135,13 @@ impl ThreadSessionService {
             .as_mut()
             .map(|prepared| std::mem::take(&mut prepared.args))
             .unwrap_or_default();
-        let mut profile_args = [prepared_args, provider_launch.options, profile_args].concat();
+        let mut profile_args = [
+            support_args,
+            prepared_args,
+            provider_launch.options,
+            profile_args,
+        ]
+        .concat();
         profile_args.append(&mut args);
         profile_args.extend(if override_args.is_empty() {
             instance_args
