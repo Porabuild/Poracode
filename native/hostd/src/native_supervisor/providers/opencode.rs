@@ -240,6 +240,8 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) active_turn_id: Arc<Mutex<Option<String>>>,
     pub(super) interrupted_turns: Arc<Mutex<VecDeque<String>>>,
     pub(super) children: Arc<Mutex<OpenCodeChildren>>,
+    pub(super) context: Arc<OpenCodeContext>,
+    pub(super) transcript: Arc<Mutex<OpenCodeTranscript>>,
     pub(super) pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
     pub(super) sse_thread: Mutex<Option<JoinHandle<()>>>,
     pub(super) stdout_thread: Mutex<Option<JoinHandle<()>>>,
@@ -264,6 +266,13 @@ impl OpenCodeSessionHandle {
         if provider.is_empty() || id.is_empty() {
             return Ok(());
         }
+        self.context.select_model(
+            &format!("{provider}/{id}"),
+            config
+                .and_then(|value| value["contextSize"].as_str())
+                .and_then(codex_context_tokens)
+                .map(u64::from),
+        );
         let variant = effort.filter(|value| !value.is_empty());
         let key = (
             provider.to_owned(),
@@ -485,6 +494,10 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         let _command = lock_unpoisoned(&self.command_gate);
         let turn = lock_unpoisoned(&self.active_turn_id).clone();
         let Some(turn_id) = turn.as_deref() else {
+            // Background subagents can outlive the turn that launched them.
+            for child in lock_unpoisoned(&self.children).running() {
+                let _ = self.client.interrupt_session(&child);
+            }
             return Ok(());
         };
         let ids = lock_unpoisoned(&self.pending_requests)
@@ -593,6 +606,10 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             .map_err(|err| err.to_string())
     }
 
+    fn settle_open_rows(&self) {
+        settle_opencode_transcript(&self.transcript, &self.thread_id, self.sink.as_ref());
+    }
+
     fn close(&self) -> Result<(), String> {
         if !self.closed.swap(true, Ordering::AcqRel) {
             let _goals = lock_unpoisoned(&self.goals);
@@ -602,6 +619,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if !self.pipe_writer.close()? {
             return Err("Provider process retirement was not confirmed.".to_owned());
         }
+        self.context.close();
         if let Some(handle) = lock_unpoisoned(&self.stdout_thread).take()
             && handle.thread().id() != thread::current().id()
         {
@@ -894,6 +912,13 @@ pub(super) fn open_opencode_session(
     let sse_requests = Arc::clone(&pending_requests);
     let children = Arc::new(Mutex::new(OpenCodeChildren::default()));
     let sse_children = Arc::clone(&children);
+    let context = OpenCodeContext::new(&config.thread_id, &config.cwd, &client, Arc::clone(&sink));
+    let sse_context = Arc::clone(&context);
+    let transcript = Arc::new(Mutex::new(OpenCodeTranscript::new(
+        &opencode_session_id,
+        &config.thread_id,
+    )));
+    let sse_transcript = Arc::clone(&transcript);
     let sse_exited = Arc::clone(&exited_emitted);
 
     let sse_thread = thread::Builder::new()
@@ -930,16 +955,28 @@ pub(super) fn open_opencode_session(
                     .or(sse.event.as_deref())
                     .unwrap_or("");
                 let data = envelope.get("data").unwrap_or(&envelope);
+                let event = OpenCodeEvent {
+                    kind: event_type,
+                    id: envelope["id"].as_str(),
+                    data,
+                };
                 lock_unpoisoned(&sse_children).observe(&sse_sid, event_type, data);
+                let mut transcript = lock_unpoisoned(&sse_transcript);
                 if let Some(ev_sid) = data
                     .get("sessionID")
                     .or_else(|| data.get("info").and_then(|i| i.get("sessionID")))
                     .and_then(Value::as_str)
                     && ev_sid != sse_sid
-                    && !(opencode_child_request_event(event_type)
-                        && lock_unpoisoned(&sse_children).contains(ev_sid))
                 {
-                    continue;
+                    let child = lock_unpoisoned(&sse_children).contains(ev_sid);
+                    if child {
+                        transcript
+                            .subagents
+                            .child_event(ev_sid, event, sse_sink.as_ref());
+                    }
+                    if !(child && opencode_child_request_event(event_type)) {
+                        continue;
+                    }
                 }
 
                 match event_type {
@@ -958,6 +995,7 @@ pub(super) fn open_opencode_session(
                         }
                     }
                     "session.execution.started" => {
+                        transcript.errors.reset();
                         if let Some(tid) = observe_opencode_output(&mut active_turn, &sse_turn_slot)
                         {
                             mapper.emit_turn_started(sse_sink.as_ref(), &tid);
@@ -1024,14 +1062,21 @@ pub(super) fn open_opencode_session(
                             }
                             // `session.tool.called` carries no name; the mapper keeps the first.
                             let name = data.get("name").and_then(Value::as_str).unwrap_or("");
-                            mapper.emit_tool_call(
+                            if !transcript.subagents.tool_event(
+                                &sse_sid,
+                                event,
+                                &mut mapper,
                                 sse_sink.as_ref(),
-                                id,
-                                name,
-                                "running",
-                                data.get("input").cloned(),
-                                None,
-                            );
+                            ) {
+                                mapper.emit_tool_call(
+                                    sse_sink.as_ref(),
+                                    id,
+                                    name,
+                                    "running",
+                                    data.get("input").cloned(),
+                                    None,
+                                );
+                            }
                         }
                     }
                     "session.tool.success" => {
@@ -1056,7 +1101,13 @@ pub(super) fn open_opencode_session(
                             );
                             sse_goal_signal.notify_all();
                         }
-                        if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        if !transcript.subagents.tool_event(
+                            &sse_sid,
+                            event,
+                            &mut mapper,
+                            sse_sink.as_ref(),
+                        ) && let Some(id) = data.get("id").and_then(Value::as_str)
+                        {
                             let name = data.get("name").and_then(Value::as_str).unwrap_or("");
                             mapper.emit_tool_call(
                                 sse_sink.as_ref(),
@@ -1071,6 +1122,14 @@ pub(super) fn open_opencode_session(
                     "session.tool.failed" => {
                         if let Some(id) = data.get("id").and_then(Value::as_str) {
                             goal_tools.remove(id);
+                            if transcript.subagents.tool_event(
+                                &sse_sid,
+                                event,
+                                &mut mapper,
+                                sse_sink.as_ref(),
+                            ) {
+                                continue;
+                            }
                             let name = data.get("name").and_then(Value::as_str).unwrap_or("");
                             mapper.emit_tool_call(
                                 sse_sink.as_ref(),
@@ -1087,30 +1146,31 @@ pub(super) fn open_opencode_session(
                             finish_opencode_turn(&mut active_turn, &sse_turn_slot, None)
                         {
                             lock_unpoisoned(&sse_interrupted_turns).retain(|id| id != &tid);
+                            transcript.end_turn(&mapper, sse_sink.as_ref());
                             mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "completed");
                         }
                     }
                     "session.execution.failed" => {
-                        if let Some(msg) = data
-                            .get("error")
-                            .and_then(|e| e.get("message").or(Some(e)))
-                            .and_then(Value::as_str)
-                        {
-                            mapper.emit_error(sse_sink.as_ref(), msg);
-                        }
+                        transcript
+                            .errors
+                            .show(&data["error"], &mapper, sse_sink.as_ref());
                         if let Some(tid) =
                             finish_opencode_turn(&mut active_turn, &sse_turn_slot, None)
                         {
                             lock_unpoisoned(&sse_interrupted_turns).retain(|id| id != &tid);
+                            transcript.end_turn(&mapper, sse_sink.as_ref());
                             mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "failed");
                         }
                     }
                     "session.execution.interrupted" => {
+                        // An interrupted thread takes its subagents with it.
+                        transcript.subagents.close(sse_sink.as_ref());
                         if let Some(tid) = finish_interrupted_opencode_turn(
                             &mut active_turn,
                             &sse_turn_slot,
                             &sse_interrupted_turns,
                         ) {
+                            transcript.end_turn(&mapper, sse_sink.as_ref());
                             mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "interrupted");
                         }
                     }
@@ -1200,9 +1260,25 @@ pub(super) fn open_opencode_session(
                             );
                         }
                     }
-                    _ => {}
+                    "session.step.ended" => sse_context.step_ended(data),
+                    "session.step.failed" => {
+                        // A real failure is output of the turn it ends.
+                        if data["error"]["type"] != "aborted"
+                            && let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                        {
+                            mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                        }
+                        transcript
+                            .errors
+                            .step_failed(data, &mut mapper, sse_sink.as_ref());
+                    }
+                    _ => {
+                        transcript.handle(&sse_sid, event, &mut mapper, sse_sink.as_ref());
+                    }
                 }
             }
+            lock_unpoisoned(&sse_transcript).close(&mapper, sse_sink.as_ref());
             {
                 let _goals = lock_unpoisoned(&sse_goals);
                 goal_stopped.store(true, Ordering::Release);
@@ -1240,6 +1316,8 @@ pub(super) fn open_opencode_session(
         active_turn_id,
         interrupted_turns,
         children,
+        context,
+        transcript,
         pending_requests,
         sse_thread: Mutex::new(Some(sse_thread)),
         stdout_thread: Mutex::new(Some(stdout_thread)),

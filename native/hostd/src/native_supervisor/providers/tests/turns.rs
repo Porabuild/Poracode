@@ -374,6 +374,11 @@ const ACP_WITH_STEERING: &str = r#"
     *'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
 "#;
 
+const DEVIN_WITH_STEERING: &str = r#"
+    *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"cognition.ai/midTurnPrompts":true}}}' ;;
+    *'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+"#;
+
 /// Starts a turn and steers it as soon as the agent has its prompt.
 fn steer(agent: &Agent, segments: Option<&Value>) {
     agent
@@ -408,8 +413,12 @@ fn prompts_after_turn(agent: &Agent) -> Vec<Value> {
 
 /// An agent whose first prompt stays open until `answers` runs for the steer.
 fn steered_agent(answers: &str) -> Agent {
+    steered("factory", ACP_WITH_STEERING, answers)
+}
+
+fn steered(provider: &str, handshake: &str, answers: &str) -> Agent {
     let cases = format!(
-        r#"{ACP_WITH_STEERING}
+        r#"{handshake}
     *poracode-steer-*)
       steer="$id"
 {answers} ;;
@@ -419,7 +428,55 @@ fn steered_agent(answers: &str) -> Agent {
       else reply '"result":{{"stopReason":"end_turn"}}'; fi ;;
 "#
     );
-    agent("factory", &cases, |_| {})
+    agent(provider, &cases, |_| {})
+}
+
+#[test]
+fn a_devin_steer_joins_the_running_turn() {
+    let agent = steered(
+        "devin",
+        DEVIN_WITH_STEERING,
+        r#"      id="$first"; reply '"result":{"stopReason":"end_turn"}'
+      id="$steer"; reply '"result":{"stopReason":"end_turn"}'"#,
+    );
+    steer(&agent, None);
+    let prompts = prompts_after_turn(&agent);
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[1]["params"]["_meta"], json!({}));
+    assert!(
+        !agent
+            .received()
+            .iter()
+            .any(|line| line["method"] == "session/cancel")
+    );
+    assert!(agent.session.steer_turn("one", "late", None).is_err());
+}
+
+#[test]
+fn a_refused_devin_steer_is_sent_again_in_the_same_turn() {
+    let agent = steered(
+        "devin",
+        DEVIN_WITH_STEERING,
+        r#"      id="$steer"; reply '"error":{"code":-32000,"message":"turn closed"}'
+      id="$first"; reply '"result":{"stopReason":"end_turn"}'"#,
+    );
+    steer(&agent, None);
+    let prompts = prompts_after_turn(&agent);
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    assert!(prompts[2]["params"]["_meta"].is_null());
+    assert!(
+        !agent
+            .sink
+            .snapshot()
+            .iter()
+            .any(|event| event["type"] == "error")
+    );
+}
+
+#[test]
+fn devin_without_mid_turn_prompts_offers_no_steer() {
+    let agent = agent("devin", ACP_HANDSHAKE, |_| {});
+    assert!(!agent.session.supports_native_steer());
 }
 
 #[test]
