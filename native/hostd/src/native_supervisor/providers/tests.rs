@@ -720,10 +720,7 @@ fn tool_updates_without_a_title_keep_the_row_name() {
     }
     let sink = Sink(Mutex::new(Vec::new()));
     let state = tempfile::tempdir().expect("fixture");
-    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
-        state.path(),
-    ))
-    .expect("fixture");
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(state.path())).expect("fixture");
     let terminals = AcpTerminalRegistry::new(Arc::new(execd), ".", None);
     let mut mapper = CanonicalTurnMapper::new("thread");
     for (kind, payload) in [
@@ -765,10 +762,7 @@ fn an_agent_command_without_arguments_runs_as_a_shell_line() {
     use super::*;
 
     let state = tempfile::tempdir().expect("fixture");
-    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
-        state.path(),
-    ))
-    .expect("fixture");
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(state.path())).expect("fixture");
     let cwd = state.path().to_string_lossy().into_owned();
     let terminals = AcpTerminalRegistry::new(Arc::new(execd), cwd, None);
     let run = |command: &str| {
@@ -2132,7 +2126,6 @@ fn codex_goal_controls_use_native_methods() {
     assert!(codex_goal_request("remote", "edit", None).is_err());
     assert!(codex_goal_request("remote", "unknown", None).is_err());
 }
-#[cfg(unix)]
 use crate::native_supervisor::execd_client::ExecdClientConfig;
 #[cfg(unix)]
 use crate::native_supervisor::sidecar_host::SidecarHostConfig;
@@ -2324,10 +2317,8 @@ fn write_exec_script(dir: &TempDir, name: &str, body: &str) -> String {
 #[cfg(unix)]
 fn make_executor(dir: &TempDir, sidecar_cfg: SidecarHostConfig, spike: bool) -> ProviderExecutor {
     let execd = Arc::new(
-        ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
-            dir.path().join("execd"),
-        ))
-        .expect("direct execd"),
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
     );
     let sidecar = Arc::new(SidecarManager::new(sidecar_cfg));
     let dispatcher = Arc::new(
@@ -2580,10 +2571,7 @@ fn default_class1_acp_manifests_contains_all_10_providers() {
 #[test]
 fn execd_pipe_io_reads_writes_and_reaches_eof() {
     let dir = TempDir::new().expect("tempdir");
-    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
-        dir.path(),
-    ))
-    .expect("direct execd");
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
     let mut params = ExecdStartParams::new(
         "test:pipe",
         "/bin/sh",
@@ -2617,10 +2605,7 @@ fn execd_pipe_io_reads_writes_and_reaches_eof() {
 #[test]
 fn execd_pipe_io_wakes_blocked_reader_on_close_and_tracks_acked_bytes() {
     let dir = TempDir::new().expect("tempdir");
-    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
-        dir.path(),
-    ))
-    .expect("direct execd");
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
     let mut params = ExecdStartParams::new(
         "test:pipe-close-wake",
         "/bin/sh",
@@ -2670,10 +2655,7 @@ fn execd_pipe_io_wakes_blocked_reader_on_close_and_tracks_acked_bytes() {
 #[test]
 fn idle_json_pipe_acknowledges_partial_frames_and_releases_capacity() {
     let dir = TempDir::new().expect("tempdir");
-    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
-        dir.path(),
-    ))
-    .expect("direct execd");
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
     let mut params = ExecdStartParams::new(
         "test:idle-json",
         "/bin/sh",
