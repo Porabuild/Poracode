@@ -139,8 +139,15 @@ impl SessionActivity {
     }
 
     /// Whether an update arriving with no turn open is the agent working.
-    pub(super) fn starts_turn(&self, update: &SessionUpdate) -> bool {
+    pub(super) fn starts_turn(&mut self, update: &SessionUpdate) -> bool {
         if self.replaying() || !self.accepts(update) {
+            return false;
+        }
+        if self
+            .reader
+            .as_mut()
+            .is_some_and(|reader| reader.swallows(update))
+        {
             return false;
         }
         let status = update.payload["status"].as_str();
@@ -170,6 +177,32 @@ impl SessionActivity {
     ) {
         if let Some(reader) = &mut self.reader {
             reader.turn_ended(mapper, sink);
+        }
+    }
+
+    pub(super) fn turn_started(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.turn_started();
+        }
+    }
+
+    /// Ends a turn that ran, then lets the provider's reader settle with it.
+    pub(super) fn complete_turn(
+        &mut self,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+        turn_id: &str,
+        state: &str,
+    ) {
+        mapper.emit_turn_completed(sink, turn_id, state);
+        if let Some(reader) = &mut self.reader {
+            reader.turn_finished(state, mapper, sink);
+        }
+    }
+
+    pub(super) fn session_closing(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.session_closing();
         }
     }
 

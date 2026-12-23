@@ -2369,6 +2369,7 @@ mod acp_terminals;
 mod acp_tool_calls;
 mod acp_turn_hold;
 mod antigravity_reports;
+mod antigravity_subagents;
 mod codex_app_server;
 mod commandcode_steps;
 mod devin_background;

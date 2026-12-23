@@ -76,8 +76,12 @@ mod acp_selection;
 mod antigravity_acp;
 mod antigravity_acp_shape;
 mod antigravity_background;
+mod antigravity_child_rows;
+mod antigravity_dock;
 mod antigravity_reader;
+mod antigravity_subagents;
 mod antigravity_task_reports;
+mod antigravity_transcript;
 mod antigravity_turn_hold;
 mod bypass_relaunch;
 #[path = "codex_bundled_sidecars.rs"]

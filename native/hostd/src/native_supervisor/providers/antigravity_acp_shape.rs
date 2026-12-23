@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 
 use super::acp_meta_tools::{BACKGROUND_META, EXIT_CODE_META, TOOL_NAME_META};
 use super::antigravity_background;
+use super::antigravity_dock;
+use super::antigravity_subagents::Spec;
+
+/// On an `invoke_subagent` call: what it launches and the status `agy` gave.
+pub(super) const LAUNCH_META: &str = "poracodeAgyLaunch";
 
 /// Poracode's own MCP servers, which `agy` names `mcp_<server>_<tool>`.
 const MCP_SERVERS: [&str; 5] = [
@@ -45,49 +50,38 @@ pub(super) struct ToolNames {
     launches: HashSet<String>,
 }
 
-/// The arguments of a sub-agent row. `agy` takes a `Subagents` list or one
-/// flat spec; 1.5.2 and older report neither.
-fn launch_arguments(input: &Value) -> Option<(String, Value)> {
-    let list = input.get("Subagents").or_else(|| input.get("subagents"));
-    let specs: Vec<&Value> = match list.and_then(Value::as_array) {
-        Some(specs) => specs.iter().filter(|spec| spec.is_object()).collect(),
-        None => vec![input],
-    };
-    let field = |spec: &Value, keys: [&str; 2]| {
-        keys.iter()
-            .find_map(|key| text(spec, key))
-            .map(str::to_owned)
-    };
-    let kind = |spec: &Value| {
-        field(spec, ["TypeName", "typeName"]).or_else(|| field(spec, ["type", "type"]))
-    };
-    let roles: Vec<String> = specs
-        .iter()
-        .filter_map(|spec| field(spec, ["Role", "role"]).or_else(|| kind(spec)))
-        .collect();
+/// The title and arguments of a launch row. 1.5.2 and older report neither.
+fn launch_arguments(specs: &[Spec]) -> Option<(String, Value)> {
+    let roles: Vec<&str> = specs.iter().filter_map(Spec::title).collect();
     let first = specs.first()?;
-    let prompt = field(first, ["Prompt", "prompt"]);
-    if roles.is_empty() && prompt.is_none() {
-        return None;
-    }
     let title = if roles.is_empty() {
         "Subagent".to_owned()
     } else {
         roles.join(", ")
     };
-    let mut arguments = json!({
-        "_toolName": "task",
-        "subagent_type": kind(first).unwrap_or_else(|| "research".to_owned()),
-        "name": title,
-        "description": title,
-    });
-    if let Some(prompt) = prompt {
-        arguments["prompt"] = json!(prompt);
-    }
-    if let Some(model) = field(first, ["Model", "model"]) {
-        arguments["model"] = json!(model);
-    }
+    let arguments = first.arguments(&title);
     Some((title, arguments))
+}
+
+/// The browser sub-agent names its task instead of saying it is one.
+fn browser_launch(input: &mut Value) {
+    if !input["_toolName"].is_null() || !input["subagent_type"].is_null() {
+        return;
+    }
+    let Some(task) = text(input, "Task").map(str::to_owned) else {
+        return;
+    };
+    let Some(name) = text(input, "TaskName")
+        .or_else(|| text(input, "RecordingName"))
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    input["_toolName"] = json!("task");
+    input["subagent_type"] = json!("browser");
+    input["name"] = json!(name);
+    input["description"] = json!(name);
+    input["prompt"] = json!(task);
 }
 
 /// `/E:/x`, a URI path, as the Windows path `E:/x`.
@@ -199,6 +193,9 @@ impl ToolNames {
         };
         fix_paths(update);
         mirror_arguments(&mut update["rawInput"]);
+        if update["rawInput"].is_object() {
+            browser_launch(&mut update["rawInput"]);
+        }
         if self.launch(update, opening) {
             return;
         }
@@ -298,12 +295,14 @@ impl ToolNames {
             && (kind.as_deref() == Some("execute")
                 || lower.as_deref() == Some("run_command")
                 || (!opening && kind.is_none() && lower.is_none()));
+        // A receipt ends the call on the wire while the work runs on.
+        if (command || antigravity_dock::is_schedule(update))
+            && antigravity_background::keeps_running(update)
+        {
+            update["status"] = json!("in_progress");
+            update["_meta"][BACKGROUND_META] = json!(true);
+        }
         if command {
-            // A receipt ends the call on the wire while the command runs on.
-            if antigravity_background::keeps_running(update) {
-                update["status"] = json!("in_progress");
-                update["_meta"][BACKGROUND_META] = json!(true);
-            }
             command_output(update);
         }
         self.remember(update, given);
@@ -331,8 +330,10 @@ impl ToolNames {
             return false;
         }
         let first = self.launches.insert(id);
-        let spec = launch_arguments(&update["rawInput"]);
-        if let Some((title, arguments)) = spec {
+        let specs = Spec::list(&update["rawInput"]);
+        let listed: Vec<Value> = specs.iter().map(Spec::to_value).collect();
+        update["_meta"][LAUNCH_META] = json!({ "specs": listed, "status": update["status"] });
+        if let Some((title, arguments)) = launch_arguments(&specs) {
             update["title"] = json!(title);
             update["rawInput"] = arguments;
         } else if first || opening {
