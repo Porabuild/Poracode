@@ -1560,3 +1560,25 @@ fn credential_management_is_limited_to_providers_with_keyed_stores() {
         .expect_err("removal needs a credential");
     assert_eq!(error, "A credential is required.");
 }
+
+#[test]
+fn a_slow_version_probe_still_reports_the_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bin_dir = dir.path().join("npm");
+    fs::create_dir_all(&bin_dir).unwrap();
+    // A busy machine can take several seconds to start a CLI.
+    #[cfg(windows)]
+    fs::write(
+        bin_dir.join("codex.cmd"),
+        "@echo off\r\nping -n 5 127.0.0.1 >nul\r\necho codex-cli 0.99.4\r\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    crate::test_script::write_executable(
+        &bin_dir.join("codex"),
+        "#!/bin/sh\nsleep 4\necho codex-cli 0.99.4\n",
+    );
+    let spec = find_detection_spec("codex").expect("codex");
+    let status = probe_spec_native(spec, Some(&[bin_dir]));
+    assert_eq!(status["version"], json!("0.99.4"));
+}

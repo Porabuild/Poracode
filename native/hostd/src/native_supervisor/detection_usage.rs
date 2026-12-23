@@ -51,6 +51,8 @@ const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
 const HEX_JOBS_MAX_ENTRIES: usize = 16;
 const HEX_JOB_TERMINAL_TTL_MS: u128 = 300_000;
+/// A busy machine takes seconds to start a CLI.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const LATEST_VERSION_TTL: Duration = Duration::from_secs(15 * 60);
 const LATEST_VERSION_MAX_ENTRIES: usize = 64;
 const ACCOUNT_CACHE_TTL_MS: u128 = 60_000;
@@ -1680,6 +1682,22 @@ impl DetectionUsageService {
         Ok(result)
     }
 
+    /// One agent's status, keeping the last version of an unchanged executable.
+    fn probe_remembering(
+        &self,
+        spec: &AgentDetectionSpec,
+        instance: Option<&ConfiguredAgentInstance>,
+    ) -> Value {
+        probe_spec_instance_mode(
+            spec,
+            instance,
+            self.search_path_override.as_deref(),
+            Some(&self.base_dir),
+            false,
+            Some(&StartupVersions::remembered(&self.base_dir)),
+        )
+    }
+
     fn probe_selected_agent(&self, params: &Value) -> Result<Value, String> {
         let version = params["version"].as_u64().unwrap_or(0);
         if version != 1 {
@@ -1715,7 +1733,6 @@ impl DetectionUsageService {
                     find_detection_spec(agent_kind)
                 }
             });
-        let search = self.search_path_override.as_deref();
         let status = if disabled {
             if let Some(inst) = instance {
                 Some(disabled_stub_status(agent_kind, &inst.label, spec))
@@ -1730,12 +1747,10 @@ impl DetectionUsageService {
                     Some(probe_acp_generic(instance))
                 }
             } else {
-                spec.map(|spec| {
-                    probe_spec_instance(spec, Some(instance), search, Some(&self.base_dir))
-                })
+                spec.map(|spec| self.probe_remembering(spec, Some(instance)))
             }
         } else {
-            spec.map(|spec| probe_spec_native(spec, search))
+            spec.map(|spec| self.probe_remembering(spec, None))
         };
 
         Ok(json!({
@@ -2179,7 +2194,7 @@ impl DetectionUsageService {
                 None
             }
         } else {
-            Some(probe_spec_native(spec, None))
+            Some(self.probe_remembering(spec, None))
         };
 
         let Some(status) = updated_status else {
@@ -2209,11 +2224,7 @@ impl DetectionUsageService {
         };
 
         if self.status_cache_complete.load(Ordering::Acquire) {
-            if env_kind == "wsl" {
-                write_status_cache_with_versions(&self.base_dir, &windows_out, &wsl_out, None);
-            } else {
-                write_status_cache_atomic(&self.base_dir, &windows_out, &wsl_out);
-            }
+            write_status_cache_with_versions(&self.base_dir, &windows_out, &wsl_out, None);
         }
         self.events.publish(json!({
             "type": "agent-status-updated",
@@ -3502,6 +3513,10 @@ fn is_wsl_provider_path(path: &str) -> bool {
     path.starts_with('/') && !path.starts_with("/mnt/") && !path.chars().any(char::is_control)
 }
 
+/// A stopped distro boots before its first command answers.
+#[cfg(windows)]
+const WSL_START_ALLOWANCE: Duration = Duration::from_secs(15);
+
 #[cfg(windows)]
 fn probe_wsl_distro_batch(
     distro: &str,
@@ -3529,7 +3544,7 @@ fn probe_wsl_distro_batch(
             continue;
         }
         active_indices.push((idx, *spec));
-        script.push_str("p=\"\"; v=\"\"; a=\"unknown\";\n");
+        script.push_str("( p=\"\"; v=\"\"; a=\"unknown\";\n");
         for managed in managed_install(spec.kind).map_or(&[][..], |install| install.wsl_home) {
             let q = quote_posix_sh(managed);
             script.push_str(&format!(
@@ -3555,8 +3570,9 @@ fn probe_wsl_distro_batch(
             .map(|a| quote_posix_sh(a))
             .collect::<Vec<_>>()
             .join(" ");
+        let limit = VERSION_PROBE_TIMEOUT.as_secs();
         script.push_str(&format!(
-            "  if command -v timeout >/dev/null 2>&1; then raw=$({env_prefix}timeout 3 \"$p\" {ver_args} 2>&1 </dev/null || true); else raw=$({env_prefix}\"$p\" {ver_args} 2>&1 </dev/null || true); fi\n"
+            "  if command -v timeout >/dev/null 2>&1; then raw=$({env_prefix}timeout {limit} \"$p\" {ver_args} 2>&1 </dev/null || true); else raw=$({env_prefix}\"$p\" {ver_args} 2>&1 </dev/null || true); fi\n"
         ));
         script.push_str("  v=$(printf '%s' \"$raw\" | tr '\\r\\n|' '   ' | cut -c1-120)\n");
         for var in spec.auth_env_vars {
@@ -3571,10 +3587,10 @@ fn probe_wsl_distro_batch(
             ));
         }
         script.push_str(&format!(
-            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||missing\\n'\nfi\n"
+            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||missing\\n'\nfi ) &\n"
         ));
     }
-    script.push_str("exit 0\n");
+    script.push_str("wait\nexit 0\n");
 
     let mut parsed_rows: HashMap<usize, (bool, Option<String>, Option<String>, String)> =
         HashMap::new();
@@ -3589,7 +3605,8 @@ fn probe_wsl_distro_batch(
             .env_remove("PATH")
             .current_dir(&system);
         cmd.creation_flags(super::binary_exec::CREATE_NO_WINDOW);
-        if let Ok(output) = run_command_with_timeout(cmd, Duration::from_secs(12)) {
+        let deadline = VERSION_PROBE_TIMEOUT + WSL_START_ALLOWANCE;
+        if let Ok(output) = run_command_with_timeout(cmd, deadline) {
             let text = String::from_utf8_lossy(&output.stdout);
             for line in text.lines() {
                 let Some(rest) = line.strip_prefix("__PORA_") else {
@@ -3712,10 +3729,10 @@ fn run_native_discovery_sweep(
         .collect();
 
     let mut windows_probed: Vec<Value> = Vec::new();
-    let versions = if passive_startup && include_native && !is_mock {
-        StartupVersions::load(base_dir)
-    } else {
-        StartupVersions::default()
+    let versions = match (include_native && !is_mock, passive_startup) {
+        (true, true) => StartupVersions::load(base_dir),
+        (true, false) => StartupVersions::remembered(base_dir),
+        (false, _) => StartupVersions::default(),
     };
     if include_native {
         let mut targets: Vec<SweepTarget> = Vec::new();
@@ -3780,7 +3797,7 @@ fn run_native_discovery_sweep(
                                         path_override,
                                         Some(base_dir),
                                         passive_startup,
-                                        None,
+                                        (!is_mock).then_some(&versions),
                                     ),
                                     SweepTarget::AcpGeneric(inst) => probe_acp_generic(inst),
                                 }
@@ -4137,16 +4154,13 @@ fn probe_spec_instance_mode(
         .cloned()
         .unwrap_or_default();
     apply_base_spawn_env(spec.kind, &mut probe_env);
-    let version_timeout = if path_override.is_none() {
-        Duration::from_secs(3)
-    } else {
-        Duration::from_secs(2)
-    };
     let version = resolved_bin.as_ref().and_then(|bin| {
-        let run =
-            || read_binary_version_bounded(bin, spec.version_args, &probe_env, version_timeout);
+        let run = || {
+            read_binary_version_bounded(bin, spec.version_args, &probe_env, VERSION_PROBE_TIMEOUT)
+        };
+        let kind = instance.map_or(spec.kind, |inst| inst.kind.as_str());
         match versions {
-            Some(cache) => cache.probe(spec.kind, bin, now_ms(), run),
+            Some(cache) => cache.probe(kind, bin, now_ms(), run),
             None => run(),
         }
     });
@@ -4333,7 +4347,7 @@ fn read_binary_version(
     for (k, v) in base_spawn_env {
         cmd.env(k, v);
     }
-    let out = run_command_with_timeout(cmd, Duration::from_secs(6)).ok()?;
+    let out = run_command_with_timeout(cmd, VERSION_PROBE_TIMEOUT).ok()?;
     let text = format!(
         "{} {}",
         String::from_utf8_lossy(&out.stdout),
