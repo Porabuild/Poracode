@@ -95,8 +95,10 @@ no model is called.
 `manage_experiment` reads this host's experiments and applies rename and manual
 crown selection under the store-wide revision check. Stats use the stored
 candidate checkout and base commit. Judge cancellation uses the existing
-supervisor procedure. Launch, judge, merge, publication, and cleanup are done in
-the desktop app.
+supervisor procedure. Launch, judge, merge, publication, and cleanup are
+desktop client workflows: the host checks the revision and calling thread,
+relays one request per `operationKey` over `experiment-workflow`, and refuses
+them without an owning desktop.
 
 `handoff_thread` chooses between transcript access and attached context, then
 switches the thread in place or starts a fork or replacement. A chat history is
@@ -191,8 +193,6 @@ rewording or porting the tools is open.
 
 Registered with less than the app does:
 
-- `manage_experiment` offers reads, rename, winner selection and judge
-  cancellation. Its workflows belong to the desktop client.
 - `manage_provider_installation` `remove` does not stop the provider's live
   threads.
 - Pull request tools on GitLab, Gitea, Forgejo and GitCafe cover only part of

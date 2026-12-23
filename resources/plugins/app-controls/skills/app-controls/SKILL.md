@@ -295,13 +295,18 @@ Use `suggestions` with `includeBody: true` to review a proposed skill before
 using `suggestion` to approve it. Approval writes the skill to disk.
 Memory **Sync now** is done in the desktop app.
 
-Use `manage_experiment` to read and label experiments on this host. List by
+Use `manage_experiment` for experiments on this host. List by
 `projectId` or get an exact `experimentId` to see candidates and the current
 `revision`. Pass that revision to `rename` or `select_winner`. Winner
 selection records a manual crown for review. Use `candidate_stats` with a
 candidate's thread ID to compare its owned checkout against the experiment base,
-and `cancel_judge` to stop a judge. Launching, judging, merging, publishing and
-discarding are done in the desktop app.
+and `cancel_judge` to stop a judge. `launch`, `judge`, `merge_winner`,
+`create_pr`, `retry_cleanup` and `discard` mirror the desktop's actions and run
+in the owning desktop app; a headless host refuses them. Obtain the user's
+authorization before publishing, merging, or discarding. Supply a fresh
+`operationKey` for each workflow and reuse it for a retry. If a workflow
+reports failure or uncertainty, check the experiment and its Git state before
+starting another operation.
 
 Use `list_local_ports` for the desktop's listening sockets. Pass the row's
 address and port to `open_local_port`. At the user's request,

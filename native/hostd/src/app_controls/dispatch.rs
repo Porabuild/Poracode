@@ -212,7 +212,7 @@ impl AppControlsMcpServer {
         if let Some(result) = self.workspace_tool(name, args) {
             return result;
         }
-        if let Some(result) = self.experiment_tool(name, args) {
+        if let Some(result) = self.experiment_tool(name, args, identity) {
             return result;
         }
         if let Some(result) = self.project_tool(name, args, identity) {
