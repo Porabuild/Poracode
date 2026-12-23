@@ -8,6 +8,20 @@ use super::*;
 
 impl DurableServices {
     pub(super) fn on_pr_merged(&self, watch: &Value, base_branch: &str) {
+        self.finish_merged_pr(watch, base_branch, |thread| {
+            thread["prNumber"] == watch["prNumber"]
+                || (watch["worktreePath"].is_string()
+                    && thread["worktreePath"] == watch["worktreePath"])
+        });
+    }
+
+    /// `of_pr` picks the pull request's threads among its project's.
+    pub(in crate::durable) fn finish_merged_pr(
+        &self,
+        watch: &Value,
+        base_branch: &str,
+        of_pr: impl Fn(&Value) -> bool,
+    ) {
         self.update_merged_base(watch, base_branch);
         if self.host_setting("autoMarkDoneOnPrMerge") == false {
             return;
@@ -23,11 +37,10 @@ impl DurableServices {
             }
         };
         for thread in threads.as_array().into_iter().flatten() {
-            let of_pr = thread["projectId"] == watch["projectId"]
-                && (thread["prNumber"] == watch["prNumber"]
-                    || (watch["worktreePath"].is_string()
-                        && thread["worktreePath"] == watch["worktreePath"]));
-            if of_pr && let Some(thread_id) = thread["id"].as_str() {
+            if thread["projectId"] == watch["projectId"]
+                && of_pr(thread)
+                && let Some(thread_id) = thread["id"].as_str()
+            {
                 self.finish_merged_thread(thread_id, false);
             }
         }

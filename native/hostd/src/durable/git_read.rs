@@ -11,6 +11,7 @@ use crate::events::{BusMessage, V3LiveSink};
 
 use super::*;
 
+mod merges;
 mod pulls;
 mod refresh;
 mod summaries;
@@ -50,6 +51,8 @@ struct Work {
     /// The project's open pull requests.
     list: bool,
     pulls: BTreeMap<u64, PullWork>,
+    /// Pull requests that have just merged, by model key.
+    merged: BTreeSet<String>,
     /// Checkouts whose turn refresh this work answers.
     turns: BTreeSet<Option<String>>,
 }
@@ -262,6 +265,7 @@ impl DurableServices {
     /// look again.
     fn advance_git_read(&self, now: u64) -> Option<u64> {
         self.publish_due_git_summaries(now);
+        self.queue_observed_merges();
         let settled = lock_unpoisoned(&self.git_read.state).turns.settled(now);
         let checkouts: Vec<_> = settled
             .into_iter()
@@ -315,9 +319,16 @@ impl DurableServices {
 
     /// Read one queued project. `false` when nothing can run now.
     fn run_git_work(&self, now: u64) -> bool {
-        let Some((project, work)) = lock_unpoisoned(&self.git_read.state).take() else {
+        let Some((project, mut work)) = lock_unpoisoned(&self.git_read.state).take() else {
             return false;
         };
+        for key in &work.merged {
+            self.finish_observed_merge(key);
+        }
+        if !work.merged.is_empty() {
+            // The base checkout may have moved.
+            work.targets.entry(None).or_default();
+        }
         let turns: Vec<_> = work.turns.iter().cloned().collect();
         let failed = self.refresh_project_git(&project, work, now);
         self.git_read.change(|state| {

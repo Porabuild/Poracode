@@ -380,3 +380,41 @@ fn thread_summaries_follow_the_model_the_desktop_window_and_the_threads() {
         .publish(json!({"type": "remote-threads-changed", "threadIds": ["t"]}));
     assert_eq!(next().expect("published"), json!({}));
 }
+
+#[test]
+fn a_merge_seen_by_a_poll_finishes_the_checkouts_threads() {
+    let host = host();
+    let done = || {
+        let thread = host.svc.db.execute_op("read_thread", &json!({ "id": "t" }));
+        thread.expect("thread")["done"] == true
+    };
+    host.record(&[interest(Some(WORKTREE))]);
+    host.work(0);
+    host.work(1);
+    assert!(!done());
+
+    lock_unpoisoned(&host.world).pr = pull_request("merged");
+    host.work(POLL_MS);
+    host.calls();
+    host.work(POLL_MS + 1);
+    assert!(done());
+    // The base checkout is looked at, and read again after it.
+    let calls = host.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(name, payload)| name == "getGitStatus" && payload["detail"] == "summary")
+    );
+    assert_eq!(count(&calls, "gitProjectSnapshot"), 1);
+}
+
+#[test]
+fn a_pull_request_first_seen_merged_finishes_nothing() {
+    let host = host();
+    lock_unpoisoned(&host.world).pr = pull_request("merged");
+    host.record(&[interest(Some(WORKTREE))]);
+    host.work(0);
+    host.work(1);
+    let thread = host.svc.db.execute_op("read_thread", &json!({ "id": "t" }));
+    assert_ne!(thread.expect("thread")["done"], true);
+}

@@ -43,6 +43,8 @@ pub(crate) struct GitModel {
     /// Order of status reads, and the newest one published per target.
     reads: u64,
     published: HashMap<String, u64>,
+    /// Pull requests seen open and then merged, until the host acts on them.
+    merged: Vec<String>,
     /// Per-thread summaries the host projects from the model.
     summaries: Map<String, Value>,
     /// Summaries the desktop window pushes for checkouts the host has not read.
@@ -75,6 +77,14 @@ impl GitModel {
             let records = &mut self.sections[index];
             if let Some(entries) = patch[name].as_object() {
                 for (key, value) in entries {
+                    if name == "pullRequests"
+                        && value["data"]["state"] == "merged"
+                        && records
+                            .get(key)
+                            .is_some_and(|old| old["data"]["state"] != "merged")
+                    {
+                        self.merged.push(key.clone());
+                    }
                     if value.is_null() {
                         records.remove(key);
                     } else {
@@ -185,6 +195,10 @@ impl EventBus {
         self.publish(json!({ "type": "remote-git-state", "patch": patch }));
         drop(model);
         self.git_changed(false);
+    }
+
+    pub(crate) fn take_merged_pulls(&self) -> Vec<String> {
+        std::mem::take(&mut self.git_model().merged)
     }
 
     /// Called after the model or the desktop's summaries change; `true` asks
