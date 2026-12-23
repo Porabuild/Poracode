@@ -406,7 +406,7 @@ pub fn claude_base_capabilities(version: Option<&str>) -> ProbedCapabilities {
     }
 }
 
-fn claude_setting_defs() -> Vec<Value> {
+pub(crate) fn claude_setting_defs() -> Vec<Value> {
     vec![
         json!({
             "key": "usePowershellTool",

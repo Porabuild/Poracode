@@ -118,6 +118,38 @@ impl TerminalArgv {
     fn set_env(&mut self, key: &str, value: impl Into<String>) {
         self.env.insert(key.to_owned(), value.into());
     }
+
+    /// The variables a provider's declared settings stand for, like
+    /// `agentSettingsEnvironment`. Platforms are the host's, also for a
+    /// launch routed into a distribution.
+    fn setting_env(&mut self, definitions: &[Value], values: &Value) {
+        let platform = match std::env::consts::OS {
+            "windows" => "win32",
+            "macos" => "darwin",
+            other => other,
+        };
+        for definition in definitions {
+            if definition["platforms"]
+                .as_array()
+                .is_some_and(|platforms| !platforms.iter().any(|name| name == platform))
+            {
+                continue;
+            }
+            let value = Some(&values[definition["key"].as_str().unwrap_or_default()])
+                .filter(|value| !value.is_null())
+                .unwrap_or(&definition["default"]);
+            if definition["type"] == "toggle" {
+                if value == &Value::Bool(true) {
+                    for (key, value) in definition["env"].as_object().into_iter().flatten() {
+                        self.set_env(key, value.as_str().unwrap_or_default());
+                    }
+                }
+            } else if let (Some(key), Some(value)) = (definition["envVar"].as_str(), value.as_str())
+            {
+                self.set_env(key, value);
+            }
+        }
+    }
 }
 
 pub(crate) type WslEnvFn =

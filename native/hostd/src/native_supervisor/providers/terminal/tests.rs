@@ -242,6 +242,7 @@ fn claude_session_flags_and_context_window() {
             "auto",
             "--settings",
             r#"{"ultracode":true,"fastMode":true}"#,
+            "--chrome",
         ]
     );
     assert_eq!(launch.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1000000");
@@ -256,6 +257,46 @@ fn claude_session_flags_and_context_window() {
     assert!(has(&narrowed, &["--model", "sonnet"]));
     let haiku = args("claude", json!({"model":"claude-haiku-4-5"}));
     assert!(has(&haiku, &["--permission-mode", "bypassPermissions"]));
+}
+
+#[test]
+fn claude_applies_the_saved_agent_settings() {
+    let defaults = launch("claude", json!({}));
+    assert!(has(&defaults.options, &["--chrome"]));
+    assert_eq!(defaults.env["CLAUDE_CODE_NO_FLICKER"], "1");
+    assert_eq!(defaults.env["CLAUDE_CODE_SCROLL_SPEED"], "5");
+    assert_eq!(
+        defaults.env.contains_key("CLAUDE_CODE_USE_POWERSHELL_TOOL"),
+        cfg!(windows)
+    );
+
+    let chosen = launch_with(
+        "claude",
+        json!({}),
+        json!({"chromeIntegration":false,"noFlicker":false,"scrollSpeed":"8","usePowershellTool":false}),
+        false,
+    );
+    assert!(has(&chosen.options, &["--no-chrome"]));
+    assert!(!chosen.options.iter().any(|arg| arg == "--chrome"));
+    assert_eq!(chosen.env["CLAUDE_CODE_SCROLL_SPEED"], "8");
+    assert!(!chosen.env.contains_key("CLAUDE_CODE_NO_FLICKER"));
+    assert!(!chosen.env.contains_key("CLAUDE_CODE_USE_POWERSHELL_TOOL"));
+
+    // Native Chrome is not reachable from inside a distribution.
+    let terminal = terminal_provider("claude").expect("claude");
+    let inside = (terminal.argv)(&TerminalLaunchRequest {
+        config: &json!({}),
+        agent_settings: &json!({"chromeIntegration":true}),
+        model_pinned: false,
+        hooked: false,
+        session: TerminalSession::Fresh,
+        scope: &SessionScope {
+            cwd: String::new(),
+            env: Default::default(),
+            wsl: true,
+        },
+    });
+    assert!(has(&inside.options, &["--no-chrome"]));
 }
 
 #[test]
