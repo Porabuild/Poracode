@@ -1,4 +1,4 @@
-//! Codex items with their own row shapes: images and context compaction.
+//! Codex output with its own shape: images, context compaction and advisories.
 
 use super::*;
 
@@ -12,6 +12,57 @@ pub(super) struct CodexItemState {
     /// Open compaction rows by item id. They are tracked apart from the turn's
     /// items because an automatic compaction can outlive the turn around it.
     compactions: HashMap<String, String>,
+    /// Advisories already shown; Codex repeats some on every turn.
+    advisories: HashSet<String>,
+}
+
+/// Shows guidance that is not a turn failure. `false` for any other method.
+pub(super) fn codex_advisory(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    method: &str,
+    params: &Value,
+) -> bool {
+    let text = |key: &str| {
+        params[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let message = match method {
+        "warning" | "guardianWarning" => text("message").map(str::to_owned),
+        "configWarning" | "deprecationNotice" => text("summary").map(|summary| {
+            [Some(summary), text("details"), text("path")]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        }),
+        "model/rerouted" => text("fromModel")
+            .zip(text("toModel"))
+            .map(|(from, to)| format!("Model rerouted from {from} to {to}.")),
+        _ => return false,
+    };
+    let Some(message) = message else {
+        return true;
+    };
+    if !mapper
+        .codex_items
+        .advisories
+        .insert(format!("{method}|{message}"))
+    {
+        return true;
+    }
+    // Generic warnings and passed reviews stay out of the notices.
+    let hidden = method == "warning"
+        || method == "guardianWarning"
+            && message.starts_with("Automatic approval review approved (");
+    let mut event = json!({"type":"warning", "threadId":mapper.thread_id, "message":message});
+    if !hidden {
+        event["presentation"] = json!("notice");
+    }
+    sink.on_runtime_event(event);
+    true
 }
 
 pub(super) fn codex_compaction(

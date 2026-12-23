@@ -538,3 +538,40 @@ fn codex_shows_tool_image_compaction_and_review_items() {
         .collect();
     assert_eq!(text, "Looks good.");
 }
+
+const ADVISORY_TURN: &str = r#"
+function handle(message, io) {
+  if (message.method !== 'turn/start') return false;
+  beginTurn(io, 't1');
+  io.reply({ turn: turn('turn-1', 'inProgress') });
+  const bad = { summary: 'Unknown key', details: 'models.x', path: null };
+  io.notify('configWarning', bad);
+  io.notify('configWarning', bad);
+  io.notify('model/rerouted', { threadId: 't1', turnId: 'turn-1', fromModel: 'a', toModel: 'b' });
+  io.notify('warning', { message: 'Skills were trimmed.' });
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn codex_advisories_are_shown_once_as_warnings() {
+    let server = app_server(ADVISORY_TURN, |_| {});
+    server.start("host-turn");
+    server.events.of_type("turn.completed");
+    let warnings: Vec<(Value, Value)> = server
+        .events
+        .all("warning")
+        .into_iter()
+        .map(|event| (event["message"].clone(), event["presentation"].clone()))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            (json!("Unknown key\n\nmodels.x"), json!("notice")),
+            (json!("Model rerouted from a to b."), json!("notice")),
+            (json!("Skills were trimmed."), Value::Null),
+        ]
+    );
+    assert!(server.events.all("error").is_empty());
+}

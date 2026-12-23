@@ -136,7 +136,7 @@ use acp_terminals::*;
 use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
-use codex_items::{CodexItemState, codex_compaction, codex_image_preview};
+use codex_items::{CodexItemState, codex_advisory, codex_compaction, codex_image_preview};
 pub(crate) use codex_launch::*;
 use codex_requests::CodexRequests;
 use codex_revert::*;

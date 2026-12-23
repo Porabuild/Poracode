@@ -792,6 +792,9 @@ pub(super) fn map_codex_notification(
                     return;
                 }
             }
+            if codex_advisory(mapper, sink, method, params) {
+                return;
+            }
             if matches!(
                 method.as_str(),
                 "item/commandExecution/outputDelta" | "item/fileChange/outputDelta"
