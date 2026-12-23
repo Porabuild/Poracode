@@ -1,5 +1,16 @@
 use super::*;
 
+const FILES_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: 100, after: $endCursor) {
+        nodes { path additions deletions }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}"#;
+
 impl ForgeService {
     pub(super) fn create_pr(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
@@ -488,23 +499,29 @@ impl ForgeService {
         if repo.forge != ForgeKind::GitHub {
             return self.api_get_pr_files(repo, pr_number);
         }
-        let num_str = pr_number.to_string();
-        let out = self.run_gh(repo, &["pr", "view", &num_str, "--json", "files"])?;
-        let parsed: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({}));
-        let files: Vec<Value> = parsed["files"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .map(|f| {
-                        json!({
-                            "path": f["path"].as_str().unwrap_or_default(),
-                            "additions": f["additions"].as_i64().unwrap_or(0),
-                            "deletions": f["deletions"].as_i64().unwrap_or(0),
-                        })
-                    })
-                    .collect()
+        // `gh pr view --json files` stops at the first hundred.
+        let pages = self.graphql_pages(
+            repo,
+            FILES_QUERY,
+            pr_number,
+            ".data.repository.pullRequest.files.nodes",
+        )?;
+        // A missing pull request reads as null, which is not a list of no files.
+        if pages.is_empty() || !pages.iter().all(Value::is_array) {
+            return Err(github::RESPONSE_INVALID.to_owned());
+        }
+        let files: Vec<Value> = pages
+            .iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .map(|file| {
+                json!({
+                    "path": file["path"].as_str().unwrap_or_default(),
+                    "additions": file["additions"].as_i64().unwrap_or(0),
+                    "deletions": file["deletions"].as_i64().unwrap_or(0),
+                })
             })
-            .unwrap_or_default();
+            .collect();
         Ok(json!({ "files": files }))
     }
 

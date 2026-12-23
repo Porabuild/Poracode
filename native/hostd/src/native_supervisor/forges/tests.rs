@@ -1441,3 +1441,65 @@ fn every_source_host_offers_review_guides() {
         );
     }
 }
+
+fn changed_files(pages: Result<ToolOutput, RunError>) -> (Result<Value, String>, Arc<FakeRuntime>) {
+    let pages = Mutex::new(Some(pages));
+    let (service, runtime, _dir) = fake(move |_, invocation| match invocation.program.as_str() {
+        "git" => github_git(invocation),
+        _ if invocation.args.iter().any(|arg| arg == "--paginate") => {
+            pages.lock().unwrap().take().unwrap()
+        }
+        // What `gh pr view --json files` knows: the first page only.
+        _ => ok(&json!({ "files": file_rows(0..100) }).to_string()),
+    });
+    let listed = service.dispatch(
+        "forgeGetPrFiles",
+        &json!({ "projectLocation": wsl_project(), "prNumber": 7 }),
+    );
+    (listed, runtime)
+}
+
+fn file_rows(numbers: std::ops::Range<usize>) -> Vec<Value> {
+    numbers
+        .map(|number| json!({ "path": format!("f{number}.rs"), "additions": 2, "deletions": 1 }))
+        .collect()
+}
+
+#[test]
+fn every_changed_file_of_a_large_pull_request_is_listed() {
+    // `gh api graphql --paginate` writes one filtered document per page.
+    let pages = format!(
+        "{}\n{}\n",
+        json!(file_rows(0..100)),
+        json!(file_rows(100..101))
+    );
+    let (listed, runtime) = changed_files(ok(&pages));
+
+    assert_eq!(listed, Ok(json!({ "files": file_rows(0..101) })));
+    let calls = runtime.calls.lock().unwrap();
+    let query = calls
+        .iter()
+        .flat_map(|(_, call)| &call.args)
+        .find(|arg| arg.starts_with("query="))
+        .unwrap();
+    assert!(query.contains("after: $endCursor"), "{query}");
+}
+
+#[test]
+fn a_file_list_that_cannot_be_read_is_an_error_and_not_an_empty_list() {
+    let first = json!(file_rows(0..100)).to_string();
+    for pages in [
+        ok("<html>Bad gateway</html>"),
+        ok(&format!("{first}\n{{")),
+        // No such pull request.
+        ok("null\n"),
+        ok(""),
+        fail(
+            1,
+            "GraphQL: Could not resolve to a PullRequest with the number of 7.",
+        ),
+    ] {
+        let (listed, _) = changed_files(pages);
+        assert!(listed.is_err(), "{listed:?}");
+    }
+}
