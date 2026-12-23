@@ -295,6 +295,8 @@ fn claude_applies_the_saved_agent_settings() {
             env: Default::default(),
             wsl: true,
         },
+        cli_version: &|| None,
+        browser_tools: false,
     });
     assert!(has(&inside.options, &["--no-chrome"]));
 }

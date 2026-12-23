@@ -179,11 +179,15 @@ pub(super) fn open_devin_session(
     let mut client = DevinClient::new(reader, writer);
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
     let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
+    let call_args = super::acp_permissions::ReportedArgs::default();
     client.set_request_handler(permission_requests(HostAcpHandler {
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
         auto_approve: false,
         agent_dirs: &[],
+        call_args: Arc::clone(&call_args),
+        normalize_request: None,
+        normalize_call: None,
     }));
     let init = client
         .initialize(&config.client_name, &config.client_version)
@@ -237,6 +241,7 @@ pub(super) fn open_devin_session(
 
     sink.on_session_ref(&session.session_id);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    mapper.acp_call_args = call_args;
     mapper.emit_session_started(sink.as_ref());
     mcp_delivery::warn_undelivered(
         sink.as_ref(),
@@ -523,9 +528,14 @@ mod tests {
             terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
             auto_approve: false,
             agent_dirs: &[],
+            call_args: Arc::new(Mutex::new(
+                [("call".to_owned(), json!({"command":"cargo test"}))].into(),
+            )),
+            normalize_request: None,
+            normalize_call: None,
         });
         let request = json!({
-            "toolCall": {"title":"Run tests", "kind":"execute"},
+            "toolCall": {"toolCallId":"call", "title":"Run tests", "kind":"execute"},
             "options": [{"optionId":"allow", "name":"Allow", "kind":"allow_once"}],
         });
         let answer = thread::spawn(move || handler("session/request_permission", &request));
@@ -533,6 +543,8 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("approval card");
         assert_eq!(card["requestType"], "command_execution_approval");
+        // The command comes from the call that opened the row.
+        assert!(card.to_string().contains("cargo test"), "{card}");
         broker
             .resolve(
                 card["requestId"].as_str().expect("request id"),
