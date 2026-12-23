@@ -592,7 +592,11 @@ fn every_status_table_compiles_and_reads_its_screens() {
         ("opencode", "esc interrupt", working),
         ("pi", "esc to abort", working),
         // Tool output above the footer must not read as Pi's own error.
-        ("pi", "test result: 4 passed; 0 failed\n(esc to abort)", working),
+        (
+            "pi",
+            "test result: 4 passed; 0 failed\n(esc to abort)",
+            working,
+        ),
         ("pi", "Error: request failed", Some(("idle", "none"))),
     ] {
         assert_eq!(read(provider, screen), expected, "{provider}: {screen}");
