@@ -15,9 +15,11 @@ use super::providers::{ProviderEventSink, ProviderExecutor, ProviderSessionHandl
 use super::sessions::child_launch::ChildLaunch;
 use super::subagent_tile::RunTile;
 
+pub(crate) mod record;
 #[cfg(test)]
 mod session_tests;
 mod steer;
+pub(crate) use record::{Provenance, RoleRun, RunRecord, RunSpec};
 pub(crate) use steer::Finished;
 
 /// One agent to try, and the first message for it.
@@ -36,6 +38,7 @@ pub(crate) struct RunRequest {
     pub(crate) retry_any: bool,
     /// The run continues an earlier one's session.
     pub(crate) resumed: bool,
+    pub(crate) spec: RunSpec,
     /// Delivers an event to the parent thread.
     pub(crate) emit: Box<dyn Fn(Value) + Send>,
 }
@@ -128,6 +131,8 @@ struct Shared {
     registry: Arc<SubagentRegistry>,
     live: Mutex<HashMap<String, RunState>>,
     finished: Mutex<HashMap<String, Finished>>,
+    /// Locked after `live` when both are needed.
+    records: Mutex<record::Records>,
     changed: Condvar,
     stopping: AtomicBool,
 }
@@ -182,7 +187,21 @@ impl ProviderEventSink for RunSink {
             && event["stream"] == "assistant_text"
             && let Some(delta) = event["delta"].as_str()
         {
-            let _ = self.shared.registry.append_transcript(&self.run_id, delta);
+            if self
+                .shared
+                .registry
+                .append_transcript(&self.run_id, delta)
+                .is_ok()
+                && let Some(record) = lock(&self.shared.records).get_mut(&self.run_id)
+            {
+                record.append(event["itemId"].as_str(), delta);
+            }
+        }
+        if event["type"] == "error"
+            && let Some(message) = event["message"].as_str()
+            && let Some(record) = lock(&self.shared.records).get_mut(&self.run_id)
+        {
+            record.failed_with(message);
         }
         if event["type"] == "turn.completed" {
             if let Some(follow_up) = run.follow_up.as_mut().filter(|f| !f.drained) {
@@ -227,6 +246,7 @@ impl SubagentRuns {
                 registry,
                 live: Mutex::new(HashMap::new()),
                 finished: Mutex::new(HashMap::new()),
+                records: Mutex::default(),
                 changed: Condvar::new(),
                 stopping: AtomicBool::new(false),
             }),
@@ -247,6 +267,7 @@ impl SubagentRuns {
             attempts,
             retry_any,
             resumed,
+            spec,
             emit,
         } = request;
         let invalid = |attempt: &Attempt| {
@@ -267,8 +288,13 @@ impl SubagentRuns {
             .unwrap_or(first.launch.access);
         let mut state = RunState::new(parent, access, Arc::clone(&revoked));
         state.label = label.clone();
-        let mut tile =
-            RunTile::new(parent, &run_id, &label, &first.agent.provider).resumed(resumed);
+        let mut tile = RunTile::new(parent, &run_id, &label, &first.agent.provider)
+            .resumed(resumed)
+            .role(
+                spec.role
+                    .as_ref()
+                    .map(|role| (role.label.clone(), role.title.clone())),
+            );
         let mut live = lock(&self.shared.live);
         if self.shared.stopping.load(Ordering::Acquire) || revoked.load(Ordering::Acquire) {
             return Err("Delegation is revoked or at capacity.".into());
@@ -277,6 +303,19 @@ impl SubagentRuns {
             .registry
             .register(parent, &run_id, &child_id, &label)
             .map_err(|e| e.to_string())?;
+        lock(&self.shared.records).insert(
+            &self.shared.registry,
+            &run_id,
+            RunRecord::new(
+                parent,
+                spec,
+                attempts
+                    .iter()
+                    .map(|attempt| attempt.agent.clone())
+                    .collect(),
+                retry_any,
+            ),
+        );
         live.insert(run_id.clone(), state);
         let shared = Arc::clone(&self.shared);
         let executor = Arc::clone(&self.executor);
@@ -303,6 +342,7 @@ impl SubagentRuns {
             });
         if spawned.is_err() {
             live.remove(&run_id);
+            lock(&self.shared.records).remove(&run_id);
             let _ = self
                 .shared
                 .registry
@@ -367,6 +407,70 @@ impl SubagentRuns {
                 .wait_timeout(live, remaining)
                 .unwrap_or_else(|e| e.into_inner());
             live = next;
+        }
+    }
+
+    /// What is kept about an owned run.
+    pub(crate) fn record(&self, parent: &str, id: &str) -> Option<RunRecord> {
+        lock(&self.shared.records)
+            .get(id)
+            .filter(|record| record.parent == parent)
+            .cloned()
+    }
+
+    /// The parent's runs of a crew role, oldest first, with their records.
+    pub(crate) fn role_runs(
+        &self,
+        parent: &str,
+        role: &str,
+    ) -> Vec<(String, SubagentRunStatus, RunRecord)> {
+        let records = lock(&self.shared.records);
+        self.shared
+            .registry
+            .summaries_for_parent(parent)
+            .into_iter()
+            .filter_map(|run| {
+                let record = records
+                    .get(&run.run_id)
+                    .filter(|record| record.spec.role.as_ref().is_some_and(|r| r.id == role))?;
+                Some((run.run_id, run.status, record.clone()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn registry(&self) -> &SubagentRegistry {
+        &self.shared.registry
+    }
+
+    /// Where an owned run stands, with what is kept about it.
+    pub(crate) fn state(&self, parent: &str, id: &str) -> Option<(SubagentRunStatus, RunRecord)> {
+        let status = self
+            .shared
+            .registry
+            .run_tail(id, 0)
+            .filter(|run| run.parent_thread_id() == parent)?
+            .status();
+        Some((status, self.record(parent, id)?))
+    }
+
+    /// Block until a run changes, or for `timeout`.
+    pub(crate) fn wait_change(&self, timeout: Duration) {
+        let live = lock(&self.shared.live);
+        drop(self.shared.changed.wait_timeout(live, timeout));
+    }
+
+    /// How many runs of a crew role are still working.
+    pub(crate) fn role_running(&self, parent: &str, role: &str) -> usize {
+        self.role_runs(parent, role)
+            .iter()
+            .filter(|(_, status, _)| !status.is_terminal())
+            .count()
+    }
+
+    /// Note which run picked up an earlier one's session.
+    pub(crate) fn mark_continued(&self, id: &str, next: &str) {
+        if let Some(record) = lock(&self.shared.records).get_mut(id) {
+            record.continued_by = Some(next.to_owned());
         }
     }
 
@@ -484,7 +588,12 @@ impl Worker<'_> {
             prompt,
             agent,
         } = attempt;
-        let ChildLaunch { config, turn, .. } = launch;
+        let ChildLaunch {
+            config,
+            turn,
+            mcp: _grants,
+            ..
+        } = launch;
         tile.moved_to(&agent.provider);
         let (gate, sink) = {
             let mut live = lock(&self.shared.live);
@@ -523,13 +632,24 @@ impl Worker<'_> {
                     let _gate = lock(&gate);
                     if !wanted() {
                         sink.finish(SubagentRunStatus::Cancelled);
-                    } else if handle.start_turn(self.id, &prompt, Some(&turn)).is_ok() {
-                        dispatched = true;
-                        if let Some(run) = lock(&self.shared.live).get_mut(self.id) {
-                            run.turn_id = Some(self.id.to_owned());
-                        }
                     } else {
-                        sink.finish(SubagentRunStatus::Failed);
+                        match handle.start_turn(self.id, &prompt, Some(&turn)) {
+                            Ok(()) => {
+                                dispatched = true;
+                                if let Some(run) = lock(&self.shared.live).get_mut(self.id) {
+                                    run.turn_id = Some(self.id.to_owned());
+                                }
+                                if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+                                    record.dispatched();
+                                }
+                            }
+                            Err(error) => {
+                                if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+                                    record.failed_with(&error);
+                                }
+                                sink.finish(SubagentRunStatus::Failed);
+                            }
+                        }
                     }
                 }
                 follow_run(self.shared, self.id, tile, self.emit);
@@ -537,6 +657,10 @@ impl Worker<'_> {
             }
             Err(error) => {
                 let _ = self.shared.registry.append_transcript(self.id, &error);
+                if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+                    record.note(&error);
+                    record.failed_with(&error);
+                }
                 sink.finish(if self.revoked.load(Ordering::Acquire) {
                     SubagentRunStatus::Cancelled
                 } else {
@@ -571,10 +695,16 @@ impl Worker<'_> {
             return false;
         }
         run.next_attempt();
+        if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+            record.close_attempt();
+        }
         drop(live);
         if let Some(next) = next {
             let note = format!("\n[The agent failed; trying {next}.]\n");
             let _ = self.shared.registry.append_transcript(self.id, &note);
+            if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+                record.note(&note);
+            }
         }
         true
     }
@@ -742,6 +872,10 @@ fn finish_worker(shared: &Shared, id: &str) {
             .into_iter()
             .map(|summary| summary.run_id)
             .collect();
+        let spec = lock(&shared.records)
+            .get(id)
+            .map(|record| record.spec.clone())
+            .unwrap_or_default();
         let mut finished = lock(&shared.finished);
         finished.retain(|id, other| other.parent != run.parent || kept.contains(id));
         finished.insert(
@@ -751,6 +885,7 @@ fn finish_worker(shared: &Shared, id: &str) {
                 agent,
                 label: run.label,
                 session,
+                spec,
             },
         );
     }
@@ -799,6 +934,7 @@ mod tests {
                 RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false))),
             )])),
             finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
         });
@@ -848,6 +984,7 @@ mod tests {
                 ),
             ])),
             finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
         };
@@ -872,6 +1009,7 @@ mod tests {
                 ("other".into(), state("b", Access::Full)),
             ])),
             finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
         });
@@ -900,6 +1038,7 @@ mod tests {
             registry,
             live: Mutex::new(HashMap::from([("run".into(), state)])),
             finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
         });
@@ -938,6 +1077,7 @@ mod tests {
                 RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false))),
             )])),
             finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
         });

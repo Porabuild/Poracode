@@ -1903,6 +1903,17 @@ impl TerminalAndCoreService {
     // -----------------------------------------------------------------------
 
     pub(super) fn get_crossagent_routing(&self) -> Value {
+        self.with_routing_inputs(crossagent_routing_snapshot)
+    }
+
+    /// What delegation offers a task with these tags.
+    pub(super) fn crossagent_catalog(&self, tags: &[String]) -> Value {
+        self.with_routing_inputs(|statuses, settings| {
+            super::crossagent_ranking::snapshot(statuses, settings, tags)
+        })
+    }
+
+    fn with_routing_inputs(&self, rank: impl FnOnce(&[Value], &Value) -> Value) -> Value {
         let settings = crate::settings_authority::read_compat_shared_object(
             self.settings.as_deref(),
             self.db.as_deref(),
@@ -1914,7 +1925,7 @@ impl TerminalAndCoreService {
             .routing_statuses
             .as_ref()
             .map(|statuses| lock_unpoisoned(statuses));
-        crossagent_routing_snapshot(statuses.as_ref().map_or(&[], |s| s.0.as_slice()), &settings)
+        rank(statuses.as_ref().map_or(&[], |s| s.0.as_slice()), &settings)
     }
 
     fn confirm_crossagent_routing_override(&self, payload: &Value) -> Result<(), String> {
@@ -3122,341 +3133,13 @@ fn extract_plain_user_text(message: &Map<String, Value>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// The ranking the settings UI shows: no task, so no tags and no runtimes.
 fn crossagent_routing_snapshot(statuses: &[Value], settings: &Value) -> Value {
-    let list = |key: &str| {
-        settings
-            .get(key)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    let disabled = list("disabledAgents");
-    let paused = list("crossagentPausedProviders");
-    let favorites = list("favoriteModels");
-    let agent_usage = list("agentSelectionUsage");
-    let cross_usage = list("crossagentSelectionUsage");
-    let mut providers = Vec::new();
-    let mut scored = Vec::new();
-    let profiles = super::detection::providers::parse_configured_agent_instances(settings);
-    for (provider_index, status) in statuses.iter().enumerate() {
-        let Some(kind) = status["kind"].as_str() else {
-            continue;
-        };
-        let driver = profiles
-            .iter()
-            .find(|instance| instance.kind == kind)
-            .map_or(kind, |instance| instance.driver.as_str());
-        if (super::detection_usage::find_detection_spec(driver).is_none()
-            && !(driver == "acp-generic" && kind != driver))
-            || status["installed"] != true
-            || disabled.iter().any(|v| v.as_str() == Some(kind))
-        {
-            continue;
-        }
-        let label = status["label"].as_str().unwrap_or(kind);
-        let variants = status["runtimeVariants"].as_object();
-        let gui_variant = variants.and_then(|variants| {
-            variants.values().find(|v| {
-                v["presentationMode"] == "gui"
-                    && v["installed"] == true
-                    && v["authState"] == "authenticated"
-            })
-        });
-        let (caps, execution) = if let Some(variant) = gui_variant {
-            (&variant["capabilities"], "structured")
-        } else {
-            if status["authState"] != "authenticated"
-                || (variants.is_some() && driver != "antigravity")
-            {
-                continue;
-            }
-            if variants.is_some() {
-                (&status["capabilities"], "one-shot")
-            } else {
-                (
-                    status["capabilities"]
-                        .get("presentationCapabilities")
-                        .and_then(|v| v.get("gui"))
-                        .unwrap_or(&status["capabilities"]),
-                    "structured",
-                )
-            }
-        };
-        providers.push(json!({"kind":kind,"label":label,"execution":execution}));
-        if paused.iter().any(|v| v.as_str() == Some(kind)) {
-            continue;
-        }
-        let hidden = |key: &str, model: &str| {
-            settings
-                .get(key)
-                .and_then(|v| v.get(kind))
-                .and_then(Value::as_array)
-                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(model)))
-        };
-        let models: Vec<&Value> = caps["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| {
-                m["id"].as_str().is_some_and(|id| {
-                    !hidden("hiddenModels", id) && !hidden("crossagentHiddenModels", id)
-                })
-            })
-            .collect();
-        if models.is_empty() {
-            continue;
-        }
-        let model_for = |id: &str| {
-            models
-                .iter()
-                .copied()
-                .find(|m| m["id"].as_str() == Some(id))
-        };
-        let valid_usage = |entry: &&Value| {
-            let Some(id) = entry["modelId"].as_str() else {
-                return false;
-            };
-            let Some(_) = model_for(id) else { return false };
-            let efforts = caps["modelEfforts"]
-                .get(id)
-                .and_then(Value::as_array)
-                .or_else(|| caps["efforts"].as_array());
-            let effort_ok = entry["effort"].as_str().is_none_or(|effort| {
-                efforts.is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
-            });
-            let fast_ok = entry["fast"] != true
-                || caps["fastModels"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)));
-            effort_ok && fast_ok
-        };
-        let explicit = |entry: &Value, field: &str| {
-            entry["explicitFields"]
-                .get(field)
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-        };
-        let mut agent: Vec<&Value> = agent_usage
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .filter(valid_usage)
-            .collect();
-        let mut cross: Vec<&Value> = cross_usage
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .collect();
-        let usage_order = |a: &&Value, b: &&Value| {
-            (
-                b["count"].as_u64().unwrap_or(0),
-                b["lastUsedAt"].as_u64().unwrap_or(0),
-            )
-                .cmp(&(
-                    a["count"].as_u64().unwrap_or(0),
-                    a["lastUsedAt"].as_u64().unwrap_or(0),
-                ))
-        };
-        agent.sort_by(usage_order);
-        cross.sort_by(usage_order);
-        let favorite = |id: &str| {
-            favorites
-                .iter()
-                .any(|v| v["agentKind"] == kind && v["modelId"] == id)
-        };
-        let favorite_ids: Vec<&str> = favorites
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .filter_map(|v| v["modelId"].as_str())
-            .filter(|id| model_for(id).is_some())
-            .collect();
-        let favorite_usage: Vec<&Value> = agent
-            .iter()
-            .copied()
-            .filter(|v| v["modelId"].as_str().is_some_and(favorite))
-            .collect();
-        let fallback = if !favorite_ids.is_empty() {
-            favorite_usage
-                .first()
-                .and_then(|v| v["modelId"].as_str())
-                .unwrap_or(favorite_ids[0])
-        } else {
-            agent
-                .first()
-                .and_then(|v| v["modelId"].as_str())
-                .unwrap_or_else(|| models[0]["id"].as_str().unwrap_or(""))
-        };
-        let preferred = cross
-            .iter()
-            .find(|v| {
-                explicit(v, "model")
-                    && v["modelId"]
-                        .as_str()
-                        .is_some_and(|id| model_for(id).is_some())
-            })
-            .and_then(|v| v["modelId"].as_str())
-            .unwrap_or(fallback);
-        let provider_votes: Vec<&Value> = cross
-            .iter()
-            .copied()
-            .filter(|v| explicit(v, "provider"))
-            .collect();
-        let score = |votes: Vec<&Value>, source: &'static str| {
-            let count = votes
-                .iter()
-                .map(|v| v["count"].as_u64().unwrap_or(0))
-                .sum::<u64>();
-            let recent = votes
-                .iter()
-                .map(|v| v["lastUsedAt"].as_u64().unwrap_or(0))
-                .max()
-                .unwrap_or(0);
-            (source, count, recent)
-        };
-        let primary_score = if !provider_votes.is_empty() {
-            score(provider_votes, "crossagent-usage")
-        } else if !favorite_ids.is_empty() {
-            score(favorite_usage, "favorite")
-        } else if !agent.is_empty() {
-            score(agent.clone(), "agent-usage")
-        } else {
-            ("built-in", 0, 0)
-        };
-        let mut position = 0usize;
-        for model in models
-            .iter()
-            .copied()
-            .filter(|m| m["id"] != preferred)
-            .chain(std::iter::once(model_for(preferred).unwrap_or(models[0])))
-        {
-            let id = model["id"].as_str().unwrap_or("");
-            let primary = id == preferred;
-            let (source, count, recent) = if primary {
-                primary_score
-            } else {
-                let votes: Vec<&Value> = cross
-                    .iter()
-                    .copied()
-                    .filter(|v| v["modelId"] == id && explicit(v, "model"))
-                    .collect();
-                let usage: Vec<&Value> = agent
-                    .iter()
-                    .copied()
-                    .filter(|v| v["modelId"] == id)
-                    .collect();
-                if !votes.is_empty() {
-                    score(votes, "crossagent-usage")
-                } else if favorite(id) {
-                    score(usage, "favorite")
-                } else if !usage.is_empty() {
-                    score(usage, "agent-usage")
-                } else {
-                    ("built-in", 0, 0)
-                }
-            };
-            let bucket = match source {
-                "crossagent-usage" => 0,
-                "favorite" | "agent-usage" => 2,
-                _ => 3,
-            };
-            let learned = cross
-                .iter()
-                .filter(|v| v["modelId"] == id)
-                .flat_map(|v| {
-                    v["tags"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(move |tag| (tag, v["count"].as_u64().unwrap_or(0)))
-                })
-                .fold(BTreeMap::<&str, u64>::new(), |mut tags, (tag, count)| {
-                    *tags.entry(tag).or_default() += count;
-                    tags
-                });
-            let mut tags: Vec<_> = learned.into_iter().collect();
-            tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-            let efforts = caps["modelEfforts"]
-                .get(id)
-                .and_then(Value::as_array)
-                .or_else(|| caps["efforts"].as_array());
-            let supports_effort = |effort: &str| {
-                efforts.is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
-            };
-            let default_effort = caps["modelDefaultEfforts"]
-                .get(id)
-                .and_then(Value::as_str)
-                .or_else(|| caps["defaultEffort"].as_str())
-                .filter(|e| supports_effort(e));
-            let model_votes: Vec<&Value> = cross
-                .iter()
-                .copied()
-                .filter(|v| v["modelId"] == id)
-                .collect();
-            let agent_vote = agent.iter().copied().find(|v| v["modelId"] == id);
-            let effort = model_votes
-                .iter()
-                .find_map(|v| {
-                    (explicit(v, "effort"))
-                        .then(|| v["effort"].as_str())
-                        .flatten()
-                        .filter(|e| supports_effort(e))
-                })
-                .or_else(|| agent_vote.and_then(|v| v["effort"].as_str()))
-                .or(default_effort);
-            let fast_available = caps["fastModels"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)));
-            let fast = model_votes
-                .iter()
-                .find_map(|v| {
-                    (explicit(v, "fast"))
-                        .then(|| v["fast"].as_bool())
-                        .flatten()
-                        .filter(|fast| !*fast || fast_available)
-                })
-                .or_else(|| agent_vote.and_then(|v| v["fast"].as_bool()))
-                .unwrap_or(false);
-            let mut entry = json!({"provider":kind,"label":label,"execution":execution,
-                "source":source,"usageCount":count,"model":{"id":id,"label":model["label"].as_str().unwrap_or(id)},
-                "fast":fast,"learnedTags":tags.into_iter().take(8).map(|(tag,count)| json!({"tag":tag,"count":count})).collect::<Vec<_>>()});
-            if let Some(effort) = effort {
-                entry["reasoning"] = json!(effort);
-            }
-            scored.push((
-                bucket,
-                std::cmp::Reverse(count),
-                std::cmp::Reverse(recent),
-                if primary { 0 } else { position + 1 },
-                provider_index,
-                primary,
-                kind.to_owned(),
-                entry,
-            ));
-            if !primary {
-                position += 1;
-            }
-        }
+    let mut snapshot = super::crossagent_ranking::snapshot(statuses, settings, &[]);
+    if let Some(snapshot) = snapshot.as_object_mut() {
+        snapshot.remove("catalog");
     }
-    scored.sort_by_key(|s| (s.0, s.1, s.2, s.3, s.4));
-    let mut emitted = HashSet::new();
-    let mut deferred: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut ranked = Vec::new();
-    for (_, _, _, _, _, primary, kind, entry) in scored {
-        if primary {
-            emitted.insert(kind.clone());
-            ranked.push(entry);
-            if let Some(waiting) = deferred.remove(&kind) {
-                ranked.extend(waiting);
-            }
-        } else if emitted.contains(&kind) {
-            ranked.push(entry);
-        } else {
-            deferred.entry(kind).or_default().push(entry);
-        }
-    }
-    for (index, entry) in ranked.iter_mut().enumerate() {
-        entry["rank"] = json!(index + 1);
-    }
-    json!({"ranked":ranked,"providers":providers})
+    snapshot
 }
 
 // ---------------------------------------------------------------------------

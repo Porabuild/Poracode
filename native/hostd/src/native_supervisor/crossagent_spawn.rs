@@ -1,9 +1,14 @@
 //! What a `spawn_agent` call asks for, checked against the roster and the
 //! thread's crew before anything starts.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
+use super::crossagent_compact;
 use super::crossagent_crew::{CREW_ONLY_TEXT, Crew, Role};
+use super::subagent_runs::{Provenance, RoleRun, RunSpec};
+
+mod selection;
+use selection::{Chosen, select};
 
 /// Most tasks one call may start.
 const MAX_TASKS: usize = 128;
@@ -15,28 +20,44 @@ const TASK_OPTIONS: &[&str] = &[
     "name",
     "provider",
     "model",
+    "runtimeVariant",
     "reasoning",
     "fast",
     "permissions",
     "role",
     "user_requested",
+    "fresh_session",
+    "result_mode",
+    "tags",
     "fallbacks",
     "retry_on",
 ];
 /// Options of the call as a whole.
-const CALL_OPTIONS: &[&str] = &["background", "timeout_s", "full_output", "tasks"];
+const CALL_OPTIONS: &[&str] = &[
+    "background",
+    "timeout_s",
+    "timeout_seconds",
+    "timeout_ms",
+    "full_output",
+    "output_mode",
+    "include_trace",
+    "tasks",
+];
 /// Options a batch passes to tasks that do not set their own.
 const SHARED_OPTIONS: &[&str] = &[
     "provider",
     "model",
+    "runtimeVariant",
     "reasoning",
     "fast",
     "permissions",
     "role",
     "user_requested",
+    "result_mode",
     "retry_on",
 ];
 const WORKER_BRIEF: &str = "You are a delegated worker. Complete only the assigned scope, do not spawn nested agents, verify once with the narrowest relevant check, and return concise evidence (changed files or file:line findings, exact check commands/results, and any blockers).";
+const CREW_UPDATE: &str = "[crew update] The following role configuration replaces previous role instructions for this task, including editing restrictions.";
 
 /// One agent a run may be tried on.
 #[derive(Clone, Debug)]
@@ -46,17 +67,21 @@ pub(crate) struct Target {
     pub(crate) effort: Option<String>,
     pub(crate) fast: Option<bool>,
     pub(crate) context_size: Option<String>,
+    pub(crate) runtime_variant: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct RoleBrief {
+    pub(crate) id: String,
     pub(crate) label: String,
+    /// Runs of the role that may work at once.
+    pub(crate) parallel: u64,
     brief: Option<String>,
     no_edits: bool,
 }
 
 /// One run to start: the agent asked for, then its fallbacks.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Delegation {
     pub(crate) targets: Vec<Target>,
     /// Try the next target after any failure, not only a failed start.
@@ -65,27 +90,73 @@ pub(crate) struct Delegation {
     pub(crate) role: Option<RoleBrief>,
     /// The session this run picks up.
     pub(crate) resume: Option<String>,
+    pub(crate) spec: RunSpec,
+    /// What the lead chose by name, to prefer for similar tasks later.
+    pub(crate) remember: Option<Value>,
+    /// Start a new session although an earlier one of this role could go on.
+    pub(crate) fresh_session: bool,
+    /// The session hears its role's current instructions again.
+    pub(crate) crew_update: bool,
+    /// The name the lead gave the task.
+    pub(crate) name: Option<String>,
     task: String,
 }
 
 impl Delegation {
     /// More work for a session that already has its instructions.
-    pub(crate) fn continuation(agent: Target, label: String, session: String, task: &str) -> Self {
+    pub(crate) fn continuation(
+        agent: Target,
+        label: String,
+        session: String,
+        task: &str,
+        mut spec: RunSpec,
+    ) -> Self {
+        let mut provenance = Provenance::default();
+        provenance
+            .selection
+            .insert("source".into(), json!("continuation"));
+        spec.provenance = provenance;
         Self {
             targets: vec![agent],
             retry_any: false,
             label,
             role: None,
             resume: Some(session),
+            spec,
+            remember: None,
+            fresh_session: false,
+            crew_update: false,
+            name: None,
             task: task.to_owned(),
         }
     }
 
+    /// The same work with more to say after the task.
+    pub(crate) fn with_task_suffix(mut self, suffix: &str) -> Self {
+        self.task.push_str(suffix);
+        self
+    }
+
     /// The first message of a worker running `model`.
     pub(crate) fn prompt(&self, model: &str) -> String {
-        if self.resume.is_some() {
-            return self.task.clone();
+        let text = if self.resume.is_some() && !self.crew_update {
+            self.task.clone()
+        } else {
+            self.brief(model)
+        };
+        let text = if self.spec.compact {
+            crossagent_compact::prompt(&text)
+        } else {
+            text
+        };
+        if self.crew_update {
+            format!("{CREW_UPDATE}\n\n{text}")
+        } else {
+            text
         }
+    }
+
+    fn brief(&self, model: &str) -> String {
         let Some(role) = &self.role else {
             return format!("{WORKER_BRIEF}\n\n{}", self.task);
         };
@@ -114,10 +185,22 @@ impl Delegation {
     }
 }
 
-/// Every delegation the call asks for. One invalid task starts none.
+/// The task tags of a call.
+pub(crate) fn task_tags(args: &Value) -> Result<Vec<String>, String> {
+    args.as_object()
+        .map_or_else(|| Ok(Vec::new()), selection::tags)
+}
+
+/// Whether the roster can serve the agent and settings `options` name.
+pub(crate) fn check_selection(options: &Map<String, Value>, catalog: &Value) -> Result<(), String> {
+    select(options, catalog).map(|_| ())
+}
+
+/// Every delegation the call asks for. One invalid task starts none. `catalog`
+/// ranks the roster for a task's tags.
 pub(crate) fn plan(
     args: &Value,
-    catalog: &Value,
+    catalog: &dyn Fn(&[String]) -> Value,
     crew: Option<&Crew>,
 ) -> Result<Vec<Delegation>, String> {
     let call = args.as_object().ok_or("Invalid delegation options.")?;
@@ -140,11 +223,17 @@ pub(crate) fn plan(
             return Err(format!("Invalid {key}."));
         }
     }
-    let ranked = catalog["ranked"]
-        .as_array()
-        .ok_or("Crossagents catalog is unavailable.")?;
+    // Tasks with the same tags share one reading of the roster.
+    let cache = std::cell::RefCell::new(std::collections::HashMap::<Vec<String>, Value>::new());
+    let ranked = |tags: &[String]| {
+        cache
+            .borrow_mut()
+            .entry(tags.to_vec())
+            .or_insert_with(|| catalog(tags))
+            .clone()
+    };
     let Some(tasks) = call.get("tasks") else {
-        return Ok(vec![one(call, ranked, crew)?]);
+        return Ok(vec![one(call, &ranked, crew)?]);
     };
     if call.contains_key("prompt") {
         return Err("Pass either prompt or tasks, not both.".into());
@@ -163,12 +252,12 @@ pub(crate) fn plan(
                 .filter_map(|key| Some(((*key).to_owned(), call.get(*key)?.clone())))
                 .collect();
             merged.extend(task.clone());
-            one(&merged, ranked, crew)
+            one(&merged, &ranked, crew)
         })
         .collect()
 }
 
-fn supported(options: &Map<String, Value>, known: &[&[&str]]) -> Result<(), String> {
+pub(crate) fn supported(options: &Map<String, Value>, known: &[&[&str]]) -> Result<(), String> {
     let unknown: Vec<&str> = options
         .keys()
         .map(String::as_str)
@@ -205,57 +294,13 @@ fn flag(options: &Map<String, Value>, key: &str) -> Result<Option<bool>, String>
     }
 }
 
-/// The roster entry for a selection, filling what it leaves open with the
-/// provider's preferred model and settings.
-fn target<'a>(
+/// A role's options the roster can run now, by their configured position.
+fn role_targets(
     options: &Map<String, Value>,
-    ranked: &'a [Value],
-) -> Result<(Target, &'a Value), String> {
-    let provider = match text(options, "provider")? {
-        Some(provider) => provider,
-        None => ranked
-            .first()
-            .and_then(|entry| entry["provider"].as_str())
-            .ok_or("No provider is available for delegation.")?,
-    };
-    if !ranked.iter().any(|entry| entry["provider"] == provider) {
-        return Err(format!(
-            "Provider {provider} is unavailable for delegation."
-        ));
-    }
-    let model = text(options, "model")?;
-    let entry = ranked
-        .iter()
-        .find(|entry| {
-            entry["provider"] == provider && model.is_none_or(|m| entry["model"]["id"] == m)
-        })
-        .ok_or_else(|| {
-            format!(
-                "Model {} is unavailable for {provider}.",
-                model.unwrap_or_default()
-            )
-        })?;
-    let target = Target {
-        provider: provider.to_owned(),
-        model: entry["model"]["id"]
-            .as_str()
-            .ok_or("Crossagents catalog is unavailable.")?
-            .to_owned(),
-        effort: text(options, "reasoning")?
-            .or_else(|| entry["reasoning"].as_str())
-            .map(str::to_owned),
-        fast: flag(options, "fast")?.or_else(|| entry["fast"].as_bool()),
-        context_size: None,
-    };
-    Ok((target, entry))
-}
-
-fn role_targets<'a>(
-    options: &Map<String, Value>,
-    ranked: &'a [Value],
+    catalog: &Value,
     crew: &Crew,
     role: &Role,
-) -> Result<Vec<(Target, &'a Value)>, String> {
+) -> Result<Vec<(usize, Target)>, String> {
     let chosen = &role.selection;
     let differs = |key: &str, own: Option<Value>| {
         options
@@ -264,6 +309,10 @@ fn role_targets<'a>(
     };
     if differs("provider", Some(chosen.provider.as_str().into()))
         || differs("model", Some(chosen.model.as_str().into()))
+        || differs(
+            "runtimeVariant",
+            chosen.runtime_variant.as_deref().map(Value::from),
+        )
         || differs("reasoning", chosen.effort.as_deref().map(Value::from))
         || differs("fast", chosen.fast.map(Value::from))
     {
@@ -278,23 +327,40 @@ fn role_targets<'a>(
             role.id
         ));
     }
-    let available: Vec<_> = role
-        .options()
-        .filter_map(|selection| {
-            let entry = ranked.iter().find(|entry| {
-                entry["provider"] == selection.provider.as_str()
-                    && entry["model"]["id"] == selection.model.as_str()
-            })?;
-            let target = Target {
-                provider: selection.provider.clone(),
-                model: selection.model.clone(),
-                effort: selection.effort.clone(),
-                fast: selection.fast,
-                context_size: selection.context_size.clone(),
-            };
-            Some((target, entry))
-        })
-        .collect();
+    let available: Vec<_> =
+        role.options()
+            .enumerate()
+            .filter_map(|(index, option)| {
+                let provider = option.provider.as_str();
+                let default = selection::default_runtime(catalog, provider);
+                let variant = option.runtime_variant.as_deref().or(default);
+                let offered = match variant.filter(|v| Some(*v) != default) {
+                    Some(variant) => selection::runtime_models(catalog, provider, variant)
+                        .is_some_and(|models| {
+                            models
+                                .iter()
+                                .any(|model| model["value"] == option.model.as_str())
+                        }),
+                    None => catalog["ranked"].as_array().is_some_and(|ranked| {
+                        ranked.iter().any(|entry| {
+                            entry["provider"] == provider
+                                && entry["model"]["id"] == option.model.as_str()
+                        })
+                    }),
+                };
+                offered.then(|| {
+                    let target = Target {
+                        provider: option.provider.clone(),
+                        model: option.model.clone(),
+                        effort: option.effort.clone(),
+                        fast: option.fast,
+                        context_size: option.context_size.clone(),
+                        runtime_variant: variant.map(str::to_owned),
+                    };
+                    (index, target)
+                })
+            })
+            .collect();
     if available.is_empty() {
         let suffix = if crew.crew_only {
             ""
@@ -309,9 +375,117 @@ fn role_targets<'a>(
     Ok(available)
 }
 
+/// What one task resolved to.
+struct Resolved {
+    targets: Vec<Target>,
+    provider_label: String,
+    model_label: String,
+    retry_any: bool,
+    provenance: Provenance,
+    remember: Option<Value>,
+}
+
+/// An agent chosen by the lead or by ranking, outside any crew role.
+fn chosen_targets(
+    options: &Map<String, Value>,
+    catalog: &Value,
+    tags: &[String],
+    retry_on: Option<&str>,
+) -> Result<Resolved, String> {
+    let Chosen {
+        target,
+        provider_label,
+        model_label,
+        preferred,
+    } = select(options, catalog)?;
+    let chosen = Chosen {
+        target,
+        provider_label,
+        model_label,
+        preferred,
+    };
+    let route = selection::route(&chosen, catalog);
+    let mut targets = vec![chosen.target.clone()];
+    let saved = route
+        .filter(|_| !options.contains_key("fallbacks"))
+        .map(selection::route_fallbacks)
+        .filter(|saved| !saved.is_empty());
+    let fallback_source = if let Some(list) = options.get("fallbacks") {
+        targets.extend(selection::fallbacks(list, catalog, MAX_FALLBACKS)?);
+        "per-call"
+    } else if let Some(saved) = saved {
+        targets.extend(selection::fallbacks(&json!(saved), catalog, MAX_FALLBACKS)?);
+        "saved-route"
+    } else {
+        "none"
+    };
+    let inherited = route
+        .filter(|_| !options.contains_key("fallbacks"))
+        .and_then(|route| route["retryMode"].as_str());
+    let (retry_any, retry_mode_source) = match (retry_on, inherited) {
+        (Some(mode), _) => (mode == "any-failure", "per-call"),
+        (None, Some(mode)) => (mode == "any-failure", "saved-route"),
+        (None, None) => (false, "default"),
+    };
+    let explicit = [
+        ("provider", "provider"),
+        ("model", "model"),
+        ("effort", "reasoning"),
+        ("fast", "fast"),
+    ]
+    .map(|(field, option)| (field, options.contains_key(option)));
+    let named = explicit.iter().any(|(_, named)| *named);
+    let explicit: Map<String, Value> = explicit
+        .into_iter()
+        .map(|(field, named)| (field.to_owned(), json!(named)))
+        .collect();
+    let rank = preferred["source"].as_str().unwrap_or("built-in");
+    let mut provenance = Provenance {
+        fallback_source,
+        retry_mode_source,
+        ..Provenance::default()
+    };
+    let selection = &mut provenance.selection;
+    if !named && !options.contains_key("runtimeVariant") {
+        selection.insert("source".into(), json!(rank));
+    }
+    selection.insert("rankSource".into(), json!(rank));
+    selection.insert("explicitFields".into(), Value::Object(explicit.clone()));
+    selection.insert(
+        "matchedTags".into(),
+        preferred
+            .get("matchedTags")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    );
+    if let Some(route) = route {
+        selection.insert("routeTags".into(), route["tags"].clone());
+    }
+    let remember = named.then(|| {
+        let target = &chosen.target;
+        let mut entry = json!({"agentKind":target.provider,"modelId":target.model,
+            "fast":target.fast == Some(true),"explicitFields":explicit});
+        if let Some(effort) = &target.effort {
+            entry["effort"] = json!(effort);
+        }
+        if !tags.is_empty() {
+            entry["tags"] = json!(tags);
+        }
+        entry
+    });
+    Ok(Resolved {
+        targets,
+        provider_label: chosen.provider_label,
+        model_label: chosen.model_label,
+        retry_any,
+        provenance,
+        remember,
+    })
+}
+
 fn one(
     options: &Map<String, Value>,
-    ranked: &[Value],
+    catalog: &dyn Fn(&[String]) -> Value,
     crew: Option<&Crew>,
 ) -> Result<Delegation, String> {
     let task = options
@@ -327,27 +501,88 @@ fn one(
     if text(options, "permissions")?.is_some_and(|value| value != "full-access") {
         return Err("permissions must be full-access when set.".into());
     }
-    let retry_any = match text(options, "retry_on")? {
-        None | Some("startup") => false,
-        Some("any-failure") => true,
-        Some(_) => return Err("retry_on must be startup or any-failure.".into()),
+    let retry_on = text(options, "retry_on")?;
+    if retry_on.is_some_and(|mode| !matches!(mode, "startup" | "any-failure")) {
+        return Err("retry_on must be startup or any-failure.".into());
+    }
+    let compact = match options.get("result_mode") {
+        None => false,
+        Some(mode) if mode == "compact" => true,
+        Some(_) => return Err("result_mode must be compact".into()),
     };
+    let fresh = flag(options, "fresh_session")?;
     let requested = flag(options, "user_requested")?.unwrap_or(false);
+    let tags = selection::tags(options)?;
+    let role_name = text(options, "role")?;
+    if fresh.is_some() && role_name.is_none() {
+        return Err("fresh_session applies only with role.".into());
+    }
+    let name = text(options, "name")?;
+    let catalog = catalog(&tags);
+    if !catalog["ranked"].is_array() {
+        return Err("Crossagents catalog is unavailable.".into());
+    }
     let mut role_brief = None;
-    let targets = match text(options, "role")? {
-        Some(name) => {
+    let mut role_run = None;
+    let resolved = match role_name {
+        Some(role_name) => {
             let crew = crew.ok_or("This thread has no crew; omit role.")?;
             let role = crew
                 .roles
                 .iter()
-                .find(|role| role.matches(name))
-                .ok_or_else(|| format!("Unknown crew role: {name}. Roles: {}.", crew.role_ids()))?;
+                .find(|role| role.matches(role_name))
+                .ok_or_else(|| {
+                    format!(
+                        "Unknown crew role: {role_name}. Roles: {}.",
+                        crew.role_ids()
+                    )
+                })?;
             role_brief = Some(RoleBrief {
+                id: role.id.clone(),
                 label: role.label.clone(),
+                parallel: role.parallel,
                 brief: role.brief.clone(),
                 no_edits: role.no_edits,
             });
-            role_targets(options, ranked, crew, role)?
+            let available = role_targets(options, &catalog, crew, role)?;
+            let (indices, targets): (Vec<usize>, Vec<Target>) = available.into_iter().unzip();
+            role_run = Some(RoleRun {
+                id: role.id.clone(),
+                label: role.label.clone(),
+                configured: role.options().map(|option| option.configured()).collect(),
+                options: indices,
+                title: crate::thread_title::make_thread_title(name.unwrap_or(task)),
+            });
+            let first = targets.first().ok_or("No provider is available.")?;
+            let entry = catalog["ranked"].as_array().and_then(|ranked| {
+                ranked.iter().find(|entry| {
+                    entry["provider"] == first.provider.as_str()
+                        && entry["model"]["id"] == first.model.as_str()
+                })
+            });
+            let label_of = |value: Option<&Value>, fallback: &str| {
+                value.and_then(Value::as_str).unwrap_or(fallback).to_owned()
+            };
+            Resolved {
+                provider_label: label_of(entry.map(|e| &e["label"]), &first.provider),
+                model_label: label_of(entry.map(|e| &e["model"]["label"]), &first.model),
+                retry_any: retry_on == Some("any-failure"),
+                provenance: Provenance {
+                    fallback_source: if targets.len() > 1 {
+                        "per-call"
+                    } else {
+                        "none"
+                    },
+                    retry_mode_source: if retry_on.is_some() {
+                        "per-call"
+                    } else {
+                        "default"
+                    },
+                    ..Provenance::default()
+                },
+                remember: None,
+                targets,
+            }
         }
         None => {
             if let Some(crew) = crew
@@ -359,41 +594,41 @@ fn one(
                     crew.role_ids()
                 ));
             }
-            let mut targets = vec![target(options, ranked)?];
-            if let Some(fallbacks) = options.get("fallbacks") {
-                let fallbacks = fallbacks
-                    .as_array()
-                    .filter(|list| list.len() <= MAX_FALLBACKS)
-                    .ok_or_else(|| format!("fallbacks takes up to {MAX_FALLBACKS} entries."))?;
-                for fallback in fallbacks {
-                    let fallback = fallback
-                        .as_object()
-                        .filter(|fallback| fallback.contains_key("provider"))
-                        .ok_or("Each fallback names a provider.")?;
-                    supported(fallback, &[&["provider", "model", "reasoning", "fast"]])?;
-                    targets.push(target(fallback, ranked)?);
-                }
-            }
-            targets
+            chosen_targets(options, &catalog, &tags, retry_on)?
         }
     };
-    let (first, entry) = targets.first().ok_or("No provider is available.")?;
+    let first = resolved
+        .targets
+        .first()
+        .ok_or("No provider is available.")?;
     let mut details = vec![
-        entry["label"].as_str().unwrap_or(&first.provider),
-        entry["model"]["label"].as_str().unwrap_or(&first.model),
+        resolved.provider_label.as_str(),
+        resolved.model_label.as_str(),
     ];
     details.extend(first.effort.as_deref());
     if first.fast == Some(true) {
         details.push("Fast");
     }
-    let name = text(options, "name")?.unwrap_or("Delegated task");
-    let label = format!("{name} — {}", details.join(" · "));
+    let label = format!(
+        "{} — {}",
+        name.unwrap_or("Delegated task"),
+        details.join(" · ")
+    );
     Ok(Delegation {
-        targets: targets.into_iter().map(|(target, _)| target).collect(),
-        retry_any,
         label,
+        targets: resolved.targets,
+        retry_any: resolved.retry_any,
         role: role_brief,
         resume: None,
+        spec: RunSpec {
+            compact,
+            provenance: resolved.provenance,
+            role: role_run,
+        },
+        remember: resolved.remember,
+        fresh_session: fresh == Some(true),
+        crew_update: false,
+        name: name.map(str::to_owned),
         task: task.to_owned(),
     })
 }
@@ -413,7 +648,7 @@ mod tests {
     }
 
     fn one_of(args: Value, crew: Option<&Crew>) -> Result<Delegation, String> {
-        plan(&args, &catalog(), crew).map(|mut list| list.remove(0))
+        plan(&args, &|_| catalog(), crew).map(|mut list| list.remove(0))
     }
 
     #[test]
@@ -447,7 +682,7 @@ mod tests {
             json!({"prompt":"t","provider":"absent"}),
             json!({"prompt":"t","provider":"first","model":"c"}),
             json!({"prompt":"t","permissions":"root"}),
-            json!({"prompt":"t","tags":["x"]}),
+            json!({"prompt":"t","tags":"x"}),
             json!({"prompt":"t","fresh_session":true}),
             json!({"prompt":"t","fallbacks":[{}]}),
         ] {
@@ -459,7 +694,7 @@ mod tests {
     fn a_batch_shares_options_and_one_bad_task_starts_none() {
         let tasks = json!({"provider":"second:work","tasks":[
             {"prompt":"one"},{"prompt":"two","provider":"first"}]});
-        let runs = plan(&tasks, &catalog(), None).expect("batch");
+        let runs = plan(&tasks, &|_| catalog(), None).expect("batch");
         assert_eq!(runs[0].targets[0].provider, "second:work");
         assert_eq!(runs[1].targets[0].provider, "first");
         for bad in [
@@ -467,7 +702,7 @@ mod tests {
             json!({"prompt":"x","tasks":[{"prompt":"one"}]}),
             json!({"tasks":[]}),
         ] {
-            assert!(plan(&bad, &catalog(), None).is_err(), "{bad}");
+            assert!(plan(&bad, &|_| catalog(), None).is_err(), "{bad}");
         }
     }
 

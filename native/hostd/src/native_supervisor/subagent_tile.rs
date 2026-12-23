@@ -28,6 +28,8 @@ pub(super) struct RunTile {
     label: String,
     provider: String,
     resumed: bool,
+    /// A crew run's role label and task title.
+    role: Option<(String, String)>,
     steps: u32,
     open: Vec<OpenItem>,
     requests: BTreeSet<String>,
@@ -41,6 +43,7 @@ impl RunTile {
             label: label.to_owned(),
             provider: provider.to_owned(),
             resumed: false,
+            role: None,
             steps: 0,
             open: Vec::new(),
             requests: BTreeSet::new(),
@@ -50,6 +53,12 @@ impl RunTile {
     /// This run continues an earlier one's session.
     pub(super) fn resumed(mut self, resumed: bool) -> Self {
         self.resumed = resumed;
+        self
+    }
+
+    /// The run fills a crew role.
+    pub(super) fn role(mut self, role: Option<(String, String)>) -> Self {
+        self.role = role;
         self
     }
 
@@ -76,6 +85,10 @@ impl RunTile {
         });
         if self.resumed {
             payload["isSubAgentResume"] = json!(true);
+        }
+        if let Some((label, title)) = &self.role {
+            payload["subAgentType"] = json!(label);
+            payload["title"] = json!(title);
         }
         if self.steps > 0 {
             payload["progress"] = json!({"stepCount": self.steps});

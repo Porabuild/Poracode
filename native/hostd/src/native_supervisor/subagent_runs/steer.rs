@@ -15,6 +15,7 @@ pub(crate) struct Finished {
     pub(crate) agent: Target,
     pub(crate) label: String,
     pub(crate) session: String,
+    pub(crate) spec: super::RunSpec,
 }
 
 impl SubagentRuns {

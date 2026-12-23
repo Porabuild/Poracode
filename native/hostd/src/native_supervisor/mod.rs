@@ -22,10 +22,16 @@ pub mod binary_exec;
 mod browser_mcp;
 mod claude_mcp;
 mod claude_profile;
+pub(crate) mod crossagent_compact;
+pub(crate) mod crossagent_continue;
 pub(crate) mod crossagent_crew;
 pub(crate) mod crossagent_instructions;
 pub(crate) mod crossagent_mcp;
+pub(crate) mod crossagent_preferences;
+pub(crate) mod crossagent_ranking;
+pub(crate) mod crossagent_report;
 pub(crate) mod crossagent_spawn;
+pub(crate) mod crossagent_workflow;
 pub mod detection;
 pub mod detection_usage;
 pub mod execd_client;
@@ -124,6 +130,9 @@ pub struct NativeSupervisor {
     executor: Arc<ProviderExecutor>,
     terminal: Arc<TerminalAndCoreService>,
     subagent_runs: Arc<subagent_runs::SubagentRuns>,
+    workflows: Arc<crossagent_workflow::Workflows>,
+    events: Arc<EventBus>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     git_workspace: Arc<GitWorkspaceService>,
     forges: Arc<ForgeService>,
     mcp: Arc<McpService>,
@@ -252,6 +261,8 @@ impl NativeSupervisor {
         settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     ) -> Self {
         let hook_coordinator = Arc::new(HookCoordinator::new());
+        let host_events = Arc::clone(&events);
+        let host_settings = settings.clone();
         let subagent_registry = Arc::new(poracode_supervisor::SubagentRegistry::default());
         let mut terminal = TerminalAndCoreService::with_shared_registries(
             Arc::clone(&execd),
@@ -322,6 +333,9 @@ impl NativeSupervisor {
             Arc::clone(terminal.subagent_registry()),
             Arc::clone(&executor),
         ));
+        let workflows = Arc::new(crossagent_workflow::Workflows::new(Arc::clone(
+            &subagent_runs,
+        )));
         let generation_db = Arc::clone(&db);
         let generation_settings = settings.clone();
         let generation_events = Arc::clone(&events);
@@ -372,6 +386,9 @@ impl NativeSupervisor {
             sidecar,
             executor,
             subagent_runs,
+            workflows,
+            events: host_events,
+            settings: host_settings,
             terminal,
             git_workspace,
             forges,
@@ -611,6 +628,18 @@ impl NativeSupervisor {
         &self.subagent_runs
     }
 
+    pub(crate) fn workflows(&self) -> &Arc<crossagent_workflow::Workflows> {
+        &self.workflows
+    }
+
+    /// Saved routes and remembered choices of delegation.
+    pub(crate) fn crossagent_preferences(&self) -> crossagent_preferences::Preferences<'_> {
+        crossagent_preferences::Preferences {
+            settings: self.settings.as_deref(),
+            events: &self.events,
+        }
+    }
+
     pub(crate) fn crossagent_parent(
         &self,
         thread_id: &str,
@@ -664,6 +693,8 @@ impl NativeSupervisor {
                         effort: agent.effort.as_deref(),
                         fast: agent.fast,
                         context_size: agent.context_size.as_deref(),
+                        runtime_variant: agent.runtime_variant.as_deref(),
+                        title: Some(&request.label),
                         resume: request.resume.as_deref(),
                     },
                 )?;
@@ -687,6 +718,7 @@ impl NativeSupervisor {
                     attempts,
                     retry_any: request.retry_any,
                     resumed: request.resume.is_some(),
+                    spec: request.spec.clone(),
                     emit: Box::new(move |event| {
                         if let Some(sessions) = sessions.upgrade() {
                             sessions.emit_delegated(&thread_id, event);
@@ -747,6 +779,7 @@ impl NativeSupervisor {
             label,
             finished.session.clone(),
             prompt,
+            finished.spec.clone(),
         );
         match self.delegate(parent, grant_id, std::slice::from_ref(&request)) {
             Ok(mut ids) => {
@@ -764,8 +797,9 @@ impl NativeSupervisor {
         Arc::clone(self.terminal.subagent_registry())
     }
 
-    pub(crate) fn crossagent_snapshot(&self) -> Value {
-        self.terminal.get_crossagent_routing()
+    /// The ranked roster for a task with these tags.
+    pub(crate) fn crossagent_catalog(&self, tags: &[String]) -> Value {
+        self.terminal.crossagent_catalog(tags)
     }
 
     /// Borrow the thread session coordinator.
@@ -851,6 +885,7 @@ impl NativeSupervisor {
             return;
         }
         self.generation_service.clean_shutdown();
+        self.workflows.dispose();
         // While parent threads can still record how their children ended.
         if !self.subagent_runs.shutdown() {
             eprintln!("Subagent providers are still retiring after shutdown timeout");
