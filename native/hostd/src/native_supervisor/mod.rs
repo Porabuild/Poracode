@@ -899,12 +899,21 @@ fn unreachable_empty_dispatcher() -> ProviderRuntimeDispatcher {
 
 /// Dispatch `method` against `native` first when supported; fall back to
 /// `bridge` for unmigrated Phase 6b procedures.
+///
+/// The host's own callers (app controls, schedules, housekeeping) send through
+/// here, so a send or start of theirs waits out a checkpoint revert like a
+/// client's does.
 pub fn dispatch_native_or_bridge(
     native: Option<&NativeSupervisor>,
     bridge: Option<&crate::supervisor_bridge::SupervisorBridgeClient>,
     method: &str,
     payload: Value,
 ) -> Result<Value, crate::supervisor_bridge::SupervisorBridgeError> {
+    let thread_lock =
+        crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock::new(method, &payload);
+    let _thread_guard = thread_lock
+        .as_ref()
+        .map(crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock::guard);
     if let Some(sup) = native
         && let Some(outcome) = sup.try_dispatch(method, &payload)
     {

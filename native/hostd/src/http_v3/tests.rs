@@ -993,6 +993,48 @@ fn error_message_extracts_nested_and_top_level_messages() {
     assert_eq!(missing.error_message(), None);
 }
 
+/// App controls and scheduled runs send through the host's own dispatch.
+#[test]
+fn host_sends_wait_for_the_thread_that_is_being_reverted() {
+    use crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock;
+    let held = ThreadProcedureLock::new(
+        "rollbackThreadConversation",
+        &json!({ "threadId": "reverting-from-host" }),
+    )
+    .expect("exclusive");
+    let guard = held.guard();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for thread in ["another-host-thread", "reverting-from-host"] {
+                let payload = json!({ "threadId": thread, "prompt": "hi" });
+                let _ = crate::native_supervisor::dispatch_native_or_bridge(
+                    None,
+                    None,
+                    "sendThreadInput",
+                    payload,
+                );
+                done.send(thread).expect("report");
+            }
+        });
+        let wait = std::time::Duration::from_secs(5);
+        assert_eq!(
+            finished.recv_timeout(wait).expect("other"),
+            "another-host-thread"
+        );
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err()
+        );
+        drop(guard);
+        assert_eq!(
+            finished.recv_timeout(wait).expect("sent"),
+            "reverting-from-host"
+        );
+    });
+}
+
 #[test]
 fn remote_sends_wait_for_the_thread_that_is_being_reverted() {
     use crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock;
