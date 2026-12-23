@@ -958,7 +958,7 @@ void test("a failed iOS run logs the app's crash and the failing screen without 
 });
 
 void test("the iOS harness waits for two idle samples and never waits forever", async () => {
-  const run = async (idlePercents) => {
+  const run = async (idlePercents, loads = []) => {
     let idle = 0;
     let total = 0;
     let samples = 0;
@@ -970,6 +970,8 @@ void test("the iOS harness waits for two idle samples and never waits forever", 
         samples += 1;
         return result;
       },
+      load: () => loads[samples - 2] ?? 0,
+      maximumLoad: 30,
       sleep: async () => {},
       write: () => {},
       maximumSamples: 5,
@@ -979,4 +981,6 @@ void test("the iOS harness waits for two idle samples and never waits forever", 
   assert.deepEqual(await run([0, 50, 0, 50, 50]), { settled: true, samples: 5 });
   assert.deepEqual(await run([50, 50]), { settled: true, samples: 2 });
   assert.deepEqual(await run([]), { settled: false, samples: 5 });
+  // An idle gap in the middle of a simulator's boot is not the end of it.
+  assert.deepEqual(await run([50, 50, 50, 50], [400, 200, 30, 20]), { settled: true, samples: 4 });
 });

@@ -992,8 +992,6 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     XCTAssertTrue(manage.waitForExistence(timeout: 5)); manage.tap()
     let project = app.buttons["Work Project B"]
     XCTAssertTrue(project.waitForExistence(timeout: 10)); project.tap()
-    let edit = app.buttons["Project Settings"].firstMatch
-    XCTAssertTrue(edit.waitForExistence(timeout: 5)); edit.tap()
     revealAndOpenSettingsRow("native-e2e.settings.project-mcp")
     try await populateScopedMCPEditor("project", name: "ProjectFixture")
     XCTAssertTrue(app.staticTexts["ProjectFixture"].waitForExistence(timeout: 8))
@@ -1352,10 +1350,6 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     let projectRow = app.buttons["Fixture Project"].firstMatch
     XCTAssertTrue(projectRow.waitForExistence(timeout: 10))
     try await tapNativeToolbarActionAfterDisplayTransition(projectRow)
-    let editButton = app.buttons["Project Settings"].firstMatch
-    XCTAssertTrue(editButton.waitForExistence(timeout: 8))
-    try await tapNativeToolbarActionAfterDisplayTransition(editButton)
-
     let worktrees = app.buttons["native-e2e.settings.project-worktrees"].firstMatch
     XCTAssertTrue(worktrees.waitForExistence(timeout: 8))
     try await tapNativeToolbarActionAfterDisplayTransition(worktrees)
@@ -1406,7 +1400,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     try await tapNativeToolbarActionAfterDisplayTransition(generalSettings)
     XCTAssertTrue(app.buttons["native-e2e.projects.general.save"].waitForExistence(timeout: 8))
     utilityProof("project-general-settings")
-    tapNativeSettingsBack(from: "General", to: "Project Settings")
+    tapNativeSettingsBack(from: "General", to: "Fixture Project")
 
     let advanced = app.buttons["native-e2e.settings.project-advanced"].firstMatch
     for _ in 0..<4 where !advanced.exists || !advanced.isHittable {
@@ -2886,7 +2880,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     prompt.tap()
     let text = "Preserve the selected family member"
     prompt.typeText(text)
-    XCTAssertEqual(prompt.value as? String, text)
+    try await poll { prompt.value as? String == text }
     openNewThreadModelPicker()
     let family = app.buttons["native-e2e.new-thread-model.fixture-family.pair-alpha"]
     XCTAssertTrue(family.waitForExistence(timeout: 5))
