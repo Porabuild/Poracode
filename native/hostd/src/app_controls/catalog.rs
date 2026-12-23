@@ -37,16 +37,32 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         tool(
             "poracode_discover",
             "gateway",
-            "Discover extended Poracode app-control operations and input schemas.",
+            "Discover extended Poracode app-control operations and input schemas. Call without arguments for operation names, pass domain or query for summaries, or operations:[...] for full schemas before calling poracode_read/poracode_run.",
             true,
             true,
             json!({
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "domain": { "type": "string" },
-                    "query": { "type": "string" },
-                    "operations": { "type": "array", "items": { "type": "string" } }
-                }
+                    "domain": {
+                        "type": "string",
+                        "enum": dispatch::DISCOVERY_DOMAINS,
+                        "description": "Filter operations by domain.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120,
+                        "description": "Keyword filter across operation names, domains, and descriptions.",
+                    },
+                    "operations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10,
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Fetch full parameter schemas for specific operation names.",
+                    },
+                },
             }),
         ),
         tool(

@@ -23,6 +23,7 @@ impl AppControlsMcpServer {
         args: &Value,
         identity: &McpThreadIdentity,
     ) -> Result<Value, String> {
+        self.check_args("poracode_discover", args)?;
         let disabled: HashSet<&str> = identity.disabled_tools.iter().map(String::as_str).collect();
         if let Some(ops) = args.get("operations").and_then(Value::as_array) {
             let mut found = Vec::new();
@@ -45,13 +46,10 @@ impl AppControlsMcpServer {
                         unknown.push(op_name);
                         continue;
                     }
-                    found.push(json!({
-                        "name": spec.name,
-                        "domain": spec.domain,
-                        "access": if spec.read_only { "read" } else { "write" },
-                        "description": spec.description,
-                        "inputSchema": spec.input_schema,
-                    }));
+                    let mut row = discovery_row(spec);
+                    row["description"] = json!(spec.description);
+                    row["inputSchema"] = spec.input_schema.clone();
+                    found.push(row);
                 } else {
                     unknown.push(op_name);
                 }
@@ -80,32 +78,36 @@ impl AppControlsMcpServer {
             })
             .unwrap_or_default();
 
-        let matches: Vec<&ToolSpec> = self
+        let enabled = self
             .tools
             .iter()
+            .filter(|spec| spec.domain != "gateway" && !disabled.contains(spec.name));
+        if domain_filter.is_none() && args.get("query").is_none() {
+            return Ok(operation_index(&enabled.collect::<Vec<_>>()));
+        }
+        let matches: Vec<&ToolSpec> = enabled
             .filter(|spec| {
-                !matches!(
-                    spec.name,
-                    "poracode_discover" | "poracode_read" | "poracode_run"
-                ) && !disabled.contains(spec.name)
-                    && domain_filter.is_none_or(|d| spec.domain == d)
-                    && (query_tokens.is_empty() || {
-                        let hay = format!("{} {} {}", spec.name, spec.domain, spec.description)
-                            .to_ascii_lowercase();
-                        query_tokens.iter().all(|tok| hay.contains(tok))
-                    })
+                domain_filter.is_none_or(|d| spec.domain == d) && {
+                    let hay = format!("{} {} {}", spec.name, spec.domain, spec.description)
+                        .to_ascii_lowercase();
+                    query_tokens.iter().all(|tok| hay.contains(tok))
+                }
             })
             .collect();
 
-        Ok(json!({
-            "count": matches.len(),
-            "operations": matches.iter().map(|spec| json!({
-                "name": spec.name,
-                "domain": spec.domain,
-                "access": if spec.read_only { "read" } else { "write" },
-                "summary": spec.description,
-            })).collect::<Vec<_>>()
-        }))
+        let inline_schemas = matches.len() <= INLINE_SCHEMA_MATCHES;
+        let operations: Vec<Value> = matches
+            .iter()
+            .map(|spec| {
+                let mut row = discovery_row(spec);
+                row["summary"] = json!(summarize(spec.description));
+                if inline_schemas {
+                    row["inputSchema"] = spec.input_schema.clone();
+                }
+                row
+            })
+            .collect();
+        Ok(json!({ "count": matches.len(), "operations": operations }))
     }
 
     pub(super) fn tool_gateway_invoke(
@@ -141,6 +143,13 @@ impl AppControlsMcpServer {
         }
         let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
         self.dispatch_operation(operation, &params, identity)
+            .map_err(|error| {
+                // Quote the schema when the arguments are what was refused.
+                match self.check_args(operation, &params) {
+                    Err(issue) if issue == error => invalid_params(spec, &issue),
+                    _ => error,
+                }
+            })
     }
 
     pub(super) fn dispatch_operation(
@@ -341,5 +350,95 @@ fn unknown_section(section: &str, settings: &Value) -> String {
     format!(
         "Unknown settings section: {section}. Valid sections: {}.",
         valid.join(", ")
+    )
+}
+
+/// A listing this short carries the input schemas with it.
+const INLINE_SCHEMA_MATCHES: usize = 5;
+/// Larger schemas are named by their parameters in an argument error.
+const ERROR_SCHEMA_CHARS: usize = 1_500;
+
+/// Domains in the order the index lists them.
+pub(super) const DISCOVERY_DOMAINS: [&str; 15] = [
+    "threads",
+    "terminals",
+    "projects",
+    "workspaces",
+    "git",
+    "reviews",
+    "schedules",
+    "files",
+    "mcp",
+    "plugins",
+    "skills",
+    "providers",
+    "settings",
+    "memory",
+    "experiments",
+];
+
+fn discovery_row(spec: &ToolSpec) -> Value {
+    let mut row = json!({
+        "name": spec.name,
+        "domain": spec.domain,
+        "access": if spec.read_only { "read" } else { "write" },
+    });
+    if spec.direct {
+        row["directTool"] = json!(true);
+    }
+    row
+}
+
+/// Every operation by name only, so the first look stays small.
+fn operation_index(specs: &[&ToolSpec]) -> Value {
+    let domains: Vec<Value> = DISCOVERY_DOMAINS
+        .iter()
+        .filter_map(|domain| {
+            let mut entry = json!({ "domain": domain });
+            let mut count = 0;
+            for (access, read_only) in [("read", true), ("write", false)] {
+                let names: Vec<&str> = specs
+                    .iter()
+                    .filter(|spec| spec.domain == *domain && spec.read_only == read_only)
+                    .map(|spec| spec.name)
+                    .collect();
+                count += names.len();
+                if !names.is_empty() {
+                    entry[access] = json!(names);
+                }
+            }
+            entry["count"] = json!(count);
+            (count > 0).then_some(entry)
+        })
+        .collect();
+    json!({ "domains": domains })
+}
+
+/// The first sentence, short enough for a listing row.
+fn summarize(description: &str) -> String {
+    let sentence = description.split(". ").next().unwrap_or_default().trim();
+    let summary = format!("{}.", sentence.trim_end_matches('.'));
+    if summary.chars().count() <= 140 {
+        return summary;
+    }
+    let cut: String = summary.chars().take(139).collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
+fn invalid_params(spec: &ToolSpec, issue: &str) -> String {
+    let name = spec.name;
+    let schema = spec.input_schema.to_string();
+    if schema.len() <= ERROR_SCHEMA_CHARS {
+        return format!("Invalid params for {name}: {issue} Expected inputSchema: {schema}");
+    }
+    let accepted = spec.input_schema["properties"]
+        .as_object()
+        .map(|fields| {
+            let names: Vec<&str> = fields.keys().map(String::as_str).collect();
+            format!(" Accepted params: {}.", names.join(", "))
+        })
+        .unwrap_or_default();
+    format!(
+        "Invalid params for {name}: {issue}{accepted} Call poracode_discover({{ operations: [\"{name}\"] }}) for the full schema."
     )
 }

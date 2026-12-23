@@ -1041,3 +1041,56 @@ fn shipped_skills_and_tool_lists_name_only_registered_operations() {
         }
     }
 }
+
+#[test]
+fn discovery_lists_names_then_summaries_then_schemas() {
+    let (_dir, server) = test_mcp();
+    let call = |name: &str, params: Value| {
+        server.dispatch_tool(name, &params, &McpThreadIdentity::default())
+    };
+    let discover = |params: Value| call("poracode_discover", params).expect("discover");
+
+    let index = discover(json!({}));
+    let listed: u64 = index["domains"]
+        .as_array()
+        .expect("domains")
+        .iter()
+        .map(|domain| domain["count"].as_u64().expect("count"))
+        .sum();
+    // Every operation appears, apart from the three gateway tools.
+    assert_eq!(listed as usize, catalog::build_tool_catalog().len() - 3);
+    assert!(!index.to_string().contains("description"));
+
+    let broad = discover(json!({"domain": "threads"}));
+    assert!(broad["count"].as_u64().expect("count") > 5);
+    for operation in broad["operations"].as_array().expect("operations") {
+        assert!(operation.get("inputSchema").is_none(), "{operation}");
+        let summary = operation["summary"].as_str().expect("summary");
+        assert!(summary.chars().count() <= 140, "{summary}");
+    }
+
+    let narrow = discover(json!({"query": "get_usage"}));
+    assert_eq!(narrow["count"], 1);
+    assert!(narrow["operations"][0]["inputSchema"]["properties"]["refresh"].is_object());
+
+    for params in [json!({"domain": "nope"}), json!({"operations": []})] {
+        assert!(
+            call("poracode_discover", params.clone()).is_err(),
+            "{params}"
+        );
+    }
+
+    let invalid = |operation: &str, params: Value| {
+        call(
+            "poracode_read",
+            json!({"operation": operation, "params": params}),
+        )
+        .expect_err("invalid")
+    };
+    let error = invalid("get_usage", json!({"offset": 1}));
+    assert!(
+        error.starts_with("Invalid params for get_usage: "),
+        "{error}"
+    );
+    assert!(error.contains("\"providerId\""), "{error}");
+}
