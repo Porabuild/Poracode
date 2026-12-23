@@ -130,6 +130,7 @@ mod codex_sub_agents;
 mod codex_terminals;
 mod codex_voice;
 mod deepseek;
+mod deepseek_acp_shape;
 mod deepseek_model_providers;
 mod devin;
 mod devin_acp_shape;

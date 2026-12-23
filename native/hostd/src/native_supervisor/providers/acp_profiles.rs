@@ -224,6 +224,10 @@ pub(super) fn update_shape(
     config: &super::ProviderSessionConfig,
 ) -> Option<UpdateShape> {
     match provider_id {
+        "deepseek" => Some(Box::new(|update| {
+            super::deepseek_acp_shape::describe(&mut update.payload);
+            true
+        })),
         "gemini" => {
             let plans = super::gemini_acp_shape::PlanFiles::of(config);
             let mut shape = super::gemini_acp_shape::Shape::new(plans);
@@ -398,6 +402,7 @@ pub(super) trait UpdateReader: Send {
 pub(super) fn update_reader(manifest_id: &str) -> Option<Box<dyn UpdateReader>> {
     match manifest_id {
         "commandcode" => Some(Box::new(super::commandcode_acp::SubAgentSteps::default())),
+        "deepseek" => Some(Box::new(super::deepseek_acp_shape::Goals::default())),
         "antigravity" => Some(Box::new(super::antigravity_reader::Reader::default())),
         "fx" => Some(Box::new(super::fx_acp_shape::Messages::default())),
         "qoder" => Some(Box::new(super::qoder_acp::Goals::default())),
