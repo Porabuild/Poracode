@@ -304,3 +304,21 @@ fn a_list_that_returns_to_a_page_is_incomplete() {
     );
     assert_eq!(project.requests().len(), 2);
 }
+
+#[test]
+fn a_response_over_the_size_limit_is_an_error_not_a_shorter_diff() {
+    let project = Project::routed("https://gitea.com/acme/app.git", |_, target| {
+        target
+            .ends_with(".diff")
+            .then(|| MockReply::text(200, &"+".repeat(MAX_HTTP_RESPONSE_BYTES + 1)))
+    });
+
+    let error = project
+        .call("ghGetPrDiff", json!({ "prNumber": 7 }))
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        "Source host request failed. Check its connection and login."
+    );
+}

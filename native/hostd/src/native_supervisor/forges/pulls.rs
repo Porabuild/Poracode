@@ -538,9 +538,10 @@ impl ForgeService {
             return self.api_get_pr_diff(repo, pr_number);
         }
         let num_str = pr_number.to_string();
-        let mut diff = self.run_gh(repo, &["pr", "diff", &num_str])?;
+        let diff = self.run_gh(repo, &["pr", "diff", &num_str])?;
+        // Replacing bytes that are not UTF-8 can grow past the capture limit.
         if diff.len() > MAX_DIFF_BYTES {
-            diff.truncate(MAX_DIFF_BYTES);
+            return Err("gh: Command output exceeded limit".to_owned());
         }
         Ok(json!({ "diff": diff }))
     }
