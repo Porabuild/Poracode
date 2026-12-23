@@ -36,15 +36,15 @@ impl GitWorkspaceService {
         remote: &str,
         prune: bool,
     ) -> Result<(), String> {
-        self.fetch_with_env(location, remote, prune, &[])
+        self.fetch_with(location, remote, prune, &GitExecOptions::default())
     }
 
-    fn fetch_with_env(
+    fn fetch_with(
         &self,
         location: &ProjectLocation,
         remote: &str,
         prune: bool,
-        env: &[(&str, &str)],
+        opts: &GitExecOptions<'_>,
     ) -> Result<(), String> {
         let remotes_out = match exec_git_detailed(
             location,
@@ -69,8 +69,7 @@ impl GitWorkspaceService {
         }
         let opts = GitExecOptions {
             timeout: GIT_NETWORK_TIMEOUT,
-            env,
-            ..GitExecOptions::default()
+            ..*opts
         };
         if let Err(err) = exec_git_opts(location, &args, &opts) {
             self.record_fetch_problem(location, remote, &err);
@@ -90,12 +89,20 @@ impl GitWorkspaceService {
             .get("prune")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        // Nobody waits on a background fetch, so it must not ask for anything.
-        let env = match payload.get("background").and_then(Value::as_bool) {
-            Some(true) => unattended_env(&location),
-            _ => Vec::new(),
+        // Nobody waits on a background fetch, so it must not ask for anything
+        // or outlive the host.
+        let background = payload.get("background").and_then(Value::as_bool) == Some(true);
+        let env = if background {
+            unattended_env(&location)
+        } else {
+            Vec::new()
         };
-        self.fetch_with_env(&location, remote, prune, &env)?;
+        let opts = GitExecOptions {
+            env: &env,
+            stop: background.then_some(&self.background_stopped),
+            ..GitExecOptions::default()
+        };
+        self.fetch_with(&location, remote, prune, &opts)?;
         Ok(Value::Null)
     }
 

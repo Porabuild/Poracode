@@ -30,7 +30,7 @@ const TURN_FETCH_MS: u64 = 30_000;
 /// Bounds the git and forge processes the read model runs at once.
 const READERS: usize = 2;
 /// How long a stopping host waits for reads that are under way.
-const STOP_GRACE: Duration = Duration::from_secs(1);
+const STOP_GRACE: Duration = Duration::from_secs(2);
 /// Changes this close together reach clients as one set of summaries.
 const SUMMARY_DEBOUNCE_MS: u64 = 500;
 
@@ -187,9 +187,9 @@ impl GitRead {
         }
     }
 
-    /// Wait for the workers to end after `stop`. One that waits for a slow
-    /// remote is left behind: its answer is dropped, and the process is about
-    /// to exit.
+    /// Wait for the workers to end after `stop`. `shutdown` ends the
+    /// fetches first. A worker that waits for anything else slow is
+    /// left behind: its answer is dropped, and the process is about to exit.
     pub(super) fn wait_stopped(&self) {
         let state = lock_unpoisoned(&self.state);
         drop(

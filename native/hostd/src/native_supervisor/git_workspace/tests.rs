@@ -2835,6 +2835,43 @@ fn only_a_failed_fetch_of_an_existing_remote_warns_about_it() {
 }
 
 #[test]
+fn a_background_fetch_ends_with_the_service() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    // A remote that accepts the connection and never answers.
+    let remote = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("git://{}/slow.git", remote.local_addr().unwrap());
+    let added = Command::new("git")
+        .args(["remote", "add", "origin", &url])
+        .current_dir(&repo)
+        .status();
+    assert!(added.unwrap().success());
+
+    let (svc, _) = make_service(tmp.path());
+    let payload = json!({ "projectLocation": posix_loc(&repo), "background": true });
+    thread::scope(|scope| {
+        let fetch = scope.spawn(|| svc.handle_git_fetch(&payload));
+        let (mut connection, _) = remote.accept().unwrap();
+        connection
+            .set_read_timeout(Some(GIT_NETWORK_TIMEOUT / 2))
+            .unwrap();
+        svc.stop_background();
+        // The connection closes when the process holding it is gone, long before
+        // the fetch would time out.
+        let closed = connection.read_to_end(&mut Vec::new());
+        let waiting = [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut];
+        assert!(
+            !closed.is_err_and(|error| waiting.contains(&error.kind())),
+            "git kept running"
+        );
+        fetch.join().unwrap().expect_err("the fetch was ended");
+    });
+    svc.clean_shutdown();
+}
+
+#[test]
 fn lock_map_and_fetch_problems_prune_idle_and_bounded_entries() {
     let tmp = TempDir::new().unwrap();
     let (svc, _) = make_service(tmp.path());

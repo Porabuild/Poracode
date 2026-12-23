@@ -35,6 +35,8 @@ use crate::upgrade_backup::directory_identity;
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const GIT_DIFF_TIMEOUT: Duration = Duration::from_secs(15);
 const GIT_NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Lets a command that is almost done finish when the host stops.
+const STOPPED_COMMAND_GRACE: Duration = Duration::from_millis(500);
 const GIT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_HOOK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -200,6 +202,8 @@ enum ProjectLocation {
 #[derive(Debug, Clone)]
 struct GitExecOptions<'a> {
     timeout: Duration,
+    /// Ends the command soon after this is set.
+    stop: Option<&'a AtomicBool>,
     max_buffer: usize,
     accepted_exit_codes: &'a [i32],
     allow_non_zero_with_stdout: bool,
@@ -211,6 +215,7 @@ impl Default for GitExecOptions<'_> {
     fn default() -> Self {
         Self {
             timeout: GIT_DEFAULT_TIMEOUT,
+            stop: None,
             max_buffer: MAX_GIT_STDOUT_BYTES,
             accepted_exit_codes: &[],
             allow_non_zero_with_stdout: false,
@@ -451,6 +456,7 @@ pub struct GitWorkspaceService {
     untracked_stats_cache: Mutex<HashMap<String, (String, usize)>>,
     remote_identity: RemoteIdentity,
     watcher: Arc<WatcherCoordinator>,
+    background_stopped: AtomicBool,
     shutdown: AtomicBool,
 }
 
@@ -475,6 +481,7 @@ impl GitWorkspaceService {
             untracked_stats_cache: Mutex::new(HashMap::new()),
             remote_identity: RemoteIdentity::default(),
             watcher: WatcherCoordinator::new(events),
+            background_stopped: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         };
         #[cfg(windows)]
@@ -505,10 +512,16 @@ impl GitWorkspaceService {
         self.worktree_home.get().unwrap_or(&self.base_dir)
     }
 
+    /// End the fetches nobody waits for. Whoever stops first calls this.
+    pub(crate) fn stop_background(&self) {
+        self.background_stopped.store(true, Ordering::Release);
+    }
+
     pub fn clean_shutdown(&self) {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.stop_background();
         #[cfg(windows)]
         self.removal_worker
             .lock()

@@ -458,6 +458,9 @@ impl DurableServices {
         self.db.wake_pr_watches();
         self.db.wake_projects();
         self.git_read.stop(&self.events);
+        if let Some(native) = &self.native_supervisor {
+            native.git_workspace().stop_background();
+        }
         if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
             self.events.unsubscribe(&id);
         }
