@@ -556,10 +556,10 @@ pub(super) fn ask_elicitation(broker: &PendingRequestBroker, params: Value) -> V
     let Some(response) = broker.ask_with("tool_user_input", payload) else {
         return json!({ "action": "cancel" });
     };
-    let action = match response["action"].as_str() {
-        Some(action @ ("accept" | "decline")) => action,
-        _ => "cancel",
-    };
+    let action = response["action"]
+        .as_str()
+        .filter(|action| matches!(*action, "accept" | "decline"))
+        .unwrap_or("cancel");
     let mut reply = json!({ "action": action });
     if let Some(meta) = response.get("_meta")
         && (meta.is_object() || meta.is_null())

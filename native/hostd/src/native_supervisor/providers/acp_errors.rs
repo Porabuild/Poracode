@@ -23,7 +23,7 @@ pub(super) struct Failure {
     pub(super) auth_required: bool,
 }
 
-fn detail<'a>(data: Option<&'a Value>) -> Option<&'a str> {
+fn detail(data: Option<&Value>) -> Option<&str> {
     ["details", "detail"].iter().find_map(|key| {
         data?[*key]
             .as_str()

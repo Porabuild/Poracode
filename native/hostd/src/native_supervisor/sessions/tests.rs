@@ -2260,7 +2260,7 @@ fn a_session_publishes_its_controls_and_a_replacement_retires_them() {
     let first = h.backend.handle_at(0);
     first.sink.on_session_config_options(inventory.clone());
     first.sink.on_session_config_options(inventory.clone());
-    assert_eq!(states(&h), [inventory.clone()]);
+    assert_eq!(states(&h), std::slice::from_ref(&inventory));
 
     h.service
         .dispatch("startThread", &start)

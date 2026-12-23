@@ -121,15 +121,14 @@ impl PendingRequestBroker {
             || response["action"] == "cancel"
         {
             "cancelled"
-        } else if response["action"] == "decline" {
-            "declined"
-        } else if response
-            .get("optionId")
-            .and_then(Value::as_str)
-            .is_some_and(|id| {
-                let lower = id.to_ascii_lowercase();
-                lower.contains("deny") || lower.contains("decline") || lower.contains("reject")
-            })
+        } else if response["action"] == "decline"
+            || response
+                .get("optionId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| {
+                    let lower = id.to_ascii_lowercase();
+                    lower.contains("deny") || lower.contains("decline") || lower.contains("reject")
+                })
         {
             "declined"
         } else if response.get("answers").is_some() || response.get("content").is_some() {

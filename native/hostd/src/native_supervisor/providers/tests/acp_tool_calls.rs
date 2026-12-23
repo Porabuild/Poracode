@@ -32,8 +32,7 @@ fn run(notifications: &[Value]) -> Vec<Value> {
         };
         map_acp_session_update(&update, &mut mapper, &sink, &terminals);
     }
-    let events = lock_unpoisoned(&sink.0).clone();
-    events
+    lock_unpoisoned(&sink.0).clone()
 }
 
 fn text(text: &str) -> Value {
