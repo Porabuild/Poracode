@@ -38,7 +38,7 @@ pub enum Command {
     Stop(StopOptions),
     /// Configure remote access settings for the host.
     Up(UpOptions),
-    /// Check or report standalone release update state.
+    /// Install a published release over an installer-made install.
     Update(UpdateOptions),
     /// Remove an installer-managed prefix and command links.
     Uninstall(UninstallOptions),
@@ -196,9 +196,9 @@ pub struct UpOptions {
 /// Options for `update`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UpdateOptions {
-    /// Target version; `None` checks the current release.
+    /// Target version; `None` takes the newest of the channel.
     pub version: Option<String>,
-    /// Release channel (`stable` | `nightly`).
+    /// Release channel (`stable` | `nightly`); `None` keeps the installed one.
     pub channel: Option<String>,
     /// Explicit install prefix.
     pub prefix: Option<PathBuf>,
@@ -220,7 +220,7 @@ pub struct UninstallOptions {
 }
 
 /// Options for `upgrade`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UpgradeOptions {
     /// Tarball path to stage, or an optional path when resuming.
     pub from: Option<PathBuf>,

@@ -1188,7 +1188,8 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
             .expect("parse settings");
     assert_eq!(settings["remoteAccess"]["bindMode"], "loopback");
 
-    // 3. update <v> --json reports current; mismatched version exits non-zero.
+    // 3. update <v> --json reports current; another channel is refused before
+    // anything is downloaded.
     let update_ok = run_installed(&["update", version, "--json"]);
     assert!(update_ok.status.success(), "{}", stderr(&update_ok));
     let update_json = json(&update_ok);
@@ -1197,6 +1198,14 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
 
     let update_diff = run_installed(&["update", "9.9.9", "--json"]);
     assert!(!update_diff.status.success());
+    let update_diff = json(&update_diff);
+    assert_eq!(update_diff["outcome"], "failed");
+    assert!(
+        update_diff["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("separate profiles")),
+        "{update_diff}"
+    );
 
     // 4. uninstall --yes --json --bin-dir removes command + prefix, keeps profile data.
     let uninstall_out = run_installed(&[

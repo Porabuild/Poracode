@@ -18,11 +18,13 @@ use crate::args::{
 };
 use crate::doctor::{HELPERS, HelperSpec};
 use crate::resolve::{
-    binary_file_name, executable_directory, release_root, release_version, resolve_helper,
-    resources_roots, target_ids,
+    binary_file_name, executable_directory, release_root, resolve_helper, resources_roots,
+    target_ids,
 };
 use crate::status::{OwnerState, default_host_root, inspect, owner_generation, parent_pid};
 use crate::up_reachability::{Addresses, has_saved_tls};
+
+mod self_update;
 
 const SETTINGS_FILE: &str = "settings.json";
 const SETTINGS_VERSION_KEY: &str = "$poracodeSettingsVersion";
@@ -259,6 +261,13 @@ pub fn run_stop(options: &StopOptions) -> i32 {
 }
 
 /// Merge `remoteAccess` settings into `<host_root>/settings.json`.
+fn confirm_restart() -> bool {
+    print!("Restart the background service and stop running turns? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok() && answer.trim().eq_ignore_ascii_case("y")
+}
+
 pub fn run_up(options: &UpOptions) -> i32 {
     use std::io::IsTerminal;
     let root = options.root.clone().unwrap_or_else(default_host_root);
@@ -292,6 +301,17 @@ pub fn run_up(options: &UpOptions) -> i32 {
     let managed = !options.no_service
         && cfg!(any(windows, target_os = "linux", target_os = "macos"))
         && release_root().is_some();
+    if managed {
+        let confirm = || !interactive || confirm_restart();
+        match self_update::run_shared(&confirm) {
+            Ok(None) => {}
+            Ok(Some(code)) => return code,
+            Err(error) => {
+                eprintln!("poracode-cli: {error}");
+                return 1;
+            }
+        }
+    }
     let mut running = None;
     let service = if managed {
         if options
@@ -343,17 +363,12 @@ pub fn run_up(options: &UpOptions) -> i32 {
                     println!("{}", reachability_line(&root, &addresses));
                     return maybe_pair_after_up(options, &root);
                 }
-                if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-                    use std::io::Write;
-                    print!("Restart the background service and stop running turns? [y/N] ");
-                    let _ = std::io::stdout().flush();
-                    let mut answer = String::new();
-                    if std::io::stdin().read_line(&mut answer).is_err()
-                        || !answer.trim().eq_ignore_ascii_case("y")
-                    {
-                        eprintln!("poracode-cli: service was left unchanged");
-                        return 1;
-                    }
+                if std::io::stdin().is_terminal()
+                    && std::io::stdout().is_terminal()
+                    && !confirm_restart()
+                {
+                    eprintln!("poracode-cli: service was left unchanged");
+                    return 1;
                 }
                 running = Some(pid);
             }
@@ -1052,84 +1067,19 @@ pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), Stri
     Ok(())
 }
 
-/// Report standalone release version currency.
+/// Install a published release, the newest of the channel unless one is named.
 pub fn run_update(options: &UpdateOptions) -> i32 {
-    let current = release_version();
-    let requested = options
-        .version
-        .as_deref()
-        .map(|v| v.strip_prefix('v').unwrap_or(v).trim());
-
-    match (current.as_deref(), requested) {
-        (Some(cur), None) => {
-            if options.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": true,
-                        "outcome": "current",
-                        "version": cur,
-                        "previous": cur,
-                    })
-                );
-            } else {
-                println!("Poracode {cur} is already up to date.");
-            }
-            0
-        }
-        (Some(cur), Some(target)) if cur == target => {
-            if options.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": true,
-                        "outcome": "current",
-                        "version": cur,
-                        "previous": cur,
-                    })
-                );
-            } else {
-                println!("Poracode {cur} is already up to date.");
-            }
-            0
-        }
-        (cur, Some(target)) => {
-            let detail = format!(
-                "Cannot update to {target} offline; stage a release tarball with `poracode upgrade --from <tarball> --prefix <prefix>`."
-            );
-            if options.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": false,
-                        "outcome": "failed",
-                        "version": target,
-                        "previous": cur,
-                        "detail": detail,
-                    })
-                );
-            } else {
-                eprintln!("poracode-cli: {detail}");
-            }
-            1
-        }
-        (None, None) => {
-            let detail = "Cannot determine the installed Poracode release version.".to_owned();
-            if options.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": false,
-                        "outcome": "failed",
-                        "detail": detail,
-                    })
-                );
-            } else {
-                eprintln!("poracode-cli: {detail}");
-            }
-            1
-        }
+    let result = self_update::run(options);
+    let ok = result["ok"] == true;
+    let detail = result["detail"].as_str().unwrap_or_default();
+    if options.json {
+        println!("{result}");
+    } else if ok {
+        println!("{detail}");
+    } else {
+        eprintln!("poracode-cli: {detail}");
     }
+    i32::from(!ok)
 }
 
 /// Remove an installer-managed prefix and command links, preserving profile data.
@@ -2729,6 +2679,54 @@ fn start_candidate(
     )
 }
 
+fn refuse_pending_migration(prefix: &Path) -> Result<(), String> {
+    for name in [
+        "legacy-install-migration.json",
+        "service-profile-migration.json",
+        ".legacy-migration",
+    ] {
+        if registration_present(&prefix.join(name))? {
+            return Err("Resolve the pending install migration before upgrading.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Runs tar on a release archive. `mode` is `t`, `tv` or `x`.
+fn run_tar(mode: &str, archive: &Path, into: Option<&Path>) -> Result<String, String> {
+    let is_zip = archive
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    let flag = format!("-{mode}{}f", if is_zip { "" } else { "z" });
+    let mut command = background_command(resolve_tar_program());
+    command.arg(&flag).arg(archive);
+    if let Some(directory) = into {
+        command.arg("-C").arg(directory);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("could not run tar: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "tar {flag} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Refuses an archive with entries outside its folder, before any is extracted.
+fn check_archive(archive: &Path) -> Result<(), String> {
+    validate_tar_listing(
+        &run_tar("t", archive, None)?,
+        &run_tar("tv", archive, None)?,
+    )
+}
+
+fn extract_archive(archive: &Path, directory: &Path) -> Result<(), String> {
+    run_tar("x", archive, Some(directory)).map(drop)
+}
+
 fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
     let recovering = options.resume || options.abandon_journal;
     if let Some(path) = &options.from {
@@ -2765,15 +2763,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
     } else {
         PrefixLock::acquire(&canonical_prefix, &release_id)?
     };
-    for name in [
-        "legacy-install-migration.json",
-        "service-profile-migration.json",
-        ".legacy-migration",
-    ] {
-        if registration_present(&canonical_prefix.join(name))? {
-            return Err("Resolve the pending install migration before upgrading.".into());
-        }
-    }
+    refuse_pending_migration(&canonical_prefix)?;
     let current_link = canonical_prefix.join("current");
     let interrupted = if recovering {
         let journal =
@@ -2805,40 +2795,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
             .ok_or("Restaging requires --from <tarball>.")?,
     );
 
-    let is_zip = tarball
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-    let list_flag = if is_zip { "-tf" } else { "-tzf" };
-    let verbose_flag = if is_zip { "-tvf" } else { "-tvzf" };
-    let extract_flag = if is_zip { "-xf" } else { "-xzf" };
-    let tar = resolve_tar_program();
-
-    let list_out = background_command(&tar)
-        .arg(list_flag)
-        .arg(&tarball)
-        .output()
-        .map_err(|error| format!("failed to inspect tarball with tar: {error}"))?;
-    if !list_out.status.success() {
-        return Err(format!(
-            "tar {list_flag} failed: {}",
-            String::from_utf8_lossy(&list_out.stderr).trim()
-        ));
-    }
-    let verbose_out = background_command(&tar)
-        .arg(verbose_flag)
-        .arg(&tarball)
-        .output()
-        .map_err(|error| format!("failed to inspect tarball permissions with tar: {error}"))?;
-    if !verbose_out.status.success() {
-        return Err(format!(
-            "tar {verbose_flag} failed: {}",
-            String::from_utf8_lossy(&verbose_out.stderr).trim()
-        ));
-    }
-
-    let names = String::from_utf8_lossy(&list_out.stdout);
-    let verbose = String::from_utf8_lossy(&verbose_out.stdout);
-    validate_tar_listing(&names, &verbose)?;
+    check_archive(&tarball)?;
 
     let release_dir = canonical_prefix.join("releases").join(&release_id);
     let mut journal = upgrade_journal(
@@ -2893,24 +2850,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
             .map_err(|error| format!("could not create {}: {error}", release_dir.display()))?;
 
         created = true;
-        let extract_out = background_command(&tar)
-            .arg(extract_flag)
-            .arg(&tarball)
-            .arg("-C")
-            .arg(&release_dir)
-            .output();
-        match extract_out {
-            Ok(out) if out.status.success() => {}
-            Ok(out) => {
-                return Err(format!(
-                    "tar {extract_flag} failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
-            Err(error) => {
-                return Err(format!("failed to extract tarball with tar: {error}"));
-            }
-        }
+        extract_archive(&tarball, &release_dir)?;
 
         let entrypoint = qualify_staged_launcher(&release_dir)?;
         let candidate = NativeCandidate::inspect(&release_dir, None)?;
