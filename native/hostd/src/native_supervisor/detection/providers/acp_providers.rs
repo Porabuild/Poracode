@@ -1478,7 +1478,7 @@ pub fn probe_kimi(
     let env = instance_env.cloned().unwrap_or_default();
     let kimi_home = env
         .get("KIMI_CODE_HOME")
-        .map(|s| probe_scope::host_path(&s))
+        .map(|s| probe_scope::host_path(s))
         .or_else(|| user_home_dir().map(|h| h.join(".kimi-code")));
 
     let file_authed = kimi_home.as_ref().is_some_and(|h| {

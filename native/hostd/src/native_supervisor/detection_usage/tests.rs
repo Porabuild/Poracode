@@ -1,3 +1,4 @@
+use super::super::detection::status_cache::write_status_cache_atomic;
 use super::super::providers::account_support::credential_support;
 #[cfg(windows)]
 use super::wsl_detection::is_wsl_provider_path;
@@ -1459,7 +1460,11 @@ fn probe_wsl_distro_batch_emits_env_distro_and_rejects_invalid_distro() {
         find_detection_spec("claude").expect("claude spec"),
     )];
     let disabled: BTreeSet<String> = ["claude".to_owned()].into_iter().collect();
-    let no_wsl = |_: &str, _: &str| panic!("a disabled agent is not looked for");
+    let searched = std::cell::Cell::new(false);
+    let no_wsl = |_: &str, _: &str| {
+        searched.set(true);
+        None
+    };
 
     let env = BTreeMap::new();
     let invalid = probe_wsl_distro_batch("-invalid", &claude, &disabled, &env, &no_wsl);
@@ -1470,6 +1475,7 @@ fn probe_wsl_distro_batch_emits_env_distro_and_rejects_invalid_distro() {
     assert_eq!(valid[0]["envKind"], json!("wsl"));
     assert_eq!(valid[0]["envDistro"], json!("Ubuntu"));
     assert!(valid[0].get("wslDistro").is_none());
+    assert!(!searched.get(), "a disabled agent is not looked for");
 }
 
 #[test]

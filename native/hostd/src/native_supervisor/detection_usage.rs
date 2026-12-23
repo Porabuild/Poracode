@@ -33,8 +33,7 @@ use super::detection::providers::{
     probe_provider_runtime,
 };
 use super::detection::status_cache::{
-    StartupVersions, read_status_cache_at, write_status_cache_atomic,
-    write_status_cache_with_versions,
+    StartupVersions, read_status_cache_at, write_status_cache_with_versions,
 };
 use super::providers::account_support::package_support;
 use super::usage::UsageService;
