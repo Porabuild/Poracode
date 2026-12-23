@@ -35,6 +35,19 @@ impl MockReply {
             body: serde_json::to_vec(body).unwrap(),
         }
     }
+
+    pub(in crate::native_supervisor) fn text(status: u16, body: &str) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    pub(in crate::native_supervisor) fn header(mut self, name: &'static str, value: &str) -> Self {
+        self.headers.push((name, value.to_owned()));
+        self
+    }
 }
 
 /// Answers one request per connection with the queued replies, in order.

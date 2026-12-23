@@ -105,3 +105,61 @@ fn a_merged_gitea_pull_request_is_merged_and_not_closed() {
     assert!(project.requests()[0].contains("state=closed"));
     assert!(project.requests()[1].contains("state=closed"));
 }
+
+const BITBUCKET: &str = "https://bitbucket.org/acme/app.git";
+
+fn redirect(location: &str) -> MockReply {
+    MockReply::text(302, "").header("Location", location)
+}
+
+#[test]
+fn a_redirected_read_is_followed_inside_the_api() {
+    let project = Project::new(
+        BITBUCKET,
+        vec![
+            redirect("{base}/repositories/acme/app/diff/spec"),
+            MockReply::text(200, "diff --git a/x b/x\n"),
+        ],
+    );
+
+    let diff = project
+        .call("forgeGetPrDiff", json!({ "prNumber": 7 }))
+        .unwrap();
+
+    assert_eq!(diff["diff"], "diff --git a/x b/x\n");
+    assert_eq!(
+        project.requests(),
+        [
+            "GET /repositories/acme/app/pullrequests/7/diff",
+            "GET /repositories/acme/app/diff/spec"
+        ]
+    );
+}
+
+#[test]
+fn a_redirect_outside_the_api_is_refused_before_the_credential_is_sent() {
+    let elsewhere = MockHttpServer::start(vec![(200, json!({}))]);
+    let outside = "The source host returned a link outside the selected API.";
+
+    let project = Project::new(BITBUCKET, vec![redirect(&elsewhere.base_url)]);
+    let other_origin = project.call("forgeGetPrDiff", json!({ "prNumber": 7 }));
+    assert_eq!(other_origin, Err(outside.to_owned()));
+    assert!(elsewhere.requests().is_empty());
+
+    // The same server, but not under the API's path.
+    let mut project = Project::new(BITBUCKET, vec![redirect("/elsewhere")]);
+    project.service.api_root_override = Some(format!("{}/2.0", project.host.base_url));
+    let other_path = project.call("forgeGetPrDiff", json!({ "prNumber": 7 }));
+    assert_eq!(other_path, Err(outside.to_owned()));
+    assert_eq!(project.requests().len(), 1);
+}
+
+#[test]
+fn a_redirected_write_is_an_error_and_is_not_repeated() {
+    let project = Project::new(BITBUCKET, vec![redirect("{base}/moved")]);
+
+    let posted = project.call("forgePostPrComment", json!({ "prNumber": 7, "body": "hi" }));
+
+    assert_eq!(posted, Err("Forge HTTP 302".to_owned()));
+    assert_eq!(project.requests().len(), 1);
+}

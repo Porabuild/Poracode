@@ -1,5 +1,10 @@
 use super::*;
 
+/// Redirects followed for one read.
+const MAX_REDIRECTS: usize = 3;
+const OUTSIDE_API: &str = "The source host returned a link outside the selected API.";
+const RESPONSE_INVALID: &str = "The source host returned an invalid response. Update the integration or open the review on its source host.";
+
 impl ForgeService {
     pub(in crate::native_supervisor) fn api_root(&self, repo: &ResolvedRepo) -> String {
         #[cfg(test)]
@@ -37,7 +42,7 @@ impl ForgeService {
             // servers refuse. This sends `Content-Length: 0`.
             request.body = Some(String::new());
         }
-        let raw = self.send(&repo.place, request)?;
+        let raw = self.fetch(repo, request)?.body;
         if raw.is_empty() {
             return Ok(Value::Null);
         }
@@ -50,7 +55,7 @@ impl ForgeService {
         url: &str,
     ) -> Result<String, String> {
         let request = self.api_request(repo, "GET", url)?;
-        let raw = self.send(&repo.place, request)?;
+        let raw = self.fetch(repo, request)?.body;
         Ok(String::from_utf8_lossy(&raw).into_owned())
     }
 
@@ -72,50 +77,99 @@ impl ForgeService {
         Ok(request)
     }
 
-    /// The response body of a successful request, sent from the project's machine
-    /// so that its DNS, certificates and proxy apply.
-    fn send(&self, place: &Place, request: HttpRequest) -> Result<Vec<u8>, String> {
-        let (status, body) = match place {
-            Place::Host(_) => self.send_from_host(request)?,
-            Place::Wsl { .. } => self.send_from_distro(place, &request)?,
-        };
-        if status >= 400 {
-            return Err(format!("Forge HTTP {status}"));
+    /// `link` as a source host sent it, resolved against the request it
+    /// answered. Only links under the API root are followed, because requests
+    /// for them carry the credential.
+    fn api_link(&self, repo: &ResolvedRepo, from: &str, link: &str) -> Result<String, String> {
+        let invalid = |_| RESPONSE_INVALID.to_owned();
+        let root = url::Url::parse(&self.api_root(repo)).map_err(invalid)?;
+        let target = url::Url::parse(from)
+            .and_then(|from| from.join(link))
+            .map_err(invalid)?;
+        let under = format!("{}/", root.path().trim_end_matches('/'));
+        if target.origin() != root.origin()
+            || !target.path().starts_with(&under)
+            || !target.username().is_empty()
+            || target.password().is_some()
+        {
+            return Err(OUTSIDE_API.to_owned());
         }
-        Ok(body)
+        Ok(target.into())
     }
 
-    fn send_from_host(&self, request: HttpRequest) -> Result<(u16, Vec<u8>), String> {
+    /// The reply to a successful request. Reads follow redirects within the
+    /// API; a redirected write is not repeated.
+    fn fetch(&self, repo: &ResolvedRepo, mut request: HttpRequest) -> Result<HttpReply, String> {
+        for _ in 0..=MAX_REDIRECTS {
+            let reply = self.send(&repo.place, &request)?;
+            if request.method == "GET"
+                && matches!(reply.status, 301 | 302 | 307 | 308)
+                && let Some(location) = reply.headers.get("location")
+            {
+                request.url = self.api_link(repo, &request.url, location)?;
+                continue;
+            }
+            if !(200..300).contains(&reply.status) {
+                return Err(format!("Forge HTTP {}", reply.status));
+            }
+            return Ok(reply);
+        }
+        Err(RESPONSE_INVALID.to_owned())
+    }
+
+    /// Sends from the project's machine so that its DNS, certificates and
+    /// proxy apply.
+    fn send(&self, place: &Place, request: &HttpRequest) -> Result<HttpReply, String> {
+        match place {
+            Place::Host(_) => self.send_from_host(request),
+            Place::Wsl { .. } => self.send_from_distro(place, request),
+        }
+    }
+
+    fn send_from_host(&self, request: &HttpRequest) -> Result<HttpReply, String> {
         let mut builder = ureq::http::Request::builder()
             .method(request.method.as_str())
             .uri(&request.url);
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
-        let response = if let Some(body) = request.body {
-            let message = builder.body(body.into_bytes()).map_err(|e| e.to_string())?;
+        let response = if let Some(body) = &request.body {
+            let message = builder
+                .body(body.clone().into_bytes())
+                .map_err(|e| e.to_string())?;
             self.http_agent.run(message).map_err(|e| e.to_string())?
         } else {
             let message = builder.body(()).map_err(|e| e.to_string())?;
             self.http_agent.run(message).map_err(|e| e.to_string())?
         };
         let status = response.status().as_u16();
-        let mut raw = Vec::new();
+        let mut headers = BTreeMap::<String, String>::new();
+        for (name, value) in response.headers() {
+            let Ok(value) = value.to_str() else { continue };
+            headers
+                .entry(name.as_str().to_owned())
+                .and_modify(|all| {
+                    all.push_str(", ");
+                    all.push_str(value);
+                })
+                .or_insert_with(|| value.to_owned());
+        }
+        let mut body = Vec::new();
         response
             .into_body()
             .as_reader()
             .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
-            .read_to_end(&mut raw)
+            .read_to_end(&mut body)
             .map_err(|e| e.to_string())?;
-        Ok((status, raw))
+        Ok(HttpReply {
+            status,
+            headers,
+            body,
+        })
     }
 
     /// The packaged helper takes the request, credential included, on stdin.
-    fn send_from_distro(
-        &self,
-        place: &Place,
-        request: &HttpRequest,
-    ) -> Result<(u16, Vec<u8>), String> {
+    fn send_from_distro(&self, place: &Place, request: &HttpRequest) -> Result<HttpReply, String> {
         let helpers = self
             .wsl_http_helpers
             .clone()
@@ -138,8 +192,25 @@ impl ForgeService {
         let body = base64::engine::general_purpose::STANDARD
             .decode(reply["bodyBase64"].as_str().unwrap_or_default())
             .map_err(|_| failed())?;
-        Ok((status, body))
+        let headers = reply["headers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+            .collect();
+        Ok(HttpReply {
+            status,
+            headers,
+            body,
+        })
     }
+}
+
+struct HttpReply {
+    status: u16,
+    /// Names in lowercase; repeated headers are joined with commas.
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
 }
 
 /// The request shape of `poracode-forge-http`.
