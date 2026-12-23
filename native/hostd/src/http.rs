@@ -790,6 +790,12 @@ impl HttpServer {
         self.state.forwards.clone()
     }
 
+    /// The relay serves this host's web app and forwards its visitors' `Origin`.
+    pub fn trust_relay_origin(&self, public_url: &str) {
+        self.state
+            .update_trust(|trust| trust.set_relay_public_url(public_url));
+    }
+
     /// Private marker for the in-process relay adapter.
     pub fn relay_hop(&self) -> &str {
         &self.state.relay_hop
@@ -1908,15 +1914,19 @@ fn evaluate_cors_origin(
     if raw_origin.is_empty() {
         return (true, None);
     }
-    if is_direct_loopback(request, peer, state) && raw_origin.eq_ignore_ascii_case("file://") {
+    if is_direct_loopback(request, peer, state) {
         // Packaged Electron renders from file:// against the local loopback listener only.
-        return (true, Some("file://".to_owned()));
+        if raw_origin.eq_ignore_ascii_case("file://") {
+            return (true, Some("file://".to_owned()));
+        }
+        // The companion extension pairs through the local Chrome bridge.
+        if state.trust().is_extension_origin(raw_origin) {
+            return (true, Some(raw_origin.to_owned()));
+        }
     }
     let Some(origin) = crate::managed_routes::normalize_origin(raw_origin) else {
         return (false, None);
     };
-    let chrome_extension =
-        is_direct_loopback(request, peer, state) && origin.starts_with("chrome-extension://");
     let is_http = origin.starts_with("http://") || origin.starts_with("https://");
     let loopback = is_http
         && crate::managed_routes::origin_host(&origin)
@@ -1925,14 +1935,7 @@ fn evaluate_cors_origin(
         origin.as_str(),
         "capacitor://localhost" | "ionic://localhost" | "http://localhost" | "https://localhost"
     );
-    let same_host = is_http
-        && request.header("host").is_some_and(|host| {
-            let host_norm = host.trim().to_ascii_lowercase();
-            !host_norm.is_empty()
-                && (origin == format!("http://{host_norm}")
-                    || origin == format!("https://{host_norm}"))
-        });
-    if chrome_extension || loopback || native_webview || same_host {
+    if loopback || native_webview || state.trust().admits_origin(&origin) {
         (true, Some(origin))
     } else {
         (false, None)
@@ -2006,8 +2009,11 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
 
     let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer, state);
     if !origin_allowed {
-        let mut response =
-            Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.");
+        let mut response = if state.trust().endpoint_pending() {
+            endpoint_pending_response()
+        } else {
+            Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.")
+        };
         apply_cors_headers(&mut response, None, false);
         return Dispatch::Respond(response);
     }

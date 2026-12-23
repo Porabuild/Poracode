@@ -2887,7 +2887,12 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             server.relay_hop().to_owned(),
             server.forwards(),
         ) {
-            Ok(attachment) => Some(attachment),
+            Ok(attachment) => {
+                if let Some(public_url) = attachment.ready["publicUrl"].as_str() {
+                    server.trust_relay_origin(public_url);
+                }
+                Some(attachment)
+            }
             Err(error) => {
                 if let Some(listener) = framed_ipc.as_mut() {
                     listener.shutdown();

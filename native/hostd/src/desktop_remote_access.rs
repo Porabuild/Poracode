@@ -37,6 +37,11 @@ use crate::settings_authority::{SettingsAuthority, SettingsWriteOptions};
 use crate::shutdown::ShutdownSignal;
 use crate::static_web::StaticWeb;
 
+/// Hosted web clients a production desktop accepts.
+const HOSTED_APP_URLS: [&str; 2] = [
+    "https://app.poracode.com",
+    "https://app-nightly.poracode.com",
+];
 const DEFAULT_REMOTE_ACCESS_PORT: u16 = 49152;
 const REMOTE_ACCESS_PORT_RANGE_END: u16 = 49252;
 const PREFERRED_PORT_RETRY_ATTEMPTS: usize = 6;
@@ -774,6 +779,16 @@ impl DesktopRemoteAccessController {
             server_state.set_advertised_http_base_url(Some(url));
         }
 
+        {
+            let guard = lock_unpoisoned(&self.state);
+            let origins = desktop_app_origins(
+                guard.channel.as_deref(),
+                guard.dev_server_url.as_deref(),
+                advertised_lan_ip(&bind_host).as_deref(),
+            );
+            server_state.update_trust(|trust| trust.set_app_origins(origins));
+        }
+
         // With Remote Access off the listener answers loopback names only.
         if !remote_enabled {
             server_state.update_trust(|trust| trust.restrict_to_loopback());
@@ -1235,6 +1250,29 @@ fn resolve_pairing_app_url(channel: Option<&str>, dev_server_url: Option<&str>) 
     }
 }
 
+/// Web apps the desktop's own pairing links open, which then call this host.
+fn desktop_app_origins(
+    channel: Option<&str>,
+    dev_server_url: Option<&str>,
+    advertised_host: Option<&str>,
+) -> Vec<String> {
+    let mut origins: Vec<String> = resolve_pairing_app_url(channel, dev_server_url)
+        .into_iter()
+        .collect();
+    if env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL").is_none() && dev_server_url.is_none() {
+        origins.extend(HOSTED_APP_URLS.map(str::to_owned));
+    }
+    // In dev, other devices load the web client from the Vite server.
+    if let Some(mut url) = dev_server_url.and_then(|raw| Url::parse(raw).ok())
+        && url
+            .set_host(Some(advertised_host.unwrap_or("127.0.0.1")))
+            .is_ok()
+    {
+        origins.push(url.origin().ascii_serialization());
+    }
+    origins
+}
+
 fn build_pairing_url(
     http_base_url: &str,
     encoded_token: &str,
@@ -1512,5 +1550,28 @@ mod tests {
             db.clean_shutdown();
         }
         Ok(())
+    }
+
+    #[test]
+    fn production_desktops_accept_the_hosted_apps_and_dev_desktops_their_dev_server() {
+        if env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL").is_some() {
+            return;
+        }
+        assert_eq!(
+            desktop_app_origins(Some("stable"), None, Some("192.168.1.5")),
+            [
+                "https://poracode.com",
+                "https://app.poracode.com",
+                "https://app-nightly.poracode.com",
+            ]
+        );
+        assert_eq!(
+            desktop_app_origins(
+                Some("nightly"),
+                Some("http://localhost:5173/"),
+                Some("192.168.1.5")
+            ),
+            ["http://192.168.1.5:5173"]
+        );
     }
 }

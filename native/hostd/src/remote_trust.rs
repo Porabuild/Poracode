@@ -14,6 +14,11 @@ pub(crate) struct RemoteTrust {
     advertised_host: Option<String>,
     /// Addresses or CIDRs whose `X-Forwarded-For` names the real visitor.
     proxies: Vec<String>,
+    /// Web apps allowed to call the host cross-origin; never a `Host`.
+    apps: Vec<String>,
+    /// Public URL the relay registered for this host.
+    relay: Option<String>,
+    extension_ids: Vec<String>,
     /// An advertised URL is still being set up.
     pending: bool,
 }
@@ -52,6 +57,12 @@ impl RemoteTrust {
             proxies: env("PORACODE_REMOTE_TRUSTED_PROXIES")
                 .map(|raw| parse_proxies(&raw))
                 .unwrap_or_default(),
+            apps: env("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL")
+                .into_iter()
+                .collect(),
+            extension_ids: poracode_chrome_native_host::resolve_extension_ids(
+                env(poracode_chrome_native_host::EXTENSION_IDS_ENV).as_deref(),
+            ),
             ..Self::default()
         }
     }
@@ -90,6 +101,32 @@ impl RemoteTrust {
             })
             .or_else(|| hops.last())
             .map(|hop| (*hop).to_owned())
+    }
+
+    pub(crate) fn set_app_origins(&mut self, urls: Vec<String>) {
+        self.apps = urls;
+    }
+
+    pub(crate) fn set_relay_public_url(&mut self, url: &str) {
+        self.relay = Some(url.to_owned());
+    }
+
+    /// Whether a normalized web origin is one of the listed URLs' origins.
+    pub(crate) fn admits_origin(&self, origin: &str) -> bool {
+        self.relay
+            .iter()
+            .chain(&self.published)
+            .chain(&self.direct)
+            .chain(&self.apps)
+            .filter_map(|url| crate::managed_routes::normalize_origin(url))
+            .any(|listed| listed == origin)
+    }
+
+    /// Exactly a pinned extension's installed origin, with no path or suffix.
+    pub(crate) fn is_extension_origin(&self, origin: &str) -> bool {
+        origin
+            .strip_prefix("chrome-extension://")
+            .is_some_and(|id| self.extension_ids.iter().any(|pinned| pinned == id))
     }
 
     pub(crate) fn set_published(&mut self, urls: Vec<String>) {

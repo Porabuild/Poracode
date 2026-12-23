@@ -2693,3 +2693,84 @@ fn token_exchange_budget_follows_the_visitor_only_behind_a_trusted_proxy() {
     assert_eq!(exchange("198.51.100.98, 198.51.100.1"), 429);
     assert_eq!(exchange("198.51.100.2"), 401);
 }
+
+fn allowed_origin(state: &ServerState, origin: &str, host: &str) -> (u16, Option<String>) {
+    let mut request = get_with_host("/healthz", Some(host));
+    request
+        .headers
+        .push(("origin".to_owned(), origin.to_owned()));
+    let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), state) else {
+        panic!("unexpected upgrade");
+    };
+    let allowed = response
+        .headers
+        .iter()
+        .find(|(name, _)| name == "Access-Control-Allow-Origin")
+        .map(|(_, value)| value.clone());
+    (response.status, allowed)
+}
+
+#[test]
+fn only_listed_browser_origins_are_granted_cors() {
+    let state = state();
+    state.update_trust(|trust| {
+        trust.set_published(vec!["https://host.tailnet-example.ts.net".to_owned()]);
+        trust.set_app_origins(vec![
+            "https://app.poracode.com".to_owned(),
+            "http://192.168.1.5:5173/".to_owned(),
+        ]);
+        trust.set_relay_public_url("https://relay.example.com/s/server-1");
+    });
+    let host = "127.0.0.1:49152";
+    for origin in [
+        "https://app.poracode.com",
+        "http://192.168.1.5:5173",
+        "https://relay.example.com",
+        "https://host.tailnet-example.ts.net",
+        "http://localhost:3000",
+        "capacitor://localhost",
+        "chrome-extension://idhpcefbiobbcccipohielcldnhobcgm",
+    ] {
+        assert_eq!(
+            allowed_origin(&state, origin, host),
+            (200, Some(origin.to_owned())),
+            "{origin}"
+        );
+    }
+    for (origin, host) in [
+        ("http://app.poracode.com", host),
+        ("https://evil.app.poracode.com", host),
+        ("https://app.poracode.com.evil.example", host),
+        ("https://app.poracode.com:8443", host),
+        ("https://relay.example.com.evil.example", host),
+        ("https://other.tailnet-example.ts.net", host),
+        // Naming the request's own Host earns nothing.
+        ("http://203.0.113.5:49152", "203.0.113.5:49152"),
+        ("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", host),
+        ("chrome-extension://idhpcefbiobbcccipohielcldnhobcgm/", host),
+    ] {
+        assert_eq!(
+            allowed_origin(&state, origin, host),
+            (403, None),
+            "{origin}"
+        );
+    }
+}
+
+#[test]
+fn pinned_extension_origins_need_a_direct_loopback_peer() {
+    let state = state();
+    let mut request = get_with_host("/healthz", None);
+    request.headers = vec![
+        (
+            "origin".to_owned(),
+            "chrome-extension://idhpcefbiobbcccipohielcldnhobcgm".to_owned(),
+        ),
+        ("x-forwarded-for".to_owned(), "203.0.113.9".to_owned()),
+    ];
+    assert_eq!(status_for(&state, &request, loopback_peer()), 403);
+    request.headers.pop();
+    let remote: SocketAddr = "198.51.100.12:44321".parse().expect("remote peer");
+    assert_eq!(status_for(&state, &request, remote), 403);
+    assert_eq!(status_for(&state, &request, loopback_peer()), 200);
+}

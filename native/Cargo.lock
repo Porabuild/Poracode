@@ -2561,6 +2561,7 @@ dependencies = [
  "jiff",
  "libc",
  "notify",
+ "poracode-chrome-native-host",
  "poracode-custody",
  "poracode-forge-http",
  "poracode-framing",
