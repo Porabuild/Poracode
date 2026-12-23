@@ -573,6 +573,7 @@ struct MockSessionState {
     fail_start_turn: Option<String>,
     fail_steer: Option<String>,
     fail_close: bool,
+    open_row: bool,
 }
 
 impl Default for MockSessionState {
@@ -591,6 +592,7 @@ impl Default for MockSessionState {
             fail_start_turn: None,
             fail_steer: None,
             fail_close: false,
+            open_row: false,
         }
     }
 }
@@ -666,6 +668,15 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn stop_retires_session(&self) -> bool {
         lock_unpoisoned(&self.state).stop_retires_session
+    }
+
+    fn settle_open_rows(&self) {
+        if lock_unpoisoned(&self.state).open_row {
+            self.sink.on_runtime_event(json!({
+                "type": "item.completed", "itemId": "open-row",
+                "payload": {"name": "Agent", "status": "error"},
+            }));
+        }
     }
 
     fn steer_turn(
@@ -879,6 +890,7 @@ impl ProviderBackend for MockBackend {
                 fail_start_turn: st.fail_start_turn.clone(),
                 fail_steer: st.fail_steer.clone(),
                 fail_close: st.fail_close,
+                open_row: st.open_row,
             }
         };
         let handle = Arc::new(MockProviderHandle::new(sink, template));

@@ -241,6 +241,7 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) interrupted_turns: Arc<Mutex<VecDeque<String>>>,
     pub(super) children: Arc<Mutex<OpenCodeChildren>>,
     pub(super) context: Arc<OpenCodeContext>,
+    pub(super) transcript: Arc<Mutex<OpenCodeTranscript>>,
     pub(super) pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
     pub(super) sse_thread: Mutex<Option<JoinHandle<()>>>,
     pub(super) stdout_thread: Mutex<Option<JoinHandle<()>>>,
@@ -605,6 +606,10 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             .map_err(|err| err.to_string())
     }
 
+    fn settle_open_rows(&self) {
+        settle_opencode_transcript(&self.transcript, &self.thread_id, self.sink.as_ref());
+    }
+
     fn close(&self) -> Result<(), String> {
         if !self.closed.swap(true, Ordering::AcqRel) {
             let _goals = lock_unpoisoned(&self.goals);
@@ -909,6 +914,11 @@ pub(super) fn open_opencode_session(
     let sse_children = Arc::clone(&children);
     let context = OpenCodeContext::new(&config.thread_id, &config.cwd, &client, Arc::clone(&sink));
     let sse_context = Arc::clone(&context);
+    let transcript = Arc::new(Mutex::new(OpenCodeTranscript::new(
+        &opencode_session_id,
+        &config.thread_id,
+    )));
+    let sse_transcript = Arc::clone(&transcript);
     let sse_exited = Arc::clone(&exited_emitted);
 
     let sse_thread = thread::Builder::new()
@@ -937,7 +947,6 @@ pub(super) fn open_opencode_session(
                 });
             let mut active_turn: Option<String> = None;
             let mut goal_tools: BTreeSet<String> = BTreeSet::new();
-            let mut transcript = OpenCodeTranscript::new(&sse_sid, &sse_thread_id);
             while let Ok(Some(sse)) = sse_stream.next_event() {
                 let envelope: Value = serde_json::from_str(&sse.data).unwrap_or_else(|_| json!({}));
                 let event_type = envelope
@@ -952,6 +961,7 @@ pub(super) fn open_opencode_session(
                     data,
                 };
                 lock_unpoisoned(&sse_children).observe(&sse_sid, event_type, data);
+                let mut transcript = lock_unpoisoned(&sse_transcript);
                 if let Some(ev_sid) = data
                     .get("sessionID")
                     .or_else(|| data.get("info").and_then(|i| i.get("sessionID")))
@@ -1268,7 +1278,7 @@ pub(super) fn open_opencode_session(
                     }
                 }
             }
-            transcript.close(&mapper, sse_sink.as_ref());
+            lock_unpoisoned(&sse_transcript).close(&mapper, sse_sink.as_ref());
             {
                 let _goals = lock_unpoisoned(&sse_goals);
                 goal_stopped.store(true, Ordering::Release);
@@ -1307,6 +1317,7 @@ pub(super) fn open_opencode_session(
         interrupted_turns,
         children,
         context,
+        transcript,
         pending_requests,
         sse_thread: Mutex::new(Some(sse_thread)),
         stdout_thread: Mutex::new(Some(stdout_thread)),

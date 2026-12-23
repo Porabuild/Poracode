@@ -481,6 +481,10 @@ pub trait ProviderSessionHandle: Send + Sync {
     /// Runtime lane serving this session.
     fn lane(&self) -> RuntimeLane;
 
+    /// Finishes the rows that would otherwise stay open after the session is
+    /// gone. Called while the host still accepts its events, before `close`.
+    fn settle_open_rows(&self) {}
+
     /// Enqueue or send a user prompt for `turn_id`.
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String>;
 

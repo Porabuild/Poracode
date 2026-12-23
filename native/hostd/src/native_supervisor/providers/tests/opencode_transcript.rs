@@ -202,6 +202,24 @@ fn a_user_shell_command_is_a_row_that_outlives_the_turn() {
 }
 
 #[test]
+fn settling_from_outside_closes_open_rows_and_never_waits_for_a_busy_reader() {
+    let mut rig = Rig::new();
+    rig.root("session.shell.started", json!({"shell":{"id":"sh_1"}}));
+    let transcript = Mutex::new(rig.transcript);
+    {
+        let _reader = lock_unpoisoned(&transcript);
+        settle_opencode_transcript(&transcript, "thread", &rig.sink);
+        assert!(rig.sink.take().is_empty());
+    }
+    settle_opencode_transcript(&transcript, "thread", &rig.sink);
+    let closed = rig.sink.take();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0]["itemId"], "opencode-shell-sh_1");
+    settle_opencode_transcript(&transcript, "thread", &rig.sink);
+    assert!(rig.sink.take().is_empty());
+}
+
+#[test]
 fn shell_events_tolerate_missing_fields() {
     let mut rig = Rig::new();
     assert!(rig.root("session.shell.started", json!({})).is_empty());

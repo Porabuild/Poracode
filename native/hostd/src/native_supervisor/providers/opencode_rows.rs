@@ -4,6 +4,7 @@
 use super::*;
 
 const MAX_OPEN_SHELLS: usize = 64;
+const SETTLE_WAIT: Duration = Duration::from_millis(500);
 
 /// The row name the chat pane renders as a context compaction.
 const COMPACTION: &str = "ContextCompaction";
@@ -63,6 +64,33 @@ impl OpenCodeTranscript {
         self.subagents.close(sink);
         self.rows.close(mapper, sink);
         self.errors.reset();
+    }
+}
+
+/// Closes the transcript from outside the event reader. The reader holds the
+/// lock while the host handles an event, which can itself wait for the caller,
+/// so a busy transcript is given up on.
+pub(super) fn settle_opencode_transcript(
+    transcript: &Mutex<OpenCodeTranscript>,
+    thread_id: &str,
+    sink: &dyn ProviderEventSink,
+) {
+    let deadline = Instant::now() + SETTLE_WAIT;
+    loop {
+        match transcript.try_lock() {
+            Ok(mut transcript) => {
+                return transcript.close(&CanonicalTurnMapper::new(thread_id), sink);
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                return poisoned
+                    .into_inner()
+                    .close(&CanonicalTurnMapper::new(thread_id), sink);
+            }
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        }
     }
 }
 

@@ -93,6 +93,20 @@ impl ThreadSessionInner {
         }
     }
 
+    /// Lets the agent of one thread, or of every thread, finish its open rows
+    /// while its session still accepts events. Call it without any lock held.
+    pub(super) fn settle_open_rows(&self, thread_id: Option<&str>) {
+        let handles: Vec<_> = lock_unpoisoned(&self.state)
+            .sessions
+            .iter()
+            .filter(|(id, _)| thread_id.is_none_or(|wanted| wanted == id.as_str()))
+            .filter_map(|(_, session)| session.structured_handle.clone())
+            .collect();
+        for handle in handles {
+            handle.settle_open_rows();
+        }
+    }
+
     /// Ends the provider session after a Stop. The thread stays resumable and
     /// a message that was waiting on the stopped turn goes to the queue.
     pub(super) fn close_stopped_session(
@@ -100,6 +114,7 @@ impl ThreadSessionInner {
         thread_id: &str,
         generation: ExecutionGeneration,
     ) {
+        self.settle_open_rows(Some(thread_id));
         let (turn_id, had_tasks, pending, handle, state_event) = {
             let mut guard = lock_unpoisoned(&self.state);
             if guard
