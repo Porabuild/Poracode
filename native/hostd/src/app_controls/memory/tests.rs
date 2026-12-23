@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
+use crate::app_controls::desktop::DesktopLink;
 
 /// Threads `t` (project `p`) and `u` (project `q`), with memory enabled.
 fn seeded() -> (tempfile::TempDir, AppControlsMcpServer) {
@@ -153,6 +154,34 @@ fn a_thread_named_in_the_url_is_not_trusted() {
     assert!(body.to_string().contains("alpha rule"), "{body}");
     drop(grant);
     server.stop();
+}
+
+#[test]
+fn sync_runs_on_the_desktop_and_only_when_it_is_on() {
+    let (_dir, mut mcp) = seeded();
+    let sync = |mcp: &AppControlsMcpServer| manage(mcp, "t", json!({ "action": "sync" }));
+    assert!(sync(&mcp).unwrap_err().contains("desktop"));
+
+    mcp.desktop = Some(DesktopLink::answering(|operation, payload| {
+        assert_eq!(
+            (operation, payload),
+            ("memory-sync", json!({ "version": 1 }))
+        );
+        Ok(json!({ "syncedHosts": 2, "changed": true }))
+    }));
+    let synced = sync(&mcp).unwrap();
+    assert_eq!(
+        synced["result"],
+        json!({ "syncedHosts": 2, "changed": true })
+    );
+
+    mcp.desktop = Some(DesktopLink::answering(|_, _| {
+        Ok(json!({ "type": "not-started", "message": "No paired host is online." }))
+    }));
+    assert_eq!(sync(&mcp).unwrap_err(), "No paired host is online.");
+
+    mcp.desktop = Some(DesktopLink::answering(|_, _| Ok(Value::Null)));
+    assert!(sync(&mcp).is_err(), "an empty answer confirms nothing");
 }
 
 #[test]

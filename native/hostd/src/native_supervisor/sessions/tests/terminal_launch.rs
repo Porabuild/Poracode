@@ -673,7 +673,7 @@ fn input_to_a_terminal_that_just_exited_is_ignored() {
 #[test]
 fn installed_user_hooks_give_the_launch_its_ingress() {
     let (h, cli) = scripted_provider(
-        "grok",
+        "copilot",
         "echo [%PORACODE_HOOK_URL%]>\"%~f0.env\"\r\necho hooked\r\nset /p WAIT=",
         "echo \"[$PORACODE_HOOK_URL]\" > \"$0.env\"; echo hooked; read WAIT",
     );
@@ -687,8 +687,10 @@ fn installed_user_hooks_give_the_launch_its_ingress() {
     });
     for file in [
         binary,
-        resources.path().join("agent-plugins/grok/hook-spec.json"),
-        resources.path().join("agent-plugins/grok/plugin.json"),
+        resources
+            .path()
+            .join("agent-plugins/copilot/hook-spec.json"),
+        resources.path().join("agent-plugins/copilot/plugin.json"),
     ] {
         std::fs::create_dir_all(file.parent().expect("parent")).expect("layout");
         std::fs::write(file, "{}").expect("packaged file");
@@ -714,9 +716,9 @@ fn installed_user_hooks_give_the_launch_its_ingress() {
         let mut env_file = cli.path.clone().into_os_string();
         env_file.push(".env");
         let _ = std::fs::remove_file(&env_file);
-        create_thread(&h, thread, "grok");
+        create_thread(&h, thread, "copilot");
         h.service
-            .dispatch("startThread", &start_payload(thread, "grok", json!({})))
+            .dispatch("startThread", &start_payload(thread, "copilot", json!({})))
             .expect("start terminal thread");
         h.wait_for_event(Duration::from_secs(20), |event| {
             event["type"] == "thread-output"
@@ -736,7 +738,7 @@ fn installed_user_hooks_give_the_launch_its_ingress() {
     h.service
         .inner
         .hook_plugins()
-        .install("grok", &json!({"kind": "native"}))
+        .install("copilot", &json!({"kind": "native"}))
         .expect("install");
     let after = ingress_of("after");
     assert!(after.contains(&ingress), "{after}");

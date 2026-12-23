@@ -56,12 +56,11 @@ impl GitWorkspaceService {
         ) {
             Ok(out) => out,
             Err(err) if is_non_repo_error(location, &err) => return Ok(()),
-            Err(err) => {
-                self.record_fetch_problem(location, remote, &err.message);
-                return Err(err.message);
-            }
+            // Git did not get to the remote, so this says nothing about it.
+            Err(err) => return Err(err.message),
         };
         if !remotes_out.lines().any(|l| l.trim() == remote) {
+            self.clear_fetch_problem(location);
             return Ok(());
         }
         let mut args = vec!["fetch", "--no-auto-gc", remote];

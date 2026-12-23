@@ -143,11 +143,34 @@ impl AppControlsMcpServer {
                     &json!({ "id": run, "now": super::now_iso_utc() }),
                 )?
             }
-            "sync" => return Err("Memory sync requires the owning desktop client.".to_owned()),
+            "sync" => self.sync_memory()?,
             "suggestions" => return self.list_suggestions(args, &caller),
             _ => self.decide_memory_suggestion(args, &caller)?,
         };
         Ok(json!({ "action": action, "result": result }))
+    }
+
+    /// The desktop client syncs, as only it holds the pairing grants.
+    fn sync_memory(&self) -> Result<Value, String> {
+        let desktop = self
+            .desktop
+            .as_ref()
+            .ok_or("Memory sync requires the owning desktop client.")?;
+        let settings = self.memory_settings()?;
+        if !settings.enabled || !settings.sync_enabled {
+            return Err("Cross-host memory sync is disabled.".to_owned());
+        }
+        let result = desktop.send("memory-sync", json!({ "version": 1 }))?;
+        if result["type"] == "not-started" {
+            return Err(result["message"]
+                .as_str()
+                .unwrap_or("The desktop did not start the sync.")
+                .to_owned());
+        }
+        if !result["syncedHosts"].is_u64() || !result["changed"].is_boolean() {
+            return Err("The desktop did not confirm the sync.".to_owned());
+        }
+        Ok(result)
     }
 
     fn memory_caller(&self, identity: &McpThreadIdentity) -> Result<Caller, String> {

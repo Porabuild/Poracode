@@ -1367,6 +1367,38 @@ fn bounded_catalog_responses_reuse_only_fully_buffered_json() {
 }
 
 #[test]
+fn a_refused_request_is_answered_even_when_its_body_is_still_arriving() {
+    let state = ServerState::new("refusal-test".to_owned(), json!({"ok": true}));
+    let server = HttpServer::bind("127.0.0.1", 0, state).expect("bind");
+    let addr = server.local_addr().expect("address");
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let signal = Arc::new(crate::shutdown::ShutdownSignal::new());
+    let (stop, wake) = (Arc::clone(&shutdown), Arc::clone(&signal));
+    let worker = std::thread::spawn(move || server.serve_with_signal(&stop, &wake));
+
+    let body = vec![b'x'; 4 * MAX_BODY_BYTES];
+    let mut client = TcpStream::connect(addr).expect("connect");
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    write!(
+        client,
+        "POST /api HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .expect("send head");
+    client.write_all(&body).expect("send the whole body");
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).expect("read the answer");
+    assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    assert!(answer.contains("request_body_too_large"), "{answer}");
+
+    shutdown.store(true, Ordering::Release);
+    signal.trigger();
+    worker.join().expect("server stops");
+}
+
+#[test]
 fn shutdown_closes_partial_requests_and_idle_keepalive() {
     let state = ServerState::new("shutdown-test".to_owned(), json!({"ok": true}));
     let server = HttpServer::bind("127.0.0.1", 0, state).expect("bind");

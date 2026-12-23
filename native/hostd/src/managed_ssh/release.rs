@@ -327,5 +327,5 @@ impl Remote for SshRemote<'_> {
 }
 
 #[cfg(test)]
-#[path = "release/tests.rs"]
+#[path = "release_tests.rs"]
 mod tests;

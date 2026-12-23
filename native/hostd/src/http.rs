@@ -103,6 +103,9 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+
+/// Longest the rest of a refused request is read and dropped.
+const REFUSED_DRAIN_DEADLINE: Duration = Duration::from_secs(2);
 /// Total budget for the body of an upload route (Node's `requestTimeout`); a
 /// slow link needs it. A stall longer than [`REQUEST_READ_DEADLINE`] still ends
 /// the request.
@@ -1205,21 +1208,21 @@ fn handle_connection(
             HeadRead::Complete(head, body, leftover, reusable) => (head, body, leftover, reusable),
             HeadRead::Oversized => {
                 let response = Response::error(431, "request_head_too_large");
-                write_response(&mut stream, &response, "GET");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
                 return;
             }
             HeadRead::BodyTooLarge => {
                 let response = Response::error(413, "request_body_too_large");
-                write_response(&mut stream, &response, "GET");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
                 return;
             }
             HeadRead::Refused(response) => {
-                write_response(&mut stream, &response, "POST");
+                refuse_unread(&mut stream, &response, "POST", &slots.stop.wake);
                 return;
             }
             HeadRead::Malformed => {
                 let response = Response::error(400, "malformed_request");
-                write_response(&mut stream, &response, "GET");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
                 return;
             }
             HeadRead::TimedOut if shutdown.load(Ordering::Acquire) => return,
@@ -1553,6 +1556,28 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
 
 fn write_response(stream: &mut Connection, response: &Response, method: &str) {
     let _ = send_response(stream, response, method, false);
+}
+
+/// Answers a request whose rest was not read. Closing a socket with unread data
+/// resets it, and the peer may lose the answer, so the rest is read and dropped
+/// for up to [`REFUSED_DRAIN_DEADLINE`].
+fn refuse_unread(
+    stream: &mut Connection,
+    response: &Response,
+    method: &str,
+    wake: &crate::ws::WsWake,
+) {
+    write_response(stream, response, method);
+    let _ = stream.close_http();
+    let _ = stream.socket().shutdown(std::net::Shutdown::Write);
+    let deadline = Instant::now() + REFUSED_DRAIN_DEADLINE;
+    let mut rest = [0u8; 8192];
+    while Instant::now() < deadline
+        && matches!(
+            read_step(stream, &mut rest, deadline, Some(wake)),
+            ReadStep::Data(1..)
+        )
+    {}
 }
 
 fn send_response(

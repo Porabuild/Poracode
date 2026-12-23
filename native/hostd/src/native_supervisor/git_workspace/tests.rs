@@ -2804,6 +2804,37 @@ fn read_untracked_insertions_streams_text_binary_and_large_files() {
 }
 
 #[test]
+fn only_a_failed_fetch_of_an_existing_remote_warns_about_it() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, _) = make_service(tmp.path());
+    let fetch = || svc.handle_git_fetch(&json!({ "projectLocation": posix_loc(&repo) }));
+    let warned = || !svc.fetch_problems.lock().unwrap().is_empty();
+
+    let git = |args: &[&str]| {
+        let run = Command::new("git").args(args).current_dir(&repo).output();
+        assert!(run.expect("run git").status.success(), "git {args:?}");
+    };
+
+    let missing = tmp.path().join("missing").to_string_lossy().into_owned();
+    git(&["remote", "add", "origin", &missing]);
+    fetch().expect_err("the remote does not exist");
+    assert!(warned());
+
+    git(&["remote", "remove", "origin"]);
+    fetch().expect("nothing to fetch");
+    assert!(!warned(), "the remote is gone, and so is its warning");
+
+    // Git fails before it reaches any remote.
+    std::fs::write(repo.join(".git/config"), "[broken").unwrap();
+    fetch().expect_err("the configuration is unreadable");
+    assert!(!warned());
+    svc.clean_shutdown();
+}
+
+#[test]
 fn lock_map_and_fetch_problems_prune_idle_and_bounded_entries() {
     let tmp = TempDir::new().unwrap();
     let (svc, _) = make_service(tmp.path());

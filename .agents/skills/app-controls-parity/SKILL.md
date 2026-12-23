@@ -98,9 +98,8 @@ operations to its scope, and preserves incognito mode.
 The same tool uses the Memory Settings Dream and undo commands, the composer's
 thread mode command, and the Skills panel's suggestion actions. Dream runs
 coalesce across entry points, and suggestion decisions use exact pending IDs.
-Gap: the Rust host has no path to the desktop client that owns the paired grants,
-so `sync` is refused and **Sync now** stays client-only. Dream consolidates by rule;
-no model is called.
+`sync` asks the desktop client that owns the paired grants, as **Sync now** does,
+and is refused without one. Dream consolidates by rule; no model is called.
 
 `manage_experiment` reads this host's experiments and applies rename and manual
 crown selection under the store-wide revision check. Stats use the stored

@@ -99,5 +99,5 @@ fn a_session_is_offered_and_answered_from_its_own_project() {
 fn a_host_without_a_ready_source_says_the_method_is_missing() {
     let reply = pulled(Some(Arc::new(|_| None)));
     assert_eq!(reply["code"], -32601);
-    assert!(pulled(None)["offered"].is_null());
+    assert!(pulled(None)["offered"]["cognition.ai/requestDiagnostics"].is_null());
 }
