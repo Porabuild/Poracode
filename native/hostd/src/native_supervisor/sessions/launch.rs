@@ -1083,6 +1083,7 @@ impl ThreadSessionService {
         }
         let mut scope = SessionScope {
             cwd: cwd.clone(),
+            command: command.clone(),
             env: env.clone(),
             wsl: wsl_launch,
         };

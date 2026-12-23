@@ -45,6 +45,8 @@ pub(crate) struct StoredSession {
 /// Where and with what environment the CLI runs.
 pub(crate) struct SessionScope {
     pub(crate) cwd: String,
+    /// The CLI being launched.
+    pub(crate) command: String,
     pub(crate) env: BTreeMap<String, String>,
     /// The CLI's files are inside a WSL distribution, out of reach here.
     pub(crate) wsl: bool,

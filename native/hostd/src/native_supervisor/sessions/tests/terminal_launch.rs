@@ -627,3 +627,24 @@ fn a_fork_without_read_thread_types_only_what_was_asked() {
     assert!(typed.contains("carry on"), "{typed}");
     assert!(!typed.contains("thread"), "{typed}");
 }
+
+#[test]
+fn a_session_fx_lists_after_the_launch_is_saved() {
+    let new = r#"{"kind":"sessions","sessions":[{"id":"fx-new","created_at_ms":4102444800000}]}"#;
+    let none = r#"{"kind":"sessions","sessions":[]}"#;
+    let (h, _cli) = scripted_provider(
+        "fx",
+        &format!(
+            "if \"%1\"==\"sessions\" goto list\r\necho {new}>\"%~f0.sessions\"\r\necho done\r\nexit /b 0\r\n:list\r\nif exist \"%~f0.sessions\" (type \"%~f0.sessions\") else (echo {none})"
+        ),
+        &format!(
+            "if [ \"$1\" = sessions ]; then cat \"$0.sessions\" 2>/dev/null || echo '{none}'; exit 0; fi\necho '{new}' > \"$0.sessions\"; echo done"
+        ),
+    );
+    create_thread(&h, "listed", "fx");
+    h.run_terminal(&start_payload("listed", "fx", json!({})));
+    h.wait_for_event(Duration::from_secs(20), |event| {
+        event["sessionRef"]["providerSessionId"] == "fx-new"
+    })
+    .expect("saved session");
+}

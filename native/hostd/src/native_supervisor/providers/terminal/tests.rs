@@ -16,6 +16,7 @@ fn scope_at(home: &Path) -> SessionScope {
     let home = home.to_string_lossy().into_owned();
     SessionScope {
         cwd: project(),
+        command: String::new(),
         env: ["HOME", "USERPROFILE", "APPDATA"]
             .map(|key| (key.to_owned(), home.clone()))
             .into(),
@@ -80,6 +81,7 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
         session: TerminalSession::Fresh,
         scope: &SessionScope {
             cwd: String::new(),
+            command: String::new(),
             env: Default::default(),
             wsl: false,
         },
@@ -689,6 +691,7 @@ fn terminal_notifications_are_read_per_provider() {
     let title = |text: &str| json!({"kind":"title", "code":0, "text":text});
     let notify = |body: &str| json!({"kind":"notification", "code":9, "title":"", "body":body});
     let shell = json!({"kind":"shell", "code":133, "event":{"kind":"command-pre-exec"}});
+    let program = |state: &str, reason: Option<&str>| json!({"kind":"program-status", "code":7501, "state":state, "reason":reason});
     let read = |provider: &str, event: &Value| {
         let osc = terminal_provider(provider).expect("provider").status.osc;
         osc.and_then(|read| read(event)).map(|(status, _)| status)
@@ -701,6 +704,19 @@ fn terminal_notifications_are_read_per_provider() {
         ),
         ("claude", title("\u{2733} Refactor"), None),
         ("claude", notify("4;0;"), Some(ThreadStatus::Idle)),
+        ("fx", program("working", None), Some(ThreadStatus::Working)),
+        (
+            "fx",
+            program("blocked", Some("permission")),
+            Some(ThreadStatus::NeedsApproval),
+        ),
+        (
+            "fx",
+            program("blocked", None),
+            Some(ThreadStatus::NeedsReply),
+        ),
+        ("fx", program("error", None), Some(ThreadStatus::Idle)),
+        ("fx", program("clear", None), None),
         ("qwen", notify("4;3"), Some(ThreadStatus::Working)),
         ("codex", notify("All done."), Some(ThreadStatus::Idle)),
         (
@@ -790,6 +806,7 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
     let request = |hooked| {
         let scope = SessionScope {
             cwd: ".".to_owned(),
+            command: String::new(),
             env: BTreeMap::new(),
             wsl: false,
         };

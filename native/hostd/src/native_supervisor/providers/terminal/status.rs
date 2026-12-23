@@ -123,6 +123,22 @@ pub(super) fn iterm2_progress(event: &Value) -> Option<TerminalState> {
     }
 }
 
+/// Program status, `OSC 7501`: the CLI says what it is doing.
+pub(super) fn program_status(event: &Value) -> Option<TerminalState> {
+    if event["kind"] != "program-status" {
+        return None;
+    }
+    match event["state"].as_str()? {
+        "working" => Some(WORKING),
+        "blocked" if event["reason"] == "permission" => Some(NEEDS_APPROVAL),
+        "blocked" => Some(NEEDS_REPLY),
+        // A failed turn leaves the CLI waiting for input.
+        "idle" | "done" | "error" => Some(IDLE),
+        // Sent on exit, which the process reports itself.
+        _ => None,
+    }
+}
+
 /// A title that starts with a braille spinner frame.
 pub(super) fn spinner_title(event: &Value) -> Option<TerminalState> {
     let spinning = event["kind"] == "title"
