@@ -621,3 +621,43 @@ fn codex_message_questions_open_a_reply_form_and_ask_for_one() {
     assert_eq!(completed["payload"]["replyForm"], form);
     server.events.wait_for_status(ThreadStatus::NeedsReply);
 }
+
+const FORM_TURN: &str = r#"
+function handle({ id, method, result }, io) {
+  if (method === 'turn/start') {
+    beginTurn(io);
+    io.ask(7, 'item/tool/requestUserInput', { threadId: 't1', turnId: 'turn-1', itemId: 'q',
+      questions: [{ id: 'color', header: 'Color', question: 'Which color?',
+        options: [{ label: 'Red', description: 'Warm' }, { label: 'Blue' }] }] });
+    return true;
+  }
+  if (id === 7 && result) {
+    completeTurn(io);
+    return true;
+  }
+  return false;
+}
+"#;
+
+#[test]
+fn codex_records_the_answers_to_its_questions() {
+    let server = app_server(FORM_TURN, |_| {});
+    server.start("one");
+    let opened = server.events.of_type("request.opened");
+    server
+        .session
+        .respond_server_request(
+            opened["requestId"].as_str().expect("request id"),
+            json!({"answers":{"color":{"answers":["Red", "teal"]}}}),
+        )
+        .expect("respond");
+    server.events.of_type("turn.completed");
+    let record = server.events.wait_for("the answer record", |event| {
+        event["itemType"] == "question_answer"
+    });
+    assert_eq!(
+        record["payload"]["questions"],
+        json!([{"header":"Color", "question":"Which color?",
+            "selected":[{"label":"Red", "description":"Warm"}], "customAnswer":"teal"}])
+    );
+}

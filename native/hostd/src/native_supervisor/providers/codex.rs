@@ -1331,7 +1331,12 @@ pub(super) fn open_codex_session(
     mapper.emit_session_started(sink.as_ref());
 
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
-    let mut handler = CodexRequests::new(Arc::clone(&broker), writer_for_handle.clone());
+    let mut handler = CodexRequests::new(
+        Arc::clone(&broker),
+        writer_for_handle.clone(),
+        &config.thread_id,
+        Arc::clone(&sink),
+    );
     let requests = handler.clone();
     let codex_oob_waiters = client.oob_waiters();
     let voice = Arc::new(CodexVoice::new(

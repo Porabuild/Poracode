@@ -9,15 +9,23 @@ use super::*;
 pub(super) struct CodexRequests {
     broker: Arc<PendingRequestBroker>,
     writer: ExecdPipeWriter,
+    /// Where the record of an answered form goes.
+    transcript: (String, Arc<dyn ProviderEventSink>),
     /// Codex request id to host request id, while Codex still expects a reply.
     open: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl CodexRequests {
-    pub(super) fn new(broker: Arc<PendingRequestBroker>, writer: ExecdPipeWriter) -> Self {
+    pub(super) fn new(
+        broker: Arc<PendingRequestBroker>,
+        writer: ExecdPipeWriter,
+        thread_id: &str,
+        sink: Arc<dyn ProviderEventSink>,
+    ) -> Self {
         Self {
             broker,
             writer,
+            transcript: (thread_id.to_owned(), sink),
             open: Arc::default(),
         }
     }
@@ -69,6 +77,10 @@ impl CodexServerRequestHandler for CodexRequests {
                 let response = requests.broker.wait(pending);
                 if lock_unpoisoned(&requests.open).remove(&key).is_none() {
                     return;
+                }
+                if let Some(response) = &response {
+                    let (thread_id, sink) = &requests.transcript;
+                    request.record_answers(response, thread_id, sink.as_ref());
                 }
                 let reply = server_reply(id, Ok(request.reply(response)));
                 // A closed pipe means the session is gone with its request.
@@ -223,6 +235,29 @@ impl CodexRequest {
         })
     }
 
+    /// Keeps the questions and choices in the chat once the card is gone.
+    fn record_answers(&self, response: &Value, thread_id: &str, sink: &dyn ProviderEventSink) {
+        if self.method != "item/tool/requestUserInput" {
+            return;
+        }
+        let entries: Vec<Value> = self.params["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(index, question)| answered(question, index, &response["answers"]))
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        let id = format!("codex-question-answer-{}", Uuid::new_v4());
+        sink.on_runtime_event(
+            json!({"type":"item.started", "threadId":thread_id, "itemId":id,
+            "itemType":"question_answer", "payload":{"questions":entries}}),
+        );
+        sink.on_runtime_event(json!({"type":"item.completed", "threadId":thread_id, "itemId":id}));
+    }
+
     /// The reply for the user's answer, or for a request cancelled before one.
     fn reply(&self, response: Option<Value>) -> Value {
         let permissions = self.method == "item/permissions/requestApproval";
@@ -322,4 +357,58 @@ fn user_question(question: &Value) -> Value {
         }
     }
     question
+}
+
+/// One question with what the user chose, or `None` when it was skipped.
+fn answered(question: &Value, index: usize, answers: &Value) -> Option<Value> {
+    let text = |value: &Value| value.as_str().filter(|v| !v.is_empty()).map(str::to_owned);
+    let id = text(&question["id"]).unwrap_or_else(|| format!("q{index}"));
+    let asked = text(&question["question"]).unwrap_or_default();
+    let header = text(&question["header"])
+        .or_else(|| text(&question["question"]))
+        .unwrap_or_else(|| id.clone());
+    let raw = [&id, &asked, &header]
+        .into_iter()
+        .find_map(|key| answers.get(key.as_str()))?;
+    let chosen: Vec<&str> = match raw {
+        Value::String(one) => vec![one.as_str()],
+        Value::Array(many) => many.iter().filter_map(Value::as_str).collect(),
+        _ => match raw["answers"]
+            .as_array()
+            .or_else(|| raw["optionIds"].as_array())
+        {
+            Some(many) => many.iter().filter_map(Value::as_str).collect(),
+            None => raw["optionId"].as_str().into_iter().collect(),
+        },
+    };
+    let mut selected = Vec::new();
+    let mut custom = Vec::new();
+    for choice in chosen.into_iter().filter(|choice| !choice.is_empty()) {
+        let option = question["options"].as_array().and_then(|options| {
+            options.iter().find(|option| {
+                text(&option["label"])
+                    .or_else(|| text(&option["optionId"]))
+                    .as_deref()
+                    == Some(choice)
+            })
+        });
+        match option {
+            Some(option) => {
+                let mut picked = json!({"label":choice});
+                if let Some(description) = text(&option["description"]) {
+                    picked["description"] = json!(description);
+                }
+                selected.push(picked);
+            }
+            None => custom.push(choice),
+        }
+    }
+    if selected.is_empty() && custom.is_empty() {
+        return None;
+    }
+    let mut entry = json!({"header":header, "question":asked, "selected":selected});
+    if !custom.is_empty() {
+        entry["customAnswer"] = json!(custom.join("\n"));
+    }
+    Some(entry)
 }
