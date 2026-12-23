@@ -117,7 +117,7 @@ fn stored_session_id(h: &Harness, thread_id: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn create_thread(h: &Harness, thread_id: &str, provider: &str) {
+pub(super) fn create_thread(h: &Harness, thread_id: &str, provider: &str) {
     let at = "2026-01-01T00:00:00.000Z";
     let location = json!({"kind":"posix","path":"/tmp"});
     let project = json!({"id":"p", "name":"Project", "location":location, "createdAt":at});

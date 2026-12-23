@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use poracode_supervisor::ProviderClass;
 
-use super::terminal_launch::{FakeCli, start_payload};
+use super::terminal_launch::{FakeCli, create_thread, start_payload};
 use super::*;
 
 /// Requests an `opencode serve` stand-in received, in order.
@@ -219,6 +219,59 @@ fn a_new_session_takes_the_saved_restrictions_before_the_tui_opens() {
             .expect("close")["confirmed"]
             == true
     );
+}
+
+#[test]
+fn the_tui_s_server_takes_the_app_s_and_saved_mcp_servers() {
+    let (api, port) = Api::serve(None);
+    let cli = fake_opencode(port);
+    let h = Harness::new(Vec::new());
+    h.service
+        .set_app_controls(Arc::new(AppControlsMcpServer::new(
+            "fixture".into(),
+            "test".into(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::new(
+                crate::settings_authority::SettingsAuthority::open(h._dir.path())
+                    .expect("settings"),
+            ),
+            None,
+        )));
+    create_thread(&h, "with-mcp", "opencode:fake");
+    let server = json!({"id":"docs", "name":"docs", "enabled":true, "disabledTools":["write"],
+        "transport":{"type":"http", "url":"https://example.test/mcp",
+            "headers":{"X-Key":"private-value"}}});
+    // A profile that names the binary keeps the installed CLI out of the test.
+    let profile = json!({"driver":"opencode", "config":{"binary": cli.path}});
+    h.db.update_shared_settings(
+        &json!({ "mcpServers": [server], "agentInstances": {"fake": profile} }),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    h.run_terminal(&start_payload("with-mcp", "opencode:fake", json!({})));
+
+    let docs = api.sent("PUT", "/api/experimental/mcp/docs")["config"].clone();
+    assert_eq!(docs["url"], "https://example.test/mcp");
+    assert_eq!(docs["headers"], json!({"X-Key":"private-value"}));
+    let app = api.sent("PUT", "/api/experimental/mcp/poracode")["config"].clone();
+    assert!(
+        app["headers"]["Authorization"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("Bearer ")),
+        "{app}"
+    );
+    // The last rules on the session also hide the switched-off tool.
+    let rules = api.sent("PATCH", "/api/session/ses_new")["permissions"].clone();
+    assert!(
+        rules.as_array().is_some_and(|rules| rules
+            .iter()
+            .any(|rule| rule["action"] == "docs_write" && rule["effect"] == "deny")),
+        "{rules}"
+    );
+    // Credentials travel to the server only, never on a command line.
+    assert!(!cli.args().contains("private-value"), "{}", cli.args());
 }
 
 #[test]

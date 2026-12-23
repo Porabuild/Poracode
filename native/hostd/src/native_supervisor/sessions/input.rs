@@ -738,7 +738,8 @@ impl ThreadSessionInner {
                     })
                     .ok_or_else(stale)?;
                 if let Some(agent) = unreported {
-                    let message = super::super::providers::unreachable_in_wsl(&agent, &names, "");
+                    let message =
+                        super::super::providers::unreachable_in_wsl(&agent, "chat", &names, "");
                     self.emit_runtime_event(
                         thread_id,
                         super::launch_mcp::notice_warning(thread_id, &message),

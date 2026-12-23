@@ -346,10 +346,15 @@ impl ThreadSessionService {
         };
         let policies = extract_mcp_policies(payload, &settings);
         let mut mcp = LaunchMcp::default();
+        let terminal = launch_plan
+            .as_ref()
+            .ok()
+            .and_then(|plan| super::super::providers::terminal_provider(&plan.provider_id));
+        let prepared = terminal.is_some_and(|terminal| terminal.prepare.is_some());
         if let Ok(plan) = &launch_plan
             && (presentation_mode == PresentationMode::Gui
-                || super::super::providers::terminal_provider(&plan.provider_id)
-                    .is_some_and(|terminal| terminal.attach.is_some()))
+                || prepared
+                || terminal.is_some_and(|terminal| terminal.attach.is_some()))
         {
             let wsl = payload["projectLocation"]["kind"] == "wsl"
                 || config["executionEnvironment"]["kind"] == "wsl";
@@ -365,13 +370,20 @@ impl ThreadSessionService {
             } else {
                 McpScope::WslUnsupported
             };
-            // A chat starts without the servers it cannot be given; a terminal
-            // has nowhere to say so and refuses to start.
-            if scope == McpScope::WslUnsupported && presentation_mode.is_gui() {
+            let surface = if presentation_mode.is_gui() {
+                "chat"
+            } else {
+                "terminal session"
+            };
+            // A chat or a prepared session starts without the servers it cannot
+            // be given; another terminal has nowhere to put them and refuses to
+            // start.
+            if scope == McpScope::WslUnsupported && (presentation_mode.is_gui() || prepared) {
                 mcp.omitted = self.inner.saved_mcp_names(&settings, &thread_id, &config)?;
                 if !mcp.omitted.is_empty() {
                     mcp.warning = Some(super::super::providers::unreachable_in_wsl(
                         &agent_kind,
+                        surface,
                         &mcp.omitted,
                         "",
                     ));
@@ -385,11 +397,6 @@ impl ThreadSessionService {
                     &mut mcp.omitted,
                 )?;
                 if !mcp.omitted.is_empty() {
-                    let surface = if presentation_mode.is_gui() {
-                        "chat"
-                    } else {
-                        "terminal session"
-                    };
                     mcp.warning = Some(locked_secret_warning(surface, &mcp.omitted));
                 }
             }
@@ -1030,6 +1037,8 @@ impl ThreadSessionService {
             mut args,
             env: mcp_env,
             files,
+            builtins: mcp_builtins,
+            users: mcp_users,
             hooked,
         } = terminal_mcp;
         let wsl = super::super::wsl_launch::WslTarget::select(
@@ -1116,6 +1125,8 @@ impl ThreadSessionService {
                     wsl: wsl.clone(),
                     env: scope.env.clone(),
                     config: &config,
+                    mcp_builtins: &mcp_builtins,
+                    mcp_users: &mcp_users,
                     session_id: saved_session_id.as_deref(),
                 })
             })

@@ -62,7 +62,7 @@ impl LaunchMcp {
                     .chain(self.users.iter().map(|server| server.name.clone()))
                     .collect();
                 let unreachable =
-                    super::super::providers::unreachable_in_wsl(agent, &names, &error);
+                    super::super::providers::unreachable_in_wsl(agent, "chat", &names, &error);
                 self.warning = Some(match self.warning.take() {
                     Some(first) => format!("{first} {unreachable}"),
                     None => unreachable,
@@ -83,6 +83,9 @@ pub(super) struct TerminalMcpLaunch {
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
     pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
+    /// The servers, for a provider whose `prepare` registers them itself.
+    pub(super) builtins: Vec<McpServer>,
+    pub(super) users: Vec<super::super::user_mcp::UserMcpServer>,
     /// Status hooks are part of this launch.
     pub(super) hooked: bool,
 }
@@ -113,6 +116,8 @@ impl TerminalMcpLaunch {
                 hooks: hooks.as_ref().map(|(command, _)| command),
             })?;
         }
+        launch.builtins = mcp.builtins;
+        launch.users = mcp.users;
         if let Some((_, env)) = hooks {
             launch.env.extend(env);
             launch.hooked = true;

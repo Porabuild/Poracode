@@ -82,9 +82,15 @@ pub(super) fn warn_undelivered(
 }
 
 /// The notice for servers an agent inside a WSL distribution cannot be given.
-pub(crate) fn unreachable_in_wsl(agent: &str, servers: &[String], reason: &str) -> String {
+/// `surface` is what the user started: a chat or a terminal session.
+pub(crate) fn unreachable_in_wsl(
+    agent: &str,
+    surface: &str,
+    servers: &[String],
+    reason: &str,
+) -> String {
     format!(
-        "{agent} cannot reach MCP servers from inside WSL, so this chat started without them: {}.{}{reason}",
+        "{agent} cannot reach MCP servers from inside WSL, so this {surface} started without them: {}.{}{reason}",
         servers.join(", "),
         if reason.is_empty() { "" } else { " " },
     )

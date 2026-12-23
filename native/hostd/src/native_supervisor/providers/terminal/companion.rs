@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use poracode_supervisor::acp_client::McpServer;
 use serde_json::Value;
 
 use super::super::ExecdPipeWriter;
 use crate::native_supervisor::execd_client::ExecdClient;
+use crate::native_supervisor::user_mcp::UserMcpServer;
 use crate::native_supervisor::wsl_launch::WslTarget;
 
 /// A running service the CLI connects to. Dropping it asks it to stop.
@@ -45,6 +47,9 @@ pub(crate) struct TerminalPreparation<'a> {
     pub(crate) env: BTreeMap<String, String>,
     /// The thread's saved composer config.
     pub(crate) config: &'a Value,
+    /// The host's own and the saved MCP servers this launch carries.
+    pub(crate) mcp_builtins: &'a [McpServer],
+    pub(crate) mcp_users: &'a [UserMcpServer],
     /// The session to resume, when the thread has one.
     pub(crate) session_id: Option<&'a str>,
 }

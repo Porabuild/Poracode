@@ -166,8 +166,8 @@ pub(crate) struct TerminalProvider {
     /// How MCP servers and status hooks reach the CLI; `None` when it only
     /// reads its own configuration.
     pub(crate) attach: Option<TerminalAttachFn>,
-    /// The CLI takes the saved choices only through a service it connects to,
-    /// so its session is set up there before it opens.
+    /// The CLI takes the saved choices, MCP servers included, only through a
+    /// service it connects to, so its session is set up there before it opens.
     pub(crate) prepare: Option<TerminalPrepareFn>,
     /// Replaces the resolved executable, for shims that damage arguments.
     pub(crate) executable: Option<fn(PathBuf) -> PathBuf>,
