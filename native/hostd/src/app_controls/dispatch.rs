@@ -239,7 +239,7 @@ impl AppControlsMcpServer {
         if let Some(result) = self.provider_installation_tool(name, args, identity) {
             return result;
         }
-        if let Some(result) = self.desktop_tool(name, args) {
+        if let Some(result) = self.desktop_tool(name, args, identity) {
             return result;
         }
         if let Some(result) = self.schedule_tool(name, args, identity) {

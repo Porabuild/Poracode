@@ -156,6 +156,9 @@ a step it would otherwise poll from a shell, as `gh_get_pr` does with
 returns an empty list. Dispatch retries reads and staging that a busy Git queue
 refused, and tells the caller how to continue for other operations.
 
+`open_thread` and `notify_user` go to the desktop window and report `opened` or
+`delivered` as false when no desktop confirms.
+
 Window placement, pane focus, and local draft editing are client actions.
 
 Telemetry consent (`privacy` in shared settings) is deliberately user-only:
@@ -176,7 +179,6 @@ rewording or porting the tools is open.
   the commands report them as unsupported.
 - `list_devices`, `open_device`, `inspect_device`, `control_device` and
   `screenshot_device`: the host has no agent-owned device lease.
-- `open_thread`, `notify_user`: no route from the host to the desktop window.
 - `thread_transfer`: needs the desktop client's paired connections.
 - `handoff_thread`: the handoff strategy and context formatting are not ported.
 - `project_action`: the host has no saved-script run service.

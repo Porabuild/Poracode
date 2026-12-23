@@ -1,5 +1,6 @@
-//! Tools only the owning desktop can serve: the update check and local ports.
-//! The desktop does the work and rechecks it, as for its own UI.
+//! Tools only the owning desktop can serve: the update check, local ports,
+//! focusing a thread and OS notifications. The desktop does the work and
+//! rechecks it, as for its own UI.
 
 #[cfg(test)]
 mod tests;
@@ -9,13 +10,17 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::arg_values::page;
-use super::{AppControlsMcpServer, ToolSpec, tool};
+use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, tool};
 use crate::desktop_ipc::protocol::NativeRequestManager;
 use crate::desktop_ipc::service_rpc::EmbeddedServiceSupport;
 
 const PORT_TARGETS: [&str; 2] = ["app", "system"];
 const DEFAULT_LIMIT: u64 = 30;
 const NO_DESKTOP_PORTS: &str = "Local port controls require the owning desktop.";
+const NO_DESKTOP_WINDOW: &str = "No Poracode UI is connected, so the thread could not be opened.";
+const NO_DESKTOP_NOTIFICATION: &str =
+    "No Poracode desktop app is connected, so no OS notification could be shown.";
+const NOTIFICATION_NOT_SHOWN: &str = "The operating system did not show the notification.";
 
 type Request = dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync;
 type UpdateStatus = dyn Fn() -> Option<Value> + Send + Sync;
@@ -57,6 +62,26 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         tool(name, "settings", description, read_only, false, schema)
     };
     vec![
+        tool(
+            "open_thread",
+            "threads",
+            "Open and focus a thread in the Poracode UI for the user.",
+            false,
+            false,
+            object(&["threadId"], json!({ "threadId": text })),
+        ),
+        spec(
+            "notify_user",
+            "Show the user a native OS notification (e.g. to flag that a long task needs their attention). Clicking it focuses the app on the calling thread. Desktop-only: on a headless server the response reports that nothing was shown.",
+            false,
+            object(
+                &["title"],
+                json!({
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                }),
+            ),
+        ),
         spec(
             "check_for_update",
             "Trigger the desktop app's read-only update check and report the current version plus the most recent known update status. Does not download or install anything. Reports not-supported on a headless server or in dev.",
@@ -128,14 +153,64 @@ impl AppControlsMcpServer {
         self
     }
 
-    pub(super) fn desktop_tool(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
+    pub(super) fn desktop_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Option<Result<Value, String>> {
         Some(match name {
+            "open_thread" => self.open_thread(args),
+            "notify_user" => self.notify_user(args, identity),
             "check_for_update" => self.check_for_update(),
             "list_local_ports" => self.list_local_ports(args),
             "open_local_port" => self.open_local_port(args),
             "close_local_port" => self.close_local_port(args),
             _ => return None,
         })
+    }
+
+    /// `opened` is true only once the desktop says it focused the thread.
+    fn open_thread(&self, args: &Value) -> Result<Value, String> {
+        let id = args["threadId"].as_str().ok_or("threadId is required")?;
+        self.require_thread(id)?;
+        let note = match &self.desktop {
+            None => NO_DESKTOP_WINDOW.to_owned(),
+            Some(desktop) => match desktop.send("open-thread", json!({ "threadId": id })) {
+                Ok(Value::Bool(true)) => {
+                    return Ok(json!({ "threadId": id, "opened": true }));
+                }
+                Ok(_) => "The desktop did not open the thread.".to_owned(),
+                Err(error) => format!("The desktop did not open the thread: {error}"),
+            },
+        };
+        Ok(json!({ "threadId": id, "opened": false, "note": note }))
+    }
+
+    fn notify_user(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+        let title = args["title"].as_str().map_or("", str::trim);
+        if title.is_empty() {
+            return Err("title must not be blank.".to_owned());
+        }
+        let body = args["body"].as_str().map_or("", str::trim);
+        let note = match &self.desktop {
+            None => NO_DESKTOP_NOTIFICATION.to_owned(),
+            Some(desktop) => {
+                let payload = json!({
+                    "title": title,
+                    "body": body,
+                    "threadId": identity.thread_id.as_deref().unwrap_or_default(),
+                });
+                match desktop.send("notify-user", payload) {
+                    Ok(Value::Bool(true)) => return Ok(json!({ "delivered": true })),
+                    Ok(_) => NOTIFICATION_NOT_SHOWN.to_owned(),
+                    Err(error) => {
+                        format!("The desktop did not confirm the notification: {error}")
+                    }
+                }
+            }
+        };
+        Ok(json!({ "delivered": false, "note": note }))
     }
 
     fn check_for_update(&self) -> Result<Value, String> {
