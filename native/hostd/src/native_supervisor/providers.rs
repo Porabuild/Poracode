@@ -136,6 +136,7 @@ mod devin;
 mod devin_acp_shape;
 mod devin_profile;
 mod devin_steering;
+mod devin_view;
 mod fx_account;
 mod gemini_account;
 mod gemini_import;

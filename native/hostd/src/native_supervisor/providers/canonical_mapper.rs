@@ -530,7 +530,13 @@ impl CanonicalTurnMapper {
     }
 
     pub(super) fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
-        let running: Vec<String> = self.acp_children.keys().cloned().collect();
+        // A sub-agent whose row outlives the turn keeps what it has open.
+        let running: Vec<String> = self
+            .acp_children
+            .keys()
+            .filter(|call_id| !self.acp_detached.contains_key(*call_id))
+            .cloned()
+            .collect();
         for call_id in running {
             self.close_child(&call_id, sink, failed);
         }

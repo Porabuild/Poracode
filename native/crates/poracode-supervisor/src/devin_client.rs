@@ -331,6 +331,8 @@ impl<R: Read, W: Write> DevinClient<R, W> {
     }
 
     /// Run the ACP handshake, advertising no filesystem or terminal support.
+    /// Devin sends sub-agent metadata and streaming message ids only to a
+    /// client that asks for them, so those vendor flags are advertised.
     pub fn initialize(
         &mut self,
         client_name: &str,
@@ -345,7 +347,12 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                 "protocolVersion": DEVIN_PROTOCOL_VERSION,
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
-                    "terminal": false
+                    "terminal": false,
+                    "_meta": {
+                        "cognition.ai/subagentSupport": true,
+                        "cognition.ai/partialContent": true,
+                        "cognition.ai/messageGrouping": true
+                    }
                 },
                 "clientInfo": { "name": client_name, "version": client_version }
             }),
@@ -637,6 +644,77 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         }
     }
 
+    /// Whether a whole line is waiting that [`Self::pump_idle`] can handle
+    /// without reading from the transport.
+    pub fn has_buffered_input(&self) -> bool {
+        self.reader.buffer().contains(&b'\n')
+    }
+
+    /// Handle one line the agent sent while no prompt was in flight: a session
+    /// update, one of its own requests, or the answer to a request written
+    /// outside this client. Call it once there is something to read. False once
+    /// the agent has closed the stream.
+    pub fn pump_idle(
+        &mut self,
+        session_id: &str,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<bool, DevinClientError> {
+        use crate::json_lines::ObjectLine;
+        let line = crate::json_lines::read_object_line(&mut self.reader, |line, message| {
+            DevinClientError::MalformedJson { line, message }
+        })?;
+        match line {
+            ObjectLine::Object(raw) => {
+                match classify_frame(&raw)? {
+                    DevinFrame::Response { id, result, error } => {
+                        self.deliver_oob(id, result, error);
+                    }
+                    frame => self.handle_frame(frame, &raw, session_id, on_event)?,
+                }
+                Ok(true)
+            }
+            ObjectLine::Skipped => Ok(true),
+            ObjectLine::Closed => Ok(false),
+        }
+    }
+
+    /// A message from the agent that is not a response.
+    fn handle_frame(
+        &mut self,
+        frame: DevinFrame<'_>,
+        raw: &Value,
+        session_id: &str,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<(), DevinClientError> {
+        match frame {
+            DevinFrame::Notification { method, params } => {
+                if method == "session/update" {
+                    if belongs_to_session(&params, session_id) {
+                        for event in parse_session_update(&params)? {
+                            on_event(&event);
+                        }
+                    }
+                } else {
+                    on_event(&DevinEvent::Notification {
+                        method: method.to_owned(),
+                        params,
+                    });
+                }
+            }
+            DevinFrame::ServerRequest { id, method, params } => {
+                self.answer_agent_request(&id, method, &params)?;
+                on_event(&DevinEvent::ServerRequest {
+                    id,
+                    method: method.to_owned(),
+                    params,
+                    raw: raw.clone(),
+                });
+            }
+            DevinFrame::Response { .. } | DevinFrame::Unknown => {}
+        }
+        Ok(())
+    }
+
     /// Reads until the prompt `request_id` is answered: the inner result is
     /// the response's `result` or `error` member.
     fn await_prompt(
@@ -667,31 +745,7 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                         .map(Ok)
                         .ok_or_else(|| invalid("session/prompt response carries no result"));
                 }
-                DevinFrame::Notification { method, params } => {
-                    if method == "session/update" {
-                        if !belongs_to_session(&params, session_id) {
-                            continue;
-                        }
-                        for event in parse_session_update(&params)? {
-                            on_event(&event);
-                        }
-                        continue;
-                    }
-                    on_event(&DevinEvent::Notification {
-                        method: method.to_owned(),
-                        params,
-                    });
-                }
-                DevinFrame::ServerRequest { id, method, params } => {
-                    self.answer_agent_request(&id, method, &params)?;
-                    on_event(&DevinEvent::ServerRequest {
-                        id,
-                        method: method.to_owned(),
-                        params,
-                        raw: raw.clone(),
-                    });
-                }
-                DevinFrame::Unknown => {}
+                frame => self.handle_frame(frame, &raw, session_id, on_event)?,
             }
         }
     }
@@ -1156,6 +1210,14 @@ mod tests {
             messages[0]["params"]["clientCapabilities"]["terminal"],
             json!(false)
         );
+        for flag in ["subagentSupport", "partialContent", "messageGrouping"] {
+            assert_eq!(
+                messages[0]["params"]["clientCapabilities"]["_meta"]
+                    [format!("cognition.ai/{flag}")],
+                json!(true),
+                "{flag}"
+            );
+        }
     }
 
     #[test]

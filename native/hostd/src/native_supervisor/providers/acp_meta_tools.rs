@@ -22,6 +22,10 @@ pub(super) const BACKGROUND_META: &str = "poracodeBackground";
 /// the fields of its last `tool_call_update`.
 pub(super) const FINISH_CALL_META: &str = "poracodeFinishCall";
 
+/// Set by a provider on an update to a row already shown that is no step of the
+/// reply, so the text being written goes on.
+pub(super) const ASIDE_META: &str = "poracodeAside";
+
 /// Set by a provider on a chunk that opens another message than the one its
 /// text went into so far.
 pub(super) const NEW_MESSAGE_META: &str = "poracodeNewMessage";

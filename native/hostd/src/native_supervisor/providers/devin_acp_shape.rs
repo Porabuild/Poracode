@@ -8,13 +8,16 @@ use poracode_supervisor::acp_client::{SessionUpdate, SessionUpdateKind};
 use serde_json::{Value, json};
 
 use super::acp_meta_tools::{
-    EXIT_CODE_META, GOAL_META, NEW_MESSAGE_META, PARENT_CALL_META, TOOL_NAME_META,
+    ASIDE_META, BACKGROUND_META, EXIT_CODE_META, GOAL_META, NEW_MESSAGE_META, PARENT_CALL_META,
+    TOOL_NAME_META,
 };
 
 const TOOL: &str = "cognition.ai/inferenceToolName";
 const CONTEXT: &str = "cognition.ai/subagent_context";
 const STARTED: &str = "cognition.ai/subagent_started";
 const COMPLETED: &str = "cognition.ai/subagent_completed";
+/// Marks a chunk Devin writes itself, such as the line between goal turns.
+const DISPLAY: &str = "cognition.ai/displayMessage";
 const NO_GOAL: [&str; 3] = ["No goal set.", "No goal to resume.", "No goal to clear."];
 const MAX_URLS: usize = 20;
 
@@ -44,7 +47,9 @@ struct Launch {
 #[derive(Default)]
 pub(super) struct Shape {
     goal: Goal,
-    /// Sub-agent rows of this turn, by the call that launched them.
+    /// The last lead chunk was Devin's own line, which ends its message.
+    after_display: bool,
+    /// Sub-agent rows that are still running, by the call that launched them.
     launches: HashMap<String, Launch>,
     /// The launching call of each native agent.
     agents: HashMap<String, String>,
@@ -268,12 +273,17 @@ impl Launch {
 }
 
 impl Shape {
-    /// Rows do not outlive their turn, so neither do their bindings.
     pub(super) fn turn_started(&mut self) {
-        self.launches.clear();
-        self.agents.clear();
-        self.finished.clear();
         self.messages.clear();
+    }
+
+    /// A row does not outlive its turn, except a background sub-agent's, which
+    /// `running` says is still open.
+    pub(super) fn turn_ended(&mut self, running: impl Fn(&str) -> bool) {
+        self.launches.retain(|call, _| running(call));
+        self.agents
+            .retain(|_, call| self.launches.contains_key(call));
+        self.finished.clear();
     }
 
     /// Returns false for an update that has nothing to show.
@@ -316,6 +326,7 @@ impl Shape {
     /// Devin names the message a chunk belongs to. Two messages can follow each
     /// other with no call between them, as when it answers a steer.
     fn mark_new_message(&mut self, update: &mut SessionUpdate) {
+        self.mark_display_message(update);
         let reasoning = match &update.kind {
             SessionUpdateKind::AgentMessageChunk(_) => false,
             SessionUpdateKind::AgentThoughtChunk(_) => true,
@@ -333,6 +344,21 @@ impl Shape {
         {
             update.payload["_meta"][NEW_MESSAGE_META] = json!(true);
         }
+    }
+
+    /// Devin's own line, and what follows it, are messages of their own: a
+    /// goal's turns run inside one prompt.
+    fn mark_display_message(&mut self, update: &mut SessionUpdate) {
+        if !matches!(update.kind, SessionUpdateKind::AgentMessageChunk(_))
+            || !update.payload["_meta"][CONTEXT].is_null()
+        {
+            return;
+        }
+        let display = update.payload["_meta"][DISPLAY] == true;
+        if display || self.after_display {
+            update.payload["_meta"][NEW_MESSAGE_META] = json!(true);
+        }
+        self.after_display = display;
     }
 
     /// A reply that there is no goal clears one left over from an earlier
@@ -386,9 +412,12 @@ impl Shape {
         if let Some(title) = &launch.title {
             update.payload["title"] = json!(title);
         }
-        // A background launch is acknowledged while the agent works on.
-        if launch.background && update.payload["status"] == "completed" {
-            remove(&mut update.payload, &["status", "content", "rawOutput"]);
+        if launch.background {
+            update.payload["_meta"][ASIDE_META] = json!(true);
+            // It is acknowledged while the agent works on.
+            if update.payload["status"] == "completed" {
+                remove(&mut update.payload, &["status", "content", "rawOutput"]);
+            }
         }
         true
     }
@@ -409,6 +438,12 @@ impl Shape {
         }
         launch.model = text(&started, "model").map(str::to_owned);
         let id = id.clone();
+        // Only a launch whose agent is known can report after the turn; any
+        // other row ends with it.
+        if launch.background {
+            update.payload["_meta"][BACKGROUND_META] = json!(true);
+            update.payload["_meta"][ASIDE_META] = json!(true);
+        }
         update.payload["toolCallId"] = json!(id);
         update.payload["rawInput"] = launch.arguments();
         update.kind = SessionUpdateKind::ToolCallUpdate {
@@ -440,7 +475,61 @@ impl Shape {
         if let Some(summary) = text(&report, "summary") {
             update.payload["rawOutput"] = json!(summary);
         }
+        // Devin sends no reply with it, so the lead's text goes on.
+        update.payload["_meta"][ASIDE_META] = json!(true);
         update.kind = SessionUpdateKind::ToolCallUpdate { tool_call_id: id };
         true
+    }
+}
+
+/// Devin annotates `usage_update` with the input and output split of `used`.
+/// A split that does not add up to it is dropped rather than published.
+pub(super) fn split_occupancy(update: &Value, usage: &mut Value) {
+    let count = |key: &str| super::usage::count(&update["_meta"][key]);
+    let (Some(input), Some(output)) = (
+        count("cognition.ai/inputTokens"),
+        count("cognition.ai/outputTokens"),
+    ) else {
+        return;
+    };
+    if input.checked_add(output) != usage["usedTokens"].as_u64() {
+        return;
+    }
+    let breakdown: Vec<Value> = [("input", "Input", input), ("output", "Output", output)]
+        .into_iter()
+        .filter(|(_, _, tokens)| *tokens > 0)
+        .map(|(id, label, tokens)| json!({"id":id,"label":label,"tokens":tokens}))
+        .collect();
+    if !breakdown.is_empty() {
+        usage["breakdown"] = json!(breakdown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_usage_split_is_published_only_when_it_adds_up() {
+        let split = |input: u64, output: u64| {
+            let mut usage = json!({"usedTokens": 10, "maxTokens": 100});
+            split_occupancy(
+                &json!({"_meta": {
+                    "cognition.ai/inputTokens": input,
+                    "cognition.ai/outputTokens": output,
+                }}),
+                &mut usage,
+            );
+            usage["breakdown"].clone()
+        };
+        assert_eq!(
+            split(7, 3),
+            json!([
+                {"id": "input", "label": "Input", "tokens": 7},
+                {"id": "output", "label": "Output", "tokens": 3},
+            ])
+        );
+        assert_eq!(split(10, 0).as_array().map(Vec::len), Some(1));
+        assert_eq!(split(7, 4), Value::Null);
     }
 }
