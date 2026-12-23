@@ -286,6 +286,10 @@ CLI/ACP references cannot resume and their saved history remains available.
 
 ## Devin
 
+Gap: structured Chat shows standard ACP tool calls, plans and permission
+requests. It does not yet read the `cognition.ai` sub-agent, sidekick or goal
+fields or normalize tool rows as described below.
+
 - Exec input streams after the call opens, and commands run in Poracode-hosted
   terminals without content references; the adapter declares
   `attribute-on-create` correlation and annotates its `Exited with code N`

@@ -178,9 +178,10 @@ pub(super) fn open_devin_session(
 
     let mut client = DevinClient::new(reader, writer);
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
+    let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
     client.set_request_handler(permission_requests(HostAcpHandler {
         broker: Arc::clone(&broker),
-        terminals: AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone()),
+        terminals: Arc::clone(&terminals),
         auto_approve: false,
     }));
     let init = client
@@ -290,36 +291,22 @@ pub(super) fn open_devin_session(
                             DevinEvent::ReasoningDelta { text, .. } => {
                                 mapper.emit_reasoning_delta(worker_sink.as_ref(), text);
                             }
-                            DevinEvent::ToolCall(tc) => {
-                                let status = match (tc.phase, tc.status.as_deref()) {
-                                    (_, Some("completed")) => "success",
-                                    (_, Some("failed" | "cancelled")) => "error",
-                                    (
-                                        DevinToolCallPhase::Started | DevinToolCallPhase::Updated,
-                                        _,
-                                    ) => "running",
-                                };
-                                let name = match tc.title.as_deref() {
-                                    Some(title) => title,
-                                    None if mapper.open_tools.contains_key(&tc.tool_call_id) => "",
-                                    None => tc.kind.as_deref().unwrap_or(""),
-                                };
-                                mapper.emit_tool_call(
-                                    worker_sink.as_ref(),
-                                    &tc.tool_call_id,
-                                    name,
-                                    status,
-                                    tc.raw_input.clone(),
-                                    tc.content_text.as_ref().map(|t| json!(t)),
-                                );
-                            }
                             DevinEvent::Error(err) => {
                                 saw_error = true;
                                 mapper.emit_error(worker_sink.as_ref(), &err.message);
                             }
+                            DevinEvent::ToolCall(_) | DevinEvent::SessionUpdate { .. } => {
+                                if let Some(update) = shared_update(&worker_sid, event) {
+                                    map_acp_session_update(
+                                        &update,
+                                        &mut mapper,
+                                        worker_sink.as_ref(),
+                                        &terminals,
+                                    );
+                                }
+                            }
                             DevinEvent::TurnCompleted(_)
                             | DevinEvent::ServerRequest { .. }
-                            | DevinEvent::SessionUpdate { .. }
                             | DevinEvent::Notification { .. } => {}
                         };
                         match client.send_prompt(&worker_sid, &prompt, &mut on_event) {
@@ -415,6 +402,38 @@ pub(super) fn open_devin_session(
     }))
 }
 
+/// Tool calls and plans are standard ACP updates, so they become rows the same
+/// way as for other ACP sessions.
+fn shared_update(session_id: &str, event: &DevinEvent) -> Option<SessionUpdate> {
+    let (kind, payload) = match event {
+        DevinEvent::ToolCall(call) => {
+            let tool_call_id = call.tool_call_id.clone();
+            let kind = match call.phase {
+                DevinToolCallPhase::Started => SessionUpdateKind::ToolCall { tool_call_id },
+                DevinToolCallPhase::Updated => SessionUpdateKind::ToolCallUpdate { tool_call_id },
+            };
+            let mut payload = call.raw.clone();
+            // Input streams in after the call opens; an empty one must not
+            // replace what the row already shows.
+            if call.raw_input.is_none()
+                && let Some(payload) = payload.as_object_mut()
+            {
+                payload.remove("rawInput");
+            }
+            (kind, payload)
+        }
+        DevinEvent::SessionUpdate { kind, raw } => {
+            (SessionUpdateKind::Other(kind.clone()), raw.clone())
+        }
+        _ => return None,
+    };
+    Some(SessionUpdate {
+        session_id: session_id.to_owned(),
+        kind,
+        payload,
+    })
+}
+
 /// Devin asks before it runs a tool in every mode but bypass; the user
 /// answers on the same card as for other ACP sessions.
 fn permission_requests(mut handler: HostAcpHandler) -> DevinRequestHandler {
@@ -428,6 +447,54 @@ fn permission_requests(mut handler: HostAcpHandler) -> DevinRequestHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plans_and_edit_diffs_reach_the_chat() {
+        struct Events(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Events {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        // Read through the client, as a turn does.
+        let diff = json!([{"type":"diff", "path":"a.rs", "oldText":"a", "newText":"b"}]);
+        let updates = [
+            json!({"sessionUpdate":"plan", "entries":[{"content":"Fix it", "status":"in_progress"}]}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"edit", "title":"Edit a.rs",
+                "status":"completed", "content":diff}),
+        ];
+        let mut input = updates
+            .map(|update| {
+                json!({"jsonrpc":"2.0", "method":"session/update",
+                    "params":{"sessionId":"session", "update":update}})
+                .to_string()
+            })
+            .join("\n");
+        input.push_str(
+            "\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n",
+        );
+        let state = tempfile::tempdir().expect("fixture");
+        let execd = ExecdClient::new(
+            super::super::super::execd_client::ExecdClientConfig::direct_only(state.path()),
+        )
+        .expect("execd");
+        let terminals = AcpTerminalRegistry::new(Arc::new(execd), ".", None);
+        let sink = Events(Mutex::new(Vec::new()));
+        let mut mapper = CanonicalTurnMapper::new("thread");
+        DevinClient::new(std::io::Cursor::new(input), Vec::new())
+            .send_prompt("session", "go", &mut |event| {
+                if let Some(update) = shared_update("session", event) {
+                    map_acp_session_update(&update, &mut mapper, &sink, &terminals);
+                }
+            })
+            .expect("turn");
+        let events = lock_unpoisoned(&sink.0)
+            .iter()
+            .map(Value::to_string)
+            .collect::<String>();
+        assert!(events.contains("Fix it"), "{events}");
+        assert!(events.contains("newText"), "{events}");
+    }
 
     #[test]
     fn a_permission_request_waits_for_the_users_choice() {
