@@ -1496,6 +1496,8 @@ impl ThreadSessionService {
     ) -> ExecutionCallbacks {
         let read_osc = reads.and_then(|status| status.osc);
         let working_silence = reads.and_then(|status| status.working_silence);
+        let screen_config = reads.and_then(|status| status.screen_config);
+        let catalog = std::sync::OnceLock::new();
         let inner_out = Arc::downgrade(&self.inner);
         let tid_out = thread_id.clone();
         let inst_out = term_instance_id.clone();
@@ -1560,6 +1562,9 @@ impl ThreadSessionService {
             );
             if let Some(ev) = state_event {
                 inner.publish_thread_state(&ev);
+            }
+            if let Some(read) = screen_config {
+                apply_screen_config(&inner, &tid_out, generation, read, &decoded, &catalog);
             }
             let ack_target = if tid_out.starts_with("shell:") {
                 chunk

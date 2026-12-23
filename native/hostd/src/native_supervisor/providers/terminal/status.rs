@@ -28,10 +28,17 @@ pub(crate) type TerminalState = (ThreadStatus, ThreadAttention);
 /// Reads one terminal notification or title event.
 pub(crate) type OscStatusFn = fn(&Value) -> Option<TerminalState>;
 
+/// Reads a chunk of stripped output for a setting the user changed inside the
+/// CLI: the thread's next config, or `None` when it stands. `capabilities` are
+/// the agent's detected ones.
+pub(crate) type ScreenConfigFn =
+    fn(screen: &str, capabilities: &Value, config: &Value) -> Option<Value>;
+
 pub(crate) struct TerminalStatus {
     pub(crate) rules: &'static [StatusRule],
     pub(crate) auto_response: Option<AutoResponse>,
     pub(crate) osc: Option<OscStatusFn>,
+    pub(crate) screen_config: Option<ScreenConfigFn>,
     /// The CLI only reports progress to a terminal it knows, so it is told it
     /// runs in iTerm2.
     pub(crate) announce_iterm2: bool,
@@ -46,6 +53,7 @@ impl TerminalStatus {
         rules: &[],
         auto_response: None,
         osc: None,
+        screen_config: None,
         announce_iterm2: false,
         working_silence: Some(Duration::from_secs(2)),
     };

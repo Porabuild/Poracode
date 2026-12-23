@@ -1,3 +1,8 @@
+use std::sync::LazyLock;
+
+use regex::{RegexSet, RegexSetBuilder};
+use serde_json::{Value, json};
+
 use super::session::{entries, name, read_prefix};
 use super::{
     Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
@@ -20,6 +25,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     wsl_env: None,
     status: TerminalStatus {
         rules: STATUS,
+        screen_config: Some(screen_config),
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
@@ -121,6 +127,100 @@ fn slugify(value: &str) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// The status rules, to tell the CLI's own rows from a reply quoting them.
+static STATUS_ROWS: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
+    RegexSetBuilder::new(STATUS.iter().map(|rule| rule.pattern))
+        .multi_line(true)
+        .build()
+        .ok()
+});
+
+/// Permission modes the footer can show. Any other policy was set at launch.
+const FOOTER_POLICIES: [&str; 3] = ["default", "accept-edits", "auto"];
+
+/// Follow the footer's `mode · Model · effort` after a switch inside the CLI.
+fn screen_config(screen: &str, capabilities: &Value, config: &Value) -> Option<Value> {
+    if !STATUS_ROWS.as_ref()?.is_match(screen) {
+        return None;
+    }
+    let models = capabilities["models"].as_array()?;
+    let model_of = |segment: &str| {
+        let segment = segment.to_lowercase();
+        models.iter().find_map(|model| {
+            let named = [&model["id"], &model["label"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .map(str::to_lowercase)
+                .any(|name| {
+                    segment
+                        .strip_prefix(&name)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+                });
+            model["id"].as_str().filter(|_| named)
+        })
+    };
+    // The footer closes the screen; higher rows are conversation.
+    let (segments, at, model) = screen
+        .split(['\r', '\n'])
+        .filter(|line| !line.is_empty())
+        .rev()
+        .take(6)
+        .find_map(|line| {
+            let segments: Vec<&str> = line
+                .split(" · ")
+                .map(str::trim)
+                .filter(|segment| !segment.is_empty())
+                .collect();
+            let (at, model) = segments
+                .iter()
+                .enumerate()
+                .find_map(|(at, segment)| Some((at, model_of(segment)?)))?;
+            Some((segments, at, model))
+        })?;
+    let mut next = config.as_object()?.clone();
+    let efforts = capabilities["modelEfforts"][model]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if config["model"] != model {
+        next.insert("model".to_owned(), json!(model));
+        if efforts.is_empty() {
+            next.remove("effort");
+        }
+    }
+    let effort = segments[at + 1..].iter().find_map(|segment| {
+        efforts
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|effort| effort.eq_ignore_ascii_case(segment))
+    });
+    if let Some(effort) = effort {
+        next.insert("effort".to_owned(), json!(effort));
+    }
+    let shown = |mode: &str| {
+        segments[..at]
+            .iter()
+            .any(|segment| segment.eq_ignore_ascii_case(mode))
+    };
+    let mode = ["plan", "accept-edits", "auto"]
+        .into_iter()
+        .find(|mode| shown(mode))
+        .or((at == 0).then_some("default"));
+    if let Some(mode) = mode {
+        if mode == "plan" {
+            next.insert("mode".to_owned(), json!("plan"));
+        } else if config["mode"] == "plan" {
+            next.remove("mode");
+        }
+        let policy = if mode == "plan" { "default" } else { mode };
+        let current = config["approvalPolicy"].as_str().unwrap_or("default");
+        if policy != current && FOOTER_POLICIES.contains(&current) {
+            next.insert("approvalPolicy".to_owned(), json!(policy));
+        }
+    }
+    let next = Value::Object(next);
+    (next != *config).then_some(next)
 }
 
 /// One `.db` or `.pb` file per conversation.

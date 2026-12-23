@@ -39,7 +39,7 @@ pub(crate) use session::{
     Distro, SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession,
 };
 
-pub(crate) use status::{OscStatusFn, TerminalState, TerminalStatus};
+pub(crate) use status::{OscStatusFn, ScreenConfigFn, TerminalState, TerminalStatus};
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]

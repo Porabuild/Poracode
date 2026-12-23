@@ -1,6 +1,8 @@
 //! Turning what the PTY owner reports about a running CLI into thread status.
 
-use super::super::providers::{OscStatusFn, TerminalState};
+use super::super::detection::capabilities::strip_ansi;
+use super::super::detection::status_cache::read_status_cache_at;
+use super::super::providers::{OscStatusFn, ScreenConfigFn, TerminalState};
 use super::*;
 use std::time::Instant;
 
@@ -362,6 +364,67 @@ pub(super) fn apply_terminal_osc(
     if let Some(state) = events.unwrap_or_default().iter().rev().find_map(read) {
         apply_terminal_state(inner, thread_id, generation, state);
     }
+}
+
+/// Keep the thread's config in step with what `chunk` of the screen says.
+/// `catalog` holds the agent's capabilities once they were needed.
+pub(super) fn apply_screen_config(
+    inner: &Arc<ThreadSessionInner>,
+    thread_id: &str,
+    generation: ExecutionGeneration,
+    read: ScreenConfigFn,
+    chunk: &str,
+    catalog: &OnceLock<Value>,
+) {
+    let current = lock_unpoisoned(&inner.state)
+        .sessions
+        .get(thread_id)
+        .filter(|session| session.generation == generation)
+        .map(|session| {
+            (
+                session.config.clone(),
+                session.agent_kind.clone(),
+                session.skill_location.clone(),
+            )
+        });
+    let Some((config, agent_kind, location)) = current else {
+        return;
+    };
+    if catalog.get().is_none()
+        && let Some(found) = detected_capabilities(inner, &agent_kind, &location)
+    {
+        let _ = catalog.set(found);
+    }
+    let Some(next) = catalog
+        .get()
+        .and_then(|capabilities| read(&strip_ansi(chunk), capabilities, &config))
+    else {
+        return;
+    };
+    let event = {
+        let mut guard = lock_unpoisoned(&inner.state);
+        let Some(session) = guard
+            .sessions
+            .get_mut(thread_id)
+            .filter(|session| session.generation == generation && session.config == config)
+        else {
+            return;
+        };
+        session.config = next;
+        session.thread_state_event(false)
+    };
+    inner.publish_thread_state(&event);
+}
+
+fn detected_capabilities(
+    inner: &ThreadSessionInner,
+    agent_kind: &str,
+    location: &Value,
+) -> Option<Value> {
+    let cache = read_status_cache_at(&inner.base_dir)?;
+    let statuses = json!({"windows": cache.windows, "wsl": cache.wsl});
+    let status = crate::durable::agent_status(&statuses, location, agent_kind)?;
+    Some(status["capabilities"].clone())
 }
 
 /// Type the response of a `terminal-auto-response` frame, once per terminal.

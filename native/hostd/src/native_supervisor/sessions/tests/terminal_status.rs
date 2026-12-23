@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use poracode_supervisor::ProviderClass;
 
+use super::super::super::detection::status_cache::STATUS_CACHE_VERSION;
 use super::super::super::providers::{TerminalStatus, terminal_provider};
 use super::terminal_launch::{FakeCli, start_payload};
 use super::*;
@@ -26,11 +27,28 @@ impl Terminal {
             binary: cli.path.to_string_lossy().into_owned(),
             ..fake_manifest(provider)
         };
-        let h = Harness::new(vec![manifest]);
         let mut payload = start_payload("t", provider, json!({}));
         payload["prompt"] = json!(prompt);
+        Self::launch(provider, cli, vec![manifest], &payload)
+    }
+
+    /// A provider whose id no test manifest may take.
+    fn start_builtin(provider: &'static str) -> Self {
+        let cli = FakeCli::new("ping -n 20 127.0.0.1 >nul", "sleep 20");
+        let mut payload = start_payload("t", provider, json!({}));
+        payload["commandOverride"] = json!(cli.path);
+        Self::launch(provider, cli, Vec::new(), &payload)
+    }
+
+    fn launch(
+        provider: &'static str,
+        cli: FakeCli,
+        manifests: Vec<AcpProviderManifest>,
+        payload: &Value,
+    ) -> Self {
+        let h = Harness::new(manifests);
         h.service
-            .dispatch("startThread", &payload)
+            .dispatch("startThread", payload)
             .expect("start terminal thread");
         let (generation, instance) = {
             let state = lock_unpoisoned(&h.service.inner.state);
@@ -95,6 +113,44 @@ impl Terminal {
 fn silence_of(provider: &str) -> Option<Duration> {
     let status: &TerminalStatus = &terminal_provider(provider).expect("provider").status;
     status.working_silence
+}
+
+#[test]
+fn a_model_switched_inside_the_cli_reaches_the_thread() {
+    let terminal = Terminal::start_builtin("antigravity");
+    let cache = terminal.h.service.inner.base_dir.join("cache");
+    std::fs::create_dir_all(&cache).expect("cache dir");
+    let status = json!({"kind":"antigravity", "capabilities": {
+        "models": [{"id":"gemini-3.1-pro", "label":"Gemini 3.1 Pro"},
+            {"id":"gpt-oss-120b", "label":"GPT-OSS 120B"}],
+        "modelEfforts": {"gemini-3.1-pro": ["low", "high"]},
+    }});
+    let file = json!({"version": STATUS_CACHE_VERSION, "windows": [status], "wsl": []});
+    std::fs::write(cache.join("agent-status-cache.json"), file.to_string()).expect("cache");
+    let config = || {
+        lock_unpoisoned(&terminal.h.service.inner.state).sessions["t"]
+            .config
+            .clone()
+    };
+    terminal.h.drain_events();
+
+    terminal.print("\x1b[2m? for shortcuts\x1b[0m\r\nplan · Gemini 3.1 Pro · high\r\n");
+    let planning = json!({"model":"gemini-3.1-pro", "effort":"high", "mode":"plan"});
+    assert_eq!(config(), planning);
+    assert!(
+        terminal
+            .h
+            .drain_events()
+            .iter()
+            .any(|event| { event["type"] == "thread-state" && event["config"] == planning })
+    );
+
+    // A reply quoting a model, with no status row beside it, changes nothing.
+    terminal.print("Try GPT-OSS 120B\r\nGPT-OSS 120B\r\n");
+    assert_eq!(config(), planning);
+
+    terminal.print("? for shortcuts\r\nGPT-OSS 120B\r\n");
+    assert_eq!(config(), json!({"model":"gpt-oss-120b"}));
 }
 
 #[test]
