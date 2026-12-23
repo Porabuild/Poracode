@@ -27,6 +27,7 @@ pub(super) struct RunTile {
     run_id: String,
     label: String,
     provider: String,
+    resumed: bool,
     steps: u32,
     open: Vec<OpenItem>,
     requests: BTreeSet<String>,
@@ -39,10 +40,22 @@ impl RunTile {
             run_id: run_id.to_owned(),
             label: label.to_owned(),
             provider: provider.to_owned(),
+            resumed: false,
             steps: 0,
             open: Vec::new(),
             requests: BTreeSet::new(),
         }
+    }
+
+    /// This run continues an earlier one's session.
+    pub(super) fn resumed(mut self, resumed: bool) -> Self {
+        self.resumed = resumed;
+        self
+    }
+
+    /// The run moved to another agent.
+    pub(super) fn moved_to(&mut self, provider: &str) {
+        self.provider = provider.to_owned();
     }
 
     fn item_id(&self) -> String {
@@ -61,6 +74,9 @@ impl RunTile {
             "crossagentStatus": status.as_str(),
             "crossagentProvider": self.provider,
         });
+        if self.resumed {
+            payload["isSubAgentResume"] = json!(true);
+        }
         if self.steps > 0 {
             payload["progress"] = json!({"stepCount": self.steps});
         }
@@ -138,8 +154,8 @@ impl RunTile {
         std::iter::once(event).chain(progress).collect()
     }
 
-    /// Close whatever the child left open, then the run's own row.
-    pub(super) fn finished(&mut self, status: SubagentRunStatus, result: &str) -> Vec<Value> {
+    /// Cancel the child's requests and close the items it left open.
+    pub(super) fn abandon(&mut self) -> Vec<Value> {
         let mut events: Vec<Value> = std::mem::take(&mut self.requests)
             .into_iter()
             .map(|request| {
@@ -161,6 +177,12 @@ impl RunTile {
             }
             events.push(completed);
         }
+        events
+    }
+
+    /// Close whatever the child left open, then the run's own row.
+    pub(super) fn finished(&mut self, status: SubagentRunStatus, result: &str) -> Vec<Value> {
+        let mut events = self.abandon();
         let mut payload = self.payload(status);
         if !result.is_empty() {
             payload["result"] = json!(result);

@@ -39,6 +39,9 @@ pub(crate) struct ChildRequest<'a> {
     pub(crate) model: &'a str,
     pub(crate) effort: Option<&'a str>,
     pub(crate) fast: Option<bool>,
+    pub(crate) context_size: Option<&'a str>,
+    /// Provider session to pick up.
+    pub(crate) resume: Option<&'a str>,
 }
 
 /// How to open a child and start its turn.
@@ -142,6 +145,9 @@ impl ThreadSessionService {
         }
         if let Some(fast) = request.fast {
             config["fast"] = json!(fast);
+        }
+        if let Some(size) = request.context_size {
+            config["contextSize"] = json!(size);
         }
         for key in [
             "executionEnvironment",
@@ -257,6 +263,7 @@ impl ThreadSessionService {
         session.user_mcp_servers = user_mcp_servers;
         session.launch_plan = Some(plan);
         session.extra = extra;
+        session.resume_session_id = request.resume.map(str::to_owned);
         Ok(ChildLaunch {
             config: session,
             turn: config,

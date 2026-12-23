@@ -9,6 +9,7 @@ const MAX_ROLES: usize = 64;
 const RULES_HINT: &str = "The full current rules are available by calling crew_instructions.";
 pub(crate) const ABSENT_TEXT: &str =
     "[crew] This thread has no crew. Delegate to other agents only if the user asks.";
+pub(crate) const CREW_ONLY_TEXT: &str = "Crew only: use roles for automatic delegation. When the user explicitly requests other agents or models, omit role and pass user_requested=true with the requested selection; no crew change or additional confirmation is needed.";
 
 #[derive(Debug)]
 pub(crate) struct Selection {
@@ -26,7 +27,19 @@ pub(crate) struct Role {
     pub(crate) brief: Option<String>,
     pub(crate) no_edits: bool,
     pub(crate) selection: Selection,
+    pub(crate) fallbacks: Vec<Selection>,
     pub(crate) parallel: u64,
+}
+
+impl Role {
+    pub(crate) fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        !query.is_empty() && (self.id == query || self.label.to_lowercase() == query)
+    }
+
+    pub(crate) fn options(&self) -> impl Iterator<Item = &Selection> {
+        std::iter::once(&self.selection).chain(&self.fallbacks)
+    }
 }
 
 #[derive(Debug)]
@@ -75,6 +88,13 @@ fn role(value: &Value) -> Option<Role> {
         brief: value["brief"].as_str().map(words).filter(|b| !b.is_empty()),
         no_edits: value["noEdits"] == true,
         selection: selection(&value["selection"])?,
+        fallbacks: value["fallbacks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(3)
+            .filter_map(selection)
+            .collect(),
         parallel: value["parallel"].as_u64().unwrap_or(1).max(1),
     })
 }
@@ -111,6 +131,11 @@ impl Crew {
             crew_only,
             roles,
         })
+    }
+
+    pub(crate) fn role_ids(&self) -> String {
+        let ids: Vec<&str> = self.roles.iter().map(|role| role.id.as_str()).collect();
+        ids.join(", ")
     }
 
     fn can_edit(&self) -> bool {
@@ -434,24 +459,28 @@ fn has_word_prefix(role: &Role, prefix: &str) -> bool {
     })
 }
 
-/// Splits role ids into those on smaller models and those on frontier models,
-/// judged by whole words of the model id.
-fn tiers<'a>(roles: &[&'a Role]) -> (Vec<&'a str>, Vec<&'a str>) {
+/// Judged by whole words of the model id; a smaller-model word wins.
+pub(crate) fn is_frontier_model(model: &str) -> bool {
     const FAST: &[&str] = &[
         "haiku", "mini", "nano", "lite", "flash", "small", "spark", "fast", "luna",
     ];
     const MAX: &[&str] = &[
         "opus", "fable", "pro", "max", "ultra", "big", "terra", "astra",
     ];
-    let (frontier, smaller): (Vec<&&Role>, Vec<&&Role>) = roles.iter().partition(|role| {
-        let model = role.selection.model.to_ascii_lowercase();
-        let has = |list: &[&str]| {
-            model
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .any(|word| list.contains(&word))
-        };
-        !has(FAST) && has(MAX)
-    });
+    let model = model.to_ascii_lowercase();
+    let has = |list: &[&str]| {
+        model
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| list.contains(&word))
+    };
+    !has(FAST) && has(MAX)
+}
+
+/// Splits role ids into those on smaller models and those on frontier models.
+fn tiers<'a>(roles: &[&'a Role]) -> (Vec<&'a str>, Vec<&'a str>) {
+    let (frontier, smaller): (Vec<&&Role>, Vec<&&Role>) = roles
+        .iter()
+        .partition(|role| is_frontier_model(&role.selection.model));
     let ids = |list: Vec<&&'a Role>| list.into_iter().map(|role| role.id.as_str()).collect();
     (ids(smaller), ids(frontier))
 }
@@ -484,6 +513,7 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
+        assert!(team.roles[1].matches(" BUILD "));
         assert!(
             Crew::parse(&json!({"crew":{"version":4,"policy":"crew-only","roles":[]}})).is_none()
         );

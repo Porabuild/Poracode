@@ -364,8 +364,12 @@ impl AppControlsMcpServer {
                     return Some(tool_error_reply(id, "Tool disabled by Poracode."));
                 }
                 let registry = native.crossagent_registry();
-                let delegate = |request: &crossagent_mcp::Delegation| {
-                    native.delegate(&thread, grant_id, request)
+                let delegate =
+                    |requests: &[crate::native_supervisor::crossagent_spawn::Delegation]| {
+                        native.delegate(&thread, grant_id, requests)
+                    };
+                let steer = |run_id: &str, prompt: &str, name: Option<&str>| {
+                    native.steer_delegated(&thread, grant_id, run_id, prompt, name)
                 };
                 let crew = crate::native_supervisor::crossagent_crew::Crew::parse(&thread.config);
                 let context = crossagent_mcp::CrossagentContext {
@@ -373,6 +377,7 @@ impl AppControlsMcpServer {
                     registry: &registry,
                     runs: Some(native.subagent_runs().as_ref()),
                     delegate: Some(&delegate),
+                    steer: Some(&steer),
                 };
                 crossagent_mcp::call(
                     name,

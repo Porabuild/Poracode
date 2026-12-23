@@ -1,5 +1,5 @@
 use super::crossagent_crew::{ABSENT_TEXT, Crew};
-use super::sessions::child_launch::ChildRequest;
+use super::crossagent_spawn::{self, Delegation};
 use super::subagent_runs::SubagentRuns;
 use poracode_supervisor::SubagentRegistry;
 use serde_json::{Value, json};
@@ -8,8 +8,13 @@ use std::time::Duration;
 const TOOLS: &[(&str, &str, &str)] = &[
     (
         "spawn_agent",
-        "Delegate a task only after the user explicitly requests delegation.",
-        r#"{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string"},"name":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"background":{"type":"boolean"},"timeout_s":{"type":"number"}}}"#,
+        "Delegate only after the user's explicit request. Pass prompt for one worker, or tasks for several. Waits by default; background=true returns run ids at once.",
+        r#"{"type":"object","properties":{"prompt":{"type":"string"},"name":{"type":"string","description":"Short action and target."},"provider":{"type":"string"},"model":{"type":"string"},"reasoning":{"type":"string"},"fast":{"type":"boolean"},"role":{"type":"string","description":"Crew role id; sets the agent, model and settings."},"user_requested":{"type":"boolean","description":"The user asked for this agent on a Crew only thread."},"permissions":{"type":"string","enum":["full-access"],"description":"A worker never gets more than this thread has."},"fallbacks":{"type":"array","maxItems":3,"items":{"type":"object","required":["provider"],"properties":{"provider":{"type":"string"},"model":{"type":"string"},"reasoning":{"type":"string"},"fast":{"type":"boolean"}}}},"retry_on":{"type":"string","enum":["startup","any-failure"],"description":"Which failures move to a fallback. Default startup."},"tasks":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string"},"name":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"reasoning":{"type":"string"},"fast":{"type":"boolean"},"role":{"type":"string"}}}},"background":{"type":"boolean"},"timeout_s":{"type":"number"},"full_output":{"type":"boolean"}}}"#,
+    ),
+    (
+        "steer_agent",
+        "Continue a completed worker in its session (returns a new run_id), or rarely correct a working one for a material blocker. Waits by default.",
+        r#"{"type":"object","required":["run_id","prompt"],"properties":{"run_id":{"type":"string"},"prompt":{"type":"string","minLength":1},"name":{"type":"string","description":"Label for a completed worker's next task."},"background":{"type":"boolean"},"timeout_s":{"type":"number"},"full_output":{"type":"boolean"}}}"#,
     ),
     (
         "wait_for_agent",
@@ -68,7 +73,7 @@ pub(crate) fn tools_list(disabled: &[String]) -> Value {
             "name": name, "description": description,
             "inputSchema": serde_json::from_str::<Value>(schema).unwrap_or(Value::Null),
             "annotations": {"readOnlyHint":matches!(*name,"crew_instructions"|"list_agents"|"get_agent"|"get_status"|"list_runs"|"wait_for_agent"),
-                "destructiveHint":matches!(*name,"spawn_agent"|"cancel"),"idempotentHint":matches!(*name,"crew_instructions"|"list_agents"|"get_agent"|"get_status"|"list_runs"|"wait_for_agent"),"openWorldHint":matches!(*name,"spawn_agent")}
+                "destructiveHint":matches!(*name,"spawn_agent"|"steer_agent"|"cancel"),"idempotentHint":matches!(*name,"crew_instructions"|"list_agents"|"get_agent"|"get_status"|"list_runs"|"wait_for_agent"),"openWorldHint":matches!(*name,"spawn_agent"|"steer_agent")}
         })).collect();
     json!({"tools":tools})
 }
@@ -145,80 +150,47 @@ fn run_status(run: &poracode_supervisor::subagents::SubagentRun, budget: usize) 
     value
 }
 
-/// A child the parent asked for, resolved against the current roster.
-pub(crate) struct Delegation {
-    pub(crate) provider: String,
-    pub(crate) model: String,
-    pub(crate) effort: Option<String>,
-    pub(crate) fast: Option<bool>,
-    pub(crate) prompt: String,
-    pub(crate) label: String,
-}
+/// Starts delegations for the calling parent and returns their run ids.
+pub(crate) type Delegate<'a> = dyn Fn(&[Delegation]) -> Result<Vec<String>, String> + 'a;
 
-impl Delegation {
-    pub(crate) fn child(&self) -> ChildRequest<'_> {
-        ChildRequest {
-            provider: &self.provider,
-            model: &self.model,
-            effort: self.effort.as_deref(),
-            fast: self.fast,
-        }
-    }
-}
-
-/// Starts a delegation for the calling parent and returns its run id.
-pub(crate) type Delegate<'a> = dyn Fn(&Delegation) -> Result<String, String> + 'a;
+/// Corrects or continues a run; returns the run to wait for and the one it
+/// follows.
+pub(crate) type Steer<'a> =
+    dyn Fn(&str, &str, Option<&str>) -> Result<(String, Option<String>), String> + 'a;
 
 pub(crate) struct CrossagentContext<'a> {
     pub(crate) registry: &'a SubagentRegistry,
     pub(crate) runs: Option<&'a SubagentRuns>,
     pub(crate) delegate: Option<&'a Delegate<'a>>,
+    pub(crate) steer: Option<&'a Steer<'a>>,
     pub(crate) crew: Option<&'a Crew>,
 }
 
-/// Pick the provider and model from the ranked roster, which holds only
-/// installed, signed-in providers and their visible models.
-fn delegation(args: &Value, prompt: &str, catalog: &Value) -> Result<Delegation, &'static str> {
-    let ranked = catalog["ranked"]
-        .as_array()
-        .ok_or("Crossagents catalog is unavailable.")?;
-    let provider = args["provider"]
-        .as_str()
-        .or_else(|| ranked.first().and_then(|v| v["provider"].as_str()))
-        .ok_or("No provider is available for delegation.")?;
-    if !ranked.iter().any(|v| v["provider"] == provider) {
-        return Err("Requested provider is unavailable for delegation.");
-    }
-    let requested = args["model"].as_str();
-    let entry = ranked
+/// Wait for runs this call started and report them.
+fn joined(
+    context: &CrossagentContext<'_>,
+    runs: &SubagentRuns,
+    parent: &str,
+    ids: &[String],
+    args: &Value,
+) -> Result<Vec<Value>, &'static str> {
+    let completed = runs
+        .wait(parent, ids, wait_timeout(args), false)
+        .map_err(|_| "Unable to wait for the requested runs.")?;
+    let budget = 65_536 / completed.len().max(1);
+    Ok(completed
         .iter()
-        .find(|v| v["provider"] == provider && requested.is_none_or(|m| v["model"]["id"] == m))
-        .ok_or("Requested model is unavailable for delegation.")?;
-    let model = entry["model"]["id"]
-        .as_str()
-        .ok_or("Requested model is unavailable for delegation.")?;
-    let effort = entry["reasoning"].as_str();
-    let fast = entry["fast"].as_bool();
-    let name = args["name"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Delegated task");
-    let mut details = vec![
-        entry["label"].as_str().unwrap_or(provider),
-        entry["model"]["label"].as_str().unwrap_or(model),
-    ];
-    details.extend(effort);
-    if fast == Some(true) {
-        details.push("Fast");
-    }
-    Ok(Delegation {
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        effort: effort.map(str::to_owned),
-        fast,
-        prompt: prompt.to_owned(),
-        label: format!("{name} — {}", details.join(" · ")),
-    })
+        .map(|run| {
+            let full = (args["full_output"] == true)
+                .then(|| context.registry.run_tail(run.run_id(), budget))
+                .flatten();
+            let mut value = run_status(full.as_ref().unwrap_or(run), budget);
+            if let Some(full) = &full {
+                value["output"] = json!(full.transcript_tail());
+            }
+            pending(value, runs.pending_requests(parent, run.run_id()))
+        })
+        .collect())
 }
 
 // The snapshot is obtained only for discovery calls and contains the host's ranked catalog.
@@ -240,52 +212,80 @@ pub(crate) fn call(
             let (Some(runs), Some(delegate)) = (runs, context.delegate) else {
                 return error("Delegation is unavailable for this parent.");
             };
-            if args.as_object().is_none_or(|obj| {
-                obj.keys().any(|key| {
+            let requests = match crossagent_spawn::plan(args, &snapshot(), context.crew) {
+                Ok(requests) => requests,
+                Err(message) => return error(&message),
+            };
+            let ids = match delegate(&requests) {
+                Ok(ids) => ids,
+                Err(message) => return error(&message),
+            };
+            let batch = args.get("tasks").is_some();
+            let values = if args["background"] == true {
+                ids.iter()
+                    .map(|id| json!({"run_id":id,"status":"running"}))
+                    .collect()
+            } else {
+                match joined(context, runs, parent, &ids, args) {
+                    Ok(values) => values,
+                    Err(message) => return error(message),
+                }
+            };
+            if batch {
+                run_result(json!(values))
+            } else {
+                run_result(json!(values.into_iter().next()))
+            }
+        }
+        "steer_agent" => {
+            let (Some(runs), Some(steer)) = (runs, context.steer) else {
+                return error("Delegation is unavailable for this parent.");
+            };
+            if args.as_object().is_none_or(|options| {
+                options.keys().any(|key| {
                     !matches!(
                         key.as_str(),
-                        "prompt" | "name" | "provider" | "model" | "background" | "timeout_s"
+                        "run_id" | "prompt" | "name" | "background" | "timeout_s" | "full_output"
                     )
                 })
             }) {
-                return error("Unsupported delegation options.");
+                return error("Unsupported steering options.");
             }
-            if ["name", "provider", "model"]
-                .iter()
-                .any(|key| args.get(*key).is_some_and(|v| !v.is_string()))
-                || args.get("background").is_some_and(|v| !v.is_boolean())
-                || args.get("timeout_s").is_some_and(|v| !v.is_number())
-            {
-                return error("Invalid delegation options.");
-            }
-            let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
-                return error("prompt is required");
+            let Some(id) = args["run_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+            else {
+                return error("run_id is required");
             };
-            if prompt.len() > 65_536
-                || ["name", "provider", "model"]
-                    .iter()
-                    .any(|key| args[*key].as_str().is_some_and(|s| s.len() > 256))
-            {
+            let Some(prompt) = args["prompt"].as_str().filter(|s| !s.trim().is_empty()) else {
+                return error("prompt must not be empty");
+            };
+            let name = match args.get("name") {
+                None => None,
+                Some(value) => match value.as_str().map(str::trim) {
+                    Some(name) if !name.is_empty() && name.len() <= 256 => Some(name),
+                    _ => return error("name must be a non-empty string"),
+                },
+            };
+            if prompt.len() > 65_536 {
                 return error("Delegation input is too large.");
             }
-            let request = match delegation(args, prompt, &snapshot()) {
-                Ok(request) => request,
-                Err(message) => return error(message),
-            };
-            let id = match delegate(&request) {
-                Ok(id) => id,
+            let (next, continued) = match steer(id, prompt, name) {
+                Ok(next) => next,
                 Err(message) => return error(&message),
             };
-            if args["background"] == true {
-                return run_result(json!({"run_id":id,"status":"running"}));
+            let mut value = if args["background"] == true {
+                json!({"run_id":next,"status":"accepted"})
+            } else {
+                match joined(context, runs, parent, std::slice::from_ref(&next), args) {
+                    Ok(values) => values.into_iter().next().unwrap_or(Value::Null),
+                    Err(message) => return error(message),
+                }
+            };
+            if let Some(continued) = continued {
+                value["continued_from"] = json!(continued);
             }
-            match runs.wait(parent, std::slice::from_ref(&id), wait_timeout(args), false) {
-                Ok(completed) => run_result(json!(completed.first().map(|run| pending(
-                    run_status(run, 16_000),
-                    runs.pending_requests(parent, run.run_id())
-                )))),
-                Err(_) => error("Unable to wait for the requested runs."),
-            }
+            run_result(value)
         }
         "wait_for_agent" | "wait_for_agents" => {
             let Some(runs) = runs else {
@@ -494,6 +494,7 @@ mod tests {
             registry,
             runs: None,
             delegate: None,
+            steer: None,
             crew: None,
         }
     }
@@ -594,28 +595,6 @@ mod tests {
                 .expect("JSON");
         assert_eq!(value["models"][0]["value"], "m2");
         assert_eq!(value["models"].as_array().expect("models").len(), 1);
-    }
-
-    #[test]
-    fn any_ranked_provider_and_model_can_be_chosen_with_its_preferred_settings() {
-        let catalog = json!({"ranked":[
-            {"provider":"first","model":{"id":"a"},"reasoning":"high","fast":true},
-            {"provider":"second:work","model":{"id":"b"}},
-            {"provider":"second:work","model":{"id":"c"},"reasoning":"low"}
-        ]});
-        let pick = |args: Value| delegation(&args, "task", &catalog);
-        let default = pick(json!({})).expect("first ranked");
-        assert_eq!(
-            (default.provider.as_str(), default.model.as_str()),
-            ("first", "a")
-        );
-        assert_eq!(default.effort.as_deref(), Some("high"));
-        assert_eq!(default.fast, Some(true));
-        let chosen = pick(json!({"provider":"second:work","model":"c"})).expect("chosen");
-        assert_eq!(chosen.provider, "second:work");
-        assert_eq!(chosen.effort.as_deref(), Some("low"));
-        assert!(pick(json!({"provider":"absent"})).is_err());
-        assert!(pick(json!({"provider":"first","model":"c"})).is_err());
     }
 
     #[test]

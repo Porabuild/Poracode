@@ -29,6 +29,8 @@ fn child(h: &Harness, parent: &ParentThread, provider: &str) -> Result<ChildLaun
             model: "picked",
             effort: Some("high"),
             fast: None,
+            context_size: None,
+            resume: None,
         },
     )
 }
@@ -234,4 +236,27 @@ fn a_connecting_lead_is_briefed_from_its_thread_and_the_users_guide() {
     assert_eq!(config["model"], "test-model");
     assert_eq!(guide.as_deref(), Some("Prefer small models."));
     assert!(h.service.crossagent_briefing("t", "stale").0.is_null());
+}
+
+#[test]
+fn asking_for_full_access_does_not_give_a_child_more_than_its_parent() {
+    let h = Harness::new(Vec::new());
+    let lead = parent(
+        "claude",
+        json!({"mode":"plan"}),
+        json!({"kind":"posix","path":"/tmp"}),
+    );
+    let catalog = json!({"ranked":[{"provider":"codex","model":{"id":"picked"}}]});
+    let planned = crate::native_supervisor::crossagent_spawn::plan(
+        &json!({"prompt":"edit it","permissions":"full-access",
+            "fallbacks":[{"provider":"codex"}]}),
+        &catalog,
+        None,
+    )
+    .expect("accepted");
+    for agent in &planned[0].targets {
+        let launch = child(&h, &lead, &agent.provider).expect("read-only child");
+        assert_eq!(launch.access, Access::ReadOnly);
+        assert_eq!(launch.config.sandbox_mode.as_deref(), Some("read-only"));
+    }
 }

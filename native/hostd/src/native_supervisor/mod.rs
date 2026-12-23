@@ -25,6 +25,7 @@ mod claude_profile;
 pub(crate) mod crossagent_crew;
 pub(crate) mod crossagent_instructions;
 pub(crate) mod crossagent_mcp;
+pub(crate) mod crossagent_spawn;
 pub mod detection;
 pub mod detection_usage;
 pub mod execd_client;
@@ -618,41 +619,128 @@ impl NativeSupervisor {
         )
     }
 
-    /// Open a child of `parent` and hand it `prompt`.
+    /// Open a child of `parent` for each request. Every launch is prepared
+    /// first, so one that cannot be starts none.
     pub(crate) fn delegate(
         &self,
         parent: &sessions::child_launch::ParentThread,
         grant_id: &str,
-        request: &crossagent_mcp::Delegation,
-    ) -> Result<String, String> {
-        let launch = self.sessions_service.child_launch(
-            parent,
-            &uuid::Uuid::new_v4().to_string(),
-            &request.child(),
-        )?;
-        let sessions = Arc::downgrade(&self.sessions_service);
-        let thread_id = parent.thread_id.clone();
-        let run_id = self.subagent_runs.spawn(
-            &parent.thread_id,
-            Arc::clone(&parent.revoked),
-            launch,
-            subagent_runs::RunRequest {
-                prompt: &request.prompt,
-                label: &request.label,
-                provider: &request.provider,
-                emit: Box::new(move |event| {
-                    if let Some(sessions) = sessions.upgrade() {
-                        sessions.emit_delegated(&thread_id, event);
+        requests: &[crossagent_spawn::Delegation],
+    ) -> Result<Vec<String>, String> {
+        let registry = self.crossagent_registry();
+        let max = registry.limits().max_active_per_parent;
+        if registry.active_count_for_parent(&parent.thread_id) + requests.len() > max {
+            return Err(format!(
+                "At most {max} delegated runs may be active at once."
+            ));
+        }
+        let mut prepared = Vec::with_capacity(requests.len());
+        for request in requests {
+            let mut attempts = Vec::with_capacity(request.targets.len());
+            for agent in &request.targets {
+                let launch = self.sessions_service.child_launch(
+                    parent,
+                    &uuid::Uuid::new_v4().to_string(),
+                    &sessions::child_launch::ChildRequest {
+                        provider: &agent.provider,
+                        model: &agent.model,
+                        effort: agent.effort.as_deref(),
+                        fast: agent.fast,
+                        context_size: agent.context_size.as_deref(),
+                        resume: request.resume.as_deref(),
+                    },
+                )?;
+                attempts.push(subagent_runs::Attempt {
+                    launch,
+                    prompt: request.prompt(&agent.model),
+                    agent: agent.clone(),
+                });
+            }
+            prepared.push(attempts);
+        }
+        let mut run_ids = Vec::with_capacity(requests.len());
+        for (request, attempts) in requests.iter().zip(prepared) {
+            let sessions = Arc::downgrade(&self.sessions_service);
+            let thread_id = parent.thread_id.clone();
+            let spawned = self.subagent_runs.spawn(
+                &parent.thread_id,
+                Arc::clone(&parent.revoked),
+                subagent_runs::RunRequest {
+                    label: request.label.clone(),
+                    attempts,
+                    retry_any: request.retry_any,
+                    resumed: request.resume.is_some(),
+                    emit: Box::new(move |event| {
+                        if let Some(sessions) = sessions.upgrade() {
+                            sessions.emit_delegated(&thread_id, event);
+                        }
+                    }),
+                },
+            );
+            match spawned {
+                Ok(run_id) => run_ids.push(run_id),
+                Err(message) => {
+                    for run_id in &run_ids {
+                        self.subagent_runs.cancel(&parent.thread_id, run_id)?;
                     }
-                }),
-            },
-        )?;
-        // The parent may have narrowed while the child was being prepared.
+                    return Err(message);
+                }
+            }
+        }
+        // The parent may have narrowed while the children were being prepared.
         match self.crossagent_parent(&parent.thread_id, grant_id) {
             Some(now) => self.subagent_runs.cap(&parent.thread_id, now.access()),
-            None => self.subagent_runs.cancel(&parent.thread_id, &run_id)?,
+            None => {
+                for run_id in &run_ids {
+                    self.subagent_runs.cancel(&parent.thread_id, run_id)?;
+                }
+            }
         }
-        Ok(run_id)
+        Ok(run_ids)
+    }
+
+    /// Correct a working run, or continue a completed one in its session.
+    /// Returns the run to wait for and, for a continuation, the run it
+    /// follows.
+    pub(crate) fn steer_delegated(
+        &self,
+        parent: &sessions::child_launch::ParentThread,
+        grant_id: &str,
+        run_id: &str,
+        prompt: &str,
+        name: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        if self.subagent_runs.is_working(&parent.thread_id, run_id) {
+            self.subagent_runs
+                .steer(&parent.thread_id, run_id, prompt)?;
+            return Ok((run_id.to_owned(), None));
+        }
+        let finished = self
+            .subagent_runs
+            .take_finished(&parent.thread_id, run_id)
+            .ok_or(
+                "Only your working runs, or completed ones not yet continued, can be steered.",
+            )?;
+        let label = match (name, finished.label.split_once(" — ")) {
+            (Some(name), Some((_, agent))) => format!("{name} — {agent}"),
+            _ => finished.label.clone(),
+        };
+        let request = crossagent_spawn::Delegation::continuation(
+            finished.agent.clone(),
+            label,
+            finished.session.clone(),
+            prompt,
+        );
+        match self.delegate(parent, grant_id, std::slice::from_ref(&request)) {
+            Ok(mut ids) => {
+                let next = ids.pop().ok_or("The continuation did not start.")?;
+                Ok((next, Some(run_id.to_owned())))
+            }
+            Err(message) => {
+                self.subagent_runs.restore_finished(run_id, finished);
+                Err(message)
+            }
+        }
     }
 
     pub(crate) fn crossagent_registry(&self) -> Arc<poracode_supervisor::SubagentRegistry> {
