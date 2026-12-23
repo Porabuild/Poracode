@@ -120,7 +120,7 @@ fn omit_largest_fields(event: &mut Value, size: usize) -> bool {
         }
         slot += 1;
     });
-    fields.sort_by(|a, b| b.0.cmp(&a.0));
+    fields.sort_by_key(|field| std::cmp::Reverse(field.0));
     let mut remaining = size;
     fields.retain(|(bytes, _, name)| {
         let marker = serialized_json_len(&omitted_field(*bytes)) + name.len() + 4;

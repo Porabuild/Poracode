@@ -932,10 +932,9 @@ fn handle_file_media_release(
     if let Some(existing) = guard.get(ticket)
         && session
             .is_none_or(|s| existing.session_id.is_empty() || existing.session_id == s.session_id)
+        && let Some(entry) = guard.remove(ticket)
     {
-        if let Some(entry) = guard.remove(ticket) {
-            entry.lifetime.revoke();
-        }
+        entry.lifetime.revoke();
     }
     V3Response::json(200, json!({ "ok": true }))
 }

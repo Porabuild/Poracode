@@ -652,7 +652,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn media_stream_keeps_the_download_name() {
+    fn media_stream_keeps_the_download_name() -> Result<(), String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -672,7 +672,7 @@ mod tests {
             ))
             .expect("exchange");
         let Ok(MediaPart::Head(head)) = rx.try_recv() else {
-            panic!("response head");
+            return Err("missing response head".to_owned());
         };
         let head = String::from_utf8(head).expect("response head");
         assert!(head.contains(
@@ -681,6 +681,7 @@ mod tests {
         assert!(head.contains("Content-Security-Policy: sandbox; default-src 'none'\r\n"));
         assert!(head.contains("Referrer-Policy: no-referrer\r\n"));
         upstream.join().expect("upstream");
+        Ok(())
     }
 
     #[test]
