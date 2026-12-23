@@ -1,6 +1,7 @@
 //! Muse sessions.
 
 use super::muse_commands::{MuseCommandContext, muse_command};
+use super::muse_items::MuseItems;
 use super::muse_requests::MuseRequests;
 use super::*;
 
@@ -299,6 +300,7 @@ pub(super) fn open_muse_session(
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
     let mut view = MuseView {
+        items: MuseItems::default(),
         requests: MuseRequests::new(
             Arc::clone(&broker),
             writer_for_handle.clone(),
@@ -312,6 +314,9 @@ pub(super) fn open_muse_session(
     mapper.emit_session_started(sink.as_ref());
     if let Some(goal) = &session.goal {
         map_muse_goal(&json!({"goal": goal}), &mut mapper, sink.as_ref());
+    }
+    if let Some(todos) = &session.todo_list {
+        view.items.todos(todos, &mapper, sink.as_ref());
     }
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
@@ -591,6 +596,8 @@ pub(super) fn open_muse_session(
                     wake_pipe_worker(&pipe_tx, &pipe_pending);
                 }
             }
+            view.items.release_background(&mut mapper);
+            mapper.close_open_items(worker_sink.as_ref(), true);
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),
@@ -797,6 +804,7 @@ pub(super) fn map_muse_goal(
 /// What one Muse session keeps between events.
 pub(super) struct MuseView {
     requests: MuseRequests,
+    items: MuseItems,
 }
 
 pub(super) fn map_muse_event(
@@ -809,27 +817,12 @@ pub(super) fn map_muse_event(
         MuseEvent::ContentDelta(delta) => match delta.stream {
             MuseDeltaStream::AssistantText => mapper.emit_text_delta(sink, &delta.delta),
             MuseDeltaStream::ReasoningText => mapper.emit_reasoning_delta(sink, &delta.delta),
-            MuseDeltaStream::CommandOutput => {}
+            MuseDeltaStream::CommandOutput => {
+                view.items
+                    .output(&delta.item_id, &delta.delta, mapper, sink);
+            }
         },
-        MuseEvent::ToolCall(tc) => {
-            let status = match (tc.phase, tc.status) {
-                (_, MuseToolStatus::Success) => "success",
-                (_, MuseToolStatus::Error) => "error",
-                (
-                    MuseItemPhase::Started | MuseItemPhase::Updated | MuseItemPhase::Completed,
-                    MuseToolStatus::Running,
-                ) => "running",
-            };
-            let name = tc.title.as_deref().unwrap_or(&tc.name);
-            mapper.emit_tool_call(
-                sink,
-                &tc.item_id,
-                name,
-                status,
-                tc.args.clone(),
-                tc.result.as_ref().map(|r| json!(r)),
-            );
-        }
+        MuseEvent::ToolCall(call) => view.items.tool_call(call, mapper, sink),
         MuseEvent::Item(item) => {
             if item.kind == "agentMessage"
                 && item.status.as_deref() == Some("completed")
@@ -839,9 +832,13 @@ pub(super) fn map_muse_event(
             {
                 mapper.emit_text_delta(sink, text);
             }
+            view.items.item(item, mapper, sink);
         }
         MuseEvent::Notification { method, params } if method == "session/goalChanged" => {
             map_muse_goal(params, mapper, sink);
+        }
+        MuseEvent::Notification { method, params } if method == "session/todoListChanged" => {
+            view.items.todos(params, mapper, sink);
         }
         MuseEvent::Notification { method, params } => view.requests.observe(method, params),
         MuseEvent::Request(request) => view.requests.open(&request.method, &request.params),

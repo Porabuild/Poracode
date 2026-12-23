@@ -354,3 +354,98 @@ fn compact_and_goal_run_as_session_commands() {
             .all(|line| line["method"] != "turn/start")
     );
 }
+
+const ACTIVITY: &str = r#"
+function handle({ method }, io) {
+  if (method === 'session/resume') {
+    io.reply({
+      session: { sessionId: 's1' },
+      history: { snapshot: { state: { todoList: { items: [{ text: 'Restored' }] } } } },
+    });
+    return true;
+  }
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  io.notify('session/todoListChanged', { items: [
+    { text: 'Read', activeForm: 'Reading', status: 'inProgress' },
+    { text: 'Ship', status: 'cancelled' },
+  ] });
+  const item = (phase, value) => io.notify(`item/${phase}`, { item: value });
+  const spawn = {
+    itemId: 't1', kind: 'toolCall', tool: 'subagent_spawn',
+    args: { role: 'reviewer', agentType: 'explore' }, status: 'inProgress',
+  };
+  item('started', spawn);
+  item('completed', { ...spawn, status: 'completed', visibleOutput: '{"status":"rejected"}' });
+  const shell = { itemId: 'u1', kind: 'userShell', commandText: 'ls', status: 'inProgress' };
+  item('started', shell);
+  io.notify('item/delta', { itemId: 'u1', field: 'output', delta: 'a.txt' });
+  item('completed', { ...shell, status: 'completed', exitCode: 0, visibleOutput: 'a.txt' });
+  item('completed', {
+    itemId: 'n1', kind: 'somethingNew', title: 'New thing', status: 'completed',
+  });
+  item('completed', { itemId: 'r1', kind: 'reminder', status: 'completed' });
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn todos_sub_agents_shell_and_new_item_kinds_are_shown() {
+    let muse = muse_host(ACTIVITY, |config| {
+        config.resume_session_id = Some("s1".to_owned());
+    });
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    let events = muse.events.all();
+    let plans: Vec<_> = events
+        .iter()
+        .filter(|event| event["payload"]["steps"].is_array())
+        .collect();
+    assert_eq!(
+        plans[0]["payload"]["steps"],
+        json!([{"step":"Restored","status":"pending"}])
+    );
+    assert_eq!(
+        plans[1]["payload"]["steps"],
+        json!([{"step":"Reading","status":"in_progress"},
+            {"step":"Ship (cancelled)","status":"completed"}])
+    );
+    assert_eq!(plans[0]["itemId"], plans[1]["itemId"]);
+
+    let of = |item_type: &str| {
+        let started = events
+            .iter()
+            .find(|event| event["type"] == "item.started" && event["itemType"] == item_type)
+            .unwrap_or_else(|| panic!("no {item_type}: {events:#?}"));
+        let done = events
+            .iter()
+            .find(|event| event["type"] == "item.completed" && event["itemId"] == started["itemId"])
+            .expect("completed");
+        (started, done)
+    };
+    let (spawned, rejected) = of("tool_call");
+    assert_eq!(spawned["payload"]["isSubAgent"], true);
+    assert_eq!(spawned["payload"]["title"], "reviewer");
+    assert_eq!(spawned["payload"]["subAgentType"], "explore");
+    assert_eq!(rejected["payload"]["status"], "error");
+    assert_eq!(rejected["payload"]["subAgentStatus"], "failed");
+
+    let (shell, done) = of("command_execution");
+    assert_eq!(shell["payload"]["command"], "ls");
+    assert_eq!(done["payload"]["exitCode"], 0);
+    let output: Vec<_> = events
+        .iter()
+        .filter(|event| event["stream"] == "command_output")
+        .collect();
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0]["itemId"], shell["itemId"]);
+
+    let (other, _) = of("dynamic_tool_call");
+    assert_eq!(other["payload"]["title"], "New thing");
+    assert!(
+        events
+            .iter()
+            .all(|event| event["payload"]["name"] != "reminder")
+    );
+}

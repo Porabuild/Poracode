@@ -126,6 +126,7 @@ mod mcp_config;
 mod mcp_delivery;
 mod muse;
 mod muse_commands;
+mod muse_items;
 mod muse_requests;
 pub(crate) mod one_shot;
 mod opencode;

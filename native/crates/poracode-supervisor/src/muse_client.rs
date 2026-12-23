@@ -288,6 +288,8 @@ pub struct MuseSession {
     pub raw: Value,
     /// Goal from the session or its resume snapshot.
     pub goal: Option<Value>,
+    /// Todo list from the resume snapshot or the session.
+    pub todo_list: Option<Value>,
 }
 
 /// Phase of an MSP item lifecycle notification.
@@ -1588,6 +1590,11 @@ fn parse_session_result(result: &Value) -> Result<MuseSession, MuseClientError> 
                     .filter(|goal| !goal.is_null())
                     .cloned()
             }),
+        todo_list: result
+            .pointer("/history/snapshot/state/todoList")
+            .filter(|todos| !todos.is_null())
+            .or_else(|| session.get("todoList").filter(|todos| !todos.is_null()))
+            .cloned(),
     })
 }
 

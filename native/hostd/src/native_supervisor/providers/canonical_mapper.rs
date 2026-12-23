@@ -274,6 +274,50 @@ impl CanonicalTurnMapper {
         }
     }
 
+    /// A row whose type and payload the provider built. It joins the open tool
+    /// rows until `done`.
+    pub(super) fn emit_item(
+        &mut self,
+        sink: &dyn ProviderEventSink,
+        provider_id: &str,
+        item_type: &str,
+        payload: Value,
+        done: bool,
+    ) {
+        self.close_assistant(sink);
+        self.close_reasoning(sink);
+        self.close_plan(sink);
+        let name = payload["name"].as_str().unwrap_or(item_type).to_owned();
+        let (item_id, event) = match self.open_tools.remove(provider_id) {
+            Some((item_id, _)) => (
+                item_id,
+                if done {
+                    "item.completed"
+                } else {
+                    "item.updated"
+                },
+            ),
+            None => (format!("tool-{}", Uuid::new_v4()), "item.started"),
+        };
+        sink.on_runtime_event(json!({
+            "type": event,
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "itemType": item_type,
+            "payload": payload,
+        }));
+        if !done {
+            self.open_tools
+                .insert(provider_id.to_owned(), (item_id, name));
+        } else if event == "item.started" {
+            sink.on_runtime_event(json!({
+                "type": "item.completed",
+                "threadId": self.thread_id,
+                "itemId": item_id,
+            }));
+        }
+    }
+
     pub(super) fn close_assistant(&mut self, sink: &dyn ProviderEventSink) {
         if let Some(item_id) = self.open_assistant_item_id.take() {
             sink.on_runtime_event(json!({
