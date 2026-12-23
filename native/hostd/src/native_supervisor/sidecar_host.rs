@@ -63,6 +63,10 @@ pub struct SidecarHostConfig {
     pub electron_run_as_node: bool,
     /// Host application version sent in the `hello` handshake.
     pub client_version: String,
+    /// Data root whose settings say whether the sidecar may report crashes.
+    pub data_dir: Option<PathBuf>,
+    /// Release named in those reports.
+    pub app_version: Option<String>,
     /// Residency and concurrency limits enforced by [`SidecarLifecycle`].
     pub policy: SidecarPolicy,
 }
@@ -74,6 +78,8 @@ impl Default for SidecarHostConfig {
             node_executable: None,
             electron_run_as_node: false,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            data_dir: None,
+            app_version: None,
             policy: SidecarPolicy::default(),
         }
     }
@@ -965,6 +971,12 @@ fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> 
     let mut command = sidecar_command(config)?;
     bypass_loopback_proxy(&mut command, std::env::vars_os());
     super::remove_host_only_env(&mut command, std::env::vars_os().map(|(key, _)| key));
+    if let Some(data_dir) = &config.data_dir {
+        command.env("PORACODE_SIDECAR_DATA_DIR", data_dir);
+    }
+    if let Some(version) = &config.app_version {
+        command.env("PORACODE_SIDECAR_APP_VERSION", version);
+    }
     Ok(command)
 }
 
@@ -1675,6 +1687,32 @@ process.stdin.resume();"#,
         assert_eq!(
             SidecarManager::resolve_sidecar_script(Some(&present)),
             Some(present)
+        );
+    }
+
+    #[test]
+    fn the_sidecar_is_told_whose_consent_to_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("sidecarEntry.cjs");
+        fs::write(&script, "").expect("write script");
+        let mut cfg = SidecarHostConfig::new()
+            .with_script_path(&script)
+            .with_node_executable("node");
+        cfg.data_dir = Some(PathBuf::from("data-root"));
+        cfg.app_version = Some("1.2.3".to_owned());
+        let cmd = build_sidecar_command(&cfg).expect("build cmd");
+        let env = |name: &str| {
+            cmd.get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value)
+        };
+        assert_eq!(
+            env("PORACODE_SIDECAR_DATA_DIR"),
+            Some(std::ffi::OsStr::new("data-root"))
+        );
+        assert_eq!(
+            env("PORACODE_SIDECAR_APP_VERSION"),
+            Some(std::ffi::OsStr::new("1.2.3"))
         );
     }
 

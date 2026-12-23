@@ -2005,6 +2005,7 @@ fn build_native_supervisor(
 ) -> Arc<NativeSupervisor> {
     let mut sidecar_cfg =
         SidecarHostConfig::new().with_electron_run_as_node(options.electron_run_as_node);
+    sidecar_cfg.app_version.clone_from(&options.build_version);
     if let Some(exec) = &options.supervisor_executable {
         sidecar_cfg = sidecar_cfg.with_node_executable(exec);
     }

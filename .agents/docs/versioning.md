@@ -239,7 +239,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: Unversioned. Limits are 500 saved crews per list, 64 roles per crew and 64 parallel per role; crews written under the old limits (24, 6, 4) stay valid. Settings holding crews over the old limits are stamped document V4, which older apps refuse without rewriting it; otherwise the document stays V3 and downgrades normally. A thread binding is stamped separately (see Crew bindings).
 - **Sentry event admission ledgers**
   - Version constant: `src/shared/host/diagnostics/sentryEventLedger.ts` `SENTRY_EVENT_LEDGER_VERSION` (1)
-  - Mirrored copies / consumers: Electron main. Gap: the Rust host sends no Sentry events and keeps no ledger
+  - Mirrored copies / consumers: Electron main and the provider sidecar (`src/supervisor/diagnostics/sentry.ts`, `<root>/cache/sentry/event-budget.json`). Gap: the Rust host itself sends no Sentry events
   - Old artifacts: Prior releases have no ledger and start empty. Valid v1 preserves hashed signatures and rolling budgets across restarts. Unknown, malformed or unavailable storage is preserved and uses bounded process memory, weakening the restart bound. Unacquired locks, including Windows delete-pending lock EPERM, refuse without fallback. No organization-wide or wire-replay cap; atomic publication does not guarantee power-loss durability.
 - **Other unversioned JSON stores**
   - Version constant: None: `native/hostd/src/managed_auth.rs` identity stores, `native_supervisor/usage/secrets.rs`

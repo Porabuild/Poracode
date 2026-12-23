@@ -299,13 +299,14 @@ impl NativeSupervisor {
                 .with_claude_rust_spike(claude_spike);
             Arc::new(built)
         });
-        let sidecar_cfg = sidecar_config.unwrap_or_else(|| {
+        let mut sidecar_cfg = sidecar_config.unwrap_or_else(|| {
             let mut cfg = SidecarHostConfig::new();
             if let Some(script) = SidecarManager::resolve_sidecar_script(None) {
                 cfg = cfg.with_script_path(script);
             }
             cfg
         });
+        sidecar_cfg.data_dir = Some(base_dir.clone());
         let sidecar = Arc::new(SidecarManager::new(sidecar_cfg));
         let executor = Arc::new(ProviderExecutor::new(
             Arc::clone(&execd),
