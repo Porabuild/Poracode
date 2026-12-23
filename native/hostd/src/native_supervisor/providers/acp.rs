@@ -749,7 +749,13 @@ pub(super) fn open_acp_session(
     };
 
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
-    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, BTreeMap::new())?;
+    let env = manifest
+        .map_or(&[][..], |manifest| acp_profiles::env(&manifest.id))
+        .iter()
+        .filter(|(key, _)| !config.env.contains_key(*key))
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
 

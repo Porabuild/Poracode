@@ -57,6 +57,14 @@ pub(super) fn sign_in_check(provider_id: &str) -> Option<SignInCheck> {
     }
 }
 
+/// Variables the ACP process needs, under whatever the thread sets itself.
+pub(super) fn env(manifest_id: &str) -> &'static [(&'static str, &'static str)] {
+    match manifest_id {
+        "gemini" => super::gemini_acp::ENV,
+        _ => &[],
+    }
+}
+
 pub(super) fn steering(provider_id: &str) -> Option<SteeringProfile> {
     match provider_id {
         "antigravity" => Some(super::antigravity_acp::STEERING),

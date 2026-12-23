@@ -2259,6 +2259,7 @@ mod acp_sessions;
 mod acp_terminals;
 mod acp_tool_calls;
 mod codex_app_server;
+mod gemini_env;
 mod muse_msp;
 mod pi_session;
 
