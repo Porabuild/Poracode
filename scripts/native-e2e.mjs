@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
-import { cpus, homedir, tmpdir } from "node:os";
+import { cpus, homedir, loadavg, tmpdir } from "node:os";
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import {
   chmod,
@@ -1024,11 +1024,15 @@ function readCpuTimes() {
 
 /**
  * Waits until at least a quarter of the CPU has been idle for two samples in a
- * row. A machine that never settles is reported, not failed: the journey's own
- * checks decide.
+ * row and the one-minute load is down to ten per core. A booting simulator has
+ * short idle gaps with hundreds of processes still queued on the disk. A
+ * machine that never settles is reported, not failed: the journey's own checks
+ * decide.
  */
 export async function waitForIdleCpu({
   read = readCpuTimes,
+  load = () => loadavg()[0],
+  maximumLoad = cpus().length * 10,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   write = (text) => process.stderr.write(text),
   sampleMs = 3_000,
@@ -1042,13 +1046,15 @@ export async function waitForIdleCpu({
     const total = current.total - previous.total;
     const idle = total > 0 ? (current.idle - previous.idle) / total : 0;
     previous = current;
-    quiet = idle >= 0.25 ? quiet + 1 : 0;
+    quiet = idle >= 0.25 && load() <= maximumLoad ? quiet + 1 : 0;
     if (quiet === 2) {
-      write(`native iOS machine settled after ${String((sample * sampleMs) / 1000)}s\n`);
+      write(
+        `native iOS machine settled after ${String((sample * sampleMs) / 1000)}s, load ${load().toFixed(1)}\n`,
+      );
       return true;
     }
   }
-  write("native iOS machine is still busy; continuing\n");
+  write(`native iOS machine is still busy, load ${load().toFixed(1)}; continuing\n`);
   return false;
 }
 

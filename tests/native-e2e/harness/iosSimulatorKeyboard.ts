@@ -47,6 +47,7 @@ const HANDSHAKE_LIMIT_BYTES = 64_000;
 const STDERR_TAIL_LENGTH = 2_000;
 const DEFAULT_READINESS_TIMEOUT_MS = 15_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
+const COMPANION_KILL_WAIT_MS = 10_000;
 
 class CompanionReadinessTimeout extends Error {
   constructor(stderr: string) {
@@ -98,7 +99,12 @@ function awaitHandshake(child: ChildProcess, socketPath: string, timeoutMs: numb
     };
     const timer = setTimeout(() => finish(new CompanionReadinessTimeout(stderr)), timeoutMs);
     const onError = () => finish(new Error("idb_companion failed to start."));
-    const onExit = () => finish(new Error("idb_companion exited before its handshake."));
+    const onExit = (code: number | null, signal: string | null) =>
+      finish(
+        new Error(
+          `idb_companion exited before its handshake (${String(signal ?? code)}). Output: ${stderr.trim() || "(none)"}`,
+        ),
+      );
     const onStderr = (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-STDERR_TAIL_LENGTH);
     };
@@ -199,7 +205,9 @@ export async function startIosSimulatorKeyboard(
     } catch (error) {
       let retry = false;
       try {
-        await lifetime.stop();
+        // A starved Mac needs more than the default second to reap the killed
+        // companion, and the retry cannot run until it is gone.
+        await lifetime.stop({ forceMs: COMPANION_KILL_WAIT_MS });
         retry =
           mayRetry && error instanceof CompanionReadinessTimeout && !options.cleanup.isShuttingDown;
         if (internalRoot && !retry) await rm(root, { recursive: true, force: true });

@@ -118,7 +118,7 @@ describe("iOS simulator keyboard readiness", () => {
     await vi.advanceTimersByTimeAsync(0);
     child.stderr?.emit("data", Buffer.from("waiting for simulator"));
     // Readiness deadline, then the SIGTERM grace and SIGKILL windows.
-    await vi.advanceTimersByTimeAsync(readinessTimeoutMs + 3_000);
+    await vi.advanceTimersByTimeAsync(readinessTimeoutMs + 12_000);
     expect(await result).toMatchObject({
       message: expect.stringMatching(
         /Startup: Error: idb_companion readiness timed out\..*waiting for simulator.*Cleanup: Error: Owned child exit and pipe closure remain unconfirmed\./s,
