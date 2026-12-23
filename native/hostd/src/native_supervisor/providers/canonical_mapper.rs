@@ -318,6 +318,27 @@ impl CanonicalTurnMapper {
         }
     }
 
+    /// A finished step shown inside the open tool row `parent`.
+    pub(super) fn emit_child_tool(&self, sink: &dyn ProviderEventSink, parent: &str, name: &str) {
+        let Some((parent_item_id, _)) = self.open_tools.get(parent) else {
+            return;
+        };
+        let item_id = format!("tool-{}", Uuid::new_v4());
+        sink.on_runtime_event(json!({
+            "type": "item.started",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "itemType": "tool_call",
+            "parentItemId": parent_item_id,
+            "payload": { "name": name, "kind": "other", "status": "success" },
+        }));
+        sink.on_runtime_event(json!({
+            "type": "item.completed",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+        }));
+    }
+
     pub(super) fn close_assistant(&mut self, sink: &dyn ProviderEventSink) {
         if let Some(item_id) = self.open_assistant_item_id.take() {
             sink.on_runtime_event(json!({

@@ -90,6 +90,8 @@ pub(super) struct SessionActivity {
     /// Set by a stopped turn: what the agent still says about it is dropped.
     pub(super) muted: bool,
     plan_calls: PlanModeCalls,
+    /// The provider's own reading of updates, for rows the shared mapping cannot fill.
+    pub(super) reader: Option<Box<dyn super::acp_profiles::UpdateReader>>,
     /// When the self-started turn counts as finished.
     pub(super) quiet_at: Option<Instant>,
 }
@@ -101,6 +103,7 @@ impl SessionActivity {
             replay_until: resumed.then(|| Instant::now() + REPLAY_TAIL),
             muted: false,
             plan_calls: PlanModeCalls::default(),
+            reader: None,
             quiet_at: None,
         }
     }
@@ -210,6 +213,13 @@ impl SessionActivity {
                 }
             }
             _ => {}
+        }
+        if self
+            .reader
+            .as_mut()
+            .is_some_and(|reader| reader.read(update, view.mapper, view.sink))
+        {
+            return;
         }
         map_acp_session_update(update, view.mapper, view.sink, view.terminals);
     }

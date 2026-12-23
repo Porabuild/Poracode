@@ -846,6 +846,7 @@ pub(super) fn open_acp_session(
         },
         config.resume_session_id.is_some(),
     );
+    activity.reader = manifest.and_then(|m| acp_profiles::update_reader(&m.id));
     activity.publish_controls(sink.as_ref(), acp_options.as_ref());
     let initial_model = config.model.clone();
     let initial_effort = config.reasoning_effort.clone();

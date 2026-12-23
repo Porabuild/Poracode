@@ -1,9 +1,13 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
+use poracode_supervisor::acp_client::SessionUpdate;
+
+use super::ProviderEventSink;
 use super::acp_config_options::FastBinding;
 use super::acp_errors::SignInCheck;
 use super::acp_modes::{ModeProfile, STANDARD};
 use super::acp_steering::SteeringProfile;
+use super::canonical_mapper::CanonicalTurnMapper;
 use super::mcp_delivery::McpAssumption;
 
 pub(super) fn mcp(provider_id: &str) -> McpAssumption {
@@ -62,6 +66,25 @@ pub(super) fn env(manifest_id: &str) -> &'static [(&'static str, &'static str)] 
     match manifest_id {
         "gemini" => super::gemini_acp::ENV,
         _ => &[],
+    }
+}
+
+/// A provider's reading of updates the shared mapping cannot show in full.
+pub(super) trait UpdateReader: Send {
+    /// Returns true when it has shown the update itself.
+    fn read(
+        &mut self,
+        update: &SessionUpdate,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) -> bool;
+}
+
+/// One per session, for providers that have a reading of their own.
+pub(super) fn update_reader(manifest_id: &str) -> Option<Box<dyn UpdateReader>> {
+    match manifest_id {
+        "commandcode" => Some(Box::new(super::commandcode_acp::SubAgentSteps::default())),
+        _ => None,
     }
 }
 
