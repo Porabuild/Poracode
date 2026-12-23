@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { pullRequestScope } from "./ci-change-scope.mjs";
-import { matchingPrRun, previousPrRun, requiresMergeQueue } from "./ci-pr-evidence.mjs";
+import { lastGreenMaster, matchingPrRun, previousPrRun } from "./ci-pr-evidence.mjs";
 
 const repository = "owner/repo";
 const repo = { full_name: repository };
@@ -119,34 +119,50 @@ void test("an unavailable GitHub API falls back to a fresh native run", async (t
   t.mock.method(globalThis, "fetch", async () => new Response("", { status: 403 }));
   t.mock.method(console, "warn", () => {});
   assert.equal(await previousPrRun(context, "fixture"), null);
-  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
 });
 
-void test("only the active all-green queue with both required Actions gates can defer checks", async (t) => {
-  const queue = { type: "merge_queue", parameters: { grouping_strategy: "ALLGREEN" } };
-  const checks = ["Native required gate", "Test"].map((name) => ({
-    context: name,
-    integration_id: 15368,
-  }));
-  const statuses = {
-    type: "required_status_checks",
-    parameters: { required_status_checks: checks },
+void test("a master run starts from the newest older green push, and from nothing when unsure", async (t) => {
+  const green = {
+    ...success,
+    event: "push",
+    head_branch: "master",
+    head_repository: repo,
+    head_sha: before,
+    run_number: 7,
   };
-  const rules = [statuses];
+  let runs = [];
   t.mock.method(globalThis, "fetch", async (url) => {
-    assert.equal(url, "https://api.github.com/repos/owner/repo/rules/branches/master");
-    return Response.json(rules);
+    assert.equal(
+      url,
+      "https://api.github.com/repos/owner/repo/actions/workflows/ci.yml/runs?branch=master&event=push&status=success&per_page=100",
+    );
+    return Response.json({ workflow_runs: runs });
   });
-  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
-  rules.push(queue);
-  assert.equal(await requiresMergeQueue(repository, "fixture"), true);
-  queue.parameters.grouping_strategy = "HEADGREEN";
-  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
-  queue.parameters.grouping_strategy = "ALLGREEN";
-  checks[0].integration_id = 1;
-  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
-  checks.shift();
-  assert.equal(await requiresMergeQueue(repository, "fixture"), false);
+  const find = (runNumber = "10") =>
+    lastGreenMaster({ repository, workflow: "ci", runNumber }, "fixture");
+  assert.equal(await find(), null);
+  runs = [
+    { ...green, run_number: 5, head_sha: tree },
+    green,
+    { ...green, run_number: 10, head_sha: after },
+    { ...green, run_number: 11, head_sha: after },
+  ];
+  assert.equal(await find(), before);
+  assert.equal(await find(""), null);
+  for (const change of [
+    { conclusion: "failure" },
+    { status: "in_progress" },
+    { event: "workflow_dispatch" },
+    { head_branch: "other" },
+    { head_repository: { full_name: "fork/repo" } },
+    { head_sha: "short" },
+  ]) {
+    runs = [{ ...green, ...change }];
+    assert.equal(await find(), null);
+  }
+  t.mock.method(globalThis, "fetch", async () => new Response("", { status: 403 }));
+  t.mock.method(console, "warn", () => {});
+  assert.equal(await find(), null);
 });
 
 void test("a successful PR preflight requires exact, successful merge-group evidence for reuse", async () => {
@@ -195,7 +211,7 @@ void test("a successful PR preflight requires exact, successful merge-group evid
   assert.equal(await matchingPrRun(context, request), null);
 });
 
-void test("queued PRs scope fast feedback while integration checks cover the combined tree", () => {
+void test("PRs scope fast feedback while integration runs cover the combined tree", () => {
   for (const path of ["src/renderer/App.tsx", "src/server/createHeadlessRemoteHost.ts"]) {
     assert.partialDeepStrictEqual(pullRequestScope([path], true), {
       core: true,
