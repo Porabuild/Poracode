@@ -63,7 +63,9 @@ Terminal launches compose a `TerminalProvider` per provider
 (`McpAssumption`), the native select behind the fast toggle (`fast_binding`),
 non-standard sign-in errors (`sign_in_check`) and tool calls in a shape of the
 agent's own (`tool_call_normalizer`, read by both transcript rows and approval
-cards) are registered in `providers/acp_profiles.rs`.
+cards) are registered in `providers/acp_profiles.rs`. A hook reports a goal
+change by setting `_meta.poracodeGoal` on the update; `goal_commands` marks
+agents whose goal is only visible in the `/goal` prompts.
 
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering

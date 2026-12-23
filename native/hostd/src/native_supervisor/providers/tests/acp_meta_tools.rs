@@ -1,0 +1,158 @@
+//! An agent's bookkeeping calls are shown as what they mean.
+
+use std::path::Path;
+
+use super::super::*;
+use crate::native_supervisor::ExecdClientConfig;
+
+#[derive(Default)]
+struct Sink(Mutex<Vec<Value>>);
+
+impl ProviderEventSink for Sink {
+    fn on_runtime_event(&self, event: Value) {
+        lock_unpoisoned(&self.0).push(event);
+    }
+}
+
+fn mapped(mapper: &mut CanonicalTurnMapper, updates: &[Value]) -> Vec<Value> {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("execd");
+    let project: &Path = dir.path();
+    let terminals = AcpTerminalRegistry::new(
+        Arc::new(execd),
+        project.to_string_lossy().into_owned(),
+        None,
+    );
+    let sink = Sink::default();
+    for payload in updates {
+        let tool_call_id = payload["toolCallId"].as_str().unwrap_or("").to_owned();
+        let update = SessionUpdate {
+            session_id: "session".to_owned(),
+            kind: match payload["sessionUpdate"].as_str() {
+                Some("tool_call") => SessionUpdateKind::ToolCall { tool_call_id },
+                Some("tool_call_update") => SessionUpdateKind::ToolCallUpdate { tool_call_id },
+                other => SessionUpdateKind::Other(other.unwrap_or("").to_owned()),
+            },
+            payload: payload.clone(),
+        };
+        map_acp_session_update(&update, mapper, &sink, &terminals);
+    }
+    lock_unpoisoned(&sink.0).clone()
+}
+
+#[test]
+fn a_todo_list_becomes_the_plan() {
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let todos = |status: &str| json!({"todos":[{"content":"Build", "status":status}]});
+    let events = mapped(
+        &mut mapper,
+        &[
+            json!({"sessionUpdate":"tool_call", "toolCallId":"a", "title":"todo_write",
+                "rawInput":todos("in_progress")}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a",
+                "rawInput":todos("in_progress")}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a",
+                "status":"completed", "rawInput":todos("completed")}),
+        ],
+    );
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|event| {
+            (
+                event["type"].as_str(),
+                event["payload"]["steps"][0]["status"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (Some("item.started"), Some("in_progress")),
+            (Some("item.updated"), Some("completed")),
+            (Some("item.completed"), None),
+        ]
+    );
+    assert!(events.iter().all(|event| event["itemType"] != "tool_call"));
+}
+
+#[test]
+fn topic_changes_are_dropped_and_a_completion_note_is_a_reply() {
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let events = mapped(
+        &mut mapper,
+        &[
+            json!({"sessionUpdate":"tool_call", "toolCallId":"a",
+                "title":"Update topic to: tests"}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a", "status":"completed"}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"b", "title":"task_complete",
+                "rawInput":{"summary":"All done."}}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"b", "status":"completed"}),
+        ],
+    );
+    let types: Vec<_> = events.iter().map(|event| event["type"].as_str()).collect();
+    assert_eq!(
+        types,
+        [
+            Some("item.started"),
+            Some("content.delta"),
+            Some("item.completed")
+        ]
+    );
+    assert_eq!(events[0]["itemType"], "assistant_message");
+    assert_eq!(events[1]["delta"], "All done.");
+}
+
+#[test]
+fn a_goal_keeps_one_card_until_it_ends() {
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let goal = |goal: Value| json!({"sessionUpdate":"goal", "_meta":{"poracodeGoal":goal}});
+    let events = mapped(
+        &mut mapper,
+        &[
+            goal(json!({"action":"set", "objective":"Ship it", "status":"active"})),
+            goal(json!({"action":"updated", "status":"complete"})),
+            goal(json!({"action":"updated", "objective":"Next", "status":"paused"})),
+        ],
+    );
+    let cards: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] != "item.completed")
+        .collect();
+    assert_eq!(cards[0]["type"], "item.started");
+    assert_eq!(cards[0]["payload"]["timeUsedSeconds"], 0);
+    assert_eq!(cards[1]["type"], "item.updated");
+    assert_eq!(cards[1]["itemId"], cards[0]["itemId"]);
+    assert_eq!(cards[1]["payload"]["objective"], "Ship it");
+    assert_eq!(cards[2]["type"], "item.started");
+}
+
+#[test]
+fn goal_commands_drive_the_goal_card() {
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let sink = Sink::default();
+    for prompt in [
+        "/goal pause",
+        "/goal set Ship it",
+        "/goal pause",
+        "/goal clear",
+        "hello",
+    ] {
+        acp_meta_tools::goal_command(prompt, &mut mapper, &sink);
+    }
+    let cards: Vec<_> = lock_unpoisoned(&sink.0)
+        .iter()
+        .filter(|event| event["type"] != "item.completed")
+        .map(|event| {
+            let payload = &event["payload"];
+            (
+                payload["action"].as_str().unwrap_or("").to_owned(),
+                payload["status"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    let expected = [("set", "active"), ("updated", "paused"), ("cleared", "")];
+    assert_eq!(
+        cards,
+        expected.map(|(action, status)| (action.to_owned(), status.to_owned()))
+    );
+}

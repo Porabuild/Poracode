@@ -59,8 +59,14 @@ pub(super) fn fast_binding(provider_id: &str) -> Option<FastBinding> {
 pub(super) fn tool_call_normalizer(provider_id: &str) -> Option<fn(&mut serde_json::Value)> {
     match provider_id {
         "kimi" => Some(super::kimi_acp::arguments_from_content),
+        "qoder" => Some(super::qoder_acp::goal_from_synthetic_edit),
         _ => None,
     }
+}
+
+/// Whether `/goal` prompts are the only record of the agent's goal.
+pub(super) fn goal_commands(provider_id: &str) -> bool {
+    provider_id == "qoder"
 }
 
 pub(super) fn sign_in_check(provider_id: &str) -> Option<SignInCheck> {

@@ -188,6 +188,12 @@ pub(super) fn map_acp_session_update(
     sink: &dyn ProviderEventSink,
     terminals: &AcpTerminalRegistry,
 ) {
+    if acp_meta_tools::goal_marker(&update.payload, mapper, sink) {
+        if let SessionUpdateKind::ToolCall { tool_call_id } = &update.kind {
+            mapper.acp_hidden_tools.insert(tool_call_id.clone());
+        }
+        return;
+    }
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
             if let ContentBlock::Text { text } = block {
@@ -207,7 +213,9 @@ pub(super) fn map_acp_session_update(
             {
                 mapper.acp_hidden_tools.insert(tool_call_id.clone());
             }
-            if mapper.acp_hidden_tools.contains(tool_call_id) {
+            if mapper.acp_hidden_tools.contains(tool_call_id)
+                || acp_meta_tools::tool_call(&update.payload, tool_call_id, mapper, sink)
+            {
                 return;
             }
             acp_tool_calls::map_tool_call(&update.payload, tool_call_id, mapper, sink, terminals);
@@ -752,6 +760,8 @@ pub(super) fn open_acp_session(
         })?;
     let sign_in_check =
         acp_profiles::sign_in_check(manifest.map_or(&config.provider_id, |m| &m.id));
+    let goal_commands =
+        acp_profiles::goal_commands(manifest.map_or(&config.provider_id, |m| &m.id));
     let requested_mcp: Vec<_> = config.mcp_servers.iter().chain(user_mcp.iter()).collect();
     let advertised = &init.agent_capabilities.mcp_capabilities;
     let (opened, sent_mcp) = mcp_delivery::open_with_servers(
@@ -953,6 +963,13 @@ pub(super) fn open_acp_session(
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "completed");
                         }
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        if goal_commands {
+                            acp_meta_tools::goal_command(
+                                &prompt,
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                            );
+                        }
                         let model = turn_config
                             .as_deref()
                             .and_then(|value| value.get("model"))

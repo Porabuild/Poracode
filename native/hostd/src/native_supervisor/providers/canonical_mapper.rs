@@ -29,6 +29,9 @@ pub(super) struct CanonicalTurnMapper {
     pub(super) acp_hidden_tools: HashSet<String>,
     /// Read by approval cards for the same calls.
     pub(super) acp_call_args: acp_permissions::ReportedArgs,
+    /// Steps last shown for each running todo-list call.
+    pub(super) acp_todo_calls: HashMap<String, Vec<Value>>,
+    pub(super) acp_goal: acp_meta_tools::AcpGoal,
     pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
     pub(super) codex_items: CodexItemState,
 }
@@ -49,6 +52,8 @@ impl CanonicalTurnMapper {
             acp_tools: HashMap::new(),
             acp_hidden_tools: HashSet::new(),
             acp_call_args: Default::default(),
+            acp_todo_calls: HashMap::new(),
+            acp_goal: Default::default(),
             codex_typed_items: HashMap::new(),
             codex_items: CodexItemState::default(),
         }
@@ -401,6 +406,7 @@ impl CanonicalTurnMapper {
     pub(super) fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
         self.acp_tool_terminals.clear();
         self.acp_hidden_tools.clear();
+        self.acp_todo_calls.clear();
         self.acp_tools.clear();
         lock_unpoisoned(&self.acp_call_args).clear();
         self.close_assistant(sink);
