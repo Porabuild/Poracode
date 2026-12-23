@@ -48,8 +48,10 @@ pub struct SidecarWslLocation {
 /// How long a running sidecar with no sessions may stay resident by default.
 pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 60_000;
 
-/// How many sessions one sidecar process serves by default.
-pub const DEFAULT_MAX_CONCURRENT_SESSIONS: usize = 8;
+/// How many sessions one sidecar process serves by default. Every open chat
+/// thread holds one, idle or not, so this only guards against a runaway and
+/// sits far above realistic use.
+pub const DEFAULT_MAX_CONCURRENT_SESSIONS: usize = 256;
 
 /// Residency limits for the on-demand Node sidecar.
 ///
@@ -837,6 +839,16 @@ mod tests {
             profile_env: None,
             context_size: None,
             agent_settings: None,
+        }
+    }
+
+    #[test]
+    fn the_default_policy_leaves_room_for_many_chat_threads() {
+        let mut lifecycle = SidecarLifecycle::new(SidecarPolicy::default());
+        lifecycle.begin_start().expect("start");
+        lifecycle.mark_ready(0).expect("ready");
+        for _ in 0..64 {
+            lifecycle.begin_session().expect("session");
         }
     }
 

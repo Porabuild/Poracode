@@ -39,7 +39,7 @@ import { runtimeEventLines } from "./runtimeEventFrames";
 export const SIDECAR_PROTOCOL_VERSION = 6;
 
 /** Default sessions one sidecar process may serve at once. */
-export const DEFAULT_MAX_CONCURRENT_SESSIONS = 8;
+export const DEFAULT_MAX_CONCURRENT_SESSIONS = 256;
 
 /** Default idle timeout the host lifecycle enforces (see {@link SidecarPolicy}). */
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;

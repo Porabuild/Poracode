@@ -801,6 +801,25 @@ describe("createProductionSidecarDriver", () => {
     await driver.shutdown?.();
   });
 
+  it("keeps many chat sessions open by default", async () => {
+    claudeCreateStructuredSession.mockImplementation(async () => makeFakeHandle().handle);
+    const driver = createProductionSidecarDriver();
+    for (let index = 0; index < 64; index++) {
+      await expect(
+        Promise.resolve(
+          driver.startSession({
+            type: "start_session",
+            sessionId: `s-${index}`,
+            threadId: `t-${index}`,
+            providerId: "claude",
+            cwd: "/tmp/project",
+          }),
+        ),
+      ).resolves.toBeUndefined();
+    }
+    await driver.shutdown?.();
+  });
+
   it("enforces the concurrent session limit and cleans up failed starts", async () => {
     const failing = makeFakeHandle({
       activate: vi.fn<NonNullable<StructuredSessionHandle["activate"]>>(async () => {
