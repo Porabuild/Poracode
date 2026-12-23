@@ -358,6 +358,7 @@ export function createProductionSidecarDriver(
           presentationMode: "gui",
           ...(request.profileEnv !== undefined ? { env: { ...request.profileEnv } } : {}),
           ...(request.mcpServers?.length ? { mcpServers: request.mcpServers } : {}),
+          ...(request.agentSettings ? { agentSettings: request.agentSettings } : {}),
           ...(sessionRef ? { sessionRef } : {}),
         });
         session.handle = handle;

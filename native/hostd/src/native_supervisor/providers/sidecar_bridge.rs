@@ -638,6 +638,7 @@ pub(super) fn open_sidecar_session(
         config.sidecar_profile_env.as_ref(),
         config.extra["config"]["contextSize"].as_str(),
         wsl_location.as_ref(),
+        Some(&config.extra["agentSettings"]).filter(|settings| settings.is_object()),
         bridge.clone(),
     )?;
 

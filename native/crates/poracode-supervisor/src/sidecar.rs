@@ -29,10 +29,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Version of the request/event contract in this module; keep equal to the
-/// TypeScript `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text,
-/// tool, request and warning events with `runtime_event` carrying any canonical
-/// `RuntimeEvent`, so neither side can read the other's version 4 stream.
-pub const SIDECAR_PROTOCOL_VERSION: u32 = 5;
+/// TypeScript `SIDECAR_PROTOCOL_VERSION`. Version 6 adds the provider's saved
+/// agent settings to `start_session`; a version 5 sidecar would start the
+/// session with defaults instead.
+pub const SIDECAR_PROTOCOL_VERSION: u32 = 6;
 
 /// A validated WSL location for a provider launched inside a distribution.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -134,6 +134,9 @@ pub enum SidecarRequest {
         /// Provider context size override for this session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_size: Option<String>,
+        /// The provider's saved settings as they apply to this machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_settings: Option<Value>,
     },
     /// Send a user prompt to an existing session.
     SendPrompt {
@@ -820,6 +823,7 @@ mod tests {
             mcp_servers: Vec::new(),
             profile_env: None,
             context_size: None,
+            agent_settings: None,
         }
     }
 

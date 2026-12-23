@@ -22,6 +22,44 @@ pub(super) struct AgentInstanceLaunch {
     pub(super) profile: ProfileSettings,
 }
 
+/// `agentSettings[kind]` with this machine's overrides on top, like
+/// `effectiveAgentSettings`. Model-training consent is one choice per host.
+pub(super) fn effective_agent_settings(
+    settings: &Value,
+    kind: &str,
+    distro: Option<&str>,
+) -> Value {
+    let machine = distro.map_or_else(
+        || "local".to_owned(),
+        |distro| format!("local/wsl:{distro}"),
+    );
+    let mut values = settings["agentSettings"][kind]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if let Some(overrides) =
+        settings["machineSettings"][&machine]["agentSettings"][kind].as_object()
+    {
+        values.extend(
+            overrides
+                .iter()
+                .filter(|(key, _)| *key != "allowModelTraining")
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+    }
+    Value::Object(values)
+}
+
+/// Saved secrets reach a provider through its environment, never its settings.
+pub(super) fn without_secrets(mut settings: Value) -> Value {
+    if let Some(values) = settings.as_object_mut() {
+        for (_, key) in super::super::providers::account_support::SENSITIVE_AGENT_SETTINGS {
+            values.remove(key);
+        }
+    }
+    settings
+}
+
 impl ThreadSessionService {
     /// The API key saved in settings for the SDK runtime, as the environment
     /// that carries it to the sidecar. A WSL sidecar accepts no host

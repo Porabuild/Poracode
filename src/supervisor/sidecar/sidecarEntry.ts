@@ -15,6 +15,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { z } from "zod";
 import type { PromptSegment, RuntimeEvent } from "@/shared/contracts";
 import { threadConfigSchema, type ThreadConfig } from "@/shared/contracts/config";
 import { promptSegmentSchema } from "@/shared/contracts/thread";
@@ -32,8 +33,9 @@ import { runtimeEventLines } from "./runtimeEventFrames";
  * Rust `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text, tool,
  * request and warning events with `runtime_event` carrying any canonical
  * `RuntimeEvent`, so neither side can read the other's version 4 stream.
+ * Version 6 adds `start_session.agentSettings`.
  */
-export const SIDECAR_PROTOCOL_VERSION = 5;
+export const SIDECAR_PROTOCOL_VERSION = 6;
 
 /** Default sessions one sidecar process may serve at once. */
 export const DEFAULT_MAX_CONCURRENT_SESSIONS = 8;
@@ -92,6 +94,8 @@ export interface SidecarStartSessionRequest {
   readonly resumeSessionId?: string;
   readonly profileEnv?: Readonly<Record<string, string>>;
   readonly mcpServers?: readonly McpServer[];
+  /** The provider's saved settings as they apply to this machine. */
+  readonly agentSettings?: Record<string, boolean | string>;
 }
 
 /** Send a user prompt to an existing session. */
@@ -470,6 +474,10 @@ export function isScopedWslMcpServer(server: McpServer, relayPath: string | unde
   );
 }
 
+const sidecarAgentSettingsSchema = z
+  .record(z.string(), z.union([z.boolean(), z.string()]))
+  .optional();
+
 function requiredString(frame: FrameRecord, key: string): string | undefined {
   const value = frame[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -741,6 +749,11 @@ export async function runSidecarLoop(
       );
       return;
     }
+    const agentSettings = sidecarAgentSettingsSchema.safeParse(frame.agentSettings);
+    if (!agentSettings.success) {
+      failInvalidFrame(frame, "start_session agent settings are invalid");
+      return;
+    }
     if (sessions.has(sessionId) || endingSessions.has(sessionId)) {
       emitError({
         sessionId,
@@ -772,6 +785,7 @@ export async function runSidecarLoop(
       ...(resumeSessionId.value !== undefined ? { resumeSessionId: resumeSessionId.value } : {}),
       ...(profileEnv !== undefined ? { profileEnv: profileEnv as Record<string, string> } : {}),
       ...(mcpServers.length > 0 ? { mcpServers } : {}),
+      ...(agentSettings.data ? { agentSettings: agentSettings.data } : {}),
     };
     const session: LiveSession = {
       sessionId,

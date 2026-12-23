@@ -204,6 +204,54 @@ fn claude_profile_reaches_only_its_own_sidecar_session() {
 }
 
 #[test]
+fn chat_sessions_get_their_own_agent_settings_for_this_machine() {
+    let h = Harness::new(vec![]);
+    let root = h._dir.path();
+    std::fs::write(
+        root.join("settings.json"),
+        json!({
+            "agentInstances":{"work":{"driver":"claude","config":{"configDir":root.join("account")}}},
+            "agentSettings":{
+                "claude":{"chromeIntegration":false,"scrollSpeed":"3"},
+                "claude:work":{"noFlicker":false},
+                "cursor":{"sdkApiKey":"saved-key"},
+            },
+            "machineSettings":{"local":{"agentSettings":{"claude":{"scrollSpeed":"9"}}}},
+        })
+        .to_string(),
+    )
+    .expect("settings");
+    let settings = crate::settings_authority::SettingsAuthority::open(root).expect("settings");
+    let service = ThreadSessionService::with_backend_and_settings(
+        root.to_path_buf(),
+        Arc::clone(&h.db),
+        Some(Arc::new(settings)),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+        Arc::new(HookCoordinator::new()),
+        Arc::clone(&h.backend) as Arc<dyn ProviderBackend>,
+    );
+    for (thread, kind) in [
+        ("base", "claude"),
+        ("profile", "claude:work"),
+        ("sdk", "cursor"),
+    ] {
+        service
+            .dispatch("startThread", &gui_start_payload(thread, kind, "hello"))
+            .expect("start");
+    }
+    let opened = h.backend.opened_configs();
+    let settings = |index: usize| opened[index].extra["agentSettings"].clone();
+    assert_eq!(
+        settings(0),
+        json!({"chromeIntegration":false,"scrollSpeed":"9"})
+    );
+    assert_eq!(settings(1), json!({"noFlicker":false}));
+    assert_eq!(settings(2), json!({}));
+}
+
+#[test]
 fn saved_secrets_are_opened_before_launch_and_never_passed_on_sealed() {
     let h = Harness::new(vec![]);
     let root = h._dir.path();

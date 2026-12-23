@@ -335,6 +335,7 @@ impl SidecarManager {
             None,
             None,
             None,
+            None,
             sink,
         )
     }
@@ -353,6 +354,7 @@ impl SidecarManager {
         profile_env: Option<&BTreeMap<String, String>>,
         context_size: Option<&str>,
         wsl_location: Option<&SidecarWslLocation>,
+        agent_settings: Option<&Value>,
         sink: Arc<dyn SidecarSessionSink>,
     ) -> Result<(), String> {
         if session_id.trim().is_empty() {
@@ -411,6 +413,7 @@ impl SidecarManager {
             mcp_servers: mcp_servers.to_vec(),
             profile_env: profile_env.cloned(),
             context_size: context_size.map(str::to_owned),
+            agent_settings: agent_settings.cloned(),
         };
         if let Err(err) = send_request(&self.inner.stdin, &request) {
             self.rollback_failed_start(session_id);
@@ -1499,7 +1502,7 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "{log}"
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{{"type":"hello","protocolVersion":5,"sidecarVersion":"test-1.0"}}'
+      printf '%s\n' '{{"type":"hello","protocolVersion":6,"sidecarVersion":"test-1.0"}}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -1559,7 +1562,7 @@ process.stdin.resume();"#,
             )
             .expect_err("older sidecar");
         assert!(
-            error.contains("sidecar protocol version mismatch: expected 5, got 4"),
+            error.contains("sidecar protocol version mismatch: expected 6, got 4"),
             "{error}"
         );
         assert_eq!(manager.active_session_count(), 0);
@@ -1628,6 +1631,7 @@ process.stdin.resume();"#,
                         None,
                         &[],
                         Some(&env),
+                        None,
                         None,
                         None,
                         RecordingSink::new(),
@@ -1849,6 +1853,7 @@ process.stdin.resume();"#,
                 Some(&env),
                 Some("large"),
                 None,
+                Some(&serde_json::json!({"chromeIntegration": false})),
                 RecordingSink::new(),
             )
             .expect("start profile session");
@@ -1876,6 +1881,7 @@ process.stdin.resume();"#,
             .expect("start frame");
         assert_eq!(start["profileEnv"]["PROFILE_KEY"], "fixture-value");
         assert_eq!(start["contextSize"], "large");
+        assert_eq!(start["agentSettings"]["chromeIntegration"], false);
         let prompt = requests
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).expect("request JSON"))

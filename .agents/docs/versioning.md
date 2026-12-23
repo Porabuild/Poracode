@@ -887,7 +887,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: Staged WSL helper copy
   - Old artifacts: A stale staged copy must fail the handshake.
 - **Node sidecar**
-  - Version constant: `src/supervisor/sidecar/sidecarEntry.ts` and `native/crates/poracode-supervisor/src/sidecar.rs` `SIDECAR_PROTOCOL_VERSION` (5)
+  - Version constant: `src/supervisor/sidecar/sidecarEntry.ts` and `native/crates/poracode-supervisor/src/sidecar.rs` `SIDECAR_PROTOCOL_VERSION` (6)
   - Mirrored copies / consumers: `native/hostd/src/native_supervisor/sidecar_host.rs`, `sidecarEntry.cjs`
   - Old artifacts: Exact-match handshake; the host and the bundled sidecar ship together.
 - **MCP launch helpers**

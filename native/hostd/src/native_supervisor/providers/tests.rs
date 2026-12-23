@@ -2990,7 +2990,7 @@ set -eu
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{"type":"hello","protocolVersion":5,"sidecarVersion":"test"}'
+      printf '%s\n' '{"type":"hello","protocolVersion":6,"sidecarVersion":"test"}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')

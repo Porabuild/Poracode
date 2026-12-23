@@ -390,6 +390,29 @@ describe("createProductionSidecarDriver", () => {
     await driver.shutdown?.();
   });
 
+  it("starts the provider with the host's saved agent settings", async () => {
+    const fake = makeFakeHandle();
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      agentSettings: { chromeIntegration: false, scrollSpeed: "3" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    expect(claudeCreateStructuredSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentSettings: { chromeIntegration: false, scrollSpeed: "3" },
+      }),
+    );
+    harness.close();
+    await harness.loop;
+  });
+
   it("releases only the ended session and reuses its capacity", async () => {
     const first = makeFakeHandle();
     const second = makeFakeHandle();

@@ -390,11 +390,12 @@ impl ThreadSessionService {
                 mcp.relay_into_wsl(&target.distro, &target.cwd, &agent_kind);
             }
         }
-        let agent_settings = launch_plan
-            .as_ref()
-            .ok()
-            .and_then(|plan| settings["agentSettings"].get(&plan.provider_id).cloned())
-            .unwrap_or(Value::Null);
+        let agent_settings = super::launch_profile::effective_agent_settings(
+            &settings,
+            &agent_kind,
+            super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
+                .as_deref(),
+        );
         let deepseek_settings = if launch_plan
             .as_ref()
             .is_ok_and(|plan| plan.provider_id == "deepseek")
@@ -801,8 +802,8 @@ impl ThreadSessionService {
         if provider_id == "deepseek" {
             extra["deepseekSettings"] = deepseek_settings;
         }
-        extra["agentSettings"] = agent_settings;
         extra["localClaude"] = json!(local_claude);
+        extra["agentSettings"] = super::launch_profile::without_secrets(agent_settings);
         if let Some(profile) = local_profile {
             extra["codexLocalProfile"] = profile;
         }

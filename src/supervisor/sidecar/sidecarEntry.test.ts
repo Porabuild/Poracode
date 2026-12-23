@@ -906,7 +906,9 @@ describe("runSidecarLoop", () => {
   it("refuses a host that still speaks the narrowed version 4 events", async () => {
     const { driver } = createDriver();
     const harness = createHarness(driver, { policy: TEST_POLICY });
-    await expect(harness.nextEvent()).resolves.toMatchObject({ protocolVersion: 5 });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      protocolVersion: SIDECAR_PROTOCOL_VERSION,
+    });
     harness.send({ type: "hello", protocolVersion: 4, clientVersion: "older-host" });
     await expect(harness.nextEvent()).resolves.toMatchObject({
       type: "error",
