@@ -138,3 +138,67 @@ fn step_line(update: &Value) -> Option<(&str, &str)> {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
     (named && input.ends_with(')')).then_some((line, tool))
 }
+
+/// Command Code asks one question at a time as a permission request whose
+/// choices are plain strings in `rawInput`. Name it as a question, keeping the
+/// option ids so the answer returns to the same choice.
+pub(super) fn question_from_input(request: &mut Value) {
+    let options = request["options"].as_array().map_or(0, Vec::len);
+    let ids_match = request["options"].as_array().is_some_and(|all| {
+        all.iter()
+            .enumerate()
+            .all(|(index, option)| option["optionId"] == format!("option_{index}").as_str())
+    });
+    let call = &request["toolCall"];
+    let input = &call["rawInput"];
+    let labels = input["options"]
+        .as_array()
+        .filter(|labels| labels.len() == options && labels.iter().all(Value::is_string));
+    let Some(question) = input["question"]
+        .as_str()
+        .filter(|question| !question.trim().is_empty())
+    else {
+        return;
+    };
+    if call["kind"] != "other" || labels.is_none() || !ids_match {
+        return;
+    }
+    let text = call["title"]
+        .as_str()
+        .filter(|title| !title.is_empty())
+        .unwrap_or(question)
+        .to_owned();
+    request["toolCall"]["title"] = json!("AskUserQuestion");
+    request["toolCall"]["content"] =
+        json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_in_the_arguments_becomes_a_question() {
+        let request = json!({
+            "toolCall": { "kind": "other", "title": "Which one?",
+                "rawInput": { "question": "Which one?", "options": ["A", "B"] } },
+            "options": [
+                { "optionId": "option_0", "name": "A" },
+                { "optionId": "option_1", "name": "B" }
+            ]
+        });
+        let mut normalized = request.clone();
+        question_from_input(&mut normalized);
+        assert_eq!(normalized["toolCall"]["title"], "AskUserQuestion");
+        assert_eq!(
+            normalized["toolCall"]["content"][0]["content"]["text"],
+            "Which one?"
+        );
+        // Anything else is still an approval.
+        let mut approval = request.clone();
+        approval["options"][0]["optionId"] = json!("allow");
+        let before = approval.clone();
+        question_from_input(&mut approval);
+        assert_eq!(approval, before);
+    }
+}

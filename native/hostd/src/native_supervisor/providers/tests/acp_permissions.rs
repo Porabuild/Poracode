@@ -55,6 +55,7 @@ impl Session {
             auto_approve: false,
             agent_dirs: &[],
             call_args: Arc::clone(&mapper.acp_call_args),
+            normalize_request: None,
             normalize_call: acp_profiles::tool_call_normalizer(provider),
         };
         Self {

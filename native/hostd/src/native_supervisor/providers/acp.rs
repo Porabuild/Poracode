@@ -10,6 +10,7 @@ pub(super) struct HostAcpHandler {
     /// Home-relative folders the provider keeps its own state in.
     pub(super) agent_dirs: &'static [&'static str],
     pub(super) call_args: acp_permissions::ReportedArgs,
+    pub(super) normalize_request: Option<fn(&mut Value)>,
     pub(super) normalize_call: Option<fn(&mut Value)>,
 }
 
@@ -24,7 +25,10 @@ impl HostAcpHandler {
 }
 
 impl AcpClientHandler for HostAcpHandler {
-    fn request_permission(&mut self, params: Value) -> Result<Value, RpcError> {
+    fn request_permission(&mut self, mut params: Value) -> Result<Value, RpcError> {
+        if let Some(normalize) = self.normalize_request {
+            normalize(&mut params);
+        }
         // A question stays with the user whatever the approval posture.
         let questions = acp_questions::permission_questions(&params);
         if !questions.is_empty() {
@@ -39,7 +43,6 @@ impl AcpClientHandler for HostAcpHandler {
         {
             return Ok(json!({ "outcome": { "outcome": "selected", "optionId": option_id } }));
         }
-        let mut params = params;
         let reported = params["toolCall"]["toolCallId"]
             .as_str()
             .and_then(|id| lock_unpoisoned(&self.call_args).get(id).cloned());
@@ -735,6 +738,9 @@ pub(super) fn open_acp_session(
         terminals: Arc::clone(&terminals),
         auto_approve: false,
         call_args: Arc::default(),
+        normalize_request: acp_profiles::permission_normalizer(
+            manifest.map_or(&config.provider_id, |m| &m.id),
+        ),
         normalize_call: acp_profiles::tool_call_normalizer(
             manifest.map_or(&config.provider_id, |m| &m.id),
         ),

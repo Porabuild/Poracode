@@ -64,6 +64,15 @@ pub(super) fn tool_call_normalizer(provider_id: &str) -> Option<fn(&mut serde_js
     }
 }
 
+/// Rewrites a whole permission request from the provider's shape, before it is
+/// read as a question or an approval.
+pub(super) fn permission_normalizer(provider_id: &str) -> Option<fn(&mut serde_json::Value)> {
+    match provider_id {
+        "commandcode" => Some(super::commandcode_acp::question_from_input),
+        _ => None,
+    }
+}
+
 /// Readies the project folder before the agent starts in it.
 pub(super) fn prepare_workspace(provider_id: &str) -> Option<fn(&super::ProviderSessionConfig)> {
     match provider_id {

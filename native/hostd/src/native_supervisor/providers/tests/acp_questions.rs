@@ -57,6 +57,7 @@ impl Asking {
             auto_approve: true,
             agent_dirs: &[],
             call_args: Default::default(),
+            normalize_request: None,
             normalize_call: None,
         };
         Self {
