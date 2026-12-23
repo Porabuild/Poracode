@@ -160,6 +160,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(thread_runtime::specs());
     tools.extend(thread_launch::specs());
     tools.extend(thread_lifecycle::specs());
+    tools.extend(handoff::specs());
     tools.extend(catalog_order::specs());
     tools.extend(git::specs());
     tools.extend(git_remote::specs());

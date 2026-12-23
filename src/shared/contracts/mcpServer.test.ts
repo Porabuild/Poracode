@@ -58,6 +58,7 @@ const rustAppControlsSource = [
   "experiments",
   "threads",
   "thread_launch",
+  "handoff",
   "thread_lifecycle",
   "thread_runtime",
   "projects",

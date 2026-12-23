@@ -125,9 +125,16 @@ If `changesTransferred` is false, inspect the checkout and git stash before
 working there. If reopening is unconfirmed, inspect `get_thread` before
 reopening again.
 
-Continue in another provider, Move to another machine and installing CLI
-hooks are done in the app. There is no tool
-for them.
+Use `handoff_thread` for Continue in another provider. Pass the target
+provider, presentation and composer `config`. Choose `intent: "fork"` to
+keep the source open or `intent: "switch"` to continue it. A Chat-to-Chat
+switch keeps the same thread. A switch involving Terminal opens a replacement
+and marks the source done after the new launch and source exit are confirmed.
+The host chooses transcript access or transfers context using the app's
+handoff rules. If context preparation fails, ask before continuing with
+`withoutContext: true`. Reuse the same `operationKey` after a lost response.
+
+Move to another machine is done in the app. There is no tool for it, and CLI hooks are installed in the app.
 
 Use `reorder_project` and `reorder_thread` for the sidebar's manual order.
 Pass the row to move, the reference row and where to place it, `before` or

@@ -182,6 +182,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.thread_lifecycle_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.handoff_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.catalog_order_tool(name, args) {
             return result;
         }

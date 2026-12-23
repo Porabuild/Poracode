@@ -33,6 +33,7 @@ mod desktop;
 mod git;
 mod git_remote;
 mod git_text;
+mod handoff;
 mod host;
 mod mcp_servers;
 mod memory;

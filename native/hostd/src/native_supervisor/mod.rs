@@ -119,6 +119,7 @@ fn remove_host_only_env(
 /// Embedded native Rust supervisor runtime hosted inside `poracode-hostd`.
 pub struct NativeSupervisor {
     db: Arc<EmbeddedDb>,
+    attachments_dir: PathBuf,
     execd: Arc<ExecdClient>,
     sidecar: Arc<SidecarManager>,
     executor: Arc<ProviderExecutor>,
@@ -325,6 +326,7 @@ impl NativeSupervisor {
         let generation_db = Arc::clone(&db);
         let generation_settings = settings.clone();
         let generation_events = Arc::clone(&events);
+        let attachments_dir = base_dir.join("attachments");
         let sessions_service = Arc::new(ThreadSessionService::with_settings(
             base_dir.clone(),
             db,
@@ -368,6 +370,7 @@ impl NativeSupervisor {
 
         Self {
             db: Arc::clone(&generation_db),
+            attachments_dir,
             execd,
             sidecar,
             executor,
@@ -387,6 +390,11 @@ impl NativeSupervisor {
             dispatcher,
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Where this host keeps each chat's attachments.
+    pub(crate) fn attachments_dir(&self) -> &std::path::Path {
+        &self.attachments_dir
     }
 
     /// Register the loopback app-controls ingress for session-scoped grants.

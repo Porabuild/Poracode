@@ -60,7 +60,7 @@ What the Rust host does not offer is listed under
 | Fork or delete a conversation                                 | `fork_thread`, `delete_thread`                         | Durable thread commands used by interactive clients                                                                                 |
 | Remove a checkout and its linked conversations                | `delete_worktree_group`                                | Complete group membership check, thread custody, cleanup scripts, and Git worktree removal                                          |
 | Move a thread into a new worktree                             | `move_thread_to_worktree`                              | Confirmed retirement, Git checkout and optional change transfer, catalog assignment, and host reopen                                |
-| Continue in another provider                                  | `handoff_thread` (not offered)                         | Shared handoff strategy and context formatting, host provider switch and replacement launch                                         |
+| Continue in another provider                                  | `handoff_thread`                                       | Shared handoff strategy and context formatting, host provider switch and replacement launch                                         |
 | Move a thread to another machine                              | `thread_transfer` (not offered)                        | Existing paired desktop client selects and streams to the destination. The source host confirms archive after commit                |
 | Reorder projects, threads and thread blocks                   | `reorder_project`, `reorder_thread`                    | Relative catalog transactions and bounded membership publication                                                                    |
 | Unload a runtime                                              | `stop_thread`                                          | Supervisor close. Pane dismissal is owned by the interactive client                                                                 |
@@ -97,6 +97,11 @@ crown selection under the store-wide revision check. Stats use the stored
 candidate checkout and base commit. Judge cancellation uses the existing
 supervisor procedure. Launch, judge, merge, publication, and cleanup are done in
 the desktop app.
+
+`handoff_thread` chooses between transcript access and attached context, then
+switches the thread in place or starts a fork or replacement. A chat history is
+sized to the target's context window; inline context, used when the attachment
+cannot be written, is capped at 50,000 characters.
 
 `list_local_ports`, `open_local_port`, and `close_local_port` use the owning
 desktop's Ports panel service. Close retains exact process identity validation.
@@ -183,7 +188,6 @@ rewording or porting the tools is open.
   `screenshot_device`: the host has no agent-owned device lease.
 - `open_thread`, `notify_user`: no route from the host to the desktop window.
 - `thread_transfer`: needs the desktop client's paired connections.
-- `handoff_thread`: the handoff strategy and context formatting are not ported.
 
 Registered with less than the app does:
 
