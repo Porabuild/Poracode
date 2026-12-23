@@ -19,7 +19,7 @@ const MCP_RELAY_PATH =
 const GIT_HELPER_PATH =
   /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcher(?:Client|Filters|Worker)?)\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
 const HOST_SERVICES_PATH =
-  /^(?:native\/(?:hostdb-writer|hostd|usage-scanner)\/|src\/shared\/host\/db\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd|usage-scanner)|generate-hostdb-usage-pricing|rust-idle-qualify)|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/(?:hostdb-writer|hostd|usage-scanner)\/|native\/mcp-relay\/(?:Cargo\.toml$|src\/(?!main\.rs$))|src\/shared\/host\/db\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd|usage-scanner)|generate-hostdb-usage-pricing|rust-idle-qualify)|\.github\/workflows\/ci\.yml$)/u;
 // Pure renderer utilities housed under `src/shared/` solely because shared
 // contract/dedup files reference their TypeScript types (`import type`). They
 // never enter server bundles, hostd, or remote-v3 contracts at runtime; the
@@ -348,7 +348,7 @@ function runnerMatrices(changed, preflight = false) {
     gitHelperRunners: helperRunners(changed, "git-helper", preflight),
     hostServicesRunners: helperRunners(
       changed,
-      ["hostdb-writer", "hostd", "usage-scanner"],
+      ["hostdb-writer", "hostd", "mcp-relay", "usage-scanner"],
       preflight,
     ),
   };
