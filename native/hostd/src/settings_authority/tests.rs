@@ -856,6 +856,90 @@ fn a_whole_save_cannot_change_managed_settings() {
     }
 }
 
+#[test]
+fn a_patch_from_a_view_without_secrets_keeps_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let saved = json!({
+        "agentSettings": {
+            "grok": {"sdkApiKey": "lc-safe:v1:fake-global", "transport": "sdk"},
+            "grok-sdk": {"sdkApiKey": "lc-safe:v1:fake-sdk"}
+        },
+        "machineSettings": {
+            "pc": {"agentSettings": {"grok": {"sdkApiKey": "lc-safe:v1:fake-pc"}}}
+        },
+    });
+    fs::write(dir.path().join("settings.json"), saved.to_string()).expect("settings");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+
+    // A client replaces both maps with its own copy, which holds no secrets
+    // and leaves out an agent that only had one.
+    let (after, _) = write_compat_settings_patch(
+        Some(&auth),
+        None,
+        &EventBus::new(),
+        &json!({
+            "agentSettings": {"grok": {"transport": "cli"}},
+            "machineSettings": {},
+        }),
+        None,
+        false,
+        true,
+    )
+    .expect("remote patch");
+    assert_eq!(
+        after["agentSettings"],
+        json!({
+            "grok": {"transport": "cli", "sdkApiKey": "lc-safe:v1:fake-global"},
+            "grok-sdk": {"sdkApiKey": "lc-safe:v1:fake-sdk"}
+        })
+    );
+    assert_eq!(
+        after["machineSettings"]["pc"]["agentSettings"]["grok"]["sdkApiKey"],
+        "lc-safe:v1:fake-pc"
+    );
+
+    // Values that cannot carry the saved secrets are refused.
+    for patch in [
+        json!({"agentSettings": null}),
+        json!({"agentSettings": {"grok": null}}),
+        json!({"machineSettings": {"pc": null}}),
+        json!({"machineSettings": {"pc": {"agentSettings": []}}}),
+    ] {
+        let error = auth
+            .patch(
+                patch.as_object().cloned().expect("object"),
+                None,
+                SettingsWriteOptions::user_ui(),
+            )
+            .expect_err("malformed agent settings");
+        assert_eq!(error.http_status(), 400, "{patch}");
+    }
+
+    // The secret writer can still clear a key, and a later patch cannot set one.
+    auth.update_subject(
+        SettingsSubject::AgentSetting {
+            agent_kind: "grok".to_owned(),
+            key: "sdkApiKey".to_owned(),
+        },
+        None,
+        None,
+        false,
+    )
+    .expect("clear");
+    let after = auth
+        .patch(
+            json!({"agentSettings": {"grok": {"sdkApiKey": "fake-plain"}}})
+                .as_object()
+                .cloned()
+                .expect("object"),
+            None,
+            SettingsWriteOptions::user_ui(),
+        )
+        .expect("patch")
+        .settings;
+    assert_eq!(after["agentSettings"]["grok"], json!({}));
+}
+
 /// The app compares the list it shows with the saved one before an edit, so the
 /// two must agree while there is nothing saved.
 #[test]

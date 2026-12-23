@@ -915,10 +915,13 @@ impl SettingsAuthority {
             }
         }
 
+        check_agent_settings_shape(&patch)?;
         let mut next_raw = state.raw.clone();
         for (key, value) in patch {
             next_raw.insert(key, value);
         }
+        // Callers read settings without the secrets and send whole maps back.
+        keep_secrets(&state.raw, &mut next_raw);
         let next_settings = decode_settings_update(&next_raw)?;
         let changed_fields = diff_top_level_fields(&state.settings, &next_settings);
         let prev_subjects = collect_all_subjects(&state.settings)?;
@@ -1772,6 +1775,12 @@ fn keep_managed_settings(saved: &Map<String, Value>, incoming: &mut Map<String, 
             value.unwrap_or_else(|| managed_default(field)),
         );
     }
+    keep_secrets(saved, incoming);
+}
+
+/// Keep the stored agent secrets of the global and every machine scope. Only
+/// the dedicated secret writer may set or clear them.
+fn keep_secrets(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
     keep_agent_secrets(saved, incoming);
     let machines = |settings: &Map<String, Value>| -> Vec<String> {
         settings
@@ -1804,6 +1813,31 @@ fn keep_managed_settings(saved: &Map<String, Value>, incoming: &mut Map<String, 
             machines.insert(name, Value::Object(entry.unwrap_or_default()));
         }
     }
+}
+
+/// A patch replaces these maps whole. A value of another shape has nowhere to
+/// keep the stored secrets, so it is refused.
+fn check_agent_settings_shape(patch: &Map<String, Value>) -> Result<(), SettingsAuthorityError> {
+    let objects = |value: &Value| {
+        value
+            .as_object()
+            .is_some_and(|entries| entries.values().all(Value::is_object))
+    };
+    let agents = patch.get("agentSettings").is_none_or(objects);
+    let machines = patch.get("machineSettings").is_none_or(|machines| {
+        objects(machines)
+            && machines
+                .as_object()
+                .into_iter()
+                .flat_map(Map::values)
+                .all(|machine| machine.get("agentSettings").is_none_or(objects))
+    });
+    if agents && machines {
+        return Ok(());
+    }
+    Err(SettingsAuthorityError::invalid(
+        "Agent settings must be an object for each agent.",
+    ))
 }
 
 /// Keep the stored secrets of the `agentSettings` in one scope.
