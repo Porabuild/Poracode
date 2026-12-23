@@ -182,7 +182,7 @@ pub enum DevinEvent {
     TurnCompleted(Box<DevinTurnCompletion>),
     /// A JSON-RPC error that ended the prompt.
     Error(Box<DevinStreamError>),
-    /// An agent-initiated request, answered `-32601`.
+    /// An agent-initiated request, already answered.
     ServerRequest {
         /// JSON-RPC id to answer.
         id: Value,

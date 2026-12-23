@@ -1419,6 +1419,7 @@ pub(super) fn open_opencode_session(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod startup_tests {
     use super::*;
     use crate::native_supervisor::execd_client::ExecdClientConfig;
