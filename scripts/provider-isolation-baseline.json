@@ -4,7 +4,7 @@
   "native/crates/poracode-supervisor/src/provider_transport.rs": 26,
   "native/crates/poracode-supervisor/src/session_registry.rs": 1,
   "native/crates/poracode-supervisor/src/sidecar.rs": 4,
-  "native/hostd/src/app_controls/settings.rs": 4,
+  "native/hostd/src/app_controls/settings.rs": 2,
   "native/hostd/src/db.rs": 1,
   "native/hostd/src/desktop_ipc/service_rpc.rs": 1,
   "native/hostd/src/events.rs": 1,

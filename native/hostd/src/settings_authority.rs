@@ -1843,9 +1843,10 @@ fn check_agent_settings_shape(patch: &Map<String, Value>) -> Result<(), Settings
 /// Agent settings that clients never read: the secrets, and a key older builds
 /// saved. A write that was built from such a read keeps them.
 pub(crate) fn withheld_agent_settings() -> impl Iterator<Item = (&'static str, &'static str)> {
-    crate::native_supervisor::providers::account_support::SENSITIVE_AGENT_SETTINGS
+    use crate::native_supervisor::providers::account_support as accounts;
+    accounts::SENSITIVE_AGENT_SETTINGS
         .into_iter()
-        .chain([("cursor", "sdkApiKey")])
+        .chain(accounts::RETIRED_AGENT_SECRETS)
 }
 
 /// Keep the stored secrets of the `agentSettings` in one scope.
