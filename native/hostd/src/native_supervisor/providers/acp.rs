@@ -217,12 +217,12 @@ pub(super) fn map_acp_session_update(
                 .get("kind")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let name = if !title.is_empty() {
-                title
-            } else if !kind.is_empty() {
+            // An update repeats only what changed, so without a title the row
+            // keeps the name it already has.
+            let name = if title.is_empty() && !mapper.open_tools.contains_key(tool_call_id) {
                 kind
             } else {
-                "tool"
+                title
             };
             let raw_status = update
                 .payload
@@ -536,6 +536,21 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         client.session_prompt_with_handler_on_sent(session_id, content, on_update, handler, on_sent)
     }
 
+    /// The answer to a steer that the agent has not given yet.
+    pub(super) fn steer_reply(
+        &mut self,
+        steer_id: &str,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<PromptResponse, AcpClientError> {
+        let client = match self {
+            Self::Generic(client) => client,
+            Self::Antigravity(client) => client.acp_mut(),
+            Self::Grok(client) => client.acp_mut(),
+        };
+        client.session_prompt_reply(steer_id, on_update, handler)
+    }
+
     /// Selects a mode through its config option when the agent has one.
     /// Returns the refreshed options in that case.
     pub(super) fn set_mode(
@@ -559,10 +574,11 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         Ok(Some(result["configOptions"].take()).filter(Value::is_array))
     }
 
-    pub(super) fn oob_waiters(&self) -> Option<OobResponseWaiters> {
+    pub(super) fn oob_waiters(&mut self) -> OobResponseWaiters {
         match self {
-            Self::Generic(c) => Some(c.oob_waiters()),
-            Self::Antigravity(_) | Self::Grok(_) => None,
+            Self::Generic(c) => c.oob_waiters(),
+            Self::Antigravity(c) => c.acp_mut().oob_waiters(),
+            Self::Grok(c) => c.acp_mut().oob_waiters(),
         }
     }
 
@@ -804,8 +820,16 @@ pub(super) fn open_acp_session(
     let prompt_capabilities = init.agent_capabilities.prompt_capabilities.clone();
     let prompt_cwd = config.cwd.clone();
     let prompt_wsl = config.wsl.clone();
-    let acp_oob_waiters = backend.oob_waiters();
-    let supports_steering = manifest.is_some_and(|m| m.supports_steering);
+    let compose_steer: ComposeSteer = {
+        let (cwd, wsl) = (prompt_cwd.clone(), prompt_wsl.clone());
+        let capabilities = prompt_capabilities.clone();
+        Box::new(move |prompt, segments| {
+            acp_content::prompt_blocks(prompt, segments, &cwd, wsl.as_ref(), &capabilities)
+        })
+    };
+    let steering = acp_profiles::steering(manifest.map_or(&config.provider_id, |m| &m.id))
+        .filter(|profile| (profile.offered)(&init));
+    let oob_waiters = backend.oob_waiters();
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
     mcp_delivery::warn_undelivered(
@@ -827,6 +851,12 @@ pub(super) fn open_acp_session(
     let worker_terminals = Arc::clone(&terminals);
     let dispatch_gate = Arc::new(Mutex::new(AcpDispatch::default()));
     let worker_gate = Arc::clone(&dispatch_gate);
+    let steers = AcpSteers::new(
+        oob_waiters,
+        Arc::clone(&dispatch_gate),
+        Arc::clone(&cancel_requested),
+    );
+    let worker_steers = Arc::clone(&steers);
     let worker_broker = Arc::clone(&broker);
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
@@ -1022,7 +1052,13 @@ pub(super) fn open_acp_session(
                             &mut on_sent,
                         );
                         drop(dispatch);
-                        lock_unpoisoned(&worker_gate).running = None;
+                        let result = worker_steers.settle(
+                            result,
+                            &worker_sid,
+                            &mut backend,
+                            &mut on_update,
+                            &mut handler,
+                        );
                         match result {
                             Ok(resp) => {
                                 let state = acp_stop_reason_to_turn_state(&resp.stop_reason);
@@ -1069,28 +1105,7 @@ pub(super) fn open_acp_session(
             format!("failed to spawn ACP worker thread: {err}")
         })?;
 
-    let steer_fn: Option<SteerSessionFn> =
-        if supports_steering && let Some(waiters) = acp_oob_waiters {
-            Some(Box::new(move |writer, session_id, _, prompt, _, _| {
-                let Some(sid) = session_id else {
-                    return Err("no active ACP session id".to_owned());
-                };
-                let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
-                let line = json!({
-                    "jsonrpc": "2.0",
-                    "id": steer_id,
-                    "method": "session/prompt",
-                    "params": {
-                        "sessionId": sid,
-                        "prompt": [{ "type": "text", "text": prompt }]
-                    }
-                })
-                .to_string();
-                send_oob_steer_line(writer, &waiters, &steer_id, &line)
-            }))
-        } else {
-            None
-        };
+    let steer_fn = steering.map(|profile| steers.sender(profile, compose_steer));
 
     Ok(Arc::new(StdioSessionHandle {
         codex_turns: None,

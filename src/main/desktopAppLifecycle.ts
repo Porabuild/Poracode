@@ -2,7 +2,7 @@
 // publication, post-ready hooks, and the before-quit shutdown join. Split out
 // of `desktopAppReady` along its lifecycle seam (V5 plan 1.4 / H8).
 
-import { watch } from "node:fs";
+import { statSync, watch } from "node:fs";
 import { app, safeStorage } from "electron";
 import { APP_QUIT_CLEANUP_TIMEOUT_MS, raceWithTimeout } from "./appQuitCleanup";
 import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
@@ -96,7 +96,13 @@ export function registerDesktopAppLifecycle(deps: DesktopLifecycleDeps): void {
 
   if (isDev) {
     let debounce: ReturnType<typeof setTimeout> | null = null;
+    // Windows also reports permission changes, which agent sandboxes make.
+    const modifiedAt = () => statSync(deps.supervisorPath, { throwIfNoEntry: false })?.mtimeMs;
+    let lastModified = modifiedAt();
     watch(deps.supervisorPath, () => {
+      const modified = modifiedAt();
+      if (modified === undefined || modified === lastModified) return;
+      lastModified = modified;
       if (debounce) {
         clearTimeout(debounce);
       }

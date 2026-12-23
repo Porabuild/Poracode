@@ -644,6 +644,150 @@ fn opencode_late_completion_cannot_finish_a_newer_turn() {
 }
 
 #[test]
+fn opencode_interruption_ends_the_turn_without_a_stop() {
+    use super::*;
+
+    let stopped = Mutex::new(VecDeque::new());
+    let slot = Mutex::new(Some("declined".to_owned()));
+    let mut active = Some("declined".to_owned());
+    assert_eq!(
+        finish_interrupted_opencode_turn(&mut active, &slot, &stopped).as_deref(),
+        Some("declined")
+    );
+    // The report for a stopped turn must not end the turn that followed it.
+    lock_unpoisoned(&stopped).push_back("stopped".to_owned());
+    *lock_unpoisoned(&slot) = Some("newer".to_owned());
+    active = Some("newer".to_owned());
+    assert_eq!(
+        finish_interrupted_opencode_turn(&mut active, &slot, &stopped),
+        None
+    );
+    assert_eq!(lock_unpoisoned(&slot).as_deref(), Some("newer"));
+}
+
+#[test]
+fn opencode_children_are_followed_only_for_this_thread() {
+    use super::*;
+
+    let mut children = OpenCodeChildren::default();
+    let mut see = |kind: &str, data: Value| children.observe("root", kind, &data);
+    see(
+        "session.created",
+        json!({"sessionID":"child","parentID":"root"}),
+    );
+    see(
+        "session.created",
+        json!({"sessionID":"grandchild","parentID":"child"}),
+    );
+    see(
+        "session.created",
+        json!({"sessionID":"other","parentID":"someone"}),
+    );
+    see(
+        "session.tool.success",
+        json!({"sessionID":"root","metadata":{"sessionID":"resumed"}}),
+    );
+    see(
+        "session.tool.success",
+        json!({"sessionID":"other","metadata":{"sessionID":"theirs"}}),
+    );
+    for session in ["root", "child", "grandchild", "other"] {
+        see("session.execution.started", json!({"sessionID":session}));
+    }
+    see(
+        "session.execution.interrupted",
+        json!({"sessionID":"grandchild"}),
+    );
+    for session in ["child", "grandchild", "resumed"] {
+        assert!(children.contains(session), "{session}");
+    }
+    for session in ["root", "other", "theirs"] {
+        assert!(!children.contains(session), "{session}");
+    }
+    assert_eq!(children.running(), ["child"]);
+    assert!(opencode_child_request_event("permission.asked"));
+    assert!(!opencode_child_request_event("session.text.delta"));
+}
+
+#[test]
+fn tool_updates_without_a_title_keep_the_row_name() {
+    use super::*;
+    struct Sink(Mutex<Vec<Value>>);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.0).push(event);
+        }
+    }
+    let sink = Sink(Mutex::new(Vec::new()));
+    let state = tempfile::tempdir().expect("fixture");
+    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
+        state.path(),
+    ))
+    .expect("fixture");
+    let terminals = AcpTerminalRegistry::new(Arc::new(execd), ".", None);
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    for (kind, payload) in [
+        (
+            "tool_call",
+            json!({"title":"Shell","kind":"execute","status":"pending"}),
+        ),
+        (
+            "tool_call_update",
+            json!({"title":"git status","status":"in_progress"}),
+        ),
+        (
+            "tool_call_update",
+            json!({"kind":"execute","status":"completed"}),
+        ),
+    ] {
+        let tool_call_id = "call".to_owned();
+        let kind = if kind == "tool_call" {
+            SessionUpdateKind::ToolCall { tool_call_id }
+        } else {
+            SessionUpdateKind::ToolCallUpdate { tool_call_id }
+        };
+        let update = SessionUpdate {
+            session_id: "session".to_owned(),
+            kind,
+            payload,
+        };
+        map_acp_session_update(&update, &mut mapper, &sink, &terminals);
+    }
+    let names: Vec<_> = lock_unpoisoned(&sink.0)
+        .iter()
+        .map(|event| event["payload"]["name"].clone())
+        .collect();
+    assert_eq!(names, ["Shell", "git status", "git status"]);
+}
+
+#[test]
+fn an_agent_command_without_arguments_runs_as_a_shell_line() {
+    use super::*;
+
+    let state = tempfile::tempdir().expect("fixture");
+    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
+        state.path(),
+    ))
+    .expect("fixture");
+    let cwd = state.path().to_string_lossy().into_owned();
+    let terminals = AcpTerminalRegistry::new(Arc::new(execd), cwd, None);
+    let run = |command: &str| {
+        let id = terminals
+            .create(&json!({"command":command}))
+            .expect("fixture");
+        let exit = terminals.wait_for_exit(&id).expect("fixture");
+        let output = terminals.output(&id).expect("fixture")["output"].clone();
+        terminals.release(&id).expect("fixture");
+        (exit["exitCode"].clone(), output)
+    };
+    let (exit, output) = run("echo 'one two'; echo three");
+    assert_eq!(exit, 0);
+    let output = output.as_str().expect("fixture").replace('\r', "");
+    assert_eq!(output, "one two\nthree\n");
+    assert_eq!(run("git --no-such-option status").0, 129);
+}
+
+#[test]
 fn opencode_missing_start_requires_output_before_completion() {
     let slot = Mutex::new(Some("new".to_owned()));
     let mut active = None;
@@ -2180,8 +2324,10 @@ fn write_exec_script(dir: &TempDir, name: &str, body: &str) -> String {
 #[cfg(unix)]
 fn make_executor(dir: &TempDir, sidecar_cfg: SidecarHostConfig, spike: bool) -> ProviderExecutor {
     let execd = Arc::new(
-        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
-            .expect("direct execd"),
+        ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
+            dir.path().join("execd"),
+        ))
+        .expect("direct execd"),
     );
     let sidecar = Arc::new(SidecarManager::new(sidecar_cfg));
     let dispatcher = Arc::new(
@@ -2434,7 +2580,10 @@ fn default_class1_acp_manifests_contains_all_10_providers() {
 #[test]
 fn execd_pipe_io_reads_writes_and_reaches_eof() {
     let dir = TempDir::new().expect("tempdir");
-    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
+    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
+        dir.path(),
+    ))
+    .expect("direct execd");
     let mut params = ExecdStartParams::new(
         "test:pipe",
         "/bin/sh",
@@ -2468,7 +2617,10 @@ fn execd_pipe_io_reads_writes_and_reaches_eof() {
 #[test]
 fn execd_pipe_io_wakes_blocked_reader_on_close_and_tracks_acked_bytes() {
     let dir = TempDir::new().expect("tempdir");
-    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
+    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
+        dir.path(),
+    ))
+    .expect("direct execd");
     let mut params = ExecdStartParams::new(
         "test:pipe-close-wake",
         "/bin/sh",
@@ -2518,7 +2670,10 @@ fn execd_pipe_io_wakes_blocked_reader_on_close_and_tracks_acked_bytes() {
 #[test]
 fn idle_json_pipe_acknowledges_partial_frames_and_releases_capacity() {
     let dir = TempDir::new().expect("tempdir");
-    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
+    let execd = ExecdClient::new(super::super::execd_client::ExecdClientConfig::direct_only(
+        dir.path(),
+    ))
+    .expect("direct execd");
     let mut params = ExecdStartParams::new(
         "test:idle-json",
         "/bin/sh",

@@ -201,24 +201,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
         prompt: &str,
         config: Option<&Value>,
     ) -> Result<(), String> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err("provider session is closed".to_owned());
-        }
-        if turn_id.trim().is_empty() || prompt.trim().is_empty() {
-            return Err("turn_id and prompt must not be empty".to_owned());
-        }
-        let Some(steer_fn) = &self.steer_fn else {
-            return Err("Native mid-turn steer is unsupported.".to_owned());
-        };
-        let session_id = lock_unpoisoned(&self.session_id).clone();
-        steer_fn(
-            &self.pipe_writer,
-            session_id.as_deref(),
-            turn_id,
-            prompt,
-            config,
-            None,
-        )
+        self.steer_segmented_turn(turn_id, prompt, config, None)
     }
 
     fn steer_segmented_turn(
@@ -228,9 +211,6 @@ impl ProviderSessionHandle for StdioSessionHandle {
         config: Option<&Value>,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        if self.lane != RuntimeLane::CodexJsonRpc {
-            return self.steer_turn(turn_id, prompt, config);
-        }
         if self.closed.load(Ordering::Acquire) {
             return Err("provider session is closed".to_owned());
         }

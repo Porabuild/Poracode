@@ -1,6 +1,7 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
 use super::acp_modes::{ModeProfile, STANDARD};
+use super::acp_steering::SteeringProfile;
 use super::mcp_delivery::McpAssumption;
 
 pub(super) fn mcp(provider_id: &str) -> McpAssumption {
@@ -21,6 +22,15 @@ pub(super) fn modes(manifest_id: &str) -> ModeProfile {
     }
 }
 
+pub(super) fn steering(provider_id: &str) -> Option<SteeringProfile> {
+    match provider_id {
+        "antigravity" => Some(super::antigravity_acp::STEERING),
+        "factory" => Some(super::factory_acp::STEERING),
+        "fx" => Some(super::fx_acp::STEERING),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -30,6 +40,42 @@ mod tests {
     fn resolve(provider: &str, config: &serde_json::Value, available: &[&str]) -> Option<String> {
         let available: Vec<_> = available.iter().map(|id| (*id).to_owned()).collect();
         (modes(provider).resolve)(&Posture::of_turn(Some(config), None), &available)
+    }
+
+    #[test]
+    fn steering_follows_what_the_agent_advertises() {
+        let offers = |provider: &str, init: serde_json::Value| {
+            let init = serde_json::from_value(init);
+            let Ok(init) = init else {
+                unreachable!("initialize result");
+            };
+            steering(provider)
+                .filter(|profile| (profile.offered)(&init))
+                .map(|profile| (profile.request_meta)())
+        };
+        let with_meta = |meta| json!({"protocolVersion":1,"agentCapabilities":{"_meta":meta}});
+        let named = |name| json!({"protocolVersion":1,"agentInfo":{"name":name,"version":"1"}});
+        assert_eq!(
+            offers(
+                "factory",
+                with_meta(json!({"factory":{"promptWhileRunning":true}}))
+            ),
+            Some(json!({"factory":{"delivery":"steer"}}))
+        );
+        assert_eq!(
+            offers("fx", with_meta(json!({"fx":{"steering":true}}))),
+            Some(json!({"fx":{"steer":true}}))
+        );
+        assert_eq!(
+            offers("antigravity", named("Antigravity ACP Server")),
+            Some(json!({}))
+        );
+        assert_eq!(offers("antigravity", named("other")), None);
+        for provider in ["factory", "fx", "antigravity", "qwen"] {
+            for older in [json!(null), json!({}), json!({"factory":true,"fx":1})] {
+                assert_eq!(offers(provider, with_meta(older)), None, "{provider}");
+            }
+        }
     }
 
     #[test]
