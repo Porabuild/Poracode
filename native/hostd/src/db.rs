@@ -1377,34 +1377,44 @@ impl EmbeddedDb {
         events: &[Value],
         wait: bool,
     ) -> Result<Option<bool>, String> {
-        let result = (|| -> rusqlite::Result<bool> {
+        // SQLITE_FULL rolls back the transaction. Preserve the batch for the
+        // bounded retry queue until capacity returns, like a busy database.
+        let deferrable = |code: &str| {
+            ["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_FULL"]
+                .iter()
+                .any(|prefix| code.starts_with(prefix))
+        };
+        let sqlite = |e: rusqlite::Error| match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DiskFull) => OpError::new("SQLITE_FULL", e.to_string()),
+            _ if crate::ownership::is_busy_or_locked(&e) => {
+                OpError::new("SQLITE_BUSY", e.to_string())
+            }
+            _ => OpError::err(e.to_string()),
+        };
+        let result = (|| -> Result<bool, OpError> {
             if !wait {
-                conn.busy_timeout(std::time::Duration::ZERO)?;
+                conn.busy_timeout(std::time::Duration::ZERO)
+                    .map_err(sqlite)?;
             }
             let transaction = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
             );
             if !wait {
-                conn.busy_timeout(DB_BUSY_TIMEOUT)?;
+                conn.busy_timeout(DB_BUSY_TIMEOUT).map_err(sqlite)?;
             }
-            let tx = transaction?;
+            let tx = transaction.map_err(sqlite)?;
             let mut applied = false;
             for event in events {
-                applied |= Self::apply_thread_state(&tx, event)?;
+                applied |= execute_op(&tx, "persist_thread_state", event)? == true;
             }
-            tx.commit()?;
+            tx.commit().map_err(sqlite)?;
             Ok(applied)
         })();
         let applied = match result {
             Ok(applied) => applied,
-            Err(e) if crate::ownership::is_busy_or_locked(&e) => return Ok(None),
-            // SQLITE_FULL rolls back the transaction. Preserve the batch for
-            // the bounded retry queue until capacity returns.
-            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) => {
-                return Ok(None);
-            }
-            Err(e) => return Err(e.to_string()),
+            Err(e) if deferrable(&e.code) => return Ok(None),
+            Err(e) => return Err(e.message),
         };
         for event in events {
             if event["status"] == "error"
@@ -1534,7 +1544,7 @@ impl EmbeddedDb {
                 }
             }
         }
-        let event = Value::Object(
+        let mut event = Value::Object(
             [
                 "threadId",
                 "status",
@@ -1546,11 +1556,15 @@ impl EmbeddedDb {
                 "sessionRef",
                 "threadStatusSource",
                 "errorMessage",
+                "interruptedTurn",
+                "turnStopRequested",
             ]
             .into_iter()
             .filter_map(|key| event.get(key).map(|v| (key.to_owned(), v.clone())))
             .collect(),
         );
+        // A deferred write still times the turn from when it was accepted.
+        event["now"] = json!(poracode_hostdb_writer::writer::now_iso());
         let size = crate::events::serialized_json_len(&event);
 
         if size > STATE_BATCH_BYTES {
@@ -1570,8 +1584,10 @@ impl EmbeddedDb {
                         let previous = &mut pending.events[index];
                         if let (Some(a), Some(b)) = (previous.as_object(), current.as_object())
                             && a.iter()
-                                .filter(|(k, _)| k.as_str() != "updatedAt")
-                                .eq(b.iter().filter(|(k, _)| k.as_str() != "updatedAt"))
+                                .filter(|(k, _)| !matches!(k.as_str(), "updatedAt" | "now"))
+                                .eq(b
+                                    .iter()
+                                    .filter(|(k, _)| !matches!(k.as_str(), "updatedAt" | "now")))
                         {
                             if current["updatedAt"].as_str() > previous["updatedAt"].as_str() {
                                 previous["updatedAt"] = current["updatedAt"].clone();
@@ -1634,151 +1650,6 @@ impl EmbeddedDb {
         }
         pending.events.push(event);
         pending.bytes += size;
-        Ok(true)
-    }
-
-    fn apply_thread_state(conn: &Connection, event: &Value) -> rusqlite::Result<bool> {
-        let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
-            return Ok(false);
-        };
-        let Some(status) = event.get("status").and_then(Value::as_str) else {
-            return Ok(false);
-        };
-        let Some(attention) = event.get("attention").and_then(Value::as_str) else {
-            return Ok(false);
-        };
-        struct ExistingThreadStateRow {
-            agent_kind: String,
-            status: String,
-            updated_at: String,
-            can_resume: i64,
-            config: String,
-            session_ref: Option<String>,
-            status_source: Option<String>,
-            error_message: Option<String>,
-            active_turn_started_at: Option<String>,
-            last_turn_started_at: Option<String>,
-            last_turn_ended_at: Option<String>,
-        }
-        let existing = conn
-            .query_row(
-                "SELECT agent_kind, status, updated_at, can_resume_with_config, config, session_ref, \
-                 thread_status_source, error_message, active_turn_started_at, last_turn_started_at, last_turn_ended_at \
-                 FROM threads WHERE id = ?",
-                [thread_id],
-                |row| {
-                    Ok(ExistingThreadStateRow {
-                        agent_kind: row.get(0)?,
-                        status: row.get(1)?,
-                        updated_at: row.get(2)?,
-                        can_resume: row.get(3)?,
-                        config: row.get(4)?,
-                        session_ref: row.get(5)?,
-                        status_source: row.get(6)?,
-                        error_message: row.get(7)?,
-                        active_turn_started_at: row.get(8)?,
-                        last_turn_started_at: row.get(9)?,
-                        last_turn_ended_at: row.get(10)?,
-                    })
-                },
-            )
-            .optional()?;
-        let Some(ExistingThreadStateRow {
-            agent_kind: existing_agent,
-            status: existing_status,
-            updated_at: existing_updated_at,
-            can_resume: existing_resume,
-            config: existing_config,
-            session_ref: existing_session_ref,
-            status_source: existing_source,
-            error_message: existing_error,
-            active_turn_started_at: existing_active_start,
-            last_turn_started_at: existing_last_start,
-            last_turn_ended_at: existing_last_end,
-        }) = existing
-        else {
-            return Ok(false);
-        };
-        if let Some(event_agent) = event.get("agentKind").and_then(Value::as_str)
-            && event_agent != existing_agent
-        {
-            return Ok(false);
-        }
-        let now = poracode_hostdb_writer::writer::now_iso();
-        let next_updated_at = match event.get("updatedAt").and_then(Value::as_str) {
-            Some(ts) if ts > existing_updated_at.as_str() => ts.to_owned(),
-            _ if status == "working"
-                && existing_status != "working"
-                && now.as_str() > existing_updated_at.as_str() =>
-            {
-                now.clone()
-            }
-            _ => existing_updated_at,
-        };
-        let next_resume = match event.get("canResumeWithConfig").and_then(Value::as_bool) {
-            Some(true) => 1i64,
-            Some(false) => 0i64,
-            None => existing_resume,
-        };
-        let next_config = match event.get("config").filter(|v| v.is_object()) {
-            Some(cfg) => serde_json::to_string(cfg).unwrap_or(existing_config),
-            None => existing_config,
-        };
-        let next_session_ref = match event.get("sessionRef").filter(|v| v.is_object()) {
-            Some(sr) => Some(serde_json::to_string(sr).unwrap_or_default()),
-            None => existing_session_ref,
-        };
-        let next_source = match event.get("threadStatusSource") {
-            Some(Value::String(s)) => Some(s.clone()),
-            Some(Value::Null) => None,
-            _ => existing_source,
-        };
-        let next_error = match event.get("errorMessage") {
-            Some(Value::String(s)) => Some(s.clone()),
-            Some(Value::Null) => None,
-            _ if status != "error" => None,
-            _ => existing_error,
-        };
-        let is_active = matches!(status, "launching" | "working");
-        let (next_active_start, next_last_start, next_last_end) = if is_active {
-            if existing_active_start.is_none() {
-                (Some(now.clone()), Some(now.clone()), existing_last_end)
-            } else {
-                (
-                    existing_active_start,
-                    existing_last_start,
-                    existing_last_end,
-                )
-            }
-        } else if existing_active_start.is_some() {
-            (None, existing_last_start, Some(now.clone()))
-        } else {
-            (
-                existing_active_start,
-                existing_last_start,
-                existing_last_end,
-            )
-        };
-        conn.execute(
-            "UPDATE threads SET status = ?, attention = ?, can_resume_with_config = ?, updated_at = ?, \
-             config = ?, session_ref = ?, thread_status_source = ?, error_message = ?, \
-             active_turn_started_at = ?, last_turn_started_at = ?, last_turn_ended_at = ? \
-             WHERE id = ?",
-            rusqlite::params![
-                status,
-                attention,
-                next_resume,
-                next_updated_at,
-                next_config,
-                next_session_ref,
-                next_source,
-                next_error,
-                next_active_start,
-                next_last_start,
-                next_last_end,
-                thread_id,
-            ],
-        )?;
         Ok(true)
     }
 

@@ -1104,6 +1104,59 @@ fn uncommitted_refusal_after_process_exit_does_not_infer_a_gap() {
     reopened.clean_shutdown();
 }
 #[test]
+fn each_finished_turn_is_recorded_under_its_reply() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let path = dir.path().join("host.sqlite");
+    let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+    db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+    let state = |status: &str| {
+        db.persist_thread_state_event(&json!({"threadId":"t","status":status,"attention":"none"}))
+            .expect("persist");
+    };
+    let reply = |id: &str, position: i64| {
+        db.lock()
+            .execute(
+                "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
+                 VALUES ('t',?1,?2,'assistant_message','completed','{}','{}')",
+                rusqlite::params![id, position],
+            )
+            .expect("reply");
+    };
+    let turns = || {
+        db.execute_op("read_completed_turns", &json!({"threadId":"t"}))
+            .expect("turns")
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|turn| turn["anchorItemId"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    state("working");
+    reply("first", 1);
+    // Waiting for the user is part of the same turn.
+    state("needs_approval");
+    state("working");
+    assert!(turns().is_empty());
+    state("idle");
+    assert_eq!(turns(), ["first"]);
+
+    // A state deferred behind another writer still records its turn.
+    let external = Connection::open(&path).expect("external");
+    external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+    state("working");
+    state("idle");
+    external.execute_batch("ROLLBACK").expect("release");
+    reply("second", 2);
+    db.flush_pending_writes();
+    assert_eq!(turns(), ["first", "second"]);
+}
+
+#[test]
 fn error_status_survives_transient_external_lock() {
     let dir = tempfile::tempdir().expect("lock fixture");
     let path = dir.path().join("host.sqlite");
