@@ -193,8 +193,6 @@ Registered with less than the app does:
 
 - `manage_provider_hooks` has no Codex hooks (Node ran Codex with a private
   `CODEX_HOME`, which the host does not set up) and none inside WSL.
-- `manage_provider_installation` `remove` does not stop the provider's live
-  threads.
 - Pull request tools on GitLab, Gitea, Forgejo and GitCafe cover only part of
   what they do on GitHub, and those hosts have no automatic fixes
   (`native_supervisor/forges/capabilities.rs`).

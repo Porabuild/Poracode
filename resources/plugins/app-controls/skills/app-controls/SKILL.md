@@ -332,8 +332,8 @@ sign out at the user's request. Complete desktop terminal sign-in in the
 app's private login panel. Use `status` to check the result.
 Use `manage_provider_installation` to search the ACP Registry, inspect saved
 installations, or use the app's provider updater. Registry removal applies
-across environments and leaves the provider's running threads alone, so
-confirm they are finished first.
+across environments and stops that provider's running threads, so confirm they
+are finished first.
 Use `manage_provider_profiles` to manage saved profiles. List or get a
 profile before making changes and pass its current revision. Environment
 edits take only changed values and names to remove.
