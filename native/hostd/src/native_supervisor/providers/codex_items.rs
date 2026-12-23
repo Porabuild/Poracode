@@ -1,0 +1,102 @@
+//! Codex items with their own row shapes: images and context compaction.
+
+use super::*;
+
+/// A larger image gets no inline preview.
+const MAX_INLINE_IMAGE_BYTES: u64 = 512 * 1024;
+
+#[derive(Default)]
+pub(super) struct CodexItemState {
+    /// Set when the agent's paths are inside a distribution.
+    pub(super) wsl_distro: Option<String>,
+    /// Open compaction rows by item id. They are tracked apart from the turn's
+    /// items because an automatic compaction can outlive the turn around it.
+    compactions: HashMap<String, String>,
+}
+
+pub(super) fn codex_compaction(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    item_id: &str,
+    completed: bool,
+) {
+    let open = mapper.codex_items.compactions.get(item_id).cloned();
+    if !completed && open.is_some() {
+        return;
+    }
+    let row = open
+        .clone()
+        .unwrap_or_else(|| format!("codex-item-{}", Uuid::new_v4()));
+    let status = if completed { "success" } else { "running" };
+    let payload = json!({"name":"ContextCompaction", "status":status});
+    if open.is_none() {
+        sink.on_runtime_event(json!({"type":"item.started", "threadId":mapper.thread_id,
+            "itemId":row, "itemType":"tool_call", "payload":payload}));
+    }
+    if completed {
+        mapper.codex_items.compactions.remove(item_id);
+        sink.on_runtime_event(json!({"type":"item.completed", "threadId":mapper.thread_id,
+            "itemId":row, "payload":payload}));
+    } else {
+        mapper
+            .codex_items
+            .compactions
+            .insert(item_id.to_owned(), row);
+    }
+}
+
+/// The `data:` preview of a viewed image, or of a generated one that was only
+/// saved to disk.
+pub(super) fn codex_image_preview(item: &Value, wsl_distro: Option<&str>) -> Option<String> {
+    let path = match item["type"].as_str()? {
+        "imageView" => item["path"]
+            .as_str()
+            // The user's own attachment is already in the transcript.
+            .filter(|path| !is_attachment_path(path))?,
+        "imageGeneration" if item["result"].as_str().unwrap_or_default().is_empty() => {
+            item["savedPath"].as_str()?
+        }
+        _ => return None,
+    };
+    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    };
+    let host_path = match wsl_distro.filter(|_| path.starts_with('/')) {
+        Some(distro) => format!(
+            r"\\wsl.localhost\{distro}\{}",
+            path.trim_start_matches('/').replace('/', r"\")
+        ),
+        None => path.to_owned(),
+    };
+    let metadata = std::fs::metadata(&host_path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_INLINE_IMAGE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&host_path)
+        .ok()?
+        .take(MAX_INLINE_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (!bytes.is_empty() && bytes.len() as u64 <= MAX_INLINE_IMAGE_BYTES)
+        .then(|| format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+fn is_attachment_path(path: &str) -> bool {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let segments: Vec<&str> = path.split('/').collect();
+    segments.windows(3).any(|window| {
+        window[0]
+            .strip_prefix(".poracode")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.']))
+            && window[1] == "attachments"
+            && !window[2].is_empty()
+    })
+}

@@ -162,7 +162,7 @@ impl CodexSubAgents {
                 None | Some("pendingInit" | "running")
             );
             let prompt = item["prompt"].as_str().filter(|p| !p.is_empty());
-            self.register(thread, &row, active, prompt, &mapper.thread_id, sink);
+            self.register(thread, &row, active, prompt, mapper, sink);
         }
         if !completed {
             return;
@@ -245,7 +245,7 @@ impl CodexSubAgents {
         let payload = json!({"name":"spawnAgent", "status":"running", "isSubAgent":true,
             "args":args, "progress":progress});
         let row = self.start_row(call, payload, mapper, sink);
-        self.register(thread, &row, true, None, &mapper.thread_id, sink);
+        self.register(thread, &row, true, None, mapper, sink);
     }
 
     fn start_row(
@@ -278,14 +278,17 @@ impl CodexSubAgents {
         row: &str,
         active: bool,
         prompt: Option<&str>,
-        host: &str,
+        parent: &CanonicalTurnMapper,
         sink: &dyn ProviderEventSink,
     ) {
         if let Some(index) = self.child(thread) {
             self.children[index].active = active;
             return;
         }
+        let host = parent.thread_id.as_str();
+        let wsl_distro = parent.codex_items.wsl_distro.clone();
         let mut mapper = CanonicalTurnMapper::new(host);
+        mapper.codex_items.wsl_distro = wsl_distro;
         mapper.codex_usage = Some(codex_usage::CodexUsage::new(thread, true));
         self.children.push(Child {
             thread: thread.to_owned(),

@@ -311,10 +311,11 @@ pub(super) struct PendingCodexTurn {
 // ---------------------------------------------------------------------------
 
 pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) -> Value {
-    let status = if matches!(
-        source["status"].as_str(),
-        Some("failed" | "declined" | "error" | "interrupted" | "incomplete")
-    ) {
+    let status = if !source["failure"].is_null()
+        || matches!(
+            source["status"].as_str(),
+            Some("failed" | "declined" | "error" | "interrupted" | "incomplete")
+        ) {
         "error"
     } else if completed {
         "success"
@@ -323,6 +324,7 @@ pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) ->
     };
     match kind {
         "assistant_message" => json!({"content": []}),
+        "dynamic_tool_call" | "image_view" => codex_tool_payload(source, status, completed),
         "mcp_tool_call" => {
             let server = source["server"]
                 .as_str()
@@ -489,6 +491,86 @@ pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) ->
     }
 }
 
+/// Dynamic tool calls and image items, which share the plain tool row.
+fn codex_tool_payload(source: &Value, status: &str, completed: bool) -> Value {
+    let text = |key: &str| source[key].as_str().filter(|value| !value.is_empty());
+    let name = ["title", "name", "tool", "type"]
+        .iter()
+        .find_map(|key| text(key));
+    let mut payload = json!({"name":name.unwrap_or("tool"), "status":status});
+    let kept = |keys: &[&str]| -> serde_json::Map<String, Value> {
+        keys.iter()
+            .filter_map(|&key| Some((key.to_owned(), json!(text(key)?))))
+            .collect()
+    };
+    let generation = source["type"] == "imageGeneration";
+    let args = if source["type"] == "imageView" && text("path").is_some() {
+        Some(Value::Object(kept(&["path"])))
+    } else {
+        let mut inputs = if generation {
+            kept(&["savedPath", "fileId", "generationId"])
+        } else {
+            serde_json::Map::new()
+        };
+        if let Some(path) = inputs.get("savedPath").cloned() {
+            inputs.insert("path".into(), path);
+        }
+        if generation && let Some(prompt) = text("revisedPrompt") {
+            inputs.insert("prompt".into(), json!(prompt));
+        }
+        if inputs.is_empty() {
+            ["args", "input", "arguments"]
+                .iter()
+                .find_map(|key| source.get(*key))
+                .cloned()
+        } else {
+            Some(Value::Object(inputs))
+        }
+    };
+    // A finished row repeats only a generation's inputs, which arrive late.
+    if let Some(args) = args.filter(|_| !completed || generation) {
+        payload["args"] = args;
+    }
+    if completed {
+        let result = ["result", "output"]
+            .iter()
+            .find_map(|key| source.get(*key))
+            .cloned()
+            .or_else(|| {
+                let mut metadata = kept(&["fileId", "savedPath", "revisedPrompt", "generationId"]);
+                if source["failure"].is_object() {
+                    metadata.insert("failure".into(), source["failure"].clone());
+                }
+                (generation && !metadata.is_empty()).then(|| Value::Object(metadata))
+            });
+        if let Some(result) = result {
+            payload["result"] = result;
+        }
+    }
+    payload
+}
+
+/// The text of a message item; review output arrives in its own field.
+fn codex_message_text(source: &Value) -> Option<&str> {
+    source["text"]
+        .as_str()
+        .or_else(|| source["review"].as_str())
+}
+
+/// The row an item is shown as, for the items with a typed row.
+fn codex_item_kind(item: &Value) -> Option<&'static str> {
+    Some(match item["type"].as_str()? {
+        "agentMessage" | "exitedReviewMode" => "assistant_message",
+        "commandExecution" => "command_execution",
+        "fileChange" => "file_change",
+        "mcpToolCall" => "mcp_tool_call",
+        "webSearch" => "web_search",
+        "dynamicToolCall" => "dynamic_tool_call",
+        "imageView" | "imageGeneration" => "image_view",
+        _ => return None,
+    })
+}
+
 pub(super) fn codex_typed_item(
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
@@ -541,7 +623,7 @@ pub(super) fn codex_typed_complete(
     codex_typed_item(mapper, sink, provider_id, kind, source);
     if let Some((id, _, seen)) = mapper.codex_typed_items.remove(provider_id) {
         let fallback = match kind {
-            "assistant_message" => source["text"].as_str().map(|text| ("assistant_text", text)),
+            "assistant_message" => codex_message_text(source).map(|text| ("assistant_text", text)),
             "command_execution" => source["aggregatedOutput"]
                 .as_str()
                 .or_else(|| source["formattedOutput"].as_str())
@@ -555,11 +637,14 @@ pub(super) fn codex_typed_complete(
             sink.on_runtime_event(json!({"type":"content.delta", "threadId":mapper.thread_id,
                 "itemId":id, "stream":stream, "delta":delta}));
         }
-        let payload = if kind == "assistant_message" {
+        let mut payload = if kind == "assistant_message" {
             Value::Null
         } else {
             codex_item_payload(kind, source, true)
         };
+        if let Some(image) = codex_image_preview(source, mapper.codex_items.wsl_distro.as_deref()) {
+            payload["images"] = json!([image]);
+        }
         let mut event = json!({"type":"item.completed", "threadId":mapper.thread_id, "itemId":id});
         if !payload.is_null() {
             event["payload"] = payload;
@@ -599,19 +684,16 @@ pub(super) fn map_codex_notification(
             if thread_id != target_codex_thread_id {
                 return;
             }
-            if let Some(kind) = match item.raw["type"].as_str() {
-                Some("agentMessage") => Some("assistant_message"),
-                Some("commandExecution") => Some("command_execution"),
-                Some("fileChange") => Some("file_change"),
-                Some("mcpToolCall") => Some("mcp_tool_call"),
-                Some("webSearch") => Some("web_search"),
-                _ => None,
-            } {
+            if item.raw["type"] == "contextCompaction" {
+                codex_compaction(mapper, sink, &item.id, false);
+                return;
+            }
+            if let Some(kind) = codex_item_kind(&item.raw) {
                 let already_started = mapper.codex_typed_items.contains_key(&item.id);
                 codex_typed_item(mapper, sink, &item.id, kind, &item.raw);
                 if kind == "assistant_message"
                     && !already_started
-                    && let Some(text) = item.raw["text"].as_str()
+                    && let Some(text) = codex_message_text(&item.raw)
                 {
                     codex_typed_delta(mapper, sink, &item.id, kind, "assistant_text", text);
                 }
@@ -647,14 +729,11 @@ pub(super) fn map_codex_notification(
             if thread_id != target_codex_thread_id {
                 return;
             }
-            if let Some(kind) = match item.raw["type"].as_str() {
-                Some("agentMessage") => Some("assistant_message"),
-                Some("commandExecution") => Some("command_execution"),
-                Some("fileChange") => Some("file_change"),
-                Some("mcpToolCall") => Some("mcp_tool_call"),
-                Some("webSearch") => Some("web_search"),
-                _ => None,
-            } {
+            if item.raw["type"] == "contextCompaction" {
+                codex_compaction(mapper, sink, &item.id, true);
+                return;
+            }
+            if let Some(kind) = codex_item_kind(&item.raw) {
                 codex_typed_complete(mapper, sink, &item.id, kind, &item.raw);
                 return;
             }
@@ -1217,6 +1296,7 @@ pub(super) fn open_codex_session(
         sink.on_session_ref(&codex_thread_id);
     }
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    mapper.codex_items.wsl_distro = config.wsl.as_ref().map(|target| target.distro.clone());
     mapper.codex_usage = Some(codex_usage::CodexUsage::new(&codex_thread_id, fresh_thread));
     mapper.emit_session_started(sink.as_ref());
 

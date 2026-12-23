@@ -24,6 +24,7 @@ pub(super) struct CanonicalTurnMapper {
     pub(super) open_tools: HashMap<String, (String, String)>, // provider_tool_id -> (canonical_item_id, name)
     pub(super) acp_tool_terminals: HashMap<String, String>,
     pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
+    pub(super) codex_items: CodexItemState,
 }
 
 impl CanonicalTurnMapper {
@@ -40,6 +41,7 @@ impl CanonicalTurnMapper {
             open_tools: HashMap::new(),
             acp_tool_terminals: HashMap::new(),
             codex_typed_items: HashMap::new(),
+            codex_items: CodexItemState::default(),
         }
     }
 

@@ -480,3 +480,61 @@ fn codex_nests_a_sub_agents_work_under_the_call_that_spawned_it() {
             && event["payload"]["progress"]["stepCount"] == 1
     }));
 }
+
+const ITEMS_TURN: &str = r#"
+function handle(message, io) {
+  if (message.method !== 'turn/start') return false;
+  beginTurn(io, 't1');
+  io.reply({ turn: turn('turn-1', 'inProgress') });
+  const note = (method, item) => io.notify(method, { threadId: 't1', turnId: 'turn-1', item });
+  const image = __filename + '.png';
+  fs.writeFileSync(image, 'pixels');
+  const tool = { type: 'dynamicToolCall', id: 'd', tool: 'lookup', arguments: { q: 1 } };
+  note('item/started', { ...tool, status: 'inProgress' });
+  note('item/completed', { ...tool, status: 'completed', result: 'found' });
+  note('item/completed', { type: 'imageView', id: 'i', path: image });
+  note('item/started', { type: 'contextCompaction', id: 'c' });
+  note('item/completed', { type: 'contextCompaction', id: 'c' });
+  note('item/started', { type: 'exitedReviewMode', id: 'r', review: 'Looks good.' });
+  note('item/completed', { type: 'exitedReviewMode', id: 'r', review: 'Looks good.' });
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn codex_shows_tool_image_compaction_and_review_items() {
+    let server = app_server(ITEMS_TURN, |_| {});
+    server.start("host-turn");
+    server.events.of_type("turn.completed");
+
+    let started = server.events.all("item.started");
+    let completed = server.events.all("item.completed");
+    assert_eq!(started.len(), 4, "{started:#?}");
+    let finished = |index: usize| {
+        completed
+            .iter()
+            .find(|event| event["itemId"] == started[index]["itemId"])
+            .expect("completed item")
+    };
+    assert_eq!(started[0]["itemType"], "dynamic_tool_call");
+    assert_eq!(started[0]["payload"]["name"], "lookup");
+    assert_eq!(started[0]["payload"]["args"], json!({"q":1}));
+    assert_eq!(finished(0)["payload"]["result"], "found");
+    assert_eq!(started[1]["itemType"], "image_view");
+    assert_eq!(
+        finished(1)["payload"]["images"],
+        json!(["data:image/png;base64,cGl4ZWxz"])
+    );
+    assert_eq!(started[2]["payload"]["name"], "ContextCompaction");
+    assert_eq!(finished(2)["payload"]["status"], "success");
+    assert_eq!(started[3]["itemType"], "assistant_message");
+    let text: String = server
+        .events
+        .all("content.delta")
+        .iter()
+        .filter(|event| event["itemId"] == started[3]["itemId"])
+        .filter_map(|event| event["delta"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(text, "Looks good.");
+}
