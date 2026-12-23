@@ -282,15 +282,30 @@ impl AppControlsMcpServer {
             }
             // App info & usage & search
             "get_app_info" => self.app_info(),
-            "get_usage" => {
-                let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(0);
-                let today_index = args.get("todayIndex").and_then(Value::as_i64).unwrap_or(0);
-                self.db.usage_summary(offset, today_index)
-            }
+            "get_usage" => self.provider_usage(args),
             "search" => self.search_tool(args),
             // Threads
             other => self.call_supervisor(other, args.clone()),
         }
+    }
+
+    /// Plan limits and reset windows, as the usage panel reads them.
+    fn provider_usage(&self, args: &Value) -> Result<Value, String> {
+        let method = if args["refresh"] == true {
+            "refreshProviderUsage"
+        } else {
+            "getProviderUsage"
+        };
+        let payload = match args["providerId"].as_str() {
+            Some(id) => json!({ "providerIds": [id] }),
+            None => json!({}),
+        };
+        let response = self.call_supervisor(method, payload)?;
+        Ok(json!({
+            "fromCache": response["fromCache"],
+            "count": response["snapshots"].as_array().map_or(0, Vec::len),
+            "snapshots": response["snapshots"],
+        }))
     }
 
     pub(super) fn call_supervisor(&self, method: &str, payload: Value) -> Result<Value, String> {

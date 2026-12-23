@@ -127,10 +127,17 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         tool(
             "get_usage",
             "settings",
-            "Read token and usage summary.",
+            "Get provider usage/quota snapshots (plan limits, remaining, reset windows). Optionally restrict to one providerId, and set refresh=true to force a live refresh instead of serving the cached snapshot.",
             true,
             false,
-            json!({"type":"object"}),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "providerId": { "type": "string", "minLength": 1 },
+                    "refresh": { "type": "boolean" },
+                },
+            }),
         ),
     ];
     tools.extend(threads::specs());

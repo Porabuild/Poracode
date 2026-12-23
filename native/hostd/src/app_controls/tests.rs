@@ -930,3 +930,39 @@ pub(super) fn methods(calls: &Calls) -> Vec<String> {
         .map(|(method, _)| method.clone())
         .collect()
 }
+
+#[test]
+fn get_usage_returns_the_provider_quota_snapshots() {
+    let snapshot = json!({"providerId": "sample", "windows": [{"remaining": 40}]});
+    let reply = json!({"fromCache": true, "snapshots": [snapshot]});
+    let answer = reply.clone();
+    let (_dir, server, calls) = fake_mcp(move |_, _| Ok(answer.clone()));
+    let call = |params: Value| {
+        server.dispatch_tool(
+            "poracode_read",
+            &json!({"operation": "get_usage", "params": params}),
+            &McpThreadIdentity::default(),
+        )
+    };
+    let expected = json!({"fromCache": true, "count": 1, "snapshots": reply["snapshots"]});
+    assert_eq!(call(json!({})).expect("cached"), expected);
+    assert_eq!(
+        call(json!({"providerId": "sample", "refresh": true})).expect("refreshed"),
+        expected
+    );
+    assert_eq!(call(json!({"refresh": false})).expect("cached"), expected);
+    assert_eq!(
+        *calls.lock().expect("calls"),
+        [
+            ("getProviderUsage".to_owned(), json!({})),
+            (
+                "refreshProviderUsage".to_owned(),
+                json!({"providerIds": ["sample"]})
+            ),
+            ("getProviderUsage".to_owned(), json!({})),
+        ]
+    );
+    for params in [json!({"providerId": ""}), json!({"offset": 1})] {
+        assert!(call(params.clone()).is_err(), "{params}");
+    }
+}
