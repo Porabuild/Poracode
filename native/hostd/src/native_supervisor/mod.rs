@@ -664,6 +664,7 @@ impl NativeSupervisor {
                         effort: agent.effort.as_deref(),
                         fast: agent.fast,
                         context_size: agent.context_size.as_deref(),
+                        title: Some(&request.label),
                         resume: request.resume.as_deref(),
                     },
                 )?;

@@ -484,7 +484,12 @@ impl Worker<'_> {
             prompt,
             agent,
         } = attempt;
-        let ChildLaunch { config, turn, .. } = launch;
+        let ChildLaunch {
+            config,
+            turn,
+            mcp: _grants,
+            ..
+        } = launch;
         tile.moved_to(&agent.provider);
         let (gate, sink) = {
             let mut live = lock(&self.shared.live);

@@ -17,6 +17,8 @@ fn parent(provider: &str, config: Value, location: Value) -> ParentThread {
             .into(),
         location,
         revoked: Arc::new(AtomicBool::new(false)),
+        disabled_servers: Vec::new(),
+        disabled_tools: Default::default(),
     }
 }
 
@@ -30,6 +32,7 @@ fn child(h: &Harness, parent: &ParentThread, provider: &str) -> Result<ChildLaun
             effort: Some("high"),
             fast: None,
             context_size: None,
+            title: None,
             resume: None,
         },
     )
@@ -259,4 +262,48 @@ fn asking_for_full_access_does_not_give_a_child_more_than_its_parent() {
         assert_eq!(launch.access, Access::ReadOnly);
         assert_eq!(launch.config.sandbox_mode.as_deref(), Some("read-only"));
     }
+}
+
+fn server_names(launch: &ChildLaunch) -> Vec<String> {
+    launch
+        .config
+        .mcp_servers
+        .iter()
+        .map(|server| match server {
+            McpServer::Http { name, .. } => name.clone(),
+            _ => "other".into(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_child_gets_its_parents_servers_under_the_parents_switches() {
+    let h = Harness::new(Vec::new());
+    let _server = super::turns::offer_read_thread(&h);
+    super::terminal_launch::create_thread(&h, "lead", "codex");
+    let docs = json!({"id":"docs", "name":"docs", "enabled":true,
+        "transport":{"type":"stdio", "command":"docs-server", "args":[]}});
+    h.db.update_shared_settings(&json!({ "mcpServers": [docs] }), None, &h.events)
+        .expect("settings");
+    let location = json!({"kind":"posix","path":"/tmp"});
+    let mut lead = parent("codex", full_codex(), location);
+
+    let launch = child(&h, &lead, "codex").expect("child");
+    assert_eq!(server_names(&launch), ["poracode"], "and never crossagents");
+    assert_eq!(launch.config.user_mcp_servers.len(), 1);
+
+    lead.disabled_servers = vec!["app-controls".into()];
+    let launch = child(&h, &lead, "codex").expect("child");
+    assert!(server_names(&launch).is_empty());
+
+    // Switched off for everyone since the parent started.
+    lead.disabled_servers.clear();
+    h.db.update_shared_settings(
+        &json!({"disabledBuiltInMcpServers":{"app-controls":true}}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    let launch = child(&h, &lead, "codex").expect("child");
+    assert!(server_names(&launch).is_empty());
 }

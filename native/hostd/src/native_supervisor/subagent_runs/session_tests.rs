@@ -80,6 +80,7 @@ impl Fixture {
                 config,
                 turn: json!({}),
                 access: Access::ReadOnly,
+                mcp: Default::default(),
             },
             prompt: prompt.to_owned(),
             agent: Target {
