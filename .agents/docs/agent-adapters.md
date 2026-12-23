@@ -73,7 +73,13 @@ options the agent reports, on session open, in setter replies and in updates,
 before anything picks controls from it. An `update_shape` hook nests a sub-agent's own updates under the
 call that runs it by setting `_meta.poracodeParentCall`. It keeps a call whose
 work reports after the turn open with `_meta.poracodeBackground`, and ends it
-from any later update with `_meta.poracodeFinishCall`. `bypass_launch_args`
+from any later update with `_meta.poracodeFinishCall`, which also carries other
+news of a row already shown. `_meta.poracodeSubAgent` adds `progress` and
+`subAgentStatus` to a sub-agent's row. `followed` is for work an agent reports
+only in files beside its session: a `session_follow::Watch` reads them on a
+thread that runs only while there is work, with bounded reads confined to the
+provider's folder, and its `session/update`s reach the worker during and between
+prompts. `bypass_launch_args`
 declares launch flags that make the agent approve every tool request itself: a
 session started with them gets no answer from the host, and a turn that crosses
 the full-bypass line starts the process again and resumes the conversation
@@ -89,10 +95,7 @@ late answer is dropped.
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering
 profiles) were deleted with the Node supervisor, and
-the Rust host has no general form of them beyond the ones above. Still missing:
-Factory's sub-agent transcripts, Kimi's session-file reports for detached agents
-(their rows end with the turn) and Qwen's task-status and end-of-turn extension
-notifications, which the ACP client drops. Check the
+the Rust host has no general form of them beyond the ones above. Check the
 provider module before relying on a behavior one of them used to provide.
 
 If none of the three fits, add a new hook with a capability-shaped name and

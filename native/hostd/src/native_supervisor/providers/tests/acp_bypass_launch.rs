@@ -105,6 +105,12 @@ fn open(policy: &str) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::T
     .with_command_override("node")
     .with_args_override(vec![script.to_string_lossy().into_owned()]);
     config.approval_mode = Some(policy.to_owned());
+    // Transcripts are looked for here, never in the real home.
+    for key in ["HOME", "USERPROFILE"] {
+        config
+            .env
+            .insert(key.to_owned(), dir.path().to_string_lossy().into_owned());
+    }
     let sink = Arc::new(Sink::default());
     let session = open_acp_session(
         &execd,

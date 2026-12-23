@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use poracode_supervisor::acp_client::Extension;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use super::acp_meta_tools::{ASIDE_META, FINISH_CALL_META, GOAL_META, SUB_AGENT_META};
 use super::acp_profiles::{ExtensionReader, Extensions};
 use super::lock_unpoisoned;
 use super::qwen_acp_shape::Shape;
@@ -102,7 +103,8 @@ impl Tasks {
         made
     }
 
-    /// Ends the rows of the tasks the agent lists as over.
+    /// Shows how far the listed tasks are, and ends the rows of those that
+    /// are over.
     fn settle(&mut self, snapshot: &Value, asked: &Asked, now: Instant) -> Extension {
         let mut made = Extension::default();
         let mut follow = false;
@@ -118,7 +120,25 @@ impl Tasks {
                 self.ended_since.remove(id);
                 continue;
             };
-            let status = match task["status"].as_str() {
+            let listed = task["status"].as_str();
+            if !matches!(
+                listed,
+                Some("running" | "pending" | "paused" | "completed" | "failed" | "cancelled")
+            ) {
+                continue;
+            }
+            let progress = progress(task);
+            if !progress.is_empty() {
+                let row = json!({ "toolCallId": call, "_meta": {
+                    ASIDE_META: true, SUB_AGENT_META: { "progress": progress },
+                } });
+                made.updates
+                    .push(json!({ "sessionId": asked.session, "update": {
+                    "sessionUpdate": "session_info_update",
+                    "_meta": { FINISH_CALL_META: row },
+                } }));
+            }
+            let status = match listed {
                 Some("running" | "pending") => {
                     self.ended_since.remove(id);
                     follow = true;
@@ -149,7 +169,14 @@ impl Tasks {
             shape.forget_task(id);
             let mut update = json!({
                 "sessionUpdate": "tool_call_update", "toolCallId": call, "status": status,
+                "_meta": { SUB_AGENT_META: { "subAgentStatus": listed } },
             });
+            if !progress.is_empty() {
+                update["_meta"][SUB_AGENT_META]["progress"] = Value::Object(progress);
+            }
+            if let Some(goal) = shape.paused_when_idle() {
+                update["_meta"][GOAL_META] = goal;
+            }
             let reason = ["error", "resumeBlockedReason"]
                 .iter()
                 .find_map(|key| task[*key].as_str().map(str::trim))
@@ -167,6 +194,54 @@ impl Tasks {
         }
         made
     }
+}
+
+/// What a listed task says about how far it is.
+fn progress(task: &Value) -> Map<String, Value> {
+    fn text(value: &Value) -> Option<&str> {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    }
+    let activities = task["recentActivities"].as_array();
+    let latest = activities.and_then(|activities| activities.last());
+    let stats = &task["stats"];
+    let tool_uses = stats["toolUses"].as_u64();
+    let steps = tool_uses.or_else(|| {
+        activities
+            .map(|activities| activities.len() as u64)
+            .filter(|steps| *steps > 0)
+    });
+    [
+        (
+            "description",
+            latest
+                .and_then(|latest| text(&latest["description"]))
+                .or_else(|| text(&task["description"]))
+                .map(Value::from),
+        ),
+        (
+            "lastToolName",
+            latest
+                .and_then(|latest| text(&latest["name"]))
+                .map(Value::from),
+        ),
+        ("summary", text(&task["label"]).map(Value::from)),
+        ("tokens", stats["totalTokens"].as_u64().map(Value::from)),
+        ("toolUses", tool_uses.map(Value::from)),
+        (
+            "durationMs",
+            task["runtimeMs"]
+                .as_f64()
+                .filter(|millis| *millis >= 0.0)
+                .map(|millis| Value::from(millis.trunc() as u64)),
+        ),
+        ("stepCount", steps.map(Value::from)),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+    .collect()
 }
 
 impl ExtensionReader for Tasks {
@@ -212,6 +287,33 @@ impl ExtensionReader for Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_task_reports_progress_into_its_row() {
+        let shape = Arc::new(Mutex::new(Shape::default()));
+        lock_unpoisoned(&shape).update(&mut json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed",
+            "_meta": { "toolName": "agent" }, "rawOutput": { "status": "background" },
+            "content": [{ "type": "content", "content": { "type": "text",
+                "text": "task_id: t1" } }],
+        }));
+        let mut tasks = Tasks::new(shape);
+        let asked = Asked {
+            session: "s".to_owned(),
+            holds: true,
+            reporting: HashSet::new(),
+        };
+        let listed = json!({ "tasks": [{ "kind": "agent", "id": "t1", "status": "running",
+            "description": "Look around", "runtimeMs": 90 }] });
+        let made = tasks.settle(&listed, &asked, Instant::now());
+        assert_eq!(made.updates.len(), 1);
+        let row = &made.updates[0]["update"]["_meta"][FINISH_CALL_META];
+        assert_eq!(row["toolCallId"], "a");
+        assert_eq!(
+            row["_meta"][SUB_AGENT_META]["progress"],
+            json!({ "description": "Look around", "durationMs": 90 })
+        );
+    }
 
     #[test]
     fn a_task_that_sends_no_report_ends_after_a_grace_period() {

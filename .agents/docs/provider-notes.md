@@ -476,9 +476,24 @@ still forwards non-ENOENT errors to native plan-file handling. The stdio MCP
 relay remains provider-declared and retries only the exact legacy rejection;
 2.5.3's Windows stdio-script fix does not change that compatibility contract.
 
-Gap: a detached `Agent` task ends without any ACP update; its state is only in
-Kimi's task files and wire journal. The Rust host does not read them, so the row
-of a background sub-agent is never completed.
+A detached `Agent` task ends without any ACP update. From its launch receipt,
+`providers/kimi_background.rs` polls
+`$KIMI_CODE_HOME/sessions/<key>/<sessionId>/agents/main/` for the task record
+and output, then reads `wire.jsonl` for the model's follow-up reply, which
+Kimi's ACP server does not forward (waiting at most 15 minutes for one). The
+follower (`providers/session_follow.rs`) runs only while a task is open and
+reads nothing outside the session's folder. In WSL it reads through the
+`\\wsl.localhost` share: a `KIMI_CODE_HOME` set only in the distro's shell profile
+is not seen.
+
+## Factory Droid sub-agents
+
+ACP reports only the launch and end of a `Task` call.
+`providers/factory_transcripts.rs` finds the child session in
+`~/.factory/state/task-invocations.json` (or the older file beside it) and
+follows `~/.factory/sessions/<group>/<child>.jsonl` into the task's row,
+including a child's own sub-agents. A background task also ends only in that
+registry. A background task launched by a sub-agent ends with its parent's row.
 
 ## Qwen Code
 
@@ -486,9 +501,9 @@ Qwen reports the end of a background sub-agent or shell outside `session/update`
 `providers/qwen_acp_tasks.rs` asks for its `activeWorkHeartbeat`, reads
 `_qwencode/end_turn` and `qwen/notify/channel/active-work`, and then asks
 `qwen/status/session/tasks` which tasks ended; `providers/qwen_acp_shape.rs`
-takes the report text from the reply. Gap: sub-agent progress, the goal pause
-when the last background task completes, and nesting the report under its row
-are not ported.
+takes the report text from the reply. The task list also gives each agent's
+progress, and ending the last background task shows the goal paused. Gap:
+nesting the report under its row is not ported.
 
 ## DeepSeek Harness
 

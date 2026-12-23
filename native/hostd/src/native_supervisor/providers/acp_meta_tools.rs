@@ -18,9 +18,18 @@ pub(super) const PARENT_CALL_META: &str = "poracodeParentCall";
 /// later, so its row stays running.
 pub(super) const BACKGROUND_META: &str = "poracodeBackground";
 
-/// Where a provider reports, on any update, that a background call has ended:
-/// the fields of its last `tool_call_update`.
+/// Where a provider reports, on any update, that a background call has ended or
+/// has news: the fields of a `tool_call_update` for a row already shown. It is
+/// ignored once the row is gone.
 pub(super) const FINISH_CALL_META: &str = "poracodeFinishCall";
+
+/// What a provider says about a sub-agent outside its call, merged into its
+/// row: `progress` and `subAgentStatus`.
+pub(super) const SUB_AGENT_META: &str = "poracodeSubAgent";
+
+/// Set on text read from an agent's own files, which a stopped turn does not
+/// mute.
+pub(super) const FOLLOWED_META: &str = "poracodeFollowed";
 
 /// Set by a provider on an update to a row already shown that is no step of the
 /// reply, so the text being written goes on.

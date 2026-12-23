@@ -301,7 +301,7 @@ fn a_dead_legacy_file_is_removed_and_a_live_one_kept() {
     .to_string();
     seed(&current, &kept);
 
-    assert_eq!(plugins.repair_dead(), [legacy.clone()]);
+    assert_eq!(plugins.repair_dead(), std::slice::from_ref(&legacy));
     assert!(!legacy.exists());
     assert_eq!(std::fs::read_to_string(&current).expect("read"), kept);
 }

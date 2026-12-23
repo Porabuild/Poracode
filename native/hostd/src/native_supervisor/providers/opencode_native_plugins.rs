@@ -91,6 +91,7 @@ fn package_name(target: &str) -> &str {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use serde_json::json;
 

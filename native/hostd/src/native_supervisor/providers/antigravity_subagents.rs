@@ -18,7 +18,8 @@ use uuid::Uuid;
 
 use super::ProviderEventSink;
 use super::antigravity_child_rows::{ChildRows, Command, Under, bounded};
-use super::antigravity_transcript::{Step, Tail, has_conversation, is_folder_name};
+use super::antigravity_transcript::{Step, Tail, has_conversation};
+use super::session_follow::is_file_name;
 
 /// Sub-agents shown as running at once.
 const MAX_OPEN: usize = 32;
@@ -436,7 +437,7 @@ fn name_children(state: &mut State, content: &str) {
             continue;
         };
         if let Some(id) = value["conversationId"].as_str()
-            && is_folder_name(id)
+            && is_file_name(id)
             && !state.children.contains(id)
             && !state.unbound.iter().any(|known| known == id)
             && state.unbound.len() < MAX_PENDING
@@ -469,7 +470,7 @@ fn active_list(state: &mut State, content: &str) {
         let Some(id) = entry["conversationId"].as_str() else {
             continue;
         };
-        if !is_folder_name(id) || state.children.contains(id) {
+        if !is_file_name(id) || state.children.contains(id) {
             continue;
         }
         let role = entry["role"].as_str();
@@ -537,7 +538,7 @@ impl Subagents {
         sink: Arc<dyn ProviderEventSink>,
         limits: Limits,
     ) -> Option<Self> {
-        if !is_folder_name(session) {
+        if !is_file_name(session) {
             return None;
         }
         let mut parent = Tail::new(session);

@@ -15,9 +15,8 @@ use serde_json::Value;
 
 use super::ProviderSessionConfig;
 use super::acp_profiles::ReplyWatch;
-use super::antigravity_transcript::{
-    MAX_TRANSCRIPT_BYTES, brain_dir, is_folder_name, open_transcript,
-};
+use super::antigravity_transcript::{MAX_TRANSCRIPT_BYTES, brain_dir, open_transcript};
+use super::session_follow::is_file_name;
 
 /// How often an open tool call prompts a look at the transcript.
 const POLL: Duration = Duration::from_millis(500);
@@ -60,7 +59,7 @@ fn waiting_step(transcript: &str) -> Option<i64> {
 
 impl TurnHold {
     pub(super) fn new(config: &ProviderSessionConfig, session: &str) -> Option<Self> {
-        if !is_folder_name(session) {
+        if !is_file_name(session) {
             return None;
         }
         Some(Self {

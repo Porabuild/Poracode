@@ -217,6 +217,12 @@ impl AcpClientHandler for HostAcpHandler {
         self.terminal_service()?.output(&params)
     }
 
+    fn ready_updates(&mut self) -> Vec<Value> {
+        self.extension
+            .as_mut()
+            .map_or_else(Vec::new, |extension| extension.ready())
+    }
+
     fn defer_reply(&mut self, id: &Value, method: &str, params: &Value) -> bool {
         method == "terminal/wait_for_exit"
             && self
@@ -251,31 +257,29 @@ pub(super) fn map_acp_session_update(
         mapper.acp_hidden_tools.insert(tool_call_id.clone());
     }
     let finish = &update.payload["_meta"][acp_meta_tools::FINISH_CALL_META];
-    if let Some(call_id) = finish["toolCallId"].as_str()
-        && (mapper.attach_call(call_id) || mapper.open_tools.contains_key(call_id))
-    {
-        acp_tool_calls::map_tool_call(finish, call_id, mapper, sink, terminals);
+    if let Some(call_id) = finish["toolCallId"].as_str() {
+        update_shown_call(finish, call_id, mapper, sink, terminals);
     }
     if let Some(call_id) = update.payload["_meta"][acp_meta_tools::PARENT_CALL_META].as_str() {
-        // A sub-agent whose row has ended has nowhere to show its work.
-        let detached = || mapper.acp_detached.get(call_id).map(|(open, _)| open);
-        let Some((parent, _)) = mapper.open_tools.get(call_id).or_else(detached).cloned() else {
+        let mut own = update.clone();
+        // The parent may be a call of a sub-agent itself, which its own
+        // mapper finds. A sub-agent whose row has ended has nowhere to show
+        // its work.
+        let owner = if mapper.open_tools.contains_key(call_id)
+            || mapper.acp_detached.contains_key(call_id)
+        {
+            if let Some(meta) = own.payload["_meta"].as_object_mut() {
+                meta.remove(acp_meta_tools::PARENT_CALL_META);
+            }
+            call_id.to_owned()
+        } else if let Some(owner) = mapper.child_holding(call_id) {
+            owner
+        } else {
             return;
         };
-        let mut child = mapper
-            .acp_children
-            .remove(call_id)
-            .unwrap_or_else(|| CanonicalTurnMapper::new(mapper.thread_id.clone()));
-        let nested = acp_meta_tools::NestedSink {
-            sink,
-            parent: &parent,
-        };
-        let mut own = update.clone();
-        if let Some(meta) = own.payload["_meta"].as_object_mut() {
-            meta.remove(acp_meta_tools::PARENT_CALL_META);
-        }
-        map_acp_session_update(&own, &mut child, &nested, terminals);
-        mapper.acp_children.insert(call_id.to_owned(), child);
+        in_sub_agent(mapper, sink, &owner, |child, nested| {
+            map_acp_session_update(&own, child, nested, terminals);
+        });
         return;
     }
     if update.payload["_meta"][acp_meta_tools::NEW_MESSAGE_META] == true {
@@ -336,6 +340,56 @@ pub(super) fn map_acp_session_update(
                 mapper.emit_plan_steps(sink, steps);
             }
         }
+    }
+}
+
+/// Runs `work` on what the sub-agent of `owner` has open, under its row.
+fn in_sub_agent(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    owner: &str,
+    work: impl FnOnce(&mut CanonicalTurnMapper, &dyn ProviderEventSink),
+) {
+    let detached = || mapper.acp_detached.get(owner).map(|(open, _)| open);
+    let Some((parent, _)) = mapper.open_tools.get(owner).or_else(detached).cloned() else {
+        return;
+    };
+    let mut child = mapper
+        .acp_children
+        .remove(owner)
+        .unwrap_or_else(|| CanonicalTurnMapper::new(mapper.thread_id.clone()));
+    let nested = acp_meta_tools::NestedSink {
+        sink,
+        parent: &parent,
+    };
+    work(&mut child, &nested);
+    mapper.acp_children.insert(owner.to_owned(), child);
+}
+
+/// Applies an [`acp_meta_tools::FINISH_CALL_META`] update to the row it names.
+fn update_shown_call(
+    update: &Value,
+    call_id: &str,
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    terminals: &AcpTerminalRegistry,
+) {
+    let here = mapper.open_tools.contains_key(call_id) || mapper.acp_detached.contains_key(call_id);
+    if !here {
+        if let Some(owner) = mapper.child_holding(call_id) {
+            in_sub_agent(mapper, sink, &owner, |child, nested| {
+                update_shown_call(update, call_id, child, nested, terminals);
+            });
+        }
+        return;
+    }
+    let detached = mapper.attach_call(call_id);
+    if update["_meta"][acp_meta_tools::BACKGROUND_META] == true {
+        mapper.acp_background.insert(call_id.to_owned());
+    }
+    acp_tool_calls::map_tool_call(update, call_id, mapper, sink, terminals);
+    if detached {
+        mapper.detach_call(call_id);
     }
 }
 
@@ -1021,6 +1075,10 @@ fn open_acp_process(
         reply_watch: None,
         extension: None,
     };
+    let followed = acp_profiles::followed(provider, config).map(|(reader, outbox)| {
+        handler.extension = Some(Box::new(outbox));
+        reader
+    });
     let extension_shape = acp_profiles::extensions(provider).map(|extensions| {
         handler.extension = Some(extensions.reader);
         backend.set_initialize_meta(extensions.initialize_meta);
@@ -1096,7 +1154,7 @@ fn open_acp_process(
         config.resume_session_id.is_some(),
         acp_profiles::tool_call_normalizer(provider),
     );
-    activity.reader = acp_profiles::update_reader(provider);
+    activity.reader = followed.or_else(|| acp_profiles::update_reader(provider));
     if let Some(reader) = &mut activity.reader {
         reader.attach(acp_profiles::ReaderSession {
             config,
@@ -1157,6 +1215,10 @@ fn open_acp_process(
     let pipe_core = Arc::clone(&writer_for_handle.core);
     let pipe_pending = install_pipe_wake(&pipe_core, tx.clone());
     let pipe_tx = tx.clone();
+    if let Some(extension) = &mut handler.extension {
+        let (tx, pending) = (tx.clone(), Arc::clone(&pipe_pending));
+        extension.wake_with(Box::new(move || wake_pipe_worker(&tx, &pending)));
+    }
     let exited_emitted = Arc::new(AtomicBool::new(false));
     let cancel_requested = Arc::new(AtomicBool::new(false));
 
@@ -1254,6 +1316,20 @@ fn open_acp_process(
                         // A prompt sent again keeps the turn it opened.
                         let retry = recovery.is_retry(&turn_id);
                         // What the agent already said belongs before this turn.
+                        for params in handler.ready_updates() {
+                            if let Ok(update) = parse_session_update(&params) {
+                                activity.apply(
+                                    &update,
+                                    acp_activity::SessionView {
+                                        modes: &mut session_modes,
+                                        options: &mut acp_options,
+                                        mapper: &mut mapper,
+                                        sink: worker_sink.as_ref(),
+                                        terminals: &worker_terminals,
+                                    },
+                                );
+                            }
+                        }
                         for _ in 0..if retry { 0 } else { 1024 } {
                             if !(backend.has_buffered_input() || pipe_has_data(&pipe_core)) {
                                 break;
@@ -1688,9 +1764,12 @@ fn open_acp_process(
                                 "cancelled",
                             );
                         }
-                        if !backend.has_buffered_input() && !pipe_has_data(&pipe_core) {
+                        let found = handler.ready_updates();
+                        let readable = backend.has_buffered_input() || pipe_has_data(&pipe_core);
+                        if found.is_empty() && !readable {
                             continue;
                         }
+                        let was_idle = lock_unpoisoned(&worker_gate).self_started.is_none();
                         let mut on_update = |update: &SessionUpdate| {
                             let idle = lock_unpoisoned(&worker_gate).self_started.is_none();
                             // Output of a detached command is not the agent at work.
@@ -1718,6 +1797,30 @@ fn open_acp_process(
                                 },
                             );
                         };
+                        for params in &found {
+                            if let Ok(update) = parse_session_update(params) {
+                                on_update(&update);
+                            }
+                        }
+                        if !readable {
+                            // A reply read from the session's files is whole, so
+                            // the turn it opened has nothing to wait for.
+                            // The gate is not held while the turn is ended.
+                            let opened = was_idle
+                                .then(|| lock_unpoisoned(&worker_gate).self_started.take())
+                                .flatten();
+                            if let Some(turn) = opened {
+                                activity.quiet_at = None;
+                                activity.turn_ended(&mut mapper, worker_sink.as_ref());
+                                activity.complete_turn(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &turn,
+                                    "completed",
+                                );
+                            }
+                            continue;
+                        }
                         let pumped = backend.pump_idle(&mut on_update, &mut handler);
                         // The held prompt's answer ends the turn its report opened.
                         if backend.take_late_reply()

@@ -108,6 +108,20 @@ impl CanonicalTurnMapper {
         }
     }
 
+    fn holds_call(&self, call_id: &str) -> bool {
+        self.open_tools.contains_key(call_id)
+            || self.acp_detached.contains_key(call_id)
+            || self.child_holding(call_id).is_some()
+    }
+
+    /// The sub-agent whose own work holds the row of `call_id`.
+    pub(super) fn child_holding(&self, call_id: &str) -> Option<String> {
+        self.acp_children
+            .iter()
+            .find(|(_, child)| child.holds_call(call_id))
+            .map(|(owner, _)| owner.clone())
+    }
+
     pub(super) fn emit_session_started(&self, sink: &dyn ProviderEventSink) {
         sink.on_runtime_event(json!({
             "type": "session.started",

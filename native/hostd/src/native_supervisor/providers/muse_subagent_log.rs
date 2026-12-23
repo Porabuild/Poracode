@@ -124,6 +124,7 @@ impl LogDiscovery {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -151,7 +152,7 @@ mod tests {
         std::fs::write(&path, &whole[..whole.len() - 5]).expect("log");
         let mut log = LogDiscovery::new(Some(path.clone()));
         log.read();
-        assert!(log.children.get("a1").is_none());
+        assert!(!log.children.contains_key("a1"));
 
         std::fs::write(&path, &whole).expect("log");
         log.read();

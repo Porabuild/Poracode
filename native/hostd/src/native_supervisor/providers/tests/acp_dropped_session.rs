@@ -65,13 +65,19 @@ fn open(mode: &str) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::Tem
         ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
             .expect("direct execd"),
     );
-    let config = ProviderSessionConfig::new(
+    let mut config = ProviderSessionConfig::new(
         "antigravity",
         "thread",
         dir.path().to_string_lossy().as_ref(),
     )
     .with_command_override("node")
     .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    // Transcripts are looked for here, never in the real home.
+    for key in ["HOME", "USERPROFILE"] {
+        config
+            .env
+            .insert(key.to_owned(), dir.path().to_string_lossy().into_owned());
+    }
     let sink = Arc::new(Sink::default());
     let session = open_acp_session(
         &execd,

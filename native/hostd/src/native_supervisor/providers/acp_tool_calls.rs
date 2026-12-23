@@ -939,6 +939,25 @@ pub(super) fn map_tool_call(
         }));
         (item_id, item_type, item.clone(), item)
     };
+    if item.get("isSubAgent") == Some(&Value::Bool(true)) {
+        for key in ["progress", "subAgentStatus"] {
+            let said = &update["_meta"][acp_meta_tools::SUB_AGENT_META][key];
+            if said.is_null() {
+                continue;
+            }
+            // Progress arrives in parts.
+            let value = match (item.get(key).and_then(Value::as_object), said.as_object()) {
+                (Some(known), Some(news)) => {
+                    let mut merged = known.clone();
+                    merged.extend(news.clone());
+                    Value::Object(merged)
+                }
+                _ => said.clone(),
+            };
+            item.insert(key.to_owned(), value.clone());
+            delta.insert(key.to_owned(), value);
+        }
+    }
     let fallback = item
         .get("kind")
         .and_then(Value::as_str)

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::ProviderSessionConfig;
+use super::session_follow::{agent_home, is_file_name};
 
 /// What is ever read of one transcript.
 pub(super) const MAX_TRANSCRIPT_BYTES: u64 = 32 * 1024 * 1024;
@@ -20,45 +21,14 @@ const FULL: &str = "transcript_full.jsonl";
 /// Written beside the full one, with every argument as JSON text.
 const SHORT: &str = "transcript.jsonl";
 
-/// The home folder the agent process sees.
-fn agent_home(config: &ProviderSessionConfig) -> Option<PathBuf> {
-    if let Some(target) = &config.wsl {
-        let home = super::super::mcp::resolve_wsl_home(&target.distro)?;
-        let home = home.replace('/', "\\");
-        return Some(PathBuf::from(format!(
-            r"\\wsl.localhost\{}{home}",
-            target.distro
-        )));
-    }
-    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    config
-        .env
-        .get(key)
-        .cloned()
-        .or_else(|| std::env::var(key).ok())
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-}
-
 /// Where `agy` keeps its conversations.
 pub(super) fn brain_dir(config: &ProviderSessionConfig) -> Option<PathBuf> {
     Some(
-        agent_home(config)?
+        agent_home(config.wsl.as_ref(), &config.env)?
             .join(".gemini")
             .join("antigravity-acp")
             .join("brain"),
     )
-}
-
-/// An id that names one folder and nothing else.
-pub(super) fn is_folder_name(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id != "."
-        && !id.contains("..")
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Whether `agy` keeps a folder for `conversation`.
@@ -68,7 +38,7 @@ pub(super) fn has_conversation(brain: &Path, conversation: &str) -> bool {
 
 /// The folder of `conversation`, refused when it is a link to somewhere else.
 fn conversation_dir(brain: &Path, conversation: &str) -> Option<PathBuf> {
-    if !is_folder_name(conversation) {
+    if !is_file_name(conversation) {
         return None;
     }
     let root = brain.canonicalize().ok()?;
@@ -270,16 +240,9 @@ impl Tail {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ids_that_leave_the_conversation_folder_are_refused() {
-        assert!(is_folder_name("4f0c2a6e-1b7d-4c9a-9a57-0d8c0f3b2e11"));
-        for id in ["", ".", "..", "a..b", "../x", r"..\x", "a/b", "C:", "a b"] {
-            assert!(!is_folder_name(id), "{id}");
-        }
-    }
 
     #[test]
     fn the_short_transcript_quotes_its_arguments() {

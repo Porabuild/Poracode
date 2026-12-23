@@ -30,6 +30,7 @@ use poracode_supervisor::acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
     DroppedSessionCheck, EnvVariable, Extension, HttpHeader, InitializeResponse, McpServer,
     PromptResponse, RpcError, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    parse_session_update,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
 use poracode_supervisor::antigravity_client::{
@@ -92,11 +93,13 @@ mod codex_voice_transcript;
 mod commandcode_acp;
 mod cursor_sdk;
 mod factory_acp;
+mod factory_transcripts;
 mod fx_acp;
 mod fx_acp_shape;
 mod gemini_acp;
 mod gemini_acp_shape;
 mod kimi_acp;
+mod kimi_background;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
 mod qoder_acp;
@@ -185,6 +188,7 @@ mod qwen_acp_shape;
 mod qwen_acp_tasks;
 mod request_broker;
 mod sdk_runtime;
+mod session_follow;
 pub(crate) mod session_import;
 mod sidecar_bridge;
 mod sidecar_events;

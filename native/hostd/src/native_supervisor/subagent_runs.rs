@@ -186,16 +186,14 @@ impl ProviderEventSink for RunSink {
         if event["type"] == "content.delta"
             && event["stream"] == "assistant_text"
             && let Some(delta) = event["delta"].as_str()
-        {
-            if self
+            && self
                 .shared
                 .registry
                 .append_transcript(&self.run_id, delta)
                 .is_ok()
-                && let Some(record) = lock(&self.shared.records).get_mut(&self.run_id)
-            {
-                record.append(event["itemId"].as_str(), delta);
-            }
+            && let Some(record) = lock(&self.shared.records).get_mut(&self.run_id)
+        {
+            record.append(event["itemId"].as_str(), delta);
         }
         if event["type"] == "error"
             && let Some(message) = event["message"].as_str()
