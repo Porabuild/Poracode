@@ -17,14 +17,20 @@ struct Terminal {
 
 impl Terminal {
     fn start(provider: &'static str) -> Self {
+        Self::start_with(provider, "")
+    }
+
+    fn start_with(provider: &'static str, prompt: &str) -> Self {
         let cli = FakeCli::new("ping -n 20 127.0.0.1 >nul", "sleep 20");
         let manifest = AcpProviderManifest {
             binary: cli.path.to_string_lossy().into_owned(),
             ..fake_manifest(provider)
         };
         let h = Harness::new(vec![manifest]);
+        let mut payload = start_payload("t", provider, json!({}));
+        payload["prompt"] = json!(prompt);
         h.service
-            .dispatch("startThread", &start_payload("t", provider, json!({})))
+            .dispatch("startThread", &payload)
             .expect("start terminal thread");
         let (generation, instance) = {
             let state = lock_unpoisoned(&h.service.inner.state);
@@ -148,6 +154,25 @@ fn a_launch_without_a_prompt_does_not_start_out_working() {
         .status = ThreadStatus::Launching;
     terminal.matched("working", "esc to interrupt");
     assert!(!terminal.wait_for(ThreadStatus::Working, Duration::from_millis(900)));
+}
+
+#[test]
+fn the_launch_prompt_waits_for_the_composer_to_read_keys() {
+    let terminal = Terminal::start_with("kimi", "hello");
+    let writes = lock_unpoisoned(&terminal.h.service.inner.state).sessions["t"]
+        .terminal
+        .as_ref()
+        .expect("terminal")
+        .input_serial
+        .clone();
+    terminal.print("Welcome to Kimi");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(*lock_unpoisoned(&writes), 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while *lock_unpoisoned(&writes) == 0 {
+        assert!(Instant::now() < deadline, "the prompt was never typed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

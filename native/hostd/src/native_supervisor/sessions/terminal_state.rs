@@ -4,6 +4,8 @@ use super::super::detection::capabilities::strip_ansi;
 use super::super::providers::Composer;
 use super::*;
 
+const COMPOSER_SETTLE: Duration = Duration::from_millis(500);
+
 pub(super) struct TerminalRuntimeState {
     pub(super) instance_id: String,
     pub(super) cols: u16,
@@ -142,6 +144,13 @@ impl TerminalInput {
         self.handle.write_input(composer.typed(text).as_bytes())?;
         std::thread::sleep(composer.pause(attachments));
         self.handle.write_input(composer.enter.as_bytes())
+    }
+
+    /// Type the first prompt into a composer that was just drawn. Some are drawn
+    /// before they read keys, and lose an Enter sent that early.
+    pub(super) fn type_launch_prompt(&self, prompt: &TerminalPrompt) -> Result<(), String> {
+        std::thread::sleep(COMPOSER_SETTLE);
+        self.type_prompt(prompt)
     }
 
     pub(super) fn type_prompt(&self, prompt: &TerminalPrompt) -> Result<(), String> {

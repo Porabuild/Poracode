@@ -1400,7 +1400,7 @@ impl ThreadSessionService {
             generation,
             &term_instance_id,
             submission,
-            TerminalInput::type_prompt,
+            TerminalInput::type_launch_prompt,
         );
         if let Some(ev) = state_event {
             self.inner.publish_thread_state(&ev);
@@ -1489,7 +1489,7 @@ impl ThreadSessionService {
                 generation,
                 &inst_out,
                 submission,
-                TerminalInput::type_prompt,
+                TerminalInput::type_launch_prompt,
             );
             if let Some(ev) = state_event {
                 inner.publish_thread_state(&ev);
