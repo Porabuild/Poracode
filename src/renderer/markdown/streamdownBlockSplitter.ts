@@ -91,7 +91,16 @@ export function splitStreamdownMarkdownBlocks(markdown: string): string[] {
   ) {
     // Streamdown retains unchanged blocks. Detach slices so a short paragraph
     // cannot pin a different full-message snapshot on every append.
-    return input.split(/(?<=\n\n)(?=[A-Za-z])/u).map((block) => ` ${block}`.slice(1));
+    const paragraphs: string[] = [];
+    let start = 0;
+    while (start < input.length) {
+      const gap = input.indexOf("\n\n", start);
+      let end = gap === -1 ? input.length : gap + 2;
+      while (input[end] === "\n") end++;
+      paragraphs.push(` ${input.slice(start, end)}`.slice(1));
+      start = end;
+    }
+    return paragraphs;
   }
 
   const lexer = new Lexer({ gfm: true });

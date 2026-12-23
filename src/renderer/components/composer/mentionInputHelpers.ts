@@ -152,23 +152,21 @@ export function buildMentionResults(
   for (const item of threadMentions) {
     const rank = threadMentionMatchRank(item, q);
     if (rank !== null) matchedThreads.push({ item, rank });
+    if (!q && matchedThreads.length === 3) break;
   }
-  const orderedThreads =
-    q.length === 0 ? matchedThreads : matchedThreads.toSorted((a, b) => a.rank - b.rank);
-  const threadResults: MentionEntry[] = orderedThreads
-    .slice(0, q.length === 0 ? 3 : 5)
-    .map(({ item }) => {
-      const base = item.worktreeName || item.threadId.slice(-8);
-      const detail = [item.projectName, item.environmentName, base]
-        .filter((part): part is string => Boolean(part))
-        .join(" · ");
-      return {
-        type: "thread" as const,
-        path: item.threadId,
-        name: threadMentionLabel(item),
-        detail,
-      };
-    });
+  if (q) matchedThreads.sort((a, b) => a.rank - b.rank);
+  const threadResults: MentionEntry[] = matchedThreads.slice(0, 5).map(({ item }) => {
+    const base = item.worktreeName || item.threadId.slice(-8);
+    const detail = [item.projectName, item.environmentName, base]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
+    return {
+      type: "thread" as const,
+      path: item.threadId,
+      name: threadMentionLabel(item),
+      detail,
+    };
+  });
   const crewResults: MentionEntry[] = crewMentions
     .filter((item) => q.length === 0 || item.label.toLowerCase().startsWith(q))
     .map((item) => ({
