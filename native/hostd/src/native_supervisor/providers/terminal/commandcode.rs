@@ -7,6 +7,7 @@ use super::{
     TerminalSession, TerminalStatus, WslMcp, attach::TerminalAttachment, status::StatusRule,
     status::approval, status::idle, status::reply, status::working,
 };
+use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
 use crate::native_supervisor::pi_mcp::helper_path;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -34,8 +35,26 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: Some(&USER_HOOKS),
     launch_prompt: LaunchPrompt::Argument(&[]),
     composer: Composer::DEFAULT,
+};
+
+/// Command Code takes hooks only from its settings, which hold the user's
+/// other choices too.
+pub(super) const USER_HOOKS: UserHooks = UserHooks {
+    file: HookFile {
+        path: |home, _| home.join(".commandcode").join("settings.json"),
+        legacy_file: None,
+        required: &[],
+        own_file: false,
+        keep_empty_hooks: false,
+    },
+    events: &["PreToolUse", "PostToolUse", "Stop"],
+    entry: |lines, event| {
+        let command = format!("{} {event}", lines.native);
+        serde_json::json!({ "hooks": [{ "type": "command", "command": command }] })
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

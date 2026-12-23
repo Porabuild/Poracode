@@ -125,9 +125,22 @@ If `changesTransferred` is false, inspect the checkout and git stash before
 working there. If reopening is unconfirmed, inspect `get_thread` before
 reopening again.
 
-Continue in another provider, Move to another machine, running a project's
-saved scripts, and installing CLI hooks are done in the app. There is no tool
-for them.
+Use `handoff_thread` for Continue in another provider. Pass the target
+provider, presentation and composer `config`. Choose `intent: "fork"` to
+keep the source open or `intent: "switch"` to continue it. A Chat-to-Chat
+switch keeps the same thread. A switch involving Terminal opens a replacement
+and marks the source done after the new launch and source exit are confirmed.
+The host chooses transcript access or transfers context using the app's
+handoff rules. If context preparation fails, ask before continuing with
+`withoutContext: true`. Reuse the same `operationKey` after a lost response.
+
+Move to another machine is done in the app. There is no tool for it.
+
+`manage_provider_hooks` reports and changes the CLI status hooks of a provider.
+`status` takes `agentKind` and `envs`. Call `install` or `uninstall` only when
+the user asks, with one `env`: installing can edit the provider's hook settings
+in the user's home directory. Some providers get their hooks with every launch
+and have nothing to install or remove.
 
 Use `reorder_project` and `reorder_thread` for the sidebar's manual order.
 Pass the row to move, the reference row and where to place it, `before` or
@@ -288,13 +301,18 @@ Use `suggestions` with `includeBody: true` to review a proposed skill before
 using `suggestion` to approve it. Approval writes the skill to disk.
 Memory **Sync now** is done in the desktop app.
 
-Use `manage_experiment` to read and label experiments on this host. List by
+Use `manage_experiment` for experiments on this host. List by
 `projectId` or get an exact `experimentId` to see candidates and the current
 `revision`. Pass that revision to `rename` or `select_winner`. Winner
 selection records a manual crown for review. Use `candidate_stats` with a
 candidate's thread ID to compare its owned checkout against the experiment base,
-and `cancel_judge` to stop a judge. Launching, judging, merging, publishing and
-discarding are done in the desktop app.
+and `cancel_judge` to stop a judge. `launch`, `judge`, `merge_winner`,
+`create_pr`, `retry_cleanup` and `discard` mirror the desktop's actions and run
+in the owning desktop app; a headless host refuses them. Obtain the user's
+authorization before publishing, merging, or discarding. Supply a fresh
+`operationKey` for each workflow and reuse it for a retry. If a workflow
+reports failure or uncertainty, check the experiment and its Git state before
+starting another operation.
 
 Use `list_local_ports` for the desktop's listening sockets. Pass the row's
 address and port to `open_local_port`. At the user's request,
@@ -314,8 +332,8 @@ sign out at the user's request. Complete desktop terminal sign-in in the
 app's private login panel. Use `status` to check the result.
 Use `manage_provider_installation` to search the ACP Registry, inspect saved
 installations, or use the app's provider updater. Registry removal applies
-across environments and leaves the provider's running threads alone, so
-confirm they are finished first.
+across environments and stops that provider's running threads, so confirm they
+are finished first.
 Use `manage_provider_profiles` to manage saved profiles. List or get a
 profile before making changes and pass its current revision. Environment
 edits take only changed values and names to remove.
@@ -340,6 +358,13 @@ sends input verbatim. Include Enter only when submitting input on the user's
 behalf. Obtain authorization before submitting commands to or closing
 their shell. A started shell runs on the host and can be controlled through
 MCP. The user’s client manages its own Terminal tabs.
+
+For a project's saved actions (its build, test or serve scripts), use
+`project_action` instead of typing the command into a shell. `list` returns the
+action IDs and recent runs. `run` starts one in the project root or a registered
+worktree; pass a fresh `operationKey` and reuse it after a lost reply. Follow
+the returned `terminalId` with `status`, `read` or `stop`. Exit code zero means
+success. Running or stopping an action needs the user's authorization.
 
 ## Boundaries
 

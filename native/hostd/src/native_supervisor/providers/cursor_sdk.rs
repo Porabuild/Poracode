@@ -2,6 +2,7 @@
 
 use super::super::detection::binary::spawn_interactive_probe;
 use super::super::detection::capabilities::{ProbedCapabilities, base_cap_json};
+use super::super::hook_plugins::HookFile;
 use super::super::sidecar_host::{SidecarHostConfig, build_sidecar_command};
 use super::SidecarAccount;
 use serde_json::{Value, json};
@@ -12,6 +13,16 @@ use std::time::Duration;
 
 pub(super) const PROVIDER: &str = "grok";
 pub(super) const DRIVER: &str = "cursor";
+
+/// An earlier host merged status hooks into Cursor's own file. Nothing installs
+/// them now; the entry is here so that dead ones are cleared.
+pub(super) const LEFTOVER_HOOKS: HookFile = HookFile {
+    path: |home, _| home.join(".cursor").join("hooks.json"),
+    legacy_file: None,
+    required: &[("version", 1)],
+    own_file: false,
+    keep_empty_hooks: true,
+};
 
 pub(super) const ACCOUNT: SidecarAccount = SidecarAccount {
     key_env: "CURSOR_API_KEY",

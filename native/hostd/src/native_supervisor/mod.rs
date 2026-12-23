@@ -41,6 +41,7 @@ pub mod generation;
 pub mod git_admission;
 pub mod git_workspace;
 mod hex_voice;
+pub(crate) mod hook_plugins;
 mod link_metadata;
 mod lsp;
 pub mod mcp;
@@ -125,6 +126,7 @@ fn remove_host_only_env(
 /// Embedded native Rust supervisor runtime hosted inside `poracode-hostd`.
 pub struct NativeSupervisor {
     db: Arc<EmbeddedDb>,
+    attachments_dir: PathBuf,
     execd: Arc<ExecdClient>,
     sidecar: Arc<SidecarManager>,
     executor: Arc<ProviderExecutor>,
@@ -186,6 +188,13 @@ impl NativeSupervisor {
     /// process asks for this; tests keep them in their own data root.
     pub fn use_user_worktree_folder(&self) {
         self.git_workspace.use_user_worktree_home();
+    }
+
+    /// Clears status hooks whose forwarder is gone from the user's own hook
+    /// files, in the background. Only a host serving one of the app's data
+    /// roots in the user's home does.
+    pub fn repair_user_hooks(&self, data_root: &std::path::Path) {
+        hook_plugins::HookPlugins::new(data_root.to_path_buf(), None).repair_dead_in_background();
     }
 
     /// Keeps skill folders under `home`. Tests use it so that launching a
@@ -342,6 +351,7 @@ impl NativeSupervisor {
         let generation_db = Arc::clone(&db);
         let generation_settings = settings.clone();
         let generation_events = Arc::clone(&events);
+        let attachments_dir = base_dir.join("attachments");
         let sessions_service = Arc::new(ThreadSessionService::with_settings(
             base_dir.clone(),
             db,
@@ -385,6 +395,7 @@ impl NativeSupervisor {
 
         Self {
             db: Arc::clone(&generation_db),
+            attachments_dir,
             execd,
             sidecar,
             executor,
@@ -407,6 +418,11 @@ impl NativeSupervisor {
             dispatcher,
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Where this host keeps each chat's attachments.
+    pub(crate) fn attachments_dir(&self) -> &std::path::Path {
+        &self.attachments_dir
     }
 
     /// Register the loopback app-controls ingress for session-scoped grants.

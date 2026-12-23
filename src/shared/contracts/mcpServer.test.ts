@@ -53,10 +53,12 @@ const rustAppControlsSource = [
   "worktrees",
   "files",
   "terminals",
+  "project_actions",
   "workspaces",
   "experiments",
   "threads",
   "thread_launch",
+  "handoff",
   "thread_lifecycle",
   "thread_runtime",
   "projects",
@@ -64,6 +66,7 @@ const rustAppControlsSource = [
   "memory",
   "reviews/specs",
   "pr_watches",
+  "provider_hooks",
 ]
   .map((name) => readFileSync(`native/hostd/src/app_controls/${name}.rs`, "utf8"))
   .join("\n");

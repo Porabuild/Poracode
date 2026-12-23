@@ -182,6 +182,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.thread_lifecycle_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.handoff_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.catalog_order_tool(name, args) {
             return result;
         }
@@ -203,10 +206,13 @@ impl AppControlsMcpServer {
         if let Some(result) = self.terminal_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.project_action_tool(name, args) {
+            return result;
+        }
         if let Some(result) = self.workspace_tool(name, args) {
             return result;
         }
-        if let Some(result) = self.experiment_tool(name, args) {
+        if let Some(result) = self.experiment_tool(name, args, identity) {
             return result;
         }
         if let Some(result) = self.project_tool(name, args, identity) {
@@ -234,6 +240,9 @@ impl AppControlsMcpServer {
             return result;
         }
         if let Some(result) = self.provider_profile_tool(name, args) {
+            return result;
+        }
+        if let Some(result) = self.provider_hooks_tool(name, args) {
             return result;
         }
         if let Some(result) = self.provider_installation_tool(name, args, identity) {

@@ -32,6 +32,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
     composer: Composer::DEFAULT,
 };

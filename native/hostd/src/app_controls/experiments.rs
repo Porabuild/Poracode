@@ -1,12 +1,14 @@
-//! `manage_experiment`: reads, rename and manual crown selection. Launch,
-//! judge, merge and cleanup are workflows of the desktop client, which the host
-//! cannot drive, so they are not offered.
+//! `manage_experiment`: reads, rename and manual crown selection are the
+//! host's. Launch, judge, merge, publish and cleanup are workflows of the
+//! desktop client, which the host admits and relays.
 
 use serde_json::{Value, json};
 
 use super::arg_values::page;
 use super::host::{arg, object};
 use super::*;
+
+mod workflow;
 
 const PAGE: u64 = 30;
 
@@ -15,8 +17,15 @@ impl AppControlsMcpServer {
         &self,
         name: &str,
         args: &Value,
+        identity: &McpThreadIdentity,
     ) -> Option<Result<Value, String>> {
-        (name == "manage_experiment").then(|| self.manage_experiment(args))
+        (name == "manage_experiment").then(|| {
+            if workflow::is_workflow(arg(args, "action")) {
+                self.run_experiment_workflow(args, identity)
+            } else {
+                self.manage_experiment(args)
+            }
+        })
     }
 
     fn manage_experiment(&self, args: &Value) -> Result<Value, String> {
@@ -202,10 +211,10 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![tool(
         "manage_experiment",
         "experiments",
-        "Read and label experiments on this host. list discovers experiments and get returns the revision, candidates and crown. Set includePrompt for the original prompt. candidate_stats compares a candidate worktree with its base commit. rename and select_winner (a manual crown) need the current revision. Use cancel_judge to stop judging. Launching, judging, merging, publishing and discarding are done in the desktop app.",
+        "Manage experiments on this host. list discovers experiments and get returns the revision, candidates and crown. Set includePrompt for the original prompt. candidate_stats compares a candidate worktree with its base commit. rename and select_winner (a manual crown) need the current revision. Use cancel_judge to stop judging. launch takes the composer prompt, base branch and candidate configurations. launch, judge, merge_winner, create_pr, retry_cleanup and discard run in the owning desktop app and take a fresh operationKey; all but launch also take the current revision. Reuse the key for a retry and check current state before retrying a failed workflow. Request user authorization before publishing, merging or discarding.",
         false,
         false,
-        json!({ "type": "object", "oneOf": [
+        json!({ "type": "object", "oneOf": ([
             variant("list", &[], json!({
                 "projectId": id(),
                 "offset": { "type": "integer", "minimum": 0 },
@@ -216,7 +225,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             variant("cancel_judge", &["experimentId"], json!({ "experimentId": id() })),
             edit("rename", "title"),
             edit("select_winner", "threadId"),
-        ]}),
+        ].into_iter().chain(workflow::variants()).collect::<Vec<_>>()) }),
     )]
 }
 

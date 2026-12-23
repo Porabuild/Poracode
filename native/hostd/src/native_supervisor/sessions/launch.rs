@@ -566,8 +566,11 @@ impl ThreadSessionService {
                 let wsl = payload["projectLocation"]["kind"] == "wsl"
                     || config["executionEnvironment"]["kind"] == "wsl";
                 let hooks = super::super::providers::terminal_provider(provider)
-                    .filter(|terminal| terminal.takes_hooks && !wsl)
-                    .filter(|_| payload["commandOverride"].as_str().is_none())
+                    .filter(|_| !wsl && payload["commandOverride"].as_str().is_none())
+                    .filter(|terminal| {
+                        terminal.takes_hooks
+                            || self.inner.hook_plugins().installed_for_launch(provider)
+                    })
                     .and_then(|_| self.inner.hook_launch(provider, &thread_id));
                 let mcp_warning = mcp.warning.take();
                 // Attaching can run the CLI, so it gets the install the terminal

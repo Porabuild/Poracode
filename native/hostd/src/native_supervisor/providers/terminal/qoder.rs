@@ -15,6 +15,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus::NONE,
     takes_hooks: true,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
     composer: Composer::DEFAULT,
 };

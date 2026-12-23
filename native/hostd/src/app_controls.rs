@@ -33,14 +33,17 @@ mod desktop;
 mod git;
 mod git_remote;
 mod git_text;
+mod handoff;
 mod host;
 mod mcp_servers;
 mod memory;
 mod notes;
 mod plugins;
 mod pr_watches;
+mod project_actions;
 mod projects;
 mod provider_auth;
+mod provider_hooks;
 mod provider_installation;
 mod provider_profiles;
 mod provider_settings;
@@ -97,6 +100,7 @@ pub struct AppControlsMcpServer {
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     durable: Option<Weak<crate::durable::DurableServices>>,
     oauth_waits: Arc<mcp_servers::OauthWaits>,
+    project_actions: project_actions::ProjectActionRuns,
     desktop: Option<desktop::DesktopLink>,
     tools: Vec<ToolSpec>,
     tools_by_name: HashMap<&'static str, usize>,
@@ -156,6 +160,7 @@ impl AppControlsMcpServer {
             supervisor_bridge,
             durable: None,
             oauth_waits: Arc::default(),
+            project_actions: Default::default(),
             desktop: None,
             tools,
             tools_by_name,

@@ -13,12 +13,23 @@ use super::{
     status::spinner_title,
 };
 use crate::native_supervisor::binary_exec;
+use crate::native_supervisor::hook_plugins::HookFile;
 use crate::native_supervisor::providers::{
     browser_skill_args, codex_agent_setting_args, codex_context_tokens, codex_supports_goals,
     codex_wsl_env,
 };
 use crate::native_supervisor::terminal_mcp;
 use crate::native_supervisor::wsl_launch::WslTarget;
+
+/// An earlier host merged its hooks into the user's own file. Nothing installs
+/// them now; the entry is here so that dead ones are cleared.
+pub(super) const LEFTOVER_HOOKS: HookFile = HookFile {
+    path: |home, _| home.join(".codex").join("hooks.json"),
+    legacy_file: None,
+    required: &[],
+    own_file: false,
+    keep_empty_hooks: true,
+};
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -40,6 +51,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&[]),
     composer: Composer {
         pause_ms: 160,

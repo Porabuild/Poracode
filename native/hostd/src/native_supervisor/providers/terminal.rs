@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::native_supervisor::binary_exec::hidden_command;
 use crate::native_supervisor::wsl_launch::WslTarget;
+use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
 
 mod antigravity;
 pub(super) use antigravity::antigravity_model_args;
@@ -184,6 +185,8 @@ pub(crate) struct TerminalProvider {
     pub(crate) status: TerminalStatus,
     /// The CLI accepts status hooks for one launch.
     pub(crate) takes_hooks: bool,
+    /// Status hooks the CLI reads only from a file in the user's home.
+    pub(crate) user_hooks: Option<&'static UserHooks>,
     pub(crate) launch_prompt: LaunchPrompt,
     pub(crate) composer: Composer,
 }
@@ -245,6 +248,14 @@ impl TerminalProvider {
             .any(|phrase| text.contains(phrase))
     }
 }
+
+/// The hooks files in the user's home that terminal providers have written.
+pub(super) const HOOK_FILES: [(&str, &HookFile); 4] = [
+    ("codex", &codex::LEFTOVER_HOOKS),
+    ("commandcode", &commandcode::USER_HOOKS.file),
+    ("copilot", &copilot::USER_HOOKS.file),
+    ("grok", &grok::USER_HOOKS.file),
+];
 
 /// Providers without an interactive CLI launch have no entry.
 pub(crate) fn terminal_provider(provider: &str) -> Option<&'static TerminalProvider> {

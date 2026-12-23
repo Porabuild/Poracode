@@ -667,3 +667,77 @@ fn input_to_a_terminal_that_just_exited_is_ignored() {
         .write_terminal(&json!({"threadId":"gone", "data":"x"}))
         .expect("ignored");
 }
+
+/// A CLI whose hooks live in the user's own settings reports only once the
+/// user installed them.
+#[test]
+fn installed_user_hooks_give_the_launch_its_ingress() {
+    let (h, cli) = scripted_provider(
+        "grok",
+        "echo [%PORACODE_HOOK_URL%]>\"%~f0.env\"\r\necho hooked\r\nset /p WAIT=",
+        "echo \"[$PORACODE_HOOK_URL]\" > \"$0.env\"; echo hooked; read WAIT",
+    );
+    let resources = TempDir::new().expect("resources");
+    let helpers = resources.path().join("wsl-helpers");
+    let target = super::super::super::mcp::mcp_relay_target_triple();
+    let binary = helpers.join("hook").join(target).join(if cfg!(windows) {
+        "poracode-hook.exe"
+    } else {
+        "poracode-hook"
+    });
+    for file in [
+        binary,
+        resources.path().join("agent-plugins/grok/hook-spec.json"),
+        resources.path().join("agent-plugins/grok/plugin.json"),
+    ] {
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("layout");
+        std::fs::write(file, "{}").expect("packaged file");
+    }
+    let home = resources.path().join("home");
+    *lock_unpoisoned(&h.service.inner.helpers_dir) = Some(helpers);
+    *lock_unpoisoned(&h.service.inner.hook_home) = Some(home);
+    let server = Arc::new(AppControlsMcpServer::new(
+        "fixture".into(),
+        "test".into(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::new(
+            crate::settings_authority::SettingsAuthority::open(h._dir.path()).expect("settings"),
+        ),
+        None,
+    ));
+    h.service.set_app_controls(Arc::clone(&server));
+    // By URL, so that a value inherited from the shell running the tests does
+    // not count.
+    let (ingress, _) = server.hook_ingress().expect("ingress");
+    let ingress_of = |thread: &str| {
+        let mut env_file = cli.path.clone().into_os_string();
+        env_file.push(".env");
+        let _ = std::fs::remove_file(&env_file);
+        create_thread(&h, thread, "grok");
+        h.service
+            .dispatch("startThread", &start_payload(thread, "grok", json!({})))
+            .expect("start terminal thread");
+        h.wait_for_event(Duration::from_secs(20), |event| {
+            event["type"] == "thread-output"
+                && event["threadId"] == thread
+                && event["data"].as_str().is_some_and(|d| d.contains("hooked"))
+        })
+        .expect("CLI output");
+        let recorded = std::fs::read_to_string(env_file).expect("recorded env");
+        h.service
+            .dispatch("closeThread", &json!({"threadId": thread}))
+            .expect("stop");
+        recorded
+    };
+
+    let before = ingress_of("before");
+    assert!(!before.contains(&ingress), "{before}");
+    h.service
+        .inner
+        .hook_plugins()
+        .install("grok", &json!({"kind": "native"}))
+        .expect("install");
+    let after = ingress_of("after");
+    assert!(after.contains(&ingress), "{after}");
+}

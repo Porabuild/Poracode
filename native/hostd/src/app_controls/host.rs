@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::command_receipts::CommandReceipt;
 use crate::thread_commands::{ThreadCommands, worktree_key};
 
 impl AppControlsMcpServer {
@@ -131,6 +132,38 @@ impl AppControlsMcpServer {
             "type": "remote-threads-changed",
             "threadIds": thread_ids,
         }));
+    }
+}
+
+/// An operation the caller may still run, or the answer it already gave.
+pub(super) enum AppReceipt<'a> {
+    Run(CommandReceipt<'a>),
+    Replayed(Value),
+}
+
+impl AppControlsMcpServer {
+    /// Claims `command_id` for one tool call, so a retry after a lost response
+    /// does not repeat the effect.
+    pub(super) fn claim_app_command<'a>(
+        &'a self,
+        command_id: &'a str,
+        route: &str,
+        payload: &Value,
+    ) -> Result<AppReceipt<'a>, String> {
+        match CommandReceipt::claim_as(
+            Some((&self.db, command_id)),
+            route,
+            Some("app-controls"),
+            payload,
+        ) {
+            Ok(receipt) => Ok(AppReceipt::Run(receipt)),
+            Err(earlier) if earlier.status == 200 => serde_json::from_slice(&earlier.body)
+                .map(AppReceipt::Replayed)
+                .map_err(|error| error.to_string()),
+            Err(earlier) => Err(earlier
+                .error_message()
+                .unwrap_or_else(|| "The operation could not be started.".to_owned())),
+        }
     }
 }
 

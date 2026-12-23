@@ -14,6 +14,7 @@
 //! - `ClaudeStreamJson` -> [`ClaudeStreamClient`] over [`ExecdPipeIo`] (Decision 9 spike)
 //! - `NodeSidecar` -> [`SidecarManager`]
 
+use super::hook_plugins::HookFile;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -290,6 +291,12 @@ pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount>
         cursor_sdk::DRIVER => &cursor_sdk::ACCOUNT,
         _ => return None,
     })
+}
+/// Every hooks file in the user's home that this app has written into, by
+/// provider.
+pub(super) fn hook_files() -> impl Iterator<Item = (&'static str, &'static HookFile)> {
+    let cursor = ("cursor", &cursor_sdk::LEFTOVER_HOOKS);
+    terminal::HOOK_FILES.into_iter().chain([cursor])
 }
 pub(super) use terminal::{
     Composer, Distro, HookCommand, OscStatusFn, ScreenConfigFn, SessionIds, SessionScope,

@@ -34,7 +34,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![tool(
         "manage_provider_installation",
         "providers",
-        "Manage provider installations using the app's ACP Registry and updater. registry searches the registry by query. installed lists saved registry installations without a network lookup. Use nextOffset as offset for the next page. install and update_registry take an exact registry agentId and optional native or WSL target. remove removes a registry agent across its environments. latest_version and update_binary use the detected agentKind. Request user authorization before installing, updating, or removing a provider.",
+        "Manage provider installations using the app's ACP Registry and updater. registry searches the registry by query. installed lists saved registry installations without a network lookup. Use nextOffset as offset for the next page. install and update_registry take an exact registry agentId and optional native or WSL target. remove removes a registry agent across its environments and stops its threads. latest_version and update_binary use the detected agentKind. Request user authorization before installing, updating, or removing a provider.",
         false,
         false,
         json!({

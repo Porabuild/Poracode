@@ -47,6 +47,9 @@ use crate::scrollback::{
     TerminalColumnChange, TerminalScrollbackPersistence, utf16_len,
 };
 
+mod script;
+pub(crate) use script::{ProjectScript, ShellExit, script_lines};
+
 /// Maximum in-memory live scrollback retained per terminal (UTF-16 code units).
 pub const MAX_TERMINAL_SCROLLBACK_CHARS: usize = MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS;
 /// Maximum UTF-16 code units returned by `controlWorkspaceTerminal` `"read"`.
@@ -138,6 +141,8 @@ struct LiveTerminalSession {
     latest_title: Option<String>,
     latest_cwd: Option<String>,
     report_workspace_close: bool,
+    /// Where a saved script's exit status goes.
+    exit_slot: Option<ShellExit>,
     handle: Option<Arc<ExecdExecutionHandle>>,
     last_acked_gen_id: Option<String>,
     last_acked_byte: u64,
@@ -247,13 +252,13 @@ impl ServiceState {
     }
 }
 
-/// A saved project script a shell is started to run.
-#[derive(Clone, Copy)]
-pub(crate) enum ProjectScript<'a> {
-    /// A failure stays on screen for the user to act on.
-    Setup(&'a str),
-    /// Ends either way; the caller waits for it.
-    Cleanup(&'a str),
+/// What a terminal session belongs to.
+struct SessionOrigin {
+    is_shell: bool,
+    project_location: Option<ProjectLocation>,
+    worktree_path: Option<String>,
+    start_in_home: bool,
+    exit_slot: Option<ShellExit>,
 }
 
 struct ShellStartGuard<'a>(&'a Mutex<ServiceState>, String, &'a Condvar);
@@ -390,10 +395,13 @@ impl TerminalAndCoreService {
     ) -> Result<Arc<ExecdExecutionHandle>, String> {
         self.spawn_terminal_session(
             thread_id,
-            false,
-            project_location,
-            worktree_path,
-            false,
+            SessionOrigin {
+                is_shell: false,
+                project_location,
+                worktree_path,
+                start_in_home: false,
+                exit_slot: None,
+            },
             params,
         )
     }
@@ -622,6 +630,13 @@ impl TerminalAndCoreService {
         Ok(confirmed)
     }
 
+    /// Whether the service still tracks the shell, running or being closed.
+    /// A shell's exit status is written before it stops being tracked.
+    pub(crate) fn tracks_shell(&self, id: &str) -> bool {
+        let state = lock_unpoisoned(&self.state);
+        state.sessions.contains_key(id) || state.retiring_shells.contains_key(id)
+    }
+
     /// Runs a saved project script in its own shell and waits until it ends.
     pub(crate) fn run_script(&self, location: &Value, script: &str) -> Result<(), String> {
         let shell_id = format!("shell:host-worktree-{}", uuid::Uuid::new_v4());
@@ -719,60 +734,10 @@ impl TerminalAndCoreService {
             windows_runtime,
             settings_doc.as_ref().and_then(|(v, _)| v.as_object()),
         );
-        // Only a saved host project script may supply this argument. Never
-        // derive it from a remote startShell payload or write into a later PTY.
-        if let Some(script) = script {
-            let (ProjectScript::Setup(text) | ProjectScript::Cleanup(text)) = script;
-            let stays = matches!(script, ProjectScript::Setup(_));
-            let lines: Vec<_> = text
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.starts_with('#'))
-                .collect();
-            if lines.is_empty() {
-                return Ok(());
-            }
-            // Version managers are set up by the interactive shell's startup
-            // files. A setup that fails leaves that shell to the user.
-            let run = |shell: &str| {
-                let chain = lines.join(" && ");
-                if stays {
-                    format!("{chain} && exit; exec {shell} -i -l")
-                } else {
-                    chain
-                }
-            };
-            match &location {
-                ProjectLocation::Windows { .. } => {
-                    if command.to_ascii_lowercase().ends_with("cmd.exe") {
-                        return Err("Worktree setup requires PowerShell.".to_owned());
-                    }
-                    let chain = lines.iter().rev().fold("exit 0".to_owned(), |tail, line| {
-                        format!("{line}; if ($?) {{ {tail} }}")
-                    });
-                    if stays {
-                        args.extend(["-NoExit".to_owned(), "-Command".to_owned(), chain]);
-                    } else {
-                        args.extend(["-Command".to_owned(), format!("{chain}; exit 1")]);
-                    }
-                }
-                ProjectLocation::Wsl { .. } => {
-                    // The distribution user's own shell, which `--exec` skips.
-                    args.extend([
-                        "--exec".into(),
-                        "/bin/sh".into(),
-                        "-c".into(),
-                        r#"SHELL="${SHELL:-/bin/bash}"; export SHELL; exec "$SHELL" -i -l -c "$1""#
-                            .into(),
-                        "sh".into(),
-                        run(r#""$SHELL""#),
-                    ]);
-                }
-                ProjectLocation::Posix { .. } => {
-                    let shell = format!("'{}'", command.replace('\'', r"'\''"));
-                    args = vec!["-i".into(), "-l".into(), "-c".into(), run(&shell)];
-                }
-            }
+        if let Some(script) = script
+            && !script::add_script_args(script, &location, &command, &mut args)?
+        {
+            return Ok(());
         }
         // A native shell sees what was installed since the host started.
         let mut env = if matches!(location, ProjectLocation::Wsl { .. }) {
@@ -818,10 +783,13 @@ impl TerminalAndCoreService {
 
         self.spawn_terminal_session(
             &shell_id,
-            true,
-            Some(location),
-            worktree_path,
-            start_in_home,
+            SessionOrigin {
+                is_shell: true,
+                project_location: Some(location),
+                worktree_path,
+                start_in_home,
+                exit_slot: script.and_then(ProjectScript::exit_slot),
+            },
             params,
         )?;
         Ok(())
@@ -830,12 +798,16 @@ impl TerminalAndCoreService {
     fn spawn_terminal_session(
         &self,
         id: &str,
-        is_shell: bool,
-        project_location: Option<ProjectLocation>,
-        worktree_path: Option<String>,
-        start_in_home: bool,
+        origin: SessionOrigin,
         params: ExecdStartParams,
     ) -> Result<Arc<ExecdExecutionHandle>, String> {
+        let SessionOrigin {
+            is_shell,
+            project_location,
+            worktree_path,
+            start_in_home,
+            exit_slot,
+        } = origin;
         let instance_id = Uuid::new_v4().to_string();
         let cols = params.cols.clamp(1, 32_767);
         let rows = params.rows.clamp(1, 32_767);
@@ -855,6 +827,7 @@ impl TerminalAndCoreService {
             latest_title: None,
             latest_cwd: None,
             report_workspace_close: false,
+            exit_slot,
             handle: None,
             last_acked_gen_id: None,
             last_acked_byte: 0,
@@ -1039,6 +1012,9 @@ impl TerminalAndCoreService {
                 };
                 s.exited = true;
                 s.exit_code = exit_code;
+                if let Some(slot) = &s.exit_slot {
+                    let _ = slot.set(exit_code);
+                }
                 if !managed {
                     s.handle = None;
                 }
