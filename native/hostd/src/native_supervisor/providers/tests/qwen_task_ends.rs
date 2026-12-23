@@ -29,6 +29,8 @@ lines.on('line', (line) => {
   } else if (method === 'session/new') {
     send({ id, result: { sessionId: 's1' } });
   } else if (method === 'session/prompt') {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' },
+      _meta: { goalStatus: { kind: 'set', condition: 'Ship' } } });
     launch('a1', 't1');
     launch('a2', 't2');
     send({ id, result: { stopReason: 'end_turn' } });
@@ -40,7 +42,9 @@ lines.on('line', (line) => {
     }, 200);
   } else if (method === 'qwen/status/session/tasks' && params.sessionId === 's1') {
     send({ id, result: { v: 1, sessionId: 's1', tasks: [
-      { kind: 'agent', id: 't1', status: 'paused', resumeBlockedReason: 'needs approval' },
+      { kind: 'agent', id: 't1', status: 'paused', resumeBlockedReason: 'needs approval',
+        label: 'Scouting', runtimeMs: 1200.5, stats: { totalTokens: 40, toolUses: 2 },
+        recentActivities: [{ name: 'grep', description: 'grep todo' }] },
       { kind: 'agent', id: 't2', status: 'completed' },
     ] } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Found it.' },
@@ -102,6 +106,25 @@ fn background_rows_end_from_the_task_list_and_the_report_boundary() {
     assert_eq!(paused["payload"]["result"], "needs approval");
     assert_eq!(paused["payload"]["status"], "success");
     assert_eq!(reported["payload"]["result"], "Found it.");
+    assert_eq!(paused["payload"]["subAgentStatus"], "paused");
+    assert_eq!(
+        paused["payload"]["progress"],
+        json!({ "description": "grep todo", "lastToolName": "grep", "summary": "Scouting",
+            "tokens": 40, "toolUses": 2, "durationMs": 1200, "stepCount": 2 })
+    );
+    let goals: Vec<Value> = sink
+        .events()
+        .into_iter()
+        .filter(|event| {
+            event["itemId"]
+                .as_str()
+                .is_some_and(|item| item.starts_with("goal-"))
+        })
+        .map(|event| event["payload"]["status"].clone())
+        .filter(Value::is_string)
+        .collect();
+    // Paused only after the last background task, not after the first.
+    assert_eq!(goals, [json!("active"), json!("paused")]);
     assert_eq!(sink.count("error"), 0);
     drop(session);
 }

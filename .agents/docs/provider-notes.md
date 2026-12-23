@@ -498,9 +498,9 @@ Qwen reports the end of a background sub-agent or shell outside `session/update`
 `providers/qwen_acp_tasks.rs` asks for its `activeWorkHeartbeat`, reads
 `_qwencode/end_turn` and `qwen/notify/channel/active-work`, and then asks
 `qwen/status/session/tasks` which tasks ended; `providers/qwen_acp_shape.rs`
-takes the report text from the reply. Gap: sub-agent progress, the goal pause
-when the last background task completes, and nesting the report under its row
-are not ported.
+takes the report text from the reply. The task list also gives each agent's
+progress, and ending the last background task shows the goal paused. Gap:
+nesting the report under its row is not ported.
 
 ## DeepSeek Harness
 

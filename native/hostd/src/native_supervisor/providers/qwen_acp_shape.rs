@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -12,8 +13,8 @@ use super::acp_meta_tools::{BACKGROUND_META, FINISH_CALL_META, GOAL_META, PARENT
 #[derive(Default)]
 pub(super) struct Shape {
     agents: HashMap<String, Map<String, Value>>,
-    /// The running goal, for the notice that pauses its loop.
-    goal: Option<String>,
+    /// The running goal and when it was set, for showing it paused.
+    goal: Option<(String, f64)>,
     /// The launching call of each background task.
     tasks: HashMap<String, String>,
     /// A task whose messages are arriving, and what it said to the user. The
@@ -30,6 +31,12 @@ fn launched_task(content: &Value) -> Option<String> {
         let text = entry["content"]["text"].as_str()?;
         Some(TASK_ID.as_ref()?.captures(text)?[1].to_owned())
     })
+}
+
+fn now_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64())
 }
 
 fn goal_of(meta: &Value) -> Option<Value> {
@@ -89,10 +96,16 @@ impl Shape {
                     goal["status"].as_str(),
                     Some("complete" | "failed" | "cancelled")
                 );
+            let started = match &self.goal {
+                Some((_, started)) if goal["action"] != "set" => *started,
+                _ => goal["updatedAt"].as_f64().unwrap_or_else(|| {
+                    now_seconds() - goal["timeUsedSeconds"].as_f64().unwrap_or(0.0)
+                }),
+            };
             self.goal = goal["objective"]
                 .as_str()
                 .filter(|_| !over)
-                .map(str::to_owned);
+                .map(|objective| (objective.to_owned(), started));
             update["_meta"][GOAL_META] = goal;
             return true;
         }
@@ -112,19 +125,38 @@ impl Shape {
         true
     }
 
+    /// The goal as paused, if one is running.
+    fn paused(&self) -> Option<Value> {
+        let (objective, started) = self.goal.as_ref()?;
+        let now = now_seconds();
+        Some(json!({
+            "action": "updated", "objective": objective, "status": "paused",
+            "timeUsedSeconds": (now - started).max(0.0), "updatedAt": now,
+        }))
+    }
+
+    /// The goal as paused once no background task is left to drive it.
+    pub(super) fn paused_when_idle(&self) -> Option<Value> {
+        self.paused().filter(|_| self.tasks.is_empty())
+    }
+
     /// Qwen only says in prose that it stopped driving the goal.
     fn paused_goal(&self, update: &mut Value) {
-        let Some(objective) = &self.goal else {
-            return;
-        };
         let paused = update["sessionUpdate"] == "agent_message_chunk"
             && update["content"]["text"].as_str().is_some_and(|text| {
                 text.to_ascii_lowercase()
                     .contains("automatic /goal loop paused")
             });
-        if paused {
-            update["_meta"][GOAL_META] =
-                json!({ "action": "updated", "objective": objective, "status": "paused" });
+        if paused && let Some(goal) = self.paused() {
+            update["_meta"][GOAL_META] = goal;
+        }
+    }
+
+    /// Ends the row of a background call, and pauses the goal after the last.
+    fn finish_task(&self, update: &mut Value, finish: Value) {
+        update["_meta"][FINISH_CALL_META] = finish;
+        if let Some(goal) = self.paused_when_idle() {
+            update["_meta"][GOAL_META] = goal;
         }
     }
 
@@ -171,7 +203,7 @@ impl Shape {
         if let Some(reply) = said {
             finish["rawOutput"] = json!(reply);
         }
-        update["_meta"][FINISH_CALL_META] = finish;
+        self.finish_task(update, finish);
     }
 
     /// An empty chunk closes the messages of a task that reported no status.
@@ -192,7 +224,7 @@ impl Shape {
         if let Some(reply) = said {
             finish["rawOutput"] = json!(reply);
         }
-        update["_meta"][FINISH_CALL_META] = finish;
+        self.finish_task(update, finish);
     }
 
     pub(super) fn has_tasks(&self) -> bool {
