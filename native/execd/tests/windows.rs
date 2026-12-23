@@ -1070,14 +1070,14 @@ fn child_process_fixture_helper() {
             std::io::stdout().flush().unwrap();
             thread::sleep(Duration::from_secs(5));
         }
-        "pipe_echo" | "hidden_pipe_echo" => {
-            if mode == "hidden_pipe_echo" {
-                // SAFETY: this queries only the current process's console.
-                let window = unsafe { windows::Win32::System::Console::GetConsoleWindow() };
-                assert!(
-                    window.0.is_null(),
-                    "background shell child acquired a console window"
-                );
+        "pipe_echo" => {
+            // A detached provider also has no window, but its console children
+            // would create one. Require a console they can inherit.
+            // SAFETY: both calls query only the current process's console.
+            unsafe {
+                use windows::Win32::System::Console::{GetConsoleCP, GetConsoleWindow};
+                assert_ne!(GetConsoleCP(), 0, "pipe process is detached");
+                assert!(GetConsoleWindow().0.is_null(), "pipe process has a window");
             }
             let mut input = vec![0; PIPE_ECHO_PAYLOAD.len()];
             std::io::stdin().read_exact(&mut input).unwrap();
@@ -4139,10 +4139,7 @@ fn pty_bridge_reports_exit_while_a_descendant_holds_the_console() {
 #[test]
 fn background_shell_child_stays_hidden_and_retires() {
     let mut env = environment();
-    env.insert(
-        "PORACODE_EXECD_CHILD_MODE".into(),
-        "hidden_pipe_echo".into(),
-    );
+    env.insert("PORACODE_EXECD_CHILD_MODE".into(), "pipe_echo".into());
     assert_pipe_echo_retires(
         PathBuf::from(std::env::var_os("ComSpec").unwrap()),
         vec![

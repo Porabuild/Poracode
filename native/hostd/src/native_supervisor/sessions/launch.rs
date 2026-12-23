@@ -1076,6 +1076,7 @@ impl ThreadSessionService {
         env.extend(instance_env);
         env.extend(parse_env_map(payload.get("env")));
         env.extend(mcp_env);
+        super::super::detection_usage::apply_base_spawn_env(&provider_id, &mut env);
 
         let wsl_launch = wsl.is_some();
         let terminal = if payload

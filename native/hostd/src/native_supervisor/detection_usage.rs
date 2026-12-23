@@ -603,7 +603,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         config_files: &[".gemini/antigravity/settings.json"],
         login_command: Some("agy"),
-        base_spawn_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+        base_spawn_env: &[poracode_supervisor::ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV],
         built_in_update: Some(("agy", &["update"])),
         verify_built_in_version_change: false,
         verify_install_after_update: false,
@@ -1484,6 +1484,9 @@ impl DetectionUsageService {
         &self,
     ) -> Option<super::detection::status_cache::DecodedStatusCache> {
         let mut decoded = read_status_cache_at(&self.base_dir)?;
+        for status in &mut decoded.windows {
+            apply_terminal_login_env(status);
+        }
         decoded.wsl = decoded
             .wsl
             .into_iter()
@@ -3912,6 +3915,39 @@ pub fn find_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
     AGENT_DETECTION_SPECS.iter().find(|s| s.kind == kind)
 }
 
+fn base_spawn_env(kind: &str) -> &'static [(&'static str, &'static str)] {
+    let base = kind.split_once(':').map_or(kind, |(base, _)| base);
+    find_detection_spec(base).map_or(&[], |spec| spec.base_spawn_env)
+}
+
+// Detached self-updaters can escape even a hidden Windows console. Explicit
+// updates use UpdateTarget::run and must not inherit these switches.
+pub(super) fn apply_base_spawn_env(kind: &str, env: &mut BTreeMap<String, String>) {
+    for &(key, value) in base_spawn_env(kind) {
+        env.retain(|name, _| !name.eq_ignore_ascii_case(key));
+        env.insert(key.to_owned(), value.to_owned());
+    }
+}
+
+fn apply_terminal_login_env(status: &mut Value) {
+    let env = base_spawn_env(status["kind"].as_str().unwrap_or_default());
+    if env.is_empty() {
+        return;
+    }
+    if let Some(methods) = status.get_mut("authMethods").and_then(Value::as_array_mut) {
+        for method in methods.iter_mut().filter(|m| m["type"] == "terminal") {
+            if method["env"].is_null() {
+                method["env"] = json!({});
+            }
+            if let Some(vars) = method["env"].as_object_mut() {
+                for &(key, value) in env {
+                    vars.insert(key.to_owned(), json!(value));
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn is_first_class_acp_registry_id(id: &str) -> bool {
     AGENT_DETECTION_SPECS
         .iter()
@@ -4093,18 +4129,12 @@ fn probe_spec_instance_mode(
             .find_map(|b| resolve_binary_with_search(b, path_override))
     };
     let installed = resolved_bin.is_some();
-    let mut probe_env = BTreeMap::new();
-    for (k, v) in spec.base_spawn_env {
-        probe_env.insert((*k).to_owned(), (*v).to_owned());
-    }
-    if let Some(env) = profile_env
+    let mut probe_env = profile_env
         .as_ref()
         .or_else(|| instance.map(|inst| &inst.env))
-    {
-        for (k, v) in env {
-            probe_env.insert(k.clone(), v.clone());
-        }
-    }
+        .cloned()
+        .unwrap_or_default();
+    apply_base_spawn_env(spec.kind, &mut probe_env);
     let version_timeout = if path_override.is_none() {
         Duration::from_secs(3)
     } else {
@@ -4190,6 +4220,7 @@ fn probe_spec_instance_mode(
     };
     if let Some(overlay) = overlay {
         apply_status_overlay(&mut status, overlay);
+        apply_terminal_login_env(&mut status);
         if let Some(inst) = instance
             && let Some(status_obj) = status.as_object_mut()
         {

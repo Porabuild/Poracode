@@ -253,6 +253,27 @@ fn a_terminal_thread_names_the_mcp_servers_whose_secrets_could_not_be_opened() {
 }
 
 #[test]
+fn terminal_agents_disable_background_updates() {
+    for (provider, key, expected) in [
+        ("antigravity", "AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+        ("commandcode", "COMMANDCODE_SKIP_UPDATES", "1"),
+    ] {
+        let cli = FakeCli::new(
+            &format!("echo [%{key}%] > \"%~f0.env\""),
+            &format!("echo \"[${key}]\" > \"$0.env\""),
+        );
+        let h = Harness::new(vec![fake_manifest("commandcode")]);
+        let mut payload = start_payload("terminal-update", provider, json!({}));
+        payload["commandOverride"] = json!(cli.path);
+        h.run_terminal(&payload);
+        let mut recorded = cli.path.clone().into_os_string();
+        recorded.push(".env");
+        let recorded = std::fs::read_to_string(recorded).expect("recorded environment");
+        assert_eq!(recorded.trim(), format!("[{expected}]"), "{provider}");
+    }
+}
+
+#[test]
 fn a_terminal_cli_behind_a_proxy_still_reaches_loopback() {
     let (h, cli) = scripted_provider(
         "gemini",

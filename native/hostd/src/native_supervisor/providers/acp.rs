@@ -629,7 +629,6 @@ pub(super) fn open_acp_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
-    let mut extra_env = BTreeMap::new();
     let (command, mut args) = match lane {
         RuntimeLane::Acp => {
             let m = manifest.ok_or_else(|| "missing ACP manifest".to_owned())?;
@@ -657,10 +656,6 @@ pub(super) fn open_acp_session(
             {
                 launch = launch.with_binary(cmd);
             }
-            extra_env.insert(
-                ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV.0.to_owned(),
-                ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV.1.to_owned(),
-            );
             let args = config
                 .args_override
                 .clone()
@@ -711,7 +706,7 @@ pub(super) fn open_acp_session(
     };
 
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
-    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, extra_env)?;
+    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, BTreeMap::new())?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
 
