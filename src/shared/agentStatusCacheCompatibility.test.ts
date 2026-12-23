@@ -346,15 +346,33 @@ describe("decodeAgentStatusCache", () => {
     });
     const decoded = decodeAgentStatusCache({
       version: 95,
-      windows: ["devin", "devin:work", "claude", "antigravity"].map(row),
-      wsl: ["devin", "claude"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
+      windows: ["devin", "devin:work", "opencode", "antigravity"].map(row),
+      wsl: ["devin", "opencode"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
     });
     expect(decoded.state).toBe("available");
     expect(decoded.statuses.windows.map((status) => status.kind)).toEqual([
-      "claude",
+      "opencode",
       "antigravity",
     ]);
-    expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["claude"]);
+    expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["opencode"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
+
+  it("re-probes v96 Claude rows so they offer the read-only one-shot workspace", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: { models: [] },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 96,
+      windows: ["claude", "claude:work", "devin"].map(row),
+      wsl: ["claude", "opencode"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
+    });
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["devin"]);
+    expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["opencode"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
 });

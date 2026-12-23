@@ -189,7 +189,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "claude",
-        minimum_version: 93,
+        minimum_version: 97,
         retired_kinds: &[],
     },
     StatusCachePolicy {

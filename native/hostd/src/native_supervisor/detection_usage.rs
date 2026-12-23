@@ -3543,6 +3543,9 @@ pub fn build_spec_capabilities(spec: &AgentDetectionSpec) -> Value {
     cap.insert("supportsResume".into(), json!(spec.supports_resume));
     cap.insert("supportsDirectInput".into(), json!(true));
     cap.insert("supportsOneShot".into(), json!(spec.supports_one_shot));
+    if super::providers::one_shot::reads_workspace_only(spec.kind) {
+        cap.insert("supportsReadOnlyOneShotWorkspace".into(), json!(true));
+    }
     cap.insert("liveInputMode".into(), json!("terminal"));
     cap.insert("presentationMode".into(), json!(spec.presentation_mode));
     cap.insert("presentationModes".into(), json!(spec.presentation_modes));

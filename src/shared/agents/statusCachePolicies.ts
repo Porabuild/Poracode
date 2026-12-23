@@ -8,7 +8,7 @@ export const antigravityStatusCachePolicy = {
   retiredKinds: [LEGACY_ANTIGRAVITY_ACP_KIND],
 } as const;
 
-export const claudeStatusCachePolicy = { kind: "claude", minimumVersion: 93 };
+export const claudeStatusCachePolicy = { kind: "claude", minimumVersion: 97 };
 
 export const codexStatusCachePolicy = { kind: "codex", minimumVersion: 94 };
 

@@ -1931,3 +1931,23 @@ fn an_update_detects_every_agent_on_the_same_executable_again() {
         Some("codex")
     );
 }
+
+#[test]
+fn only_an_agent_held_to_reading_offers_a_read_only_workspace() {
+    let offering: Vec<_> = AGENT_DETECTION_SPECS
+        .iter()
+        .filter(|spec| {
+            build_spec_capabilities(spec)["supportsReadOnlyOneShotWorkspace"] == json!(true)
+        })
+        .map(|spec| spec.kind)
+        .collect();
+    assert_eq!(offering, ["claude"]);
+    // Rows cached without the flag are probed again, for profiles too.
+    for kind in ["claude", "claude:work"] {
+        assert!(
+            !crate::native_supervisor::detection::status_cache::is_status_cache_entry_compatible(
+                kind, 96
+            )
+        );
+    }
+}

@@ -155,6 +155,12 @@ for the Node sidecar code. A provider consists of these parts:
   `terminal_provider` (`providers/terminal.rs`): argv and environment, session
   ids, MCP and hook attachment, output status rules and OSC parsing, and the
   launch prompt. `sessions/launch.rs` composes it.
+- **Utility runs** — a `OneShotProvider` in
+  `native_supervisor/providers/one_shot/<kind>.rs` (titles, commit messages,
+  judging, review guides). Set `read_only_workspace` only when the command holds
+  the agent to reading its working directory whatever the files there say: it
+  reports `supportsReadOnlyOneShotWorkspace`, and the agent may then be run on
+  a pull request's checkout, which is untrusted.
 - **Session import** — a provider declares `SessionImportSupport` (account
   directory, store, filename filter, summary and transcript readers) in
   `providers/<kind>_import.rs` and registers it in `providers/session_import.rs`.

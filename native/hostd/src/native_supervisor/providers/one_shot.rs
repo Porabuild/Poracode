@@ -162,6 +162,9 @@ pub(super) struct OneShotProvider {
     pub(super) effort: bool,
     pub(super) fast: bool,
     pub(super) text_only: bool,
+    /// The [`OneShotLane::ReadOnlyWorkspace`] command is enforced by the agent,
+    /// so it may be run on a checkout nobody trusts.
+    pub(super) read_only_workspace: bool,
     /// The arguments that reopen a saved session, for a prompt about it.
     pub(super) resume: Option<fn(&str) -> Vec<String>>,
     /// The agent cannot be held back from a project it starts in.
@@ -181,6 +184,7 @@ impl OneShotProvider {
             effort: false,
             fast: false,
             text_only: false,
+            read_only_workspace: false,
             resume: None,
             detached: false,
             run: OneShotRun::Command(build),
@@ -229,6 +233,11 @@ fn provider(kind: &str) -> Option<&'static OneShotProvider> {
 /// The title model declared by the agent of `agent_kind` (`kind[:profile]`).
 pub(crate) fn title_model(agent_kind: &str) -> Option<&'static TitleModel> {
     provider(base_kind(agent_kind))?.title.as_ref()
+}
+
+/// Whether the agent of `agent_kind` can be held to reading its workspace.
+pub(crate) fn reads_workspace_only(agent_kind: &str) -> bool {
+    provider(base_kind(agent_kind)).is_some_and(|provider| provider.read_only_workspace)
 }
 
 /// Whether a run by the agent of `agent_kind` accepts an effort.
