@@ -1,6 +1,7 @@
 use super::{OneShotCall, OneShotCommand, OneShotProvider};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    implicit_model: true,
     effort: true,
     fast: true,
     ..OneShotProvider::command(None, command)

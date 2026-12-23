@@ -1,8 +1,11 @@
-use super::{OneShotProvider, OneShotRun};
+use super::{OneShotProvider, OneShotRun, TitleModel};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
     default_model: None,
-    title: None,
+    title: Some(TitleModel {
+        model: "opencode/big-pickle",
+        effort: "",
+    }),
     implicit_model: false,
     effort: true,
     fast: false,
