@@ -1,4 +1,5 @@
-//! Codex output with its own shape: images, context compaction and advisories.
+//! Codex output with its own shape: images, context compaction, advisories and
+//! the questions a message can end on.
 
 use super::*;
 
@@ -14,6 +15,55 @@ pub(super) struct CodexItemState {
     compactions: HashMap<String, String>,
     /// Advisories already shown; Codex repeats some on every turn.
     advisories: HashSet<String>,
+    /// A message asked questions the user has not replied to.
+    pub(super) reply_pending: bool,
+}
+
+/// The questions on an agent message as the shared reply form, with the text to
+/// show when the message has none of its own.
+pub(super) fn codex_reply_form(item: &Value) -> Option<(Value, String)> {
+    let mut questions = Vec::new();
+    let mut lines = Vec::new();
+    for (index, entry) in item["questions"].as_array()?.iter().enumerate() {
+        let Some(title) = entry["title"].as_str().filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        let mut labels: Vec<&str> = Vec::new();
+        for option in entry["options"].as_array().into_iter().flatten() {
+            if let Some(label) = option.as_str().filter(|l| !l.trim().is_empty())
+                && !labels.contains(&label)
+            {
+                labels.push(label);
+            }
+        }
+        let options: Vec<Value> = labels
+            .iter()
+            .map(|label| json!({"optionId":label, "label":label}))
+            .collect();
+        let text: Vec<String> = std::iter::once(title.to_owned())
+            .chain(labels.iter().map(|label| format!("- {label}")))
+            .collect();
+        lines.push(text.join("\n"));
+        questions.push(json!({"id":format!("q{index}"), "question":title,
+            "options": if options.is_empty() { Value::Null } else { json!(options) }}));
+    }
+    (!questions.is_empty()).then(|| (json!({"questions":questions}), lines.join("\n\n")))
+}
+
+/// Ends a turn. A reply that is still owed outlasts the idle state the end of
+/// the turn would otherwise leave.
+pub(super) fn complete_codex_turn(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    turn_id: &str,
+    state: &str,
+) {
+    mapper.emit_turn_result(sink, turn_id, state);
+    if mapper.codex_items.reply_pending && state != "failed" {
+        sink.on_status_change(ThreadStatus::NeedsReply, ThreadAttention::NeedsReply);
+    }
+    // After the status, which a queued follow-up started here replaces.
+    sink.on_turn_completed(turn_id, Some(state));
 }
 
 /// Shows guidance that is not a turn failure. `false` for any other method.

@@ -49,6 +49,7 @@ const beginTurn = (io, threadId = 't1') => {
 struct Events {
     events: Mutex<Vec<Value>>,
     session_refs: Mutex<Vec<String>>,
+    statuses: Mutex<Vec<ThreadStatus>>,
     changed: Condvar,
 }
 
@@ -56,6 +57,10 @@ impl ProviderEventSink for Events {
     fn on_runtime_event(&self, event: Value) {
         lock_unpoisoned(&self.events).push(event);
         self.changed.notify_all();
+    }
+
+    fn on_status_change(&self, status: ThreadStatus, _attention: ThreadAttention) {
+        lock_unpoisoned(&self.statuses).push(status);
     }
 
     fn on_session_ref(&self, session_ref: &str) {
@@ -87,6 +92,15 @@ impl Events {
             .filter(|event| event["type"] == kind)
             .cloned()
             .collect()
+    }
+
+    /// The status follows the event that ends the turn on the same thread.
+    fn wait_for_status(&self, status: ThreadStatus) {
+        let deadline = Instant::now() + WAIT;
+        while !lock_unpoisoned(&self.statuses).contains(&status) {
+            assert!(Instant::now() < deadline, "no {status:?} status");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn of_type(&self, kind: &str) -> Value {
@@ -574,4 +588,36 @@ fn codex_advisories_are_shown_once_as_warnings() {
         ]
     );
     assert!(server.events.all("error").is_empty());
+}
+
+const QUESTION_TURN: &str = r#"
+function handle(message, io) {
+  if (message.method !== 'turn/start') return false;
+  beginTurn(io, 't1');
+  io.reply({ turn: turn('turn-1', 'inProgress') });
+  const item = { type: 'agentMessage', id: 'm', text: '',
+    questions: [{ title: 'Which one?', options: ['A', 'B', 'A'] }] };
+  io.notify('item/started', { threadId: 't1', turnId: 'turn-1', item });
+  io.notify('item/completed', { threadId: 't1', turnId: 'turn-1', item });
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn codex_message_questions_open_a_reply_form_and_ask_for_one() {
+    let server = app_server(QUESTION_TURN, |_| {});
+    server.start("host-turn");
+    server.events.of_type("turn.completed");
+    let started = server.events.of_type("item.started");
+    let form = json!({"questions":[{"id":"q0", "question":"Which one?",
+        "options":[{"optionId":"A", "label":"A"}, {"optionId":"B", "label":"B"}]}]});
+    assert_eq!(started["payload"]["replyForm"], form);
+    assert_eq!(
+        started["payload"]["content"],
+        json!([{"kind":"text", "text":"Which one?\n- A\n- B"}])
+    );
+    let completed = server.events.of_type("item.completed");
+    assert_eq!(completed["payload"]["replyForm"], form);
+    server.events.wait_for_status(ThreadStatus::NeedsReply);
 }

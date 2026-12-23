@@ -323,7 +323,7 @@ pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) ->
         "running"
     };
     match kind {
-        "assistant_message" => json!({"content": []}),
+        "assistant_message" => codex_message_payload(source, completed),
         "dynamic_tool_call" | "image_view" => codex_tool_payload(source, status, completed),
         "mcp_tool_call" => {
             let server = source["server"]
@@ -550,6 +550,20 @@ fn codex_tool_payload(source: &Value, status: &str, completed: bool) -> Value {
     payload
 }
 
+/// A message's text arrives as deltas, so its payload carries only what they
+/// cannot: a reply form, and the text to show for it.
+fn codex_message_payload(source: &Value, completed: bool) -> Value {
+    let Some((form, fallback)) = codex_reply_form(source) else {
+        return json!({"content": []});
+    };
+    let text = codex_message_text(source).filter(|text| !text.is_empty());
+    let content = match text {
+        Some(_) if !completed => json!([]),
+        _ => json!([{"kind":"text", "text":text.unwrap_or(&fallback)}]),
+    };
+    json!({"content":content, "replyForm":form})
+}
+
 /// The text of a message item; review output arrives in its own field.
 fn codex_message_text(source: &Value) -> Option<&str> {
     source["text"]
@@ -637,7 +651,7 @@ pub(super) fn codex_typed_complete(
             sink.on_runtime_event(json!({"type":"content.delta", "threadId":mapper.thread_id,
                 "itemId":id, "stream":stream, "delta":delta}));
         }
-        let mut payload = if kind == "assistant_message" {
+        let mut payload = if kind == "assistant_message" && codex_reply_form(source).is_none() {
             Value::Null
         } else {
             codex_item_payload(kind, source, true)
@@ -688,6 +702,13 @@ pub(super) fn map_codex_notification(
                 codex_compaction(mapper, sink, &item.id, false);
                 return;
             }
+            // Input steered into the running turn answers what was asked.
+            if item.raw["type"] == "userMessage" {
+                mapper.codex_items.reply_pending = false;
+            }
+            if codex_reply_form(&item.raw).is_some() {
+                mapper.codex_items.reply_pending = true;
+            }
             if let Some(kind) = codex_item_kind(&item.raw) {
                 let already_started = mapper.codex_typed_items.contains_key(&item.id);
                 codex_typed_item(mapper, sink, &item.id, kind, &item.raw);
@@ -732,6 +753,12 @@ pub(super) fn map_codex_notification(
             if item.raw["type"] == "contextCompaction" {
                 codex_compaction(mapper, sink, &item.id, true);
                 return;
+            }
+            // Questions can first appear on the finished message.
+            if codex_reply_form(&item.raw).is_some()
+                && mapper.codex_typed_items.contains_key(&item.id)
+            {
+                mapper.codex_items.reply_pending = true;
             }
             if let Some(kind) = codex_item_kind(&item.raw) {
                 codex_typed_complete(mapper, sink, &item.id, kind, &item.raw);
@@ -1359,6 +1386,8 @@ pub(super) fn open_codex_session(
                         ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        // Any new prompt is the user's reply.
+                        mapper.codex_items.reply_pending = false;
                         if lock_unpoisoned(&worker_turns)
                             .get(&turn_id)
                             .is_some_and(|turn| turn.cancelled)
@@ -1479,7 +1508,12 @@ pub(super) fn open_codex_session(
                                     "failed" => "failed",
                                     _ => "completed",
                                 };
-                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                                complete_codex_turn(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    state,
+                                );
                             }
                             Err(err) => {
                                 *lock_unpoisoned(&worker_turn_slot) = None;
@@ -1576,7 +1610,8 @@ pub(super) fn open_codex_session(
                                         "failed" => "failed",
                                         _ => "completed",
                                     };
-                                    mapper.emit_turn_completed(
+                                    complete_codex_turn(
+                                        &mut mapper,
                                         worker_sink.as_ref(),
                                         &turn.id,
                                         state,
@@ -1593,7 +1628,8 @@ pub(super) fn open_codex_session(
                                     let failed = params["status"]["type"] == "systemError";
                                     if let Some(turn) = autonomous_turn.take() {
                                         *lock_unpoisoned(&worker_turn_slot) = None;
-                                        mapper.emit_turn_completed(
+                                        complete_codex_turn(
+                                            &mut mapper,
                                             worker_sink.as_ref(),
                                             &turn,
                                             if failed { "failed" } else { "completed" },
