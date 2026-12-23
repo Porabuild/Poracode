@@ -648,3 +648,13 @@ fn a_session_fx_lists_after_the_launch_is_saved() {
     })
     .expect("saved session");
 }
+
+#[test]
+fn input_to_a_terminal_that_just_exited_is_ignored() {
+    let (h, _cli) = fake_provider("gemini");
+    create_thread(&h, "gone", "gemini");
+    h.run_terminal(&start_payload("gone", "gemini", json!({})));
+    h.service
+        .write_terminal(&json!({"threadId":"gone", "data":"x"}))
+        .expect("ignored");
+}

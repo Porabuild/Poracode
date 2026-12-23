@@ -1051,7 +1051,10 @@ impl ThreadSessionService {
         let mut env = if wsl.is_some() {
             BTreeMap::new()
         } else {
-            super::super::binary_exec::collect_sanitized_env_with_merged_path()
+            let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
+            // The launch's own variables may still choose otherwise.
+            super::super::binary_exec::set_terminal_type(&mut env);
+            env
         };
         env.extend(self.inner.collect_mcp_env());
         env.extend(instance_env);

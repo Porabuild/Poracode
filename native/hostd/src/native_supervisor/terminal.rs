@@ -56,7 +56,7 @@ pub const DEFAULT_TERMINAL_COLS: u16 = 120;
 /// Default PTY height when the client has not measured yet.
 pub const DEFAULT_TERMINAL_ROWS: u16 = 30;
 const MAX_RETAINED_SHELL_SNAPSHOTS: usize = 64;
-const RETAINED_SHELL_TTL: Duration = Duration::from_secs(5 * 60);
+const RETAINED_SHELL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const OVERLOAD_RETRY_AFTER_MS: u64 = 1_000;
 
@@ -746,11 +746,13 @@ impl TerminalAndCoreService {
                 }
             }
         }
-        let mut env = collect_sanitized_env();
-        env.entry("TERM".to_owned())
-            .or_insert_with(|| "xterm-256color".to_owned());
-        env.entry("COLORTERM".to_owned())
-            .or_insert_with(|| "truecolor".to_owned());
+        // A native shell sees what was installed since the host started.
+        let mut env = if matches!(location, ProjectLocation::Wsl { .. }) {
+            collect_sanitized_env()
+        } else {
+            super::binary_exec::collect_sanitized_env_with_merged_path()
+        };
+        super::binary_exec::set_terminal_type(&mut env);
         if let ProjectLocation::Wsl { .. } = &location {
             let existing = env.get("WSLENV").cloned().unwrap_or_default();
             let mut parts: Vec<String> = if existing.is_empty() {
@@ -1161,12 +1163,13 @@ impl TerminalAndCoreService {
             return Err("data must not be empty".to_owned());
         }
         let session = {
-            let guard = lock_unpoisoned(&self.state);
-            guard
-                .sessions
-                .get(thread_id)
-                .cloned()
-                .ok_or_else(|| format!("Unknown thread session: {thread_id}"))?
+            let mut guard = lock_unpoisoned(&self.state);
+            match guard.sessions.get(thread_id).cloned() {
+                Some(session) => session,
+                // Typed as the process exited.
+                None if guard.get_retained(thread_id).is_some() => return Ok(()),
+                None => return Err(format!("Unknown thread session: {thread_id}")),
+            }
         };
         let handle = {
             let s = lock_unpoisoned(&session);

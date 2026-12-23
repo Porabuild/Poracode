@@ -214,6 +214,12 @@ pub fn collect_sanitized_env_with_merged_path() -> BTreeMap<String, String> {
     env_map
 }
 
+/// PTY output is drawn by an xterm, whatever terminal the host was started from.
+pub fn set_terminal_type(env: &mut BTreeMap<String, String>) {
+    env.insert("TERM".to_owned(), "xterm-256color".to_owned());
+    env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
+}
+
 /// Agents reach this host's MCP servers on loopback, so a configured proxy must
 /// not capture those requests.
 pub fn bypass_proxy_for_loopback(env: &mut BTreeMap<String, String>) {
@@ -1193,6 +1199,13 @@ pub(super) mod probe_job {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_inherited_terminal_type_is_replaced() {
+        let mut env = BTreeMap::from([("TERM".to_owned(), "dumb".to_owned())]);
+        set_terminal_type(&mut env);
+        assert_eq!(env["TERM"], "xterm-256color");
+    }
+
     #[test]
     fn bounded_probe_can_run_inside_an_existing_runtime() {
         let runtime = tokio::runtime::Builder::new_current_thread()
