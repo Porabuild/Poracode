@@ -13,7 +13,7 @@
 //! [`CodexClient::turn_start`] delegates to a noop handler that answers
 //! `method not found`, and [`CodexClient::turn_start_with_handler`] serves it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 
@@ -578,6 +578,19 @@ pub enum CodexClientError {
     Closed,
 }
 
+impl CodexClientError {
+    /// Whether the server does not know the method or one of its fields.
+    pub fn is_unsupported_request(&self) -> bool {
+        let Self::Rpc { code, message, .. } = self else {
+            return false;
+        };
+        let message = message.to_ascii_lowercase();
+        *code == METHOD_NOT_FOUND
+            || *code == -32602
+                && (message.contains("unknown field") || message.contains("unknown parameter"))
+    }
+}
+
 impl fmt::Display for CodexClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -786,24 +799,107 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         &mut self,
         params: &CodexThreadResumeParams,
     ) -> Result<CodexThreadStartOutcome, CodexClientError> {
-        let request_params = params.to_params(true)?;
-        let result = match self.request("thread/resume", request_params) {
+        let outcome = self.open_without_turns("thread/resume", params, None)?;
+        if outcome.thread_id != params.thread_id {
+            return Err(invalid("thread/resume returned a different thread id"));
+        }
+        Ok(outcome)
+    }
+
+    /// Fork a thread (`thread/fork`) so the copy ends with `last_turn_id`.
+    pub fn thread_fork(
+        &mut self,
+        params: &CodexThreadResumeParams,
+        last_turn_id: &str,
+    ) -> Result<CodexThreadStartOutcome, CodexClientError> {
+        ensure_non_empty(last_turn_id, "last turn id")?;
+        self.open_without_turns("thread/fork", params, Some(last_turn_id))
+    }
+
+    fn open_without_turns(
+        &mut self,
+        method: &str,
+        params: &CodexThreadResumeParams,
+        last_turn_id: Option<&str>,
+    ) -> Result<CodexThreadStartOutcome, CodexClientError> {
+        let with_turn = |mut request: Value| {
+            if let Some(turn) = last_turn_id {
+                request["lastTurnId"] = json!(turn);
+            }
+            request
+        };
+        let result = match self.request(method, with_turn(params.to_params(true)?)) {
             Ok(result) => result,
             Err(CodexClientError::Rpc {
                 code: -32602,
                 ref message,
                 ..
             }) if params.exclude_turns && is_unknown_exclude_turns_error(message) => {
-                let legacy_params = params.to_params(false)?;
-                self.request("thread/resume", legacy_params)?
+                self.request(method, with_turn(params.to_params(false)?))?
             }
             Err(error) => return Err(error),
         };
-        let outcome = parse_thread_start_result(result)?;
-        if outcome.thread_id != params.thread_id {
-            return Err(invalid("thread/resume returned a different thread id"));
+        parse_thread_start_result(result)
+    }
+
+    /// Ids of the newest `count` turns, newest first, without their items.
+    pub fn recent_turn_ids(
+        &mut self,
+        thread_id: &str,
+        count: u64,
+    ) -> Result<Vec<String>, CodexClientError> {
+        ensure_non_empty(thread_id, "thread id")?;
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursor = Value::Null;
+        while ids.len() < count {
+            let page = match self.request(
+                "thread/turns/list",
+                json!({
+                    "threadId": thread_id,
+                    "cursor": cursor,
+                    "limit": (count - ids.len()).min(100),
+                    "sortDirection": "desc",
+                    "itemsView": "notLoaded",
+                }),
+            ) {
+                Ok(page) => page,
+                // Servers older than pagination only read whole threads.
+                Err(CodexClientError::Rpc { code, .. })
+                    if code == METHOD_NOT_FOUND && cursor.is_null() =>
+                {
+                    let read = self.request(
+                        "thread/read",
+                        json!({"threadId": thread_id, "includeTurns": true}),
+                    )?;
+                    let turns = read["thread"]["turns"].as_array();
+                    for turn in turns.into_iter().flatten().rev().take(count) {
+                        ids.push(required_string_field(turn, "id", "thread/read turn")?);
+                    }
+                    return Ok(ids);
+                }
+                Err(error) => return Err(error),
+            };
+            let turns = page["data"]
+                .as_array()
+                .ok_or_else(|| invalid("thread/turns/list omitted the turn page"))?;
+            for turn in turns {
+                ids.push(required_string_field(turn, "id", "thread/turns/list turn")?);
+            }
+            match &page["nextCursor"] {
+                Value::Null => break,
+                Value::String(next) if seen.insert(next.clone()) => cursor = json!(next),
+                _ => return Err(invalid("thread/turns/list returned an invalid cursor")),
+            }
         }
-        Ok(outcome)
+        Ok(ids)
+    }
+
+    /// Stop receiving a thread's notifications (`thread/unsubscribe`).
+    pub fn thread_unsubscribe(&mut self, thread_id: &str) -> Result<(), CodexClientError> {
+        self.request("thread/unsubscribe", json!({"threadId": thread_id}))?;
+        Ok(())
     }
 
     /// Reload an idle thread with a new context window, restoring the previous

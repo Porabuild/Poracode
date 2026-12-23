@@ -1186,14 +1186,7 @@ pub(super) fn open_codex_session(
     apply_codex_mcp(&mut applied.config, &sidecar_config);
     apply_codex_mcp(&mut applied.config, &mcp_servers);
     apply_codex_mcp(&mut applied.config, &restricted_config);
-    let start_params = CodexThreadStartParams {
-        model: applied.model.clone(),
-        approval_policy: applied.approval_policy.clone(),
-        approvals_reviewer: applied.approvals_reviewer.clone(),
-        sandbox: applied.sandbox.clone(),
-        config: applied.config.clone(),
-        ..CodexThreadStartParams::new(&cwd)
-    };
+    let start_params = codex_start_params(&applied, &cwd);
     let mut fresh_thread = config.resume_session_id.is_none();
     let outcome = if config.resume_session_id.is_some() {
         match client.thread_resume(&applied) {
@@ -1243,7 +1236,10 @@ pub(super) fn open_codex_session(
 
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
-    let worker_codex_tid = codex_thread_id.clone();
+    let mut worker_codex_tid = codex_thread_id.clone();
+    // Shared with the session handle: a revert moves the thread to a new id.
+    let session_id = Arc::new(Mutex::new(Some(codex_thread_id.clone())));
+    let worker_session_id = Arc::clone(&session_id);
     let worker_exited = Arc::clone(&exited_emitted);
     let codex_turns = Arc::new(Mutex::new(BTreeMap::<String, PendingCodexTurn>::new()));
     let worker_turns = Arc::clone(&codex_turns);
@@ -1401,15 +1397,42 @@ pub(super) fn open_codex_session(
                             }
                         }
                     }
-                    WorkerCommand::Rollback { num_turns, reply } => {
-                        let res = client
-                            .thread_rollback(&worker_codex_tid, num_turns)
-                            .map(|_| ())
-                            .map_err(|err| err.to_string());
-                        if res.is_ok() {
+                    WorkerCommand::Rollback { revert, reply } => {
+                        let target = match revert {
+                            Revert::Plan(num_turns) => {
+                                let _ = reply.send(plan_codex_revert(
+                                    &mut client,
+                                    &worker_codex_tid,
+                                    num_turns,
+                                ));
+                                continue;
+                            }
+                            Revert::Turns(num_turns) => {
+                                plan_codex_revert(&mut client, &worker_codex_tid, num_turns)
+                            }
+                            Revert::Anchor(target) => Ok(target),
+                        };
+                        let replaced = target.and_then(|target| {
+                            apply_codex_revert(&mut client, &worker_codex_tid, &applied, &target)
+                        });
+                        let result = replaced.map(|replaced| {
                             *lock_unpoisoned(&worker_turn_slot) = None;
-                        }
-                        let _ = reply.send(res);
+                            let Some(next) = replaced else {
+                                return Value::Null;
+                            };
+                            let old = std::mem::replace(&mut worker_codex_tid, next.clone());
+                            applied.thread_id.clone_from(&next);
+                            *lock_unpoisoned(&worker_session_id) = Some(next.clone());
+                            worker_voice.retarget(&voice_writer, &next);
+                            if let Some(usage) = &mut mapper.codex_usage {
+                                usage.replace_scope(&next);
+                            }
+                            worker_sink.on_session_ref(&next);
+                            // The revert stands even if the old thread stays loaded.
+                            let _ = client.thread_unsubscribe(&old);
+                            Value::Null
+                        });
+                        let _ = reply.send(result);
                     }
                     WorkerCommand::HydrateGoal { goal } => {
                         let edited = lock_unpoisoned(&worker_goal_epoch);
@@ -1521,15 +1544,12 @@ pub(super) fn open_codex_session(
 
     let cancel_turn_slot = Arc::clone(&active_codex_turn_id);
     let steer_turn_slot = Arc::clone(&active_codex_turn_id);
-    let rollback_tx = tx.clone();
-    let rollback_fn: RollbackSessionFn = Box::new(move |num_turns| {
-        if num_turns == 0 {
-            return Ok(());
-        }
+    let revert_tx = tx.clone();
+    let revert = Arc::new(move |revert: Revert| -> Result<Value, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
-        rollback_tx
+        revert_tx
             .send(WorkerCommand::Rollback {
-                num_turns,
+                revert,
                 reply: reply_tx,
             })
             .map_err(|_| "Codex session worker exited".to_owned())?;
@@ -1537,20 +1557,32 @@ pub(super) fn open_codex_session(
             .recv_timeout(Duration::from_secs(30))
             .map_err(|_| "Codex rollback timed out or worker disconnected".to_owned())?
     });
+    let rollback = Arc::clone(&revert);
+    let rollback_fn: RollbackSessionFn = Box::new(move |num_turns| {
+        if num_turns == 0 {
+            return Ok(());
+        }
+        rollback(Revert::Turns(num_turns)).map(|_| ())
+    });
+    let plan = Arc::clone(&revert);
+    let create_anchor_fn: CreateAnchorFn = Box::new(move |num_turns| {
+        plan(Revert::Plan(num_turns)).map(|data| Some(json!({"version": 1, "data": data})))
+    });
 
-    // Codex only rolls back by a count, and repeating that drops more turns. So
-    // no anchor is offered: the revert journal never replays a plain rollback.
-    // Anchors in journals from earlier builds can still be restored.
+    // Anchors that only carry a count are relative, so they are applied once
+    // per session and only to the thread they were taken from.
     let applied_anchors: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
-    let restore_tx = tx.clone();
-    let restore_source_tid = codex_thread_id.clone();
+    let restore_session_id = Arc::clone(&session_id);
     let restore_anchor_fn: RestoreAnchorFn = Box::new(move |anchor| {
         if anchor["version"].as_u64() != Some(1) {
             return Err("Unsupported Codex revert anchor version".to_owned());
         }
         let data = &anchor["data"];
+        if matches!(data["variant"].as_str(), Some("fork" | "empty")) {
+            return revert(Revert::Anchor(data.clone())).map(|_| ());
+        }
         if let Some(tid) = data["sourceThreadId"].as_str()
-            && tid != restore_source_tid
+            && lock_unpoisoned(&restore_session_id).as_deref() != Some(tid)
         {
             return Err("Revert anchor belongs to a different Codex thread".to_owned());
         }
@@ -1565,16 +1597,7 @@ pub(super) fn open_codex_session(
         if !anchor_id.is_empty() && lock_unpoisoned(&applied_anchors).contains(&anchor_id) {
             return Ok(());
         }
-        let (reply_tx, reply_rx) = mpsc::channel();
-        restore_tx
-            .send(WorkerCommand::Rollback {
-                num_turns,
-                reply: reply_tx,
-            })
-            .map_err(|_| "Codex session worker exited".to_owned())?;
-        reply_rx
-            .recv_timeout(Duration::from_secs(30))
-            .map_err(|_| "Codex restore timed out or worker disconnected".to_owned())??;
+        revert(Revert::Turns(num_turns))?;
         if !anchor_id.is_empty() {
             lock_unpoisoned(&applied_anchors).insert(anchor_id);
         }
@@ -1609,7 +1632,7 @@ pub(super) fn open_codex_session(
     }
 
     let goal_writer = writer_for_handle.clone();
-    let goal_thread_id = codex_thread_id.clone();
+    let goal_session_id = Arc::clone(&session_id);
     let goal_waiters = Arc::clone(&codex_oob_waiters);
     let goal_fn: GoalSessionFn = Box::new(move |action, objective| {
         if action != "compact" {
@@ -1634,6 +1657,9 @@ pub(super) fn open_codex_session(
                 }
             }
         };
+        let goal_thread_id = lock_unpoisoned(&goal_session_id)
+            .clone()
+            .ok_or_else(|| "no active Codex thread id".to_owned())?;
         let (method, params) = codex_goal_request(&goal_thread_id, action, objective)?;
         if action == "replace" {
             let current = request("thread/goal/get", json!({"threadId":goal_thread_id}))?;
@@ -1696,7 +1722,7 @@ pub(super) fn open_codex_session(
         codex_turns: Some(codex_turns),
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
-        session_id: Arc::new(Mutex::new(Some(codex_thread_id))),
+        session_id,
         lane: RuntimeLane::CodexJsonRpc,
         tx: Mutex::new(Some(tx)),
         worker: Mutex::new(Some(worker)),
@@ -1725,6 +1751,7 @@ pub(super) fn open_codex_session(
         }),
         steer_fn: Some(steer_fn),
         rollback_fn: Some(rollback_fn),
+        create_anchor_fn: Some(create_anchor_fn),
         restore_anchor_fn: Some(restore_anchor_fn),
         goal_fn: Some(goal_fn),
         voice: config.extra["codexLocalProfile"].is_null().then_some(voice),

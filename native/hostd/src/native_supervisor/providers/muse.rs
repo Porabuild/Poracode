@@ -623,6 +623,7 @@ pub(super) fn open_muse_session(
         }),
         steer_fn: Some(steer_fn),
         rollback_fn: None,
+        create_anchor_fn: None,
         restore_anchor_fn: None,
         goal_fn: Some(goal_fn),
         voice: None,

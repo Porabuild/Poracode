@@ -195,6 +195,15 @@ impl CodexUsage {
         }
     }
 
+    /// A forked thread carries inherited totals: its first sample is a baseline.
+    pub(super) fn replace_scope(&mut self, scope_id: &str) {
+        let model = self.model.take();
+        *self = Self {
+            model,
+            ..Self::new(scope_id, false)
+        };
+    }
+
     pub(super) fn update_model(&mut self, params: &Value) {
         if let Some(model) = params["threadSettings"]["model"]
             .as_str()

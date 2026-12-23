@@ -22,7 +22,8 @@ pub(super) struct CodexVoiceState {
 
 pub(super) struct CodexVoice {
     pub(super) local_id: String,
-    pub(super) remote_id: String,
+    /// The Codex thread voice talks to; a revert replaces it.
+    pub(super) remote_id: Mutex<String>,
     pub(super) waiters: OobResponseWaiters,
     pub(super) sink: Arc<dyn ProviderEventSink>,
     pub(super) state: Mutex<CodexVoiceState>,
@@ -45,7 +46,7 @@ impl CodexVoice {
     ) -> Self {
         Self {
             local_id: local_id.to_owned(),
-            remote_id: remote_id.to_owned(),
+            remote_id: Mutex::new(remote_id.to_owned()),
             waiters,
             sink,
             state: Mutex::new(CodexVoiceState::default()),
@@ -141,13 +142,13 @@ impl CodexVoice {
                 return Err("Voice requires a ChatGPT subscription sign-in.".to_owned());
             }
             let mut settings = codex_turn_settings(config);
-            settings["threadId"] = json!(self.remote_id);
+            settings["threadId"] = json!(*lock_unpoisoned(&self.remote_id));
             self.request(writer, id, "thread/settings/update", settings)?;
             self.request(
                 writer,
                 id,
                 "thread/realtime/start",
-                codex_voice_start_params(&self.remote_id, id, offer),
+                codex_voice_start_params(&lock_unpoisoned(&self.remote_id), id, offer),
             )?;
             let state = lock_unpoisoned(&self.state);
             let (state, _) = self
@@ -181,7 +182,8 @@ impl CodexVoice {
             return;
         };
         if !method.starts_with("thread/realtime/")
-            || params.get("threadId").and_then(Value::as_str) != Some(self.remote_id.as_str())
+            || params.get("threadId").and_then(Value::as_str)
+                != Some(lock_unpoisoned(&self.remote_id).as_str())
         {
             return;
         }
@@ -262,7 +264,7 @@ impl CodexVoice {
             self.send(
                 writer,
                 "thread/realtime/stop",
-                json!({"threadId":self.remote_id}),
+                json!({"threadId":*lock_unpoisoned(&self.remote_id)}),
             )
             .ok()
         } else {
@@ -291,6 +293,23 @@ impl CodexVoice {
             self.sink
                 .on_voice_event(json!({"connectionId":c.id,"type":"closed"}));
         }
+        self.changed.notify_all();
+    }
+
+    /// Ends a live connection and moves voice to `remote_id`. Runs on the
+    /// session reader, so it cannot wait for the stop to be acknowledged.
+    pub(super) fn retarget(&self, writer: &ExecdPipeWriter, remote_id: &str) {
+        let mut state = lock_unpoisoned(&self.state);
+        if let Some(mut c) = state.connection.take() {
+            if c.requested {
+                let params = json!({"threadId":*lock_unpoisoned(&self.remote_id)});
+                let _ = self.send(writer, "thread/realtime/stop", params);
+            }
+            c.transcript.finish(self.sink.as_ref());
+            self.sink
+                .on_voice_event(json!({"connectionId":c.id,"type":"closed"}));
+        }
+        *lock_unpoisoned(&self.remote_id) = remote_id.to_owned();
         self.changed.notify_all();
     }
 

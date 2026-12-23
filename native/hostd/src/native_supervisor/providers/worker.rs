@@ -12,14 +12,24 @@ pub(super) enum WorkerCommand {
         claude_mcp: Option<Value>,
     },
     Rollback {
-        num_turns: u64,
-        reply: mpsc::Sender<Result<(), String>>,
+        revert: Revert,
+        reply: mpsc::Sender<Result<Value, String>>,
     },
     HydrateGoal {
         goal: Value,
     },
     PipeReady,
     Close,
+}
+
+/// One step of reverting a provider conversation.
+pub(super) enum Revert {
+    /// Drop the newest turns.
+    Turns(u64),
+    /// Describe dropping the newest turns without applying it.
+    Plan(u64),
+    /// Apply a planned drop.
+    Anchor(Value),
 }
 
 pub(super) fn wake_pipe_worker(tx: &mpsc::Sender<WorkerCommand>, pending: &AtomicBool) {
@@ -62,6 +72,8 @@ pub(super) type SteerSessionFn = Box<
 >;
 
 pub(super) type RollbackSessionFn = Box<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
+
+pub(super) type CreateAnchorFn = Box<dyn Fn(u64) -> Result<Option<Value>, String> + Send + Sync>;
 
 pub(super) type RestoreAnchorFn = Box<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 

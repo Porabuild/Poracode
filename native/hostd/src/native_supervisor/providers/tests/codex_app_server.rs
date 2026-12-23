@@ -83,10 +83,6 @@ impl Events {
     fn of_type(&self, kind: &str) -> Value {
         self.wait_for(kind, |event| event["type"] == kind)
     }
-
-    fn snapshot(&self) -> Vec<Value> {
-        lock_unpoisoned(&self.events).clone()
-    }
 }
 
 struct AppServer {
@@ -245,4 +241,135 @@ fn stopping_a_codex_turn_cancels_its_pending_approval() {
     assert_eq!(answer["result"], json!({"decision":"cancel"}));
     let resolved = server.events.of_type("request.resolved");
     assert_eq!(resolved["outcome"], "cancelled");
+}
+
+/// Three completed turns, paged two at a time, on a server without
+/// `thread/rollback`.
+const HISTORY: &str = r#"
+function handle({ id, method, params }, io) {
+  if (method === 'thread/turns/list') {
+    const newest = params.cursor ? ['turn-a'] : ['turn-c', 'turn-b'];
+    const data = newest.slice(0, params.limit).map((turnId) => ({ id: turnId }));
+    io.reply({ data, nextCursor: params.cursor ? null : 'older' });
+    return true;
+  }
+  if (method === 'thread/fork') {
+    io.reply({ thread: { id: 'fork-of-' + params.threadId } });
+    return true;
+  }
+  if (method === 'thread/rollback') {
+    io.fail(-32601, 'method not found');
+    return true;
+  }
+  if (method === 'turn/start') {
+    beginTurn(io, params.threadId);
+    completeTurn(io, params.threadId);
+    return true;
+  }
+  return false;
+}
+"#;
+
+fn sent<'a>(lines: &'a [Value], method: &str) -> Vec<&'a Value> {
+    lines
+        .iter()
+        .filter(|line| line["method"] == method)
+        .map(|line| &line["params"])
+        .collect()
+}
+
+#[test]
+fn codex_rolls_back_by_forking_at_the_retained_turn() {
+    let server = app_server(HISTORY, |_| {});
+    server.session.rollback(1).expect("rollback");
+
+    let lines = server.received();
+    let forks = sent(&lines, "thread/fork");
+    assert_eq!(forks.len(), 1, "{lines:#?}");
+    assert_eq!(forks[0]["threadId"], "t1");
+    assert_eq!(forks[0]["lastTurnId"], "turn-b");
+    assert_eq!(forks[0]["excludeTurns"], true);
+    assert_eq!(sent(&lines, "thread/unsubscribe")[0]["threadId"], "t1");
+    assert_eq!(
+        lock_unpoisoned(&server.events.session_refs).last(),
+        Some(&"fork-of-t1".to_owned())
+    );
+
+    // Later turns belong to the fork.
+    server.start("next");
+    server.events.of_type("turn.completed");
+    let started = server.wait_received("turn/start", |line| line["method"] == "turn/start");
+    assert_eq!(started["params"]["threadId"], "fork-of-t1");
+}
+
+#[test]
+fn codex_rollback_of_every_turn_starts_an_empty_thread() {
+    let server = app_server(HISTORY, |_| {});
+    server.session.rollback(3).expect("rollback");
+    let lines = server.received();
+    assert!(sent(&lines, "thread/fork").is_empty(), "{lines:#?}");
+    assert_eq!(sent(&lines, "thread/start").len(), 2, "{lines:#?}");
+    assert_eq!(
+        lock_unpoisoned(&server.events.session_refs).last(),
+        Some(&"t2".to_owned())
+    );
+}
+
+#[test]
+fn codex_reports_a_rollback_it_cannot_perform() {
+    let refusing = |fork_error: &str| {
+        format!(
+            r#"
+function handle({{ method }}, io) {{
+  if (method === 'thread/turns/list') {{
+    io.reply({{ data: [{{ id: 'turn-b' }}, {{ id: 'turn-a' }}], nextCursor: null }});
+    return true;
+  }}
+  if (method === 'thread/fork') {{ io.fail({fork_error}); return true; }}
+  if (method === 'thread/rollback') {{ io.fail(-32601, 'method not found'); return true; }}
+  return false;
+}}
+"#
+        )
+    };
+    for fork_error in ["-32000, 'rollout is locked'", "-32601, 'method not found'"] {
+        let server = app_server(&refusing(fork_error), |_| {});
+        let references = lock_unpoisoned(&server.events.session_refs).clone();
+        server.session.rollback(1).expect_err(fork_error);
+        assert_eq!(
+            *lock_unpoisoned(&server.events.session_refs),
+            references,
+            "a failed rollback keeps the thread"
+        );
+    }
+}
+
+#[test]
+fn codex_revert_anchors_name_an_absolute_turn_and_can_be_replayed() {
+    let server = app_server(HISTORY, |_| {});
+    let anchor = server
+        .session
+        .create_revert_anchor(2)
+        .expect("plan")
+        .expect("anchor");
+    assert_eq!(
+        anchor,
+        json!({"version":1,"data":{
+            "variant":"fork","sourceThreadId":"t1","lastTurnId":"turn-a","numTurns":2
+        }})
+    );
+    for _ in 0..2 {
+        server
+            .session
+            .restore_revert_anchor(&anchor)
+            .expect("restore");
+    }
+    let lines = server.received();
+    let forks = sent(&lines, "thread/fork");
+    assert_eq!(forks.len(), 2, "{lines:#?}");
+    assert!(
+        forks
+            .iter()
+            .all(|fork| fork["threadId"] == "t1" && fork["lastTurnId"] == "turn-a")
+    );
 }
