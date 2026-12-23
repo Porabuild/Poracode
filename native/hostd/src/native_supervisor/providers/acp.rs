@@ -190,6 +190,10 @@ impl AcpClientHandler for HostAcpHandler {
         self.terminals.output(&params)
     }
 
+    fn defer_reply(&mut self, id: &Value, method: &str, params: &Value) -> bool {
+        method == "terminal/wait_for_exit" && self.terminals.defer_wait(id, params)
+    }
+
     fn terminal_wait_for_exit(&mut self, params: Value) -> Result<Value, RpcError> {
         self.terminals.wait_for_exit(&params)
     }
@@ -722,6 +726,11 @@ pub(super) fn open_acp_session(
 
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
     let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
+    let reply_writer = writer_for_handle.clone();
+    terminals.set_replies(move |line| {
+        // A closed pipe means the agent is gone and needs no answer.
+        let _ = reply_writer.write_line(line);
+    });
     let mut handler = HostAcpHandler {
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),

@@ -55,6 +55,8 @@ fn acp_terminal_output_keeps_only_bounded_tail() {
         truncated: false,
         exit_code: None,
         exited: false,
+        disposed: false,
+        killed_at: None,
     };
     state.append_output(b"abc", 5);
     assert!(!state.truncated);
@@ -2252,6 +2254,7 @@ mod codex_app_server;
 mod acp_config_options;
 mod acp_files;
 mod acp_questions;
+mod acp_terminals;
 mod acp_tool_calls;
 
 #[cfg(unix)]

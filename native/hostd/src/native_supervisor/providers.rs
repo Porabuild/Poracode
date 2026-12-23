@@ -197,7 +197,6 @@ const OPENCODE_PASSWORD_GRACE: Duration = Duration::from_millis(60);
 const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(86_400);
 const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 512 * 1024;
 const MAX_ACP_TERMINALS_PER_SESSION: usize = 32;
-const ACP_TERMINAL_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 type WaiterMap = HashMap<String, mpsc::Sender<Value>>;
 

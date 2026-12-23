@@ -542,6 +542,13 @@ pub trait AcpClientHandler {
         Err(RpcError::method_not_found("terminal/wait_for_exit"))
     }
 
+    /// Take over a request whose answer is not ready yet. A handler that
+    /// returns true writes the response for `id` to the agent itself, while
+    /// updates and other requests keep being served.
+    fn defer_reply(&mut self, _id: &Value, _method: &str, _params: &Value) -> bool {
+        false
+    }
+
     /// Reply to a `terminal/kill` request.
     fn terminal_kill(&mut self, _params: Value) -> Result<Value, RpcError> {
         Err(RpcError::method_not_found("terminal/kill"))
@@ -1070,10 +1077,12 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), AcpClientError> {
-        serde_json::to_writer(&mut self.writer, message).map_err(|error| {
+        let mut line = serde_json::to_vec(message).map_err(|error| {
             AcpClientError::InvalidMessage(format!("could not encode JSON-RPC message: {error}"))
         })?;
-        self.writer.write_all(b"\n")?;
+        line.push(b'\n');
+        // One write: other threads write whole lines to the same pipe.
+        self.writer.write_all(&line)?;
         self.writer.flush()?;
         Ok(())
     }
@@ -1093,6 +1102,9 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         params: Value,
         handler: &mut dyn AcpClientHandler,
     ) -> Result<(), AcpClientError> {
+        if handler.defer_reply(&id, method, &params) {
+            return Ok(());
+        }
         let outcome = match method {
             "session/request_permission" => handler.request_permission(params),
             "fs/read_text_file" => handler.fs_read_text_file(params),
@@ -2162,6 +2174,37 @@ mod tests {
         // A client with no way to ask turns the request down.
         assert_eq!(messages[2]["id"], 70);
         assert_eq!(messages[2]["result"], json!({ "action": "decline" }));
+    }
+
+    #[test]
+    fn a_deferred_reply_is_left_to_the_handler() {
+        struct Deferring(Vec<Value>);
+        impl AcpClientHandler for Deferring {
+            fn defer_reply(&mut self, id: &Value, method: &str, _params: &Value) -> bool {
+                self.0.push(id.clone());
+                method == "terminal/wait_for_exit"
+            }
+        }
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 70,
+                "method": "terminal/wait_for_exit",
+                "params": { "sessionId": "session-1" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "stopReason": "end_turn" }
+            }),
+        ]);
+        let mut handler = Deferring(Vec::new());
+        client
+            .session_prompt_with_handler("session-1", &[], &mut |_| {}, &mut handler)
+            .expect("session/prompt");
+
+        assert_eq!(handler.0, [json!(70)]);
+        assert_eq!(written_messages(client.writer()).len(), 1);
     }
 
     #[test]
