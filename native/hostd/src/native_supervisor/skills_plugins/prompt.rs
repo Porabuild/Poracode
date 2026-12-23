@@ -9,6 +9,7 @@ use super::super::providers::skill_support::{Invocation, SkillSupport, skill_sup
 use super::MAX_SKILL_FILE_BYTES;
 use super::roots::Environment;
 use super::{SKILL_FILE_NAME, SkillsPluginsService, frontmatter_value, read_bounded};
+use crate::native_supervisor::wsl::windows_path_to_wsl_mnt;
 #[cfg(test)]
 use std::fs;
 
@@ -90,7 +91,7 @@ impl SkillsPluginsService {
                 segment["invocation"] = json!(Invocation::Prompt.text(&name));
             }
             if terminal && !reader.resolves(&path, segment["scope"].as_str()) {
-                let path = path.replace('\\', "/");
+                let path = reader.agent_path(&path);
                 *segment = json!({
                     "kind": "text",
                     "content": format!(
@@ -133,7 +134,7 @@ impl SkillsPluginsService {
                 content.truncate(end);
                 content.push_str("\n[skill content truncated]");
             }
-            let normal = path.replace('\\', "/");
+            let normal = reader.agent_path(path);
             let folder = normal.rsplit_once('/').map_or("", |(folder, _)| folder);
             let block = format!(
                 "<skill name={} dir={}>\n{content}\n</skill>",
@@ -155,6 +156,17 @@ impl SkillsPluginsService {
 }
 
 impl Reader {
+    /// `path` as the agent's machine names it. A distro reaches the host's
+    /// drives, where shipped and plugin skills live, through `/mnt`.
+    fn agent_path(&self, path: &str) -> String {
+        let path = path.replace('\\', "/");
+        self.environment
+            .distro
+            .as_ref()
+            .and_then(|_| windows_path_to_wsl_mnt(&path))
+            .unwrap_or(path)
+    }
+
     /// Whether the provider's CLI finds the skill at `path` by its name.
     fn resolves(&self, path: &str, scope: Option<&str>) -> bool {
         if under_any(path, &self.native) {

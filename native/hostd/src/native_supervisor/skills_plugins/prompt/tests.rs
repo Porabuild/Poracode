@@ -148,3 +148,24 @@ fn a_skill_that_is_not_user_invocable_becomes_a_plain_request() {
     assert_eq!(adapted("claude:work"), "Use the hidden skill.");
     assert_eq!(adapted("copilot"), "/hidden");
 }
+
+#[test]
+fn a_distro_agent_is_pointed_at_a_host_skill_through_the_drive_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mut service = SkillsPluginsService::new(data, Arc::new(EventBus::new()));
+    let home = dir.path().join("home/dev");
+    service.hosts.wsl_home = Arc::new(move |_| Some((home.clone(), "/home/dev".to_owned())));
+    let location = json!({"kind": "wsl", "distro": "Ubuntu", "linuxPath": "/home/dev/app",
+        "uncPath": dir.path().join("app")});
+    let segments = json!([{"kind": "skill", "name": "shipped",
+        "path": r"C:\Program Files\App\skills\shipped\SKILL.md"}]);
+
+    let sent = service.prompt_segments("codex", &location, true, &segments);
+
+    let content = sent[0]["content"].as_str().unwrap();
+    assert!(
+        content.contains("/mnt/c/Program Files/App/skills/shipped/SKILL.md"),
+        "{content}"
+    );
+}
