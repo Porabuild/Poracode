@@ -31,9 +31,7 @@ use poracode_supervisor::acp_client::{
     SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
-use poracode_supervisor::antigravity_client::{
-    ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, AntigravityClient, AntigravityLaunchConfig,
-};
+use poracode_supervisor::antigravity_client::{AntigravityClient, AntigravityLaunchConfig};
 use poracode_supervisor::claude_stream_client::{
     CLAUDE_STREAM_PROTOCOL_ARGS, ClaudeContentBlock, ClaudeControlHandler,
     ClaudePermissionDecision, ClaudePermissionRequest, ClaudeStreamClient, ClaudeStreamFrame,

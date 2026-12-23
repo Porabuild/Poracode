@@ -1234,6 +1234,27 @@ fn hex_jobs_account_cache_and_acp_auth_ops_are_bounded() {
 }
 
 #[test]
+fn cached_terminal_logins_disable_background_updates() {
+    let (dir, mut svc) = test_service();
+    let cached = json!({
+        "kind": "commandcode:work",
+        "authMethods": [
+            {"type": "terminal", "env": {"KEEP": "1"}},
+            {"type": "envVar"}
+        ],
+    });
+    assert!(write_status_cache_atomic(dir.path(), &[cached], &[]));
+    svc.preload_caches();
+    let guard = svc.accepted_statuses.lock().unwrap();
+    let methods = &guard.0[0]["authMethods"];
+    assert_eq!(
+        methods[0]["env"],
+        json!({"KEEP":"1","COMMANDCODE_SKIP_UPDATES":"1"})
+    );
+    assert!(methods[1].get("env").is_none());
+}
+
+#[test]
 fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
     let (dir, mut svc) = test_service();
     let ubuntu_status = json!({

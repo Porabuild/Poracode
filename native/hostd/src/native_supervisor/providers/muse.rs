@@ -106,13 +106,10 @@ pub(super) fn muse_user_mcp_config(
 }
 
 pub(super) fn muse_session_env(mode: MuseMode) -> BTreeMap<String, String> {
-    BTreeMap::from([
-        (
-            MUSE_CONTRIBUTOR_MODE_ENV.to_owned(),
-            mode.env_value().to_owned(),
-        ),
-        ("MUSE_NO_AUTO_UPDATE".to_owned(), "1".to_owned()),
-    ])
+    BTreeMap::from([(
+        MUSE_CONTRIBUTOR_MODE_ENV.to_owned(),
+        mode.env_value().to_owned(),
+    )])
 }
 
 pub(super) fn muse_interrupt_frame(session_id: &str, turn_id: Option<&str>) -> Value {

@@ -83,6 +83,7 @@ pub(super) fn spawn_pipe_for_config(
     for (k, v) in &config.env {
         env.insert(k.clone(), v.clone());
     }
+    super::super::detection_usage::apply_base_spawn_env(&config.provider_id, &mut env);
     for (k, v) in extra_env {
         env.retain(|key, _| !key.eq_ignore_ascii_case(&k));
         env.insert(k, v);

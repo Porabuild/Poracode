@@ -734,7 +734,7 @@ fn probe_with_auth_context(
         Some("authenticated".to_owned())
     } else if let Some(exe) = bin.filter(|_| supports_login) {
         let mut env = instance_env.cloned().unwrap_or_default();
-        env.insert("AGY_DISABLE_AUTO_UPDATE".into(), "1".into());
+        crate::native_supervisor::detection_usage::apply_base_spawn_env("antigravity", &mut env);
         let result = run_command_with_timeout(
             exe,
             &["login", "--status"],
@@ -1068,13 +1068,13 @@ mod tests {
             .path()
             .join(if cfg!(windows) { "agy.cmd" } else { "agy" });
         #[cfg(windows)]
-        std::fs::write(&binary, "@echo off\r\nif not \"%*\"==\"login --status\" exit /b 9\r\nexit /b %LOGIN_RESULT%\r\n").unwrap();
+        std::fs::write(&binary, "@echo off\r\nif not \"%*\"==\"login --status\" exit /b 9\r\nif not \"%AGY_CLI_DISABLE_AUTO_UPDATE%\"==\"true\" exit /b 8\r\nexit /b %LOGIN_RESULT%\r\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::write(
                 &binary,
-                "#!/bin/sh\n[ \"$*\" = 'login --status' ] || exit 9\nexit \"$LOGIN_RESULT\"\n",
+                "#!/bin/sh\n[ \"$*\" = 'login --status' ] || exit 9\n[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] || exit 8\nexit \"$LOGIN_RESULT\"\n",
             )
             .unwrap();
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();

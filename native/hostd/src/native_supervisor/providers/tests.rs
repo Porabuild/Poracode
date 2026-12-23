@@ -287,13 +287,10 @@ fn muse_session_disables_automatic_updates_in_both_modes() {
     for mode in [MuseMode::Standard, MuseMode::Contributor] {
         let env = muse_session_env(mode);
         assert_eq!(
-            env.get("MUSE_NO_AUTO_UPDATE").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
             env.get(MUSE_CONTRIBUTOR_MODE_ENV).map(String::as_str),
             Some(mode.env_value())
         );
+        assert_eq!(pipe_env_value("muse", env, "MUSE_NO_AUTO_UPDATE"), "1");
     }
 }
 
@@ -2133,7 +2130,6 @@ use crate::native_supervisor::sidecar_host::SidecarHostConfig;
 use poracode_supervisor::sidecar::SidecarPolicy;
 #[cfg(unix)]
 use std::fs;
-#[cfg(unix)]
 use tempfile::TempDir;
 
 #[test]
@@ -2565,6 +2561,44 @@ fn default_class1_acp_manifests_contains_all_10_providers() {
         let plan = dispatcher.resolve(id).expect("resolve provider");
         assert_eq!(plan.lane, RuntimeLane::Acp);
     }
+}
+
+fn pipe_env_value(provider: &str, extra_env: BTreeMap<String, String>, key: &str) -> String {
+    let dir = TempDir::new().expect("tempdir");
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("direct execd");
+    let config = ProviderSessionConfig::new(provider, "chat", dir.path().to_string_lossy());
+    #[cfg(windows)]
+    let (command, args) = (
+        "cmd.exe",
+        vec!["/d".into(), "/c".into(), "echo".into(), format!("%{key}%")],
+    );
+    #[cfg(unix)]
+    let (command, args) = ("/usr/bin/printenv", vec![key.to_owned()]);
+    let pipe = spawn_pipe_for_config(&execd, provider, command, args, &config, extra_env)
+        .expect("open pipe");
+    let mut output = String::new();
+    pipe.reader().read_to_string(&mut output).expect("read env");
+    output.trim().to_owned()
+}
+
+#[test]
+fn structured_agents_disable_background_updates() {
+    assert_eq!(
+        pipe_env_value(
+            "antigravity",
+            BTreeMap::new(),
+            "AGY_CLI_DISABLE_AUTO_UPDATE"
+        ),
+        "true"
+    );
+    assert_eq!(
+        pipe_env_value(
+            "commandcode:work",
+            BTreeMap::new(),
+            "COMMANDCODE_SKIP_UPDATES"
+        ),
+        "1"
+    );
 }
 
 #[cfg(unix)]
