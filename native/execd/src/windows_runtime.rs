@@ -2657,10 +2657,14 @@ mod tests {
             .unwrap();
         process.kill().unwrap();
         process.wait().unwrap();
+        // This executor still owns the worker, whatever the kernel says.
         classify(&store, &HashSet::from([id.clone()])).unwrap();
-        assert_eq!(store.records().unwrap()[0].state, "unresolved");
+        let record = &store.records().unwrap()[0];
+        assert_eq!((record.state.as_str(), record.proof), ("unresolved", false));
+        // The worker ended with it, so a replacement needs only the kernel's proof.
         classify(&store, &HashSet::new()).unwrap();
-        assert_eq!(store.records().unwrap()[0].state, "unresolved");
+        let record = &store.records().unwrap()[0];
+        assert_eq!((record.state.as_str(), record.proof), ("retired", true));
         drop(store);
         std::fs::remove_dir_all(path).unwrap();
     }
