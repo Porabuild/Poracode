@@ -6,9 +6,19 @@
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { IOS_UI_SHARD_ENV, parseIosUiShard, planIosUiShard } from "./ios-ui-test-shards.mjs";
@@ -913,6 +923,7 @@ async function runIosUIJourney({ registerShutdown }) {
     }
 
     const onlyTestingFlags = shardTestingFlags ?? iosOnlyTestingFlags();
+    const testStartedAt = Date.now();
     const status = await runStreaming(
       "xcodebuild",
       [
@@ -960,7 +971,10 @@ async function runIosUIJourney({ registerShutdown }) {
     if (harnessExit.harnessDied) {
       throw new Error("native iOS harness exited unexpectedly during XCTest");
     }
-    if (status !== 0) throw new Error(`native iOS UI journey failed (${String(status)})`);
+    if (status !== 0) {
+      await printIosFailureEvidence({ attachmentsPath, since: testStartedAt });
+      throw new Error(`native iOS UI journey failed (${String(status)})`);
+    }
   } finally {
     journeyDone = true;
     if (forwarders) await forwarders.close().catch(() => {});
@@ -995,6 +1009,95 @@ async function pruneIosUIRunDirs(nativeE2ERoot) {
  * attachment set must never mask the original UI test status. The result
  * bundle itself remains uploaded for the unsupported-CLI case.
  */
+const EVIDENCE_FILE_LIMIT = 24_000;
+const EVIDENCE_FILES = 6;
+
+/** The exception, termination reason and crashing stack of an `.ips` report. */
+export function summarizeCrashReport(source) {
+  const split = source.indexOf("\n");
+  let body;
+  try {
+    body = JSON.parse(source.slice(split + 1));
+  } catch {
+    return source.slice(0, EVIDENCE_FILE_LIMIT);
+  }
+  const images = body.usedImages ?? [];
+  const frames = (list) =>
+    (list ?? [])
+      .slice(0, 40)
+      .map((frame) =>
+        [
+          `  ${images[frame.imageIndex]?.name ?? "?"}`,
+          frame.symbol ?? `+${String(frame.imageOffset)}`,
+          frame.sourceFile ? `${frame.sourceFile}:${String(frame.sourceLine ?? "?")}` : "",
+        ]
+          .join(" ")
+          .trimEnd(),
+      );
+  const crashed = (body.threads ?? []).find((thread) => thread.triggered);
+  return [
+    `exception: ${JSON.stringify(body.exception ?? null)}`,
+    `termination: ${JSON.stringify(body.termination ?? null)}`,
+    `messages: ${JSON.stringify(body.asi ?? null)}`,
+    ...(body.lastExceptionBacktrace
+      ? ["exception backtrace:", ...frames(body.lastExceptionBacktrace)]
+      : []),
+    "crashed thread:",
+    ...frames(crashed?.frames),
+  ].join("\n");
+}
+
+/**
+ * Puts what the app showed, and why it crashed, in the job log. Evidence only:
+ * it never changes the result of the run.
+ */
+export async function printIosFailureEvidence({
+  attachmentsPath,
+  since,
+  reportsPath = join(homedir(), "Library", "Logs", "DiagnosticReports"),
+  write = (text) => process.stderr.write(text),
+}) {
+  const output = createLineRedactor(write);
+  const print = (title, text) =>
+    output(`\n===== ${title} =====\n${text.slice(0, EVIDENCE_FILE_LIMIT)}\n`);
+  try {
+    const reports = (await readdir(reportsPath).catch(() => [])).filter((name) =>
+      name.endsWith(".ips"),
+    );
+    let printed = 0;
+    for (const name of reports) {
+      const path = join(reportsPath, name);
+      if (printed === EVIDENCE_FILES || (await stat(path)).mtimeMs < since) continue;
+      const source = await readFile(path, "utf8");
+      if (!source.includes("com.poracode.mobile")) continue;
+      print(`crash report ${name}`, summarizeCrashReport(source));
+      printed += 1;
+    }
+    if (!attachmentsPath) return;
+    const manifest = JSON.parse(await readFile(join(attachmentsPath, "manifest.json"), "utf8"));
+    const hierarchies = manifest.flatMap((entry) =>
+      (entry.attachments ?? [])
+        .filter(
+          (attachment) =>
+            attachment.isAssociatedWithFailure === true &&
+            /\.(?:txt|log)$/i.test(attachment.exportedFileName ?? ""),
+        )
+        .map((attachment) => ({ test: entry.testIdentifier, file: attachment.exportedFileName })),
+    );
+    for (const { test, file } of hierarchies.slice(0, EVIDENCE_FILES)) {
+      print(`screen at failure ${test}`, await readFile(join(attachmentsPath, file), "utf8"));
+    }
+    if (hierarchies.length === 0) {
+      const names = manifest.flatMap((entry) =>
+        (entry.attachments ?? []).map((attachment) => attachment.suggestedHumanReadableName),
+      );
+      print("no screen description among the attachments", names.join("\n"));
+    }
+  } catch (error) {
+    write(`native iOS failure evidence unavailable: ${String(error)}\n`);
+  }
+}
+
 async function exportIosAttachments(resultBundle, uiRoot) {
   if (!existsSync(resultBundle)) return null;
   const outputPath = join(uiRoot, "attachments");

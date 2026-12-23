@@ -1316,15 +1316,13 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     revealAndOpenSettingsRow("native-e2e.settings.desktop")
     try await selectDesktop("Native E2E Collision Host B")
 
-    let devicesRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Devices")).firstMatch
-    for _ in 0..<5 where !devicesRow.isHittable { app.swipeUp() }
-    XCTAssertTrue(devicesRow.isHittable)
-    try await tapNativeToolbarActionAfterDisplayTransition(devicesRow)
-    XCTAssertTrue(app.navigationBars["Devices"].waitForExistence(timeout: 8))
-    utilityProof("desktop-devices-screen")
-    tapNativeSettingsBack(from: "Devices", to: "Desktop Settings")
+    // e172863c9f moved device statistics into Profile and replaced the
+    // Integrations index with direct Skills and MCP rows.
+    revealAndOpenSettingsRow("native-e2e.settings.profile")
+    XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout: 8))
+    utilityProof("desktop-profile-screen")
+    tapNativeSettingsBack(from: "Profile", to: "Desktop Settings")
 
-    // e172863c9f replaced the Integrations index with direct Skills and MCP rows.
     revealAndOpenSettingsRow("native-e2e.settings.skills")
     let marketplace = app.buttons["Marketplace"].firstMatch
     XCTAssertTrue(marketplace.waitForExistence(timeout: 8))
@@ -1881,7 +1879,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     saved.tap()
     app.buttons["native-e2e.crew.role.sidekick"].tap()
     XCTAssertEqual(brief.value as? String, "Check the UI and retain this instruction")
-    XCTAssertTrue(parallel.label.contains("2"))
+    try await poll { parallel.label.contains("2") }
     let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     proof.name = "saved-crew-native-role-editor"; proof.lifetime = .keepAlways; add(proof)
     app.navigationBars["Sidekick"].buttons.element(boundBy: 0).tap()
@@ -2738,7 +2736,8 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     prompt.tap()
     let draft = "Draft follows display changes"
     prompt.typeText(draft)
-    XCTAssertEqual(prompt.value as? String, draft)
+    // Typing returns before the last characters reach the accessibility value.
+    try await poll { prompt.value as? String == draft }
     try await rotateIPadJourney(to: .landscapeLeft)
     XCTAssertTrue(prompt.waitForExistence(timeout: 10))
     XCTAssertEqual(prompt.value as? String, draft)

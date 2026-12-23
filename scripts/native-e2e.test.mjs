@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,6 +14,7 @@ import {
   IOS_UI_MAX_RUN_DIRS,
   IOS_UI_SIMULATOR_NAME,
   prepareIosTestRun,
+  printIosFailureEvidence,
   rewriteLoopbackUrlHost,
   selectFixedIosSimulator,
   selectIosTestDestination,
@@ -898,4 +900,55 @@ void test("ios-ui HID socket root has one idempotent owner cleaned on the finall
     /harness\.once\("exit", \(\) => \{\s*clearTimeout\(killer\);\s*killTrackedChildren\("SIGKILL"\);/u,
   );
   assert.match(shutdown, /setTimeout\([\s\S]*?SHUTDOWN_WAIT_MS\)/u);
+});
+
+test("a failed iOS run logs the app's crash and the failing screen without secrets", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ios-evidence-"));
+  try {
+    const crash = {
+      exception: { type: "EXC_CRASH", signal: "SIGABRT" },
+      asi: { "libswiftCore.dylib": ["Index out of range"] },
+      usedImages: [{ name: "Poracode" }],
+      threads: [
+        { frames: [{ imageIndex: 0, symbol: "idle" }] },
+        { triggered: true, frames: [{ imageIndex: 0, symbol: "collapse", sourceFile: "A.swift" }] },
+      ],
+    };
+    const report = (bundle) => `${JSON.stringify({ bundleID: bundle })}\n${JSON.stringify(crash)}`;
+    await writeFile(join(root, "Poracode.ips"), report("com.poracode.mobile"));
+    await writeFile(join(root, "Other.ips"), report("com.example.other"));
+    await writeFile(join(root, "tree.txt"), "Button, label: 'Devices' https://x/#token=abc123");
+    await writeFile(join(root, "pass.txt"), "a passing screen");
+    await writeFile(
+      join(root, "manifest.json"),
+      JSON.stringify([
+        {
+          testIdentifier: "Suite/testOne()",
+          attachments: [
+            { exportedFileName: "tree.txt", isAssociatedWithFailure: true },
+            { exportedFileName: "pass.txt", isAssociatedWithFailure: false },
+          ],
+        },
+      ]),
+    );
+    let log = "";
+    const write = (text) => {
+      log += text;
+    };
+    await printIosFailureEvidence({ attachmentsPath: root, reportsPath: root, since: 0, write });
+    assert.match(log, /crash report Poracode\.ips/);
+    assert.match(log, /Index out of range/);
+    assert.match(log, /crashed thread:\n {2}Poracode collapse A\.swift/);
+    assert.match(log, /screen at failure Suite\/testOne\(\)[^]*label: 'Devices'/);
+    assert.doesNotMatch(log, /Other\.ips|abc123|passing screen/);
+
+    log = "";
+    const since = Date.now() + 60_000;
+    await printIosFailureEvidence({ attachmentsPath: null, reportsPath: root, since, write });
+    assert.equal(log, "");
+    await printIosFailureEvidence({ attachmentsPath: join(root, "gone"), since, write });
+    assert.match(log, /evidence unavailable/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
