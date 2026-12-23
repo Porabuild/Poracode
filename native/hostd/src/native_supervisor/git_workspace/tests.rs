@@ -2260,6 +2260,53 @@ fn built_in_worktrees_live_in_the_users_folder_not_the_data_root() {
 }
 
 #[test]
+fn an_unforced_worktree_removal_closes_what_runs_inside_first() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let closed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let svc = GitWorkspaceService::new(tmp.path().join("data"), Arc::new(EventBus::new()), {
+        let closed = Arc::clone(&closed);
+        move |path| {
+            closed.lock().unwrap().push(path.to_owned());
+            Ok(())
+        }
+    });
+    let added = svc
+        .dispatch(
+            "gitAddWorktree",
+            &json!({
+                "projectLocation": posix_loc(&repo),
+                "branch": "tidy",
+                "createBranch": true,
+                "startPoint": "main",
+            }),
+        )
+        .unwrap();
+    let path = added["path"].as_str().unwrap();
+    svc.dispatch(
+        "gitRemoveWorktree",
+        &json!({ "projectLocation": posix_loc(&repo), "path": path, "force": false }),
+    )
+    .unwrap();
+    assert_eq!(closed.lock().unwrap().len(), 1);
+    svc.clean_shutdown();
+
+    let wsl: ProjectLocation = serde_json::from_value(json!({
+        "kind": "wsl",
+        "distro": "Ubuntu",
+        "linuxPath": "/home/me/repo",
+        "uncPath": "",
+    }))
+    .unwrap();
+    assert_eq!(
+        super::worktrees::worktree_process_paths(&wsl, "/mnt/c/trees/a"),
+        [r"\\wsl.localhost\Ubuntu\mnt\c\trees\a", r"C:\trees\a"]
+    );
+}
+
+#[test]
 fn experiments_snapshot_stats_and_removal() {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");

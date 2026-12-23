@@ -654,6 +654,14 @@ impl GitWorkspaceService {
 
         let local = registered.as_ref().filter(|_| force && !location.is_wsl());
         let mut original = None;
+        // Agents and shells are closed before any removal, forced or not.
+        if local.is_none()
+            && let Some(wt) = &registered
+        {
+            for path in worktree_process_paths(location, &wt.path) {
+                (self.before_worktree_remove)(&path)?;
+            }
+        }
         if let Some(wt) = local {
             let directory = Path::new(&wt.path);
             if directory.try_exists().map_err(|err| err.to_string())? {
@@ -1074,6 +1082,20 @@ impl GitWorkspaceService {
         )?;
         Ok(json!({ "statuses": statuses }))
     }
+}
+
+/// The names processes running inside a worktree are matched by. A distro's
+/// checkout is named by its share path, and also by its drive path when it is
+/// a mounted Windows folder.
+pub(super) fn worktree_process_paths(location: &ProjectLocation, path: &str) -> Vec<String> {
+    let ProjectLocation::Wsl { distro, .. } = location else {
+        return vec![path.to_owned()];
+    };
+    let mut paths = vec![location_unc_path(distro, path)];
+    paths.extend(crate::native_supervisor::wsl::wsl_drvf_to_windows_path(
+        path,
+    ));
+    paths
 }
 
 pub(crate) fn worktree_contains(root: &str, cwd: &str) -> bool {

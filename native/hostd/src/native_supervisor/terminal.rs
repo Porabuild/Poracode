@@ -497,16 +497,19 @@ impl TerminalAndCoreService {
                 .chain(&state.retiring_shells)
                 .filter_map(|(id, session)| {
                     let shell = lock_unpoisoned(session);
-                    let cwd = match &shell.project_location {
+                    let recorded = shell.worktree_path.as_deref();
+                    let workspace = match &shell.project_location {
                         Some(
                             ProjectLocation::Windows { path, .. }
                             | ProjectLocation::Posix { path, .. },
-                        ) => path,
-                        _ => return None,
+                        ) => recorded.unwrap_or(path).to_owned(),
+                        Some(ProjectLocation::Wsl {
+                            distro, linux_path, ..
+                        }) => super::wsl::location_unc_path(distro, recorded.unwrap_or(linux_path)),
+                        None => return None,
                     };
-                    let workspace = shell.worktree_path.as_deref().unwrap_or(cwd);
                     (!shell.start_in_home
-                        && super::git_workspace::worktree_contains(path, workspace))
+                        && super::git_workspace::worktree_contains(path, &workspace))
                     .then(|| (id.clone(), Arc::clone(session)))
                 })
                 .collect()

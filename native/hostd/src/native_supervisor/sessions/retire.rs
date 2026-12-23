@@ -29,6 +29,10 @@ impl ThreadSessionService {
             .iter()
             .filter(|(_, session)| {
                 super::super::git_workspace::worktree_contains(path, &session.cwd)
+                    || session.agent_wsl.as_ref().is_some_and(|wsl| {
+                        let share = super::super::wsl::location_unc_path(&wsl.distro, &wsl.cwd);
+                        super::super::git_workspace::worktree_contains(path, &share)
+                    })
             })
             .map(|(id, _)| id.clone())
             .collect();
