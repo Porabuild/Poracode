@@ -216,7 +216,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Crossagents provider marker**
   - Version constant: `src/shared/contracts/runtimeEvent.ts` `toolCallPayloadSchema.crossagentProvider` (optional `z.string().min(1)`)
   - Mirrored copies / consumers: Persisted runtime items; remote runtime-event stream; renderer sub-agent tiles
-  - Old artifacts: Additive optional inside the existing payload: no remote protocol or storage bump. Older writers omit the key. Gap: Rust subagent runs emit no synthetic parent tiles, so nothing writes it now. A reader that re-validates the payload against a pre-upgrade schema strips or ignores the unknown key, while opaque runtime payload storage may carry it harmlessly. Rows written before the field omit it and render the legacy loader/check fallback (`runtimeEvent.test.ts` pre-upgrade case).
+  - Old artifacts: Additive optional inside the existing payload: no remote protocol or storage bump. Older writers omit the key. Rust subagent runs write it on the parent's run row. A reader that re-validates the payload against a pre-upgrade schema strips or ignores the unknown key, while opaque runtime payload storage may carry it harmlessly. Rows written before the field omit it and render the legacy loader/check fallback (`runtimeEvent.test.ts` pre-upgrade case).
 - **Thread crew binding**
   - Version constant: `src/shared/crew.ts` `CREW_BINDING_VERSION` (3), `CREW_BINDING_RUNTIME_VERSION` (2), `CREW_BINDING_V2_MAX_ROLES` (6) / `CREW_BINDING_V2_MAX_PARALLEL` (4); mirrored in `native/hostd/src/settings_authority.rs`
   - Mirrored copies / consumers: Thread config, project draft config, remote thread contract
