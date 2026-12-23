@@ -18,6 +18,21 @@ pub(crate) struct Selection {
     pub(crate) effort: Option<String>,
     pub(crate) fast: Option<bool>,
     pub(crate) context_size: Option<String>,
+    pub(crate) runtime_variant: Option<String>,
+}
+
+impl Selection {
+    /// The option as the user configured it, to notice later edits.
+    pub(crate) fn configured(&self) -> Value {
+        serde_json::json!({
+            "provider": self.provider,
+            "model": self.model,
+            "runtimeVariant": self.runtime_variant,
+            "contextSize": self.context_size,
+            "effort": self.effort,
+            "fast": self.fast,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -66,6 +81,7 @@ fn selection(value: &Value) -> Option<Selection> {
         effort: text("effort"),
         fast: value["fast"].as_bool(),
         context_size: text("contextSize"),
+        runtime_variant: text("runtimeVariant"),
     })
 }
 

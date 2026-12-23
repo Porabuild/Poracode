@@ -44,6 +44,8 @@ pub(crate) struct ChildRequest<'a> {
     pub(crate) effort: Option<&'a str>,
     pub(crate) fast: Option<bool>,
     pub(crate) context_size: Option<&'a str>,
+    /// Runtime of a provider that has more than one.
+    pub(crate) runtime_variant: Option<&'a str>,
     /// What the child's tools are labelled with.
     pub(crate) title: Option<&'a str>,
     /// Provider session to pick up.
@@ -159,6 +161,14 @@ impl ThreadSessionService {
         if let Some(size) = request.context_size {
             config["contextSize"] = json!(size);
         }
+        if let Some(variant) = request.runtime_variant {
+            config["runtimeVariant"] = json!(variant);
+        }
+        let plan = super::super::providers::structured_session_plan(
+            plan,
+            request.runtime_variant,
+            request.resume,
+        );
         for key in [
             "executionEnvironment",
             "mcpServerOverrides",

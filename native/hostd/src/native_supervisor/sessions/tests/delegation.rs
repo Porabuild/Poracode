@@ -32,6 +32,7 @@ fn child(h: &Harness, parent: &ParentThread, provider: &str) -> Result<ChildLaun
             effort: Some("high"),
             fast: None,
             context_size: None,
+            runtime_variant: None,
             title: None,
             resume: None,
         },
@@ -253,7 +254,7 @@ fn asking_for_full_access_does_not_give_a_child_more_than_its_parent() {
     let planned = crate::native_supervisor::crossagent_spawn::plan(
         &json!({"prompt":"edit it","permissions":"full-access",
             "fallbacks":[{"provider":"codex"}]}),
-        &catalog,
+        &|_| catalog.clone(),
         None,
     )
     .expect("accepted");
