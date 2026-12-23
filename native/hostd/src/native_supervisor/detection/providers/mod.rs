@@ -299,6 +299,12 @@ pub fn acp_registry_retired_reason(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a startup probe skips model discovery, so the last probed list
+/// stands in until the next refresh.
+pub(crate) fn reuses_startup_inventory(kind: &str) -> bool {
+    kind == "gemini"
+}
+
 /// An update command a provider derives from where its CLI is installed, in
 /// place of the CLI's own updater.
 pub(crate) fn install_path_update(

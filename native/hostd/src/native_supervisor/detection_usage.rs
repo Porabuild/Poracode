@@ -30,7 +30,7 @@ use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay
 use super::detection::providers::{
     ConfiguredAgentInstance, config_defaults, configured_agent_instances,
     configured_agent_instances_in, detected_executable, managed_install, probe_acp_generic,
-    probe_provider_runtime,
+    probe_provider_runtime, reuses_startup_inventory,
 };
 use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_with_versions,
@@ -3750,7 +3750,10 @@ fn run_native_discovery_sweep(
                                 break;
                             }
                             let mut status = status;
-                            if passive_startup && target.spec().is_some_and(|s| s.kind == "gemini")
+                            if passive_startup
+                                && target
+                                    .spec()
+                                    .is_some_and(|s| reuses_startup_inventory(s.kind))
                             {
                                 reuse_gemini_startup_inventory(&mut status, &publication_guard.0);
                             }
@@ -3831,7 +3834,7 @@ fn run_native_discovery_sweep(
                 if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
                     return None;
                 }
-                if passive_startup && row["kind"] == "gemini" {
+                if passive_startup && row["kind"].as_str().is_some_and(reuses_startup_inventory) {
                     let previous: Vec<Value> = publication_guard
                         .1
                         .iter()
