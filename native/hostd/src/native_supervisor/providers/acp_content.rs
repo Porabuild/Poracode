@@ -131,7 +131,7 @@ fn is_within(root: &str, path: &str) -> bool {
     }
 }
 
-fn is_windows_absolute(path: &str) -> bool {
+pub(super) fn is_windows_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
     path.starts_with("\\\\")
         || (bytes.len() > 2
@@ -142,7 +142,7 @@ fn is_windows_absolute(path: &str) -> bool {
 
 /// Windows paths use the two-slash `file://C:/` form: some agents strip
 /// exactly `file://` and would read `/C:/...` as drive-relative.
-fn file_uri(path: &str) -> String {
+pub(super) fn file_uri(path: &str) -> String {
     let Ok(mut url) = url::Url::parse("file:///") else {
         return path.to_owned();
     };
@@ -155,7 +155,7 @@ fn file_uri(path: &str) -> String {
     }
 }
 
-fn mime_for(path: &str) -> &'static str {
+pub(super) fn mime_for(path: &str) -> &'static str {
     let extension = path
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());

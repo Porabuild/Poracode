@@ -324,18 +324,31 @@ impl OpenCodeClient {
 
     /// Send one prompt to a session.
     pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
-        self.post_prompt(session_id, text, false)
+        self.post_prompt(session_id, text, &[], false)
     }
 
     /// Steer the active execution through the V2 prompt endpoint.
     pub fn steer_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
-        self.post_prompt(session_id, text, true)
+        self.post_prompt(session_id, text, &[], true)
+    }
+
+    /// Send or steer a prompt with `files`, `{uri, name}` references the
+    /// server reads itself.
+    pub fn send_prompt_with_files(
+        &self,
+        session_id: &str,
+        text: &str,
+        files: &[Value],
+        steer: bool,
+    ) -> Result<(), OpenCodeClientError> {
+        self.post_prompt(session_id, text, files, steer)
     }
 
     fn post_prompt(
         &self,
         session_id: &str,
         text: &str,
+        files: &[Value],
         steer: bool,
     ) -> Result<(), OpenCodeClientError> {
         if session_id.trim().is_empty() {
@@ -346,6 +359,9 @@ impl OpenCodeClient {
         }
         let path = format!("/api/session/{}/prompt", encode_path_segment(session_id));
         let mut body = json!({ "text": text });
+        if !files.is_empty() {
+            body["files"] = json!(files);
+        }
         if steer {
             body["delivery"] = json!("steer");
         }
@@ -1399,6 +1415,27 @@ mod tests {
         let client = OpenCodeClient::new(address);
 
         client.send_prompt("ses_abc", "Hello").expect("send prompt");
+    }
+
+    #[test]
+    fn a_prompt_carries_its_file_references() {
+        let address = serve_once(|mut stream| {
+            let (_, _, body) = read_request(&mut stream);
+            let body: Value = serde_json::from_slice(&body).expect("request JSON");
+            assert_eq!(
+                body,
+                json!({ "text": "Look", "files": [{"uri":"file:///a.png", "name":"a.png"}] })
+            );
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("204 response");
+            stream.flush().expect("flush response");
+        });
+        let files = [json!({"uri":"file:///a.png", "name":"a.png"})];
+
+        OpenCodeClient::new(address)
+            .send_prompt_with_files("ses_abc", "Look", &files, false)
+            .expect("send prompt");
     }
 
     #[test]

@@ -5,6 +5,8 @@ use super::*;
 use crate::host_admin::redact_diagnostic_line;
 use crate::native_supervisor::detection::capabilities::strip_ansi;
 
+use super::acp_content::{file_uri, is_windows_absolute, mime_for};
+
 // ---------------------------------------------------------------------------
 // OpenCodeHttpSse lane
 // ---------------------------------------------------------------------------
@@ -230,6 +232,9 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) goal_admitting: AtomicBool,
     pub(super) goal_workers: Arc<AtomicUsize>,
     pub(super) client: Arc<OpenCodeClient>,
+    /// Where the server runs; attachment references resolve against it.
+    pub(super) cwd: String,
+    pub(super) in_wsl: bool,
     pub(super) initial_model: Option<String>,
     pub(super) initial_effort: Option<String>,
     pub(super) applied_model: Mutex<Option<(String, String, Option<String>)>>,
@@ -297,6 +302,43 @@ impl OpenCodeSessionHandle {
     }
 }
 
+/// The attachments the server can read itself, so a picture reaches the model
+/// and not only its path. Anything it may not decode stays the `@path` mention
+/// the prompt text already carries.
+fn prompt_files(segments: Option<&Value>, cwd: &str, in_wsl: bool) -> Vec<Value> {
+    segments
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|segment| matches!(segment["kind"].as_str(), Some("attachment" | "file")))
+        .filter_map(|segment| {
+            let path = segment["path"].as_str().filter(|path| !path.is_empty())?;
+            // A server in a distribution cannot open a Windows path.
+            if in_wsl && (is_windows_absolute(path) || path.starts_with('\\')) {
+                return None;
+            }
+            let mime = segment["mimeType"]
+                .as_str()
+                .filter(|mime| !mime.is_empty() && *mime != "application/octet-stream")
+                .unwrap_or_else(|| mime_for(path));
+            let readable = ["image/", "audio/", "text/"]
+                .iter()
+                .any(|kind| mime.starts_with(kind))
+                || matches!(mime, "application/json" | "application/pdf");
+            if !readable {
+                return None;
+            }
+            let absolute = if path.starts_with('/') || is_windows_absolute(path) {
+                path.to_owned()
+            } else {
+                format!("{}/{path}", cwd.trim_end_matches(['/', '\\']))
+            };
+            let name = absolute.rsplit(['/', '\\']).next().unwrap_or_default();
+            Some(json!({ "uri": file_uri(&absolute), "name": name }))
+        })
+        .collect()
+}
+
 /// The agent for a thread's mode, given the one its session had. Outside plan
 /// mode that is the user's own agent, or `build` for a session left in `plan`.
 pub(super) fn opencode_agent<'a>(config: &Value, current: Option<&'a str>) -> &'a str {
@@ -315,7 +357,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         config: &Value,
         servers: &[UserMcpServer],
         builtins: &[McpServer],
-        _segments: Option<&Value>,
+        segments: Option<&Value>,
     ) -> Result<(), String> {
         {
             let mut mcp = lock_unpoisoned(&self.mcp);
@@ -328,7 +370,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
                 config.get("approvalPolicy").and_then(Value::as_str),
             )?;
         }
-        self.start_turn(turn_id, prompt, Some(config))
+        self.start_segmented_turn(turn_id, prompt, Some(config), segments)
     }
 
     fn start_turn(
@@ -336,6 +378,16 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         turn_id: &str,
         prompt: &str,
         config: Option<&Value>,
+    ) -> Result<(), String> {
+        self.start_segmented_turn(turn_id, prompt, config, None)
+    }
+
+    fn start_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        segments: Option<&Value>,
     ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("OpenCode session is closed".to_owned());
@@ -346,7 +398,11 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         }
         let _command = lock_unpoisoned(&self.command_gate);
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        if let Err(err) = self.client.send_prompt(&self.opencode_session_id, prompt) {
+        let files = prompt_files(segments, &self.cwd, self.in_wsl);
+        if let Err(err) =
+            self.client
+                .send_prompt_with_files(&self.opencode_session_id, prompt, &files, false)
+        {
             let mut turn = lock_unpoisoned(&self.active_turn_id);
             if turn.as_deref() == Some(turn_id) {
                 *turn = None;
@@ -469,9 +525,19 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
 
     fn steer_turn(
         &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        self.steer_segmented_turn(turn_id, prompt, config, None)
+    }
+
+    fn steer_segmented_turn(
+        &self,
         _turn_id: &str,
         prompt: &str,
         _config: Option<&Value>,
+        segments: Option<&Value>,
     ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("OpenCode session is closed".to_owned());
@@ -479,8 +545,9 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if prompt.trim().is_empty() {
             return Err("prompt must not be empty".to_owned());
         }
+        let files = prompt_files(segments, &self.cwd, self.in_wsl);
         self.client
-            .steer_prompt(&self.opencode_session_id, prompt)
+            .send_prompt_with_files(&self.opencode_session_id, prompt, &files, true)
             .map_err(|err| err.to_string())
     }
 
@@ -1330,6 +1397,8 @@ pub(super) fn open_opencode_session(
         goal_admitting: AtomicBool::new(false),
         goal_workers: Arc::new(AtomicUsize::new(0)),
         client,
+        cwd: config.cwd.clone(),
+        in_wsl: config.wsl.is_some(),
         initial_model: config.model.clone(),
         initial_effort: config.reasoning_effort.clone(),
         applied_model: Mutex::new(None),
@@ -1401,5 +1470,33 @@ mod startup_tests {
             !error.contains("hunter2") && !error.contains("abc123"),
             "{error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn readable_attachments_travel_as_files_and_others_stay_mentions() {
+        let segments = json!([
+            {"kind":"text", "content":"look"},
+            {"kind":"attachment", "path":"/tmp/shot.png", "mimeType":"image/png"},
+            {"kind":"file", "path":"notes.md"},
+            {"kind":"attachment", "path":"/tmp/archive.bin"},
+        ]);
+        assert_eq!(
+            prompt_files(Some(&segments), "/work", false),
+            [
+                json!({"uri":"file:///tmp/shot.png", "name":"shot.png"}),
+                json!({"uri":"file:///work/notes.md", "name":"notes.md"}),
+            ]
+        );
+        let windows = json!([{"kind":"attachment", "path":"C:\\Users\\a b\\shot.png"}]);
+        assert_eq!(
+            prompt_files(Some(&windows), "/work", false),
+            [json!({"uri":"file://C:/Users/a%20b/shot.png", "name":"shot.png"})]
+        );
+        assert!(prompt_files(Some(&windows), "/work", true).is_empty());
     }
 }
