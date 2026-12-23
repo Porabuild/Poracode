@@ -27,6 +27,7 @@ use crate::events::EventBus;
 mod accounts;
 mod actions;
 mod attachments;
+mod azure;
 mod capabilities;
 mod credentials;
 mod gh;
@@ -53,6 +54,7 @@ mod tests;
 mod util;
 
 use accounts::*;
+pub(super) use azure::merge_readiness;
 pub use capabilities::ForgeKind;
 use gh::*;
 use logins::HostLogin;

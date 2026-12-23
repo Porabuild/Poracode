@@ -161,7 +161,7 @@
       "checks": true,
       "reviewThreads": true,
       "expectedHeadMerge": true,
-      "autoMerge": false,
+      "autoMerge": true,
       "autoFix": true,
       "adminMerge": false,
       "labels": true,

@@ -149,7 +149,7 @@ impl ForgeKind {
                 "checks": true,
                 "reviewThreads": true,
                 "expectedHeadMerge": true,
-                "autoMerge": false,
+                "autoMerge": true,
                 "autoFix": auto_fix,
                 "adminMerge": false,
                 "labels": true,

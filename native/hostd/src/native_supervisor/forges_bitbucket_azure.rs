@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::binary_exec;
+use super::forges::merge_readiness;
 use super::forges::{
     ForgeKind, ForgeService, Invocation, Place, ResolvedRepo, RunError, map_pr_state,
     resolve_binary, url_encode,
@@ -764,37 +765,34 @@ pub(super) fn get_pr_checks_for_pr(
                 })
                 .collect();
 
-            if let Some(project_id) = pr["repository"]["project"]["id"]
+            // Blocking policies that cannot be read must not look passed.
+            let project_id = pr["repository"]["project"]["id"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-            {
-                let artifact_id =
-                    format!("vstfs:///CodeReview/CodeReviewId/{project_id}/{pr_number}");
-                let policies_url = azure_url(
-                    &root,
-                    &format!("{enc_project}/_apis/policy/evaluations"),
-                    &[
-                        ("api-version", AZURE_PREVIEW_VERSION),
-                        ("artifactId", &artifact_id),
-                    ],
-                );
-                if let Ok(arr) = svc.http_list(repo, &policies_url, Some("value")) {
-                    for p in arr {
-                        let cfg = &p["configuration"];
-                        if cfg["isEnabled"].as_bool() != Some(false)
-                            && cfg["isBlocking"].as_bool() == Some(true)
-                        {
-                            let display_name = cfg["type"]["displayName"]
-                                .as_str()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("Policy");
-                            checks.push(normalized_check(
-                                display_name,
-                                p["status"].as_str().unwrap_or(""),
-                                None,
-                            ));
-                        }
-                    }
+                .ok_or("Azure PR project is unavailable.")?;
+            let artifact_id = format!("vstfs:///CodeReview/CodeReviewId/{project_id}/{pr_number}");
+            let policies_url = azure_url(
+                &root,
+                &format!("{enc_project}/_apis/policy/evaluations"),
+                &[
+                    ("api-version", AZURE_PREVIEW_VERSION),
+                    ("artifactId", &artifact_id),
+                ],
+            );
+            for p in svc.http_list(repo, &policies_url, Some("value"))? {
+                let cfg = &p["configuration"];
+                if cfg["isEnabled"].as_bool() != Some(false)
+                    && cfg["isBlocking"].as_bool() == Some(true)
+                {
+                    let display_name = cfg["type"]["displayName"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Policy");
+                    checks.push(normalized_check(
+                        display_name,
+                        p["status"].as_str().unwrap_or(""),
+                        None,
+                    ));
                 }
             }
             Ok(checks)
@@ -1487,7 +1485,7 @@ pub(super) fn get_pr_details(
                 ),
                 None,
             )?;
-            let pr = azure_pr_json(repo, &r)?;
+            let mut pr = azure_pr_json(repo, &r)?;
             let commits: Vec<Value> = svc
                 .http_list(
                     repo,
@@ -1552,7 +1550,8 @@ pub(super) fn get_pr_details(
                 .filter(|u| u["vote"].as_i64().unwrap_or(0) == 0)
                 .filter_map(|u| azure_reviewer_json(u, None))
                 .collect();
-            let checks = get_pr_checks_for_pr(svc, repo, pr_number).unwrap_or_default();
+            let checks = get_pr_checks_for_pr(svc, repo, pr_number)?;
+            merge_readiness(&mut pr, &r["reviewers"], &checks);
             let labels_url = azure_url(
                 &root,
                 &format!("{repo_prefix}/pullRequests/{pr_number}/labels"),
