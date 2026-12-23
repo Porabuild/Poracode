@@ -68,6 +68,7 @@ use poracode_hostd::shutdown::{ShutdownSignal, enforce_exit_deadline};
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
+use poracode_hostd::web_app_launch;
 use serde_json::{Value, json};
 
 /// Environment fallback for the framed IPC shared session token.
@@ -2268,23 +2269,6 @@ fn bind_serve_listener(
         .map_err(|e| e.to_string())
 }
 
-fn open_url_in_browser(url: &str) {
-    #[cfg(windows)]
-    {
-        let _ = poracode_hostd::native_supervisor::binary_exec::hidden_command("cmd")
-            .args(["/c", "start", "", url])
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
-}
-
 fn parse_ssh_pair_args(rest: &[String]) -> Option<(String, Option<String>)> {
     let mut root: Option<String> = None;
     let mut scope: Option<String> = None;
@@ -2866,11 +2850,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let http_scheme = if tls_enabled { "https" } else { "http" };
     let ws_scheme = if tls_enabled { "wss" } else { "ws" };
     durable.set_control_ready(Some(format!("{http_scheme}://{addr}")));
-    durable.set_pairing_links(PairingLinks::for_listener(
-        &options.host,
-        addr,
-        tls.as_ref().map(|tls| tls.1.as_str()),
-    ));
+    let pairing_links =
+        PairingLinks::for_listener(&options.host, addr, tls.as_ref().map(|tls| tls.1.as_str()));
+    durable.set_pairing_links(pairing_links.clone());
 
     let custody = lease.custody();
     let mut framed_ipc = None;
@@ -3066,15 +3048,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let _ = std::io::stdout().flush();
     if options.open {
-        let mut open_addr = addr;
-        if addr.ip().is_unspecified() {
-            open_addr.set_ip(if addr.is_ipv6() {
-                std::net::Ipv6Addr::LOCALHOST.into()
-            } else {
-                std::net::Ipv4Addr::LOCALHOST.into()
-            });
-        }
-        open_url_in_browser(&format!("{http_scheme}://{open_addr}"));
+        // Off this thread: the opener is only confirmed once requests are served.
+        let auth = Arc::clone(&auth);
+        std::thread::spawn(move || web_app_launch::open_signed_in(&auth, &pairing_links));
     }
 
     server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);

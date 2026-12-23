@@ -1388,7 +1388,7 @@ fn to_ws_url(http_url: &str) -> String {
 
 fn local_http_url_for(addr: SocketAddr, tls: bool) -> String {
     let host = if addr.ip().is_unspecified() {
-        "127.0.0.1".to_owned()
+        if addr.is_ipv6() { "::1" } else { "127.0.0.1" }.to_owned()
     } else {
         addr.ip().to_string()
     };
