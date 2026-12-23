@@ -438,8 +438,8 @@ class SessionEventRouter(
 
     /** Install the authoritative GET agent-statuses base, then drain buffered live transitions. */
     fun seedAgentStatusesBase(
-        native: List<com.poracode.app.model.AgentStatusEntry>,
-        wsl: List<com.poracode.app.model.AgentStatusEntry>,
+        native: List<com.poracode.app.model.AgentStatusEntry>?,
+        wsl: List<com.poracode.app.model.AgentStatusEntry>?,
         generation: Long,
     ): com.poracode.app.session.replay.HostStateCache.AgentBaseInstall {
         val install = replayController.seedAgentStatusesBase(native, wsl, generation)

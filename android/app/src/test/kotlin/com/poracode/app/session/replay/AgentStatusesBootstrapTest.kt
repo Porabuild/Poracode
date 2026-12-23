@@ -10,21 +10,25 @@ import org.junit.Test
 
 /**
  * Bootstrap/resync hydration of agent statuses: the GET base is authoritative
- * and REPLACES the merged map (and the WSL bulk list) — identities the host no
+ * and REPLACES the merged map and both bulk lists — identities the host no
  * longer reports are pruned, an empty base yields an empty map — and live
  * agent transitions buffered behind the boundary re-apply after the base.
  */
 class AgentStatusesBootstrapTest {
     private fun controller() = SequencedReplayController(HostStateCache())
 
-    private fun native(kind: String, label: String) = AgentStatusEntry(
-        identityKey = AgentStatusEntry.identityKey(kind, "posix", ""),
+    private fun native(
+        kind: String,
+        label: String,
+        envKind: String = AgentStatusEntry.ENV_POSIX,
+    ) = AgentStatusEntry(
+        identityKey = AgentStatusEntry.identityKey(kind, envKind, ""),
         kind = kind,
         label = label,
         installed = true,
         version = null,
         authState = "authenticated",
-        envKind = AgentStatusEntry.ENV_POSIX,
+        envKind = envKind,
         envDistro = "",
         raw = buildJsonObject { put("kind", kind) },
     )
@@ -66,13 +70,51 @@ class AgentStatusesBootstrapTest {
     }
 
     @Test
-    fun baseInstallsNativeRecordsNormalizedToPosix() {
+    fun baseInstallsNativeRecordsUnderTheirReportedEnvironment() {
+        for (envKind in listOf(AgentStatusEntry.ENV_POSIX, AgentStatusEntry.ENV_WINDOWS)) {
+            val replay = controller()
+            val codex = native("codex", "Codex", envKind)
+            replay.seedAgentStatusesBase(listOf(codex), emptyList())
+            assertEquals(
+                mapOf(AgentStatusEntry.identityKey("codex", envKind, "") to codex),
+                replay.state.mergedByUpdate,
+            )
+            assertEquals(listOf(codex), replay.state.windowsList)
+            assertTrue(replay.state.windowsLoaded)
+        }
+    }
+
+    @Test
+    fun liveUpdateReplacesTheWindowsBaseRecord() {
         val replay = controller()
-        replay.seedAgentStatusesBase(listOf(native("codex", "Codex")), emptyList())
-        assertEquals(
-            mapOf(AgentStatusEntry.identityKey("codex", "posix", "") to native("codex", "Codex")),
-            replay.state.mergedByUpdate,
+        replay.seedAgentStatusesBase(
+            listOf(native("codex", "Codex", AgentStatusEntry.ENV_WINDOWS)),
+            emptyList(),
         )
+        replay.handle(updatedEvent("codex", "Codex live", AgentStatusEntry.ENV_WINDOWS))
+        assertEquals(listOf("Codex live"), replay.state.mergedByUpdate.values.map { it.label })
+    }
+
+    @Test
+    fun failedFetchKeepsKnownStatusesAndDrainsTheBuffer() {
+        val replay = controller()
+        val claude = native("claude", "Claude", AgentStatusEntry.ENV_WINDOWS)
+        replay.seedAgentStatusesBase(listOf(claude), emptyList())
+
+        val generation = replay.beginAgentStatusesBase()
+        replay.handle(updatedEvent("codex", "Codex live", AgentStatusEntry.ENV_WINDOWS))
+        replay.seedAgentStatusesBase(null, null, generation)
+
+        assertEquals(listOf(claude), replay.state.windowsList)
+        assertEquals(setOf("claude", "codex"), replay.state.mergedByUpdate.values.map { it.kind }.toSet())
+    }
+
+    @Test
+    fun failedFirstFetchIsNotRecordedAsAHostWithoutAgents() {
+        val replay = controller()
+        replay.seedAgentStatusesBase(null, null, replay.beginAgentStatusesBase())
+        assertFalse(replay.state.windowsLoaded)
+        assertFalse(replay.state.wslLoaded)
     }
 
     @Test
