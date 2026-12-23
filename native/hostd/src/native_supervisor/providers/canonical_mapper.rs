@@ -332,11 +332,13 @@ impl CanonicalTurnMapper {
     }
 
     /// A row whose type and payload the provider built. It joins the open tool
-    /// rows until `done`.
+    /// rows until `done`. `row_id` names a new row when the provider may report
+    /// it again in a later process, so that it stays one row.
     pub(super) fn emit_item(
         &mut self,
         sink: &dyn ProviderEventSink,
         provider_id: &str,
+        row_id: Option<String>,
         item_type: &str,
         payload: Value,
         done: bool,
@@ -354,7 +356,10 @@ impl CanonicalTurnMapper {
                     "item.updated"
                 },
             ),
-            None => (format!("tool-{}", Uuid::new_v4()), "item.started"),
+            None => (
+                row_id.unwrap_or_else(|| format!("tool-{}", Uuid::new_v4())),
+                "item.started",
+            ),
         };
         sink.on_runtime_event(json!({
             "type": event,
@@ -367,10 +372,12 @@ impl CanonicalTurnMapper {
             self.open_tools
                 .insert(provider_id.to_owned(), (item_id, name));
         } else if event == "item.started" {
+            // A start is ignored for a row that already exists.
             sink.on_runtime_event(json!({
                 "type": "item.completed",
                 "threadId": self.thread_id,
                 "itemId": item_id,
+                "payload": payload,
             }));
         }
     }

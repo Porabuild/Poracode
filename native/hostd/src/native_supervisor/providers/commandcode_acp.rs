@@ -78,7 +78,7 @@ impl UpdateReader for SubAgentSteps {
             if let Some(result) = result {
                 agent.row["result"] = result.clone();
             }
-            mapper.emit_item(sink, id, "tool_call", agent.row.clone(), true);
+            mapper.emit_item(sink, id, None, "tool_call", agent.row.clone(), true);
             self.agents.remove(id);
             return true;
         }
@@ -94,7 +94,7 @@ impl UpdateReader for SubAgentSteps {
             progress["lastToolName"] = json!(tool);
             progress["toolUses"] = json!(agent.steps);
         }
-        mapper.emit_item(sink, id, "tool_call", agent.row.clone(), false);
+        mapper.emit_item(sink, id, None, "tool_call", agent.row.clone(), false);
         true
     }
 }

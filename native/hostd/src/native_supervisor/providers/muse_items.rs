@@ -221,7 +221,9 @@ impl MuseItems {
         if let Some(open) = self.background.remove(item_id) {
             mapper.open_tools.insert(item_id.to_owned(), open);
         }
-        mapper.emit_item(sink, item_id, item_type, payload, done);
+        // A resumed session reports the calls its last process left open.
+        let row_id = Some(format!("tool-{item_id}"));
+        mapper.emit_item(sink, item_id, row_id, item_type, payload, done);
         // Turn end settles what the mapper holds; background rows outlive it.
         if background && let Some(open) = mapper.open_tools.remove(item_id) {
             self.background.insert(item_id.to_owned(), open);

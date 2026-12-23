@@ -600,3 +600,44 @@ fn an_approval_does_not_outlive_the_muse_process() {
     assert_eq!(resolved["requestId"], request["requestId"]);
     assert_eq!(resolved["outcome"], "cancelled");
 }
+
+/// The second process finds the call that the first one left open.
+const LEFT_OPEN: &str = r#"
+const call = (status) => ({
+  item: { itemId: 'call-1', kind: 'toolCall', tool: 'powershell', status },
+});
+function handle({ method }, io) {
+  if (method === 'session/resume') {
+    io.reply({ session: { sessionId: 's1' } });
+    io.notify('item/completed', call('failed'));
+    return true;
+  }
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  io.notify('item/started', call('inProgress'));
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn a_call_reported_again_after_a_resume_keeps_its_row() {
+    let row = |events: &Events| {
+        events.wait_for("tool row", |event| {
+            event["type"] == "item.started" && event["itemType"] == "tool_call"
+        })["itemId"]
+            .clone()
+    };
+    let first = muse_host(LEFT_OPEN, |_| {});
+    first.start("one", "hello");
+    first.events.turn_ended("one");
+    let resumed = muse_host(LEFT_OPEN, |config| {
+        config.resume_session_id = Some("s1".to_owned());
+    });
+    let id = row(&first.events);
+    assert_eq!(id, row(&resumed.events));
+    let settled = resumed.events.wait_for("settled row", |event| {
+        event["type"] == "item.completed" && event["itemId"] == id
+    });
+    assert_eq!(settled["payload"]["status"], "error");
+}
