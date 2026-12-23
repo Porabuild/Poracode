@@ -2,12 +2,14 @@
 //! invocation text, and the skill itself when the provider would not load it.
 //! The stored message keeps the invocation alone.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use super::super::providers::skill_support::{Invocation, SkillSupport, skill_support};
 #[cfg(test)]
 use super::MAX_SKILL_FILE_BYTES;
-use super::roots::Environment;
+use super::roots::{Environment, Folder};
 use super::{SKILL_FILE_NAME, SkillsPluginsService, frontmatter_value, read_bounded};
 use crate::native_supervisor::wsl::windows_path_to_wsl_mnt;
 #[cfg(test)]
@@ -24,6 +26,8 @@ struct Reader {
     environment: Environment,
     /// Folders the provider loads skills from by itself, as it names them.
     native: Vec<String>,
+    /// The variables naming the account, for listing the provider's plugins.
+    account: BTreeMap<String, String>,
 }
 
 impl SkillsPluginsService {
@@ -43,7 +47,7 @@ impl SkillsPluginsService {
                 .and_then(|profile| profile.variables.get(name).cloned())
                 .or_else(|| environment.variable(name, self.hosts.variable.as_ref()))
         };
-        let native = support
+        let mut native: Vec<String> = support
             .iter()
             .flat_map(|support| {
                 support.roots.iter().filter(|root| {
@@ -56,7 +60,21 @@ impl SkillsPluginsService {
             .flatten()
             .map(|folder| folder.display)
             .collect();
+        // Skills already swapped for the provider's own are not sent again.
+        let distro = environment.distro.as_deref();
+        let swapped = self.native_plugins.known(agent_kind, distro);
+        native.extend(swapped.iter().map(|plugin| plugin.root.clone()));
+        let account = support
+            .and_then(|support| support.native_plugins.as_ref())
+            .into_iter()
+            .flat_map(|source| source.homes)
+            .filter_map(|&name| {
+                let home = Folder::configured(&environment.home, &lookup(name)?).display;
+                Some((name.to_owned(), home))
+            })
+            .collect();
         Some(Reader {
+            account,
             support,
             environment,
             native,
@@ -89,6 +107,17 @@ impl SkillsPluginsService {
                     == Some("false")
             {
                 segment["invocation"] = json!(Invocation::Prompt.text(&name));
+            }
+            if let Some(source) = reader.support.and_then(|s| s.native_plugins.as_ref())
+                && let Some(replacement) = self.replacement(project_location, segment)
+            {
+                let distro = reader.environment.distro.as_deref();
+                let installed =
+                    self.native_plugins
+                        .current(agent_kind, distro, source, &reader.account);
+                if replacement.apply(&installed, segment) {
+                    continue;
+                }
             }
             if terminal && !reader.resolves(&path, segment["scope"].as_str()) {
                 let path = reader.agent_path(&path);

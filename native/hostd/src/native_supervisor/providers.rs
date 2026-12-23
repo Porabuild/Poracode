@@ -113,6 +113,7 @@ mod codex_account;
 mod codex_import;
 mod codex_items;
 mod codex_launch;
+mod codex_plugins;
 mod codex_requests;
 mod codex_revert;
 mod codex_sub_agents;

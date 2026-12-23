@@ -28,6 +28,7 @@ mod import;
 mod listing;
 mod manifest;
 mod marketplace;
+mod native_plugins;
 mod plugin_skills;
 mod profiles;
 mod projection;
@@ -98,6 +99,7 @@ pub struct SkillsPluginsService {
     configured_skills_dir: Option<PathBuf>,
     /// The `installedPlugins` setting; null when it cannot be read.
     installed_plugins: Arc<dyn Fn() -> Value + Send + Sync>,
+    native_plugins: native_plugins::NativePlugins,
     /// The `agentInstances` setting; null when it cannot be read.
     agent_instances: Arc<dyn Fn() -> Value + Send + Sync>,
     disabled_skill_names: Arc<DisabledSkillNames>,
@@ -134,6 +136,7 @@ impl SkillsPluginsService {
             configured_skills_dir: env::var_os("PORACODE_BUNDLED_SKILLS_DIR").map(PathBuf::from),
             installed_plugins: Arc::new(|| Value::Null),
             agent_instances: Arc::new(|| Value::Null),
+            native_plugins: Default::default(),
             disabled_skill_names: Arc::new(|_, _| Vec::new()),
             events,
             http: Arc::new(http_agent),

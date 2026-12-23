@@ -195,7 +195,7 @@ impl Folder {
     }
 
     /// A configured folder: absolute, `~`-relative or relative to `home`.
-    fn configured(home: &Self, value: &str) -> Self {
+    pub(super) fn configured(home: &Self, value: &str) -> Self {
         if home.linux {
             let value = value.replace('\\', "/");
             return match value.strip_prefix('~') {

@@ -1,9 +1,12 @@
 //! Each provider's skill folders and how its prompt names a skill. Shared skill
 //! code asks this table and names no provider itself.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
+
+use crate::native_supervisor::agent_cli::AgentTarget;
 
 /// How a skill is named in a prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +75,21 @@ pub(crate) struct SkillSupport {
     pub(crate) profile_home: Option<ProfileHomeVariable>,
     /// Folders a profile does not read, by root id.
     pub(crate) profile_excluded_roots: &'static [&'static str],
+    /// Lists the plugins the provider has enabled itself, whose skills stand in
+    /// for Poracode's. `None` when it has none that can.
+    pub(crate) native_plugins: Option<NativePluginSource>,
+}
+
+pub(crate) struct NativePluginSource {
+    /// Variables naming the account whose plugins to list; each holds a folder.
+    pub(crate) homes: &'static [&'static str],
+    pub(crate) list: fn(&AgentTarget, &BTreeMap<String, String>) -> Vec<NativePlugin>,
+}
+
+pub(crate) struct NativePlugin {
+    pub(crate) name: String,
+    /// The plugin's folder, as the provider's machine names it.
+    pub(crate) root: String,
 }
 
 pub(crate) type ProfileHomeVariable = fn(&ProfileHome<'_>) -> Option<(&'static str, String)>;
@@ -132,6 +150,7 @@ const fn support(
         projection_roots: &[],
         profile_home: None,
         profile_excluded_roots: &[],
+        native_plugins: None,
     }
 }
 
@@ -178,7 +197,9 @@ const FACTORY: SkillRoot = root(
     None,
 );
 
-use super::{claude_account, codex_account, devin_profile, gemini_account, grok_profile};
+use super::{
+    claude_account, codex_account, codex_plugins, devin_profile, gemini_account, grok_profile,
+};
 use Invocation::{Dollar, Prompt, Skill, Slash};
 
 pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
@@ -209,6 +230,10 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
     },
     SkillSupport {
         profile_home: Some(codex_account::skill_home),
+        native_plugins: Some(NativePluginSource {
+            homes: &["CODEX_HOME"],
+            list: codex_plugins::list,
+        }),
         ..support("codex", Dollar, &[AGENTS, CODEX])
     },
     support(
