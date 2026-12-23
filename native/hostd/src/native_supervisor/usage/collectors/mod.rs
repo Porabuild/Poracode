@@ -11,6 +11,7 @@ mod grok_token;
 mod grok_web;
 mod kimi_token;
 pub(super) mod local_activity;
+mod muse_dashboard;
 pub mod oauth_providers;
 mod opencode_web;
 #[cfg(test)]

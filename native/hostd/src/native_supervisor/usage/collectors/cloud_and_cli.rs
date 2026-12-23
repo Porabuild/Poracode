@@ -13,6 +13,7 @@ use super::super::ring_layouts::rings_from_candidate_lists;
 use super::grok_token;
 use super::grok_web;
 use super::kimi_token;
+use super::muse_dashboard;
 use super::opencode_web;
 use super::token_file;
 use super::{
@@ -2180,6 +2181,19 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
 
 pub fn collect_muse(ctx: &CollectorContext) -> Value {
+    collect_muse_from(ctx, muse_dashboard::API_URL)
+}
+
+/// The CLI's quota, plus the linked team's spend whatever the CLI said.
+fn collect_muse_from(ctx: &CollectorContext, dashboard: &str) -> Value {
+    let mut snapshot = muse_quota(ctx);
+    if let Some(cost) = muse_dashboard::spend(ctx, dashboard) {
+        snapshot["cost"] = cost;
+    }
+    snapshot
+}
+
+fn muse_quota(ctx: &CollectorContext) -> Value {
     let native = collect_native_muse(ctx);
     if native["status"] != "auth-missing" {
         return native;
@@ -3043,5 +3057,54 @@ mod browser_session_tests {
 
         ctx.set_secret("cookie", "auth=stale");
         assert_eq!(collect_opencode_from(&ctx, &base)["status"], "auth-missing");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod muse_spend_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::super::test_server::{context, server};
+    use super::*;
+
+    #[test]
+    fn a_linked_dashboard_adds_billed_spend_and_backs_off_alone() {
+        let served = AtomicUsize::new(0);
+        let (base, seen) = server(move |_| {
+            if served.fetch_add(1, Ordering::SeqCst) == 0 {
+                (
+                    200,
+                    r#"{"metric":"usage_billable_cost","series":[
+                        {"type":"TOTAL","data_points":[{"value":"1000000000"},
+                            {"value":{"formatted_amount":"$2.50"}}]},
+                        {"type":"MODEL","data_points":[{"value":900}]}]}"#,
+                )
+            } else {
+                (429, "{}")
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let ctx = context("muse", home.path());
+        assert!(
+            ctx.secrets
+                .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .is_ok()
+        );
+        assert!(collect_muse_from(&ctx, &base).get("cost").is_none());
+        ctx.set_secret("cookie", "session=muse");
+        ctx.set_secret("teamId", "42");
+
+        for _ in 0..3 {
+            let snapshot = collect_muse_from(&ctx, &base);
+            assert_eq!(snapshot["cost"]["amount"], 12.5, "{snapshot}");
+            assert_eq!(snapshot["cost"]["period"], "30d");
+        }
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "the rate limit is honoured");
+        assert!(seen[0].starts_with(
+            "GET /portal/teams/42/usage?metric=USAGE_BILLABLE_COST&start_date=1969-12-03&end_date=1970-01-01"
+        ));
     }
 }
