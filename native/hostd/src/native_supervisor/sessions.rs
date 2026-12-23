@@ -307,6 +307,9 @@ struct LiveThreadSession {
     skill_location: Value,
     active_turn_id: Option<String>,
     last_completed_event_turn_id: Option<String>,
+    /// Transcript rows the agent started and has not finished, by item id and
+    /// type.
+    open_items: BTreeMap<String, String>,
     pending_steer: Option<PendingSteerSlot>,
     interrupting: Option<stop::PendingInterrupt>,
     /// The turn the user stopped, until the provider reports that it ended.

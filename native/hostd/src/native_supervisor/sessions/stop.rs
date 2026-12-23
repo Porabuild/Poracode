@@ -116,7 +116,7 @@ impl ThreadSessionInner {
     ) {
         // A late Stop must not touch the session that replaced its own.
         self.settle_open_rows(|id, current| id == thread_id && current == generation);
-        let (turn_id, had_tasks, pending, handle, state_event) = {
+        let (turn_id, open_items, had_tasks, pending, handle, state_event) = {
             let mut guard = lock_unpoisoned(&self.state);
             if guard
                 .sessions
@@ -151,12 +151,16 @@ impl ThreadSessionInner {
             session.attention = ThreadAttention::None;
             (
                 turn_id,
+                std::mem::take(&mut session.open_items),
                 had_tasks,
                 pending,
                 handle,
                 session.thread_state_event(true),
             )
         };
+        for event in open_item_endings(thread_id, open_items) {
+            self.emit_runtime_event(thread_id, event);
+        }
         if let Some(turn_id) = turn_id {
             self.emit_runtime_event(
                 thread_id,
@@ -185,4 +189,20 @@ impl ThreadSessionInner {
             eprintln!("could not close the stopped agent: {error}");
         }
     }
+}
+
+/// What finishes the rows a closed session can no longer finish itself.
+pub(super) fn open_item_endings(thread_id: &str, items: BTreeMap<String, String>) -> Vec<Value> {
+    items
+        .into_iter()
+        .map(|(item_id, kind)| {
+            let mut event =
+                json!({"type": "item.completed", "threadId": thread_id, "itemId": item_id});
+            // Text stays as far as it got; an operation that was cut off failed.
+            if !matches!(kind.as_str(), "assistant_message" | "reasoning" | "plan") {
+                event["payload"] = json!({ "status": "error" });
+            }
+            event
+        })
+        .collect()
 }

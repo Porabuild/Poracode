@@ -147,25 +147,15 @@ impl ThreadSessionService {
 
         self.inner.settle_open_rows(|id, _| id == thread_id);
         let routing = lock_unpoisoned(&self.inner.runtime_routing);
-        let batches = lock_unpoisoned(&self.inner.state)
+        let mut batches = lock_unpoisoned(&self.inner.state)
             .subagents
             .drain_buffers(Some(thread_id));
-        for (thread_id, events) in batches {
-            self.inner.emit_runtime_events_batch(&thread_id, events);
-        }
-        let removed = {
+        let removed = 'remove: {
             let mut guard = lock_unpoisoned(&self.inner.state);
             guard.follow_up_queues.remove(thread_id);
             guard.subagents.clear_thread(thread_id);
             let Some(mut session) = guard.sessions.remove(thread_id) else {
-                drop(guard);
-                drop(routing);
-                let clear = self.inner.backend.execd().thread_scopes_clear(thread_id);
-                return if clear {
-                    Ok(true)
-                } else {
-                    reconnected.map(|()| false)
-                };
+                break 'remove None;
             };
             if let Some(sid) = session.provider_session_id().map(str::to_owned) {
                 guard.index_session_ref(thread_id, Some(&sid), None);
@@ -181,12 +171,27 @@ impl ThreadSessionService {
                 t.exited = true;
                 t.handle.take()
             });
+            let endings =
+                stop::open_item_endings(thread_id, std::mem::take(&mut session.open_items));
+            match batches.iter_mut().find(|(id, _)| id == thread_id) {
+                Some((_, events)) => events.extend(endings),
+                None if !endings.is_empty() => batches.push((thread_id.to_owned(), endings)),
+                None => {}
+            }
             Some((session.generation, state_event, structured, pty))
         };
+        for (thread_id, events) in batches {
+            self.inner.emit_runtime_events_batch(&thread_id, events);
+        }
         drop(routing);
 
         let Some((generation, state_event, structured, pty)) = removed else {
-            return Ok(true);
+            let clear = self.inner.backend.execd().thread_scopes_clear(thread_id);
+            return if clear {
+                Ok(true)
+            } else {
+                reconnected.map(|()| false)
+            };
         };
 
         let _ = self.inner.sessions_registry.remove(thread_id, generation);

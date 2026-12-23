@@ -726,3 +726,42 @@ fn text_after_an_attachment_is_not_part_of_its_path() {
         "@/tmp/a.png @/tmp/b.png compare these"
     );
 }
+
+#[test]
+fn ending_a_session_finishes_the_rows_it_left_open() {
+    type End = fn(&Harness);
+    let ends: [(&str, End); 2] = [
+        ("stop", |h| interrupt(h, "t")),
+        ("close", |h| {
+            h.service
+                .dispatch("closeThread", &json!({"threadId":"t"}))
+                .expect("close");
+        }),
+    ];
+    for (name, end) in ends {
+        let h = harness();
+        lock_unpoisoned(&h.backend.next_state).stop_retires_session = true;
+        let handle = chat(&h, "t");
+        for (id, kind) in [("reply", "assistant_message"), ("tool", "tool_call")] {
+            handle.sink.on_runtime_event(
+                json!({"type":"item.started", "itemId":id, "itemType":kind, "payload":{}}),
+            );
+        }
+        end(&h);
+        assert!(!live(&h, "t"), "{name}");
+        h.service.flush_runtime_events("t");
+        let history = h.db.thread_history("t").expect("history").expect("thread");
+        for (id, status) in [("reply", Value::Null), ("tool", json!("error"))] {
+            let item = history["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .find(|item| item["item_id"] == id)
+                .unwrap_or_else(|| panic!("{name} {id}"));
+            assert_eq!(item["state"], "completed", "{name} {id}");
+            let payload: Value =
+                serde_json::from_str(item["payload"].as_str().unwrap_or("null")).expect("payload");
+            assert_eq!(payload["status"], status, "{name} {id}");
+        }
+    }
+}

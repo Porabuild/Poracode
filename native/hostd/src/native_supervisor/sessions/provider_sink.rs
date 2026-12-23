@@ -201,6 +201,18 @@ impl ProviderEventSink for SessionProviderSink {
                             .or(thread_state_event);
                     }
                 }
+                "item.started" => {
+                    if let (Some(id), Some(kind)) =
+                        (event["itemId"].as_str(), event["itemType"].as_str())
+                    {
+                        session.open_items.insert(id.to_owned(), kind.to_owned());
+                    }
+                }
+                "item.completed" => {
+                    if let Some(id) = event["itemId"].as_str() {
+                        session.open_items.remove(id);
+                    }
+                }
                 "background_tasks.changed" => {
                     if let Some(tasks) = event.get("tasks").and_then(Value::as_array) {
                         session.background_tasks = tasks.clone();
