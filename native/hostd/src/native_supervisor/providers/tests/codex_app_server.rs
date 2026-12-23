@@ -684,3 +684,32 @@ fn codex_steers_even_when_the_settings_update_fails() {
     let steer = server.wait_received("a steer", |line| line["method"] == "turn/steer");
     assert_eq!(steer["params"]["expectedTurnId"], "turn-1");
 }
+
+const TERMINAL_TURN: &str = r#"
+function handle({ method, params }, io) {
+  if (method === 'turn/start') {
+    beginTurn(io);
+    io.notify('item/started', { threadId: 't1', turnId: 'turn-1',
+      item: { type: 'commandExecution', id: 'dev', command: 'serve', status: 'inProgress' } });
+    io.notify('warning', { message: 'ready' });
+  } else if (method === 'turn/interrupt') {
+    io.notify('turn/completed', { threadId: 't1', turn: turn('interrupted') });
+  } else if (method === 'thread/backgroundTerminals/list') {
+    io.reply({ data: [{ itemId: 'earlier', processId: '1' }, { itemId: 'dev', processId: '2' }] });
+  } else if (method === 'thread/backgroundTerminals/terminate') io.reply({ terminated: true });
+  else return false;
+  return true;
+}
+"#;
+
+#[test]
+fn stopping_a_codex_turn_ends_the_terminals_it_started() {
+    let server = app_server(TERMINAL_TURN, |_| {});
+    server.start("one");
+    server.events.of_type("warning");
+    server.session.interrupt(None).expect("interrupt");
+    let ended = server.wait_received("a termination", |line| {
+        line["method"] == "thread/backgroundTerminals/terminate"
+    });
+    assert_eq!(ended["params"], json!({"threadId":"t1", "processId":"2"}));
+}

@@ -706,10 +706,15 @@ pub(super) fn map_codex_notification(
             }
         }
         CodexNotification::ItemStarted {
-            thread_id, item, ..
+            thread_id,
+            turn_id,
+            item,
         } => {
             if thread_id != target_codex_thread_id {
                 return;
+            }
+            if item.raw["type"] == "commandExecution" {
+                mapper.codex_items.track_command(turn_id, &item.id);
             }
             if item.raw["type"] == "contextCompaction" {
                 codex_compaction(mapper, sink, &item.id, false);
@@ -1359,6 +1364,7 @@ pub(super) fn open_codex_session(
         Arc::clone(&sink),
     ));
     let worker_voice = Arc::clone(&voice);
+    let worker_waiters = Arc::clone(&codex_oob_waiters);
     let voice_writer = writer_for_handle.clone();
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
@@ -1526,6 +1532,17 @@ pub(super) fn open_codex_session(
                                     "failed" => "failed",
                                     _ => "completed",
                                 };
+                                if state == "interrupted"
+                                    && lock_unpoisoned(&worker_interrupt_sent).as_deref()
+                                        == Some(outcome.turn.id.as_str())
+                                {
+                                    terminate_codex_terminals(
+                                        voice_writer.clone(),
+                                        Arc::clone(&worker_waiters),
+                                        worker_codex_tid.clone(),
+                                        mapper.codex_items.take_commands(&outcome.turn.id),
+                                    );
+                                }
                                 complete_codex_turn(
                                     &mut mapper,
                                     worker_sink.as_ref(),
@@ -1628,6 +1645,17 @@ pub(super) fn open_codex_session(
                                         "failed" => "failed",
                                         _ => "completed",
                                     };
+                                    if state == "interrupted"
+                                        && lock_unpoisoned(&worker_interrupt_sent).as_deref()
+                                            == Some(turn.id.as_str())
+                                    {
+                                        terminate_codex_terminals(
+                                            voice_writer.clone(),
+                                            Arc::clone(&worker_waiters),
+                                            worker_codex_tid.clone(),
+                                            mapper.codex_items.take_commands(&turn.id),
+                                        );
+                                    }
                                     complete_codex_turn(
                                         &mut mapper,
                                         worker_sink.as_ref(),

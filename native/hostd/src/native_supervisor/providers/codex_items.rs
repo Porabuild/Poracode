@@ -17,6 +17,24 @@ pub(super) struct CodexItemState {
     advisories: HashSet<String>,
     /// A message asked questions the user has not replied to.
     pub(super) reply_pending: bool,
+    /// The latest turn and the commands it ran.
+    commands: (String, HashSet<String>),
+}
+
+impl CodexItemState {
+    pub(super) fn track_command(&mut self, turn_id: &str, item_id: &str) {
+        if self.commands.0 != turn_id {
+            self.commands = (turn_id.to_owned(), HashSet::new());
+        }
+        self.commands.1.insert(item_id.to_owned());
+    }
+
+    pub(super) fn take_commands(&mut self, turn_id: &str) -> HashSet<String> {
+        if self.commands.0 != turn_id {
+            return HashSet::new();
+        }
+        std::mem::take(&mut self.commands.1)
+    }
 }
 
 /// The questions on an agent message as the shared reply form, with the text to
