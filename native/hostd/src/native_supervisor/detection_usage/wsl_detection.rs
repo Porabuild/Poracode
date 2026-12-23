@@ -377,6 +377,7 @@ pub(super) fn probe_distro(distro: &str, login_env: LoginEnv) -> Option<Arc<Prob
 }
 
 /// Finish every row side by side. `rows` lines up with `agents`.
+#[cfg(windows)]
 pub(super) fn finish_rows(
     rows: Vec<Value>,
     agents: &[WslAgent],
@@ -406,6 +407,7 @@ pub(super) fn needs_probe(
 
 /// Run an installed agent's own probe inside the distribution, so its models,
 /// account and sign-in state are the distribution's.
+#[cfg(windows)]
 pub(super) fn probe_installed(
     agent: &WslAgent,
     row: &mut Value,

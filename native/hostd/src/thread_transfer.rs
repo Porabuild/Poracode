@@ -86,8 +86,8 @@ fn process_alive(pid: u32) -> bool {
         return false;
     };
     // SAFETY: signal 0 only probes existence and permission.
-    unsafe { libc::kill(pid, 0) == 0 }
-    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    let reachable = unsafe { libc::kill(pid, 0) } == 0;
+    reachable || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 #[cfg(windows)]

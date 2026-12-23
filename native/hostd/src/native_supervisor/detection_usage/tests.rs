@@ -93,7 +93,7 @@ fn grok_startup_does_not_authenticate_but_refresh_can() {
         ]),
         ..ConfiguredAgentInstance::default()
     };
-    let env = super::super::providers::grok::profile_env(dir.path(), &instance.id, None, false)
+    let env = super::super::providers::grok_profile::probe_env(dir.path(), &instance.id)
         .expect("profile");
     let home = Path::new(&env["GROK_HOME"]);
     assert!(home.starts_with(&root));

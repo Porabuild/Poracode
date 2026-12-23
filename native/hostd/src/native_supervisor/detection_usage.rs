@@ -27,10 +27,11 @@ use super::detection::binary::{
 };
 use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
 use super::detection::providers::{
-    ConfiguredAgentInstance, config_defaults, configured_agent_instances,
-    configured_agent_instances_in, detected_executable, managed_install, probe_acp_generic,
-    probe_provider_runtime, reuses_startup_inventory,
+    ConfiguredAgentInstance, config_defaults, configured_agent_instances, detected_executable,
+    probe_acp_generic, probe_provider_runtime, reuses_startup_inventory,
 };
+#[cfg(any(windows, test))]
+use super::detection::providers::{configured_agent_instances_in, managed_install};
 use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_with_versions,
 };
@@ -47,9 +48,8 @@ mod update_run;
 #[cfg(any(windows, test))]
 mod wsl_detection;
 use update_run::UpdateTarget;
-pub(super) use wsl_detection::login_path_prefix;
 #[cfg(windows)]
-pub(super) use wsl_detection::run_wsl_script;
+pub(super) use wsl_detection::{login_path_prefix, run_wsl_script};
 
 const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
