@@ -458,7 +458,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: Gap: the Rust host has no repair for older layouts.
 - **Managed skill manifest**
   - Version constant: `native/hostd/src/native_supervisor/skills_plugins/manifest.rs` `VERSION` (1), `.poracode-skill.json`
-  - Mirrored copies / consumers: `skills_plugins/projection.rs` and `marketplace.rs` write it; `skills_plugins.rs` excludes it from package digests
+  - Mirrored copies / consumers: `skills_plugins/projection.rs` (only when the provider cannot follow a link) and `marketplace.rs` write it; `skills_plugins.rs` excludes it from package digests
   - Old artifacts: The same file and version the Node host wrote, so its folders stay owned. A folder without a readable version-1 manifest is left as it is.
 - **Renderer gallery cache**
   - Version constant: `src/renderer/state/galleryCacheAdmission.ts` `GALLERY_CACHE_FORMAT_VERSION` (3)

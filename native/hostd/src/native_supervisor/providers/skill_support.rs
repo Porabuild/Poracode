@@ -49,6 +49,9 @@ pub(crate) struct SkillRoot {
     pub(crate) global_env: Option<(&'static str, &'static str)>,
     /// Where the provider installs skills of its own inside this folder.
     pub(crate) built_in: Option<BuiltInSkills>,
+    /// First provider version that follows a linked skill in this folder. An
+    /// older or unknown version receives copies.
+    pub(crate) links_from: Option<(u32, u32, u32)>,
 }
 
 pub(crate) struct BuiltInSkills {
@@ -67,8 +70,8 @@ pub(crate) struct SkillSupport {
     pub(crate) user_skills_first: bool,
     /// Folders the provider reads itself, in precedence order.
     pub(crate) roots: &'static [SkillRoot],
-    /// Folders Poracode copies its shared skills into, because the provider does
-    /// not read `.agents/skills`.
+    /// Folders Poracode links or copies its shared skills into, because the
+    /// provider does not read `.agents/skills`.
     pub(crate) projection_roots: &'static [SkillRoot],
     /// The variable a `kind:profile` launch points at the profile's own home,
     /// and that home. `None` when profiles share the provider's folders.
@@ -133,6 +136,7 @@ const fn root(
         project,
         global_env,
         built_in: None,
+        links_from: None,
     }
 }
 
@@ -161,13 +165,16 @@ const AGENTS: SkillRoot = root(
     Some(".agents/skills"),
     None,
 );
-const CLAUDE: SkillRoot = root(
-    "claude",
-    "Claude",
-    Some(".claude/skills"),
-    Some(".claude/skills"),
-    Some(("CLAUDE_CONFIG_DIR", "skills")),
-);
+const CLAUDE: SkillRoot = SkillRoot {
+    links_from: Some((2, 1, 203)),
+    ..root(
+        "claude",
+        "Claude",
+        Some(".claude/skills"),
+        Some(".claude/skills"),
+        Some(("CLAUDE_CONFIG_DIR", "skills")),
+    )
+};
 const CODEX: SkillRoot = SkillRoot {
     built_in: Some(BuiltInSkills {
         path: ".system",
@@ -189,13 +196,16 @@ const ANTIGRAVITY_GLOBAL: SkillRoot = root(
     None,
     None,
 );
-const FACTORY: SkillRoot = root(
-    "factory",
-    "Factory",
-    Some(".factory/skills"),
-    Some(".factory/skills"),
-    None,
-);
+const FACTORY: SkillRoot = SkillRoot {
+    links_from: Some((0, 56, 0)),
+    ..root(
+        "factory",
+        "Factory",
+        Some(".factory/skills"),
+        Some(".factory/skills"),
+        None,
+    )
+};
 
 use super::{
     claude_account, codex_account, codex_plugins, devin_profile, gemini_account, grok_profile,

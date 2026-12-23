@@ -103,6 +103,7 @@ pub struct SkillsPluginsService {
     /// The `agentInstances` setting; null when it cannot be read.
     agent_instances: Arc<dyn Fn() -> Value + Send + Sync>,
     disabled_skill_names: Arc<DisabledSkillNames>,
+    agent_versions: Arc<projection::AgentVersion>,
     events: Arc<EventBus>,
     http: Arc<dyn marketplace::Fetch>,
     marketplace: marketplace::Marketplace,
@@ -138,6 +139,7 @@ impl SkillsPluginsService {
             agent_instances: Arc::new(|| Value::Null),
             native_plugins: Default::default(),
             disabled_skill_names: Arc::new(|_, _| Vec::new()),
+            agent_versions: Arc::new(|_| None),
             events,
             http: Arc::new(http_agent),
             marketplace: marketplace::Marketplace::default(),
@@ -188,6 +190,16 @@ impl SkillsPluginsService {
         read: impl Fn(&str, Option<&str>) -> Vec<String> + Send + Sync + 'static,
     ) -> Self {
         self.disabled_skill_names = Arc::new(read);
+        self
+    }
+
+    /// Where to read the version of an agent installed on this host.
+    #[must_use]
+    pub(super) fn with_agent_versions(
+        mut self,
+        read: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.agent_versions = Arc::new(read);
         self
     }
 
@@ -261,6 +273,7 @@ impl SkillsPluginsService {
         projection::sync(
             environment,
             agent_kind,
+            self.agent_versions.as_ref(),
             &|name| {
                 launch_env
                     .get(name)

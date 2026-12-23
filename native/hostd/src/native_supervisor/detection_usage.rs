@@ -1134,6 +1134,30 @@ fn status_wsl_distro(status: &Value) -> Option<&str> {
         .or_else(|| status["wslDistro"].as_str())
 }
 
+fn accepted_status<'a>(
+    statuses: &'a (Vec<Value>, Vec<Value>),
+    agent_kind: &str,
+    wsl_distro: Option<&str>,
+) -> Option<&'a Value> {
+    let rows = if wsl_distro.is_some() {
+        &statuses.1
+    } else {
+        &statuses.0
+    };
+    rows.iter().find(|row| {
+        row["kind"] == agent_kind
+            && wsl_distro.is_none_or(|distro| status_wsl_distro(row) == Some(distro))
+    })
+}
+
+/// The version of `agent_kind` its accepted status on this host reports.
+pub(super) fn accepted_version(statuses: &AcceptedStatuses, agent_kind: &str) -> Option<String> {
+    let guard = statuses.lock().unwrap_or_else(|p| p.into_inner());
+    accepted_status(&guard, agent_kind, None)?["version"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// The skill names the accepted status of `agent_kind` reports as disabled,
 /// on this host or in `wsl_distro`.
 pub(super) fn disabled_skill_names(
@@ -1142,16 +1166,7 @@ pub(super) fn disabled_skill_names(
     wsl_distro: Option<&str>,
 ) -> Vec<String> {
     let guard = statuses.lock().unwrap_or_else(|p| p.into_inner());
-    let rows = if wsl_distro.is_some() {
-        &guard.1
-    } else {
-        &guard.0
-    };
-    rows.iter()
-        .find(|row| {
-            row["kind"] == agent_kind
-                && wsl_distro.is_none_or(|distro| status_wsl_distro(row) == Some(distro))
-        })
+    accepted_status(&guard, agent_kind, wsl_distro)
         .and_then(|row| row["capabilities"]["disabledSkillNames"].as_array())
         .into_iter()
         .flatten()

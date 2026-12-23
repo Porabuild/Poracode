@@ -278,6 +278,10 @@ impl NativeSupervisor {
         let skills_plugins = Arc::new(
             SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events))
                 .with_mcp(Arc::clone(&mcp))
+                .with_agent_versions({
+                    let statuses = detection_usage.routing_statuses();
+                    move |agent_kind| detection_usage::accepted_version(&statuses, agent_kind)
+                })
                 .with_disabled_skill_names({
                     let statuses = detection_usage.routing_statuses();
                     move |agent_kind, distro| {
