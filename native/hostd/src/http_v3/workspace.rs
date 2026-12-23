@@ -2684,7 +2684,7 @@ fn own_project_watch(
 
 /// Applies the host's worktree folder settings when the client did not choose a
 /// place. Mirrors `resolveWorktreePlacement` in `src/shared/worktree.ts`.
-fn place_new_worktree(ctx: &V3DispatchContext<'_>, payload: &mut Value) {
+pub(crate) fn place_new_worktree(ctx: &V3DispatchContext<'_>, payload: &mut Value) {
     let chosen = |key: &str| payload[key].as_str().is_some_and(|v| !v.trim().is_empty());
     if chosen("path") || chosen("worktreeRoot") {
         return;

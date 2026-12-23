@@ -1671,8 +1671,9 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                     json!(bundle_path.to_string_lossy()),
                 );
             }
-            let git_res =
-                ctx.call_supervisor("threadTransferImportGit", Value::Object(import_payload))?;
+            let mut import_payload = Value::Object(import_payload);
+            crate::http_v3::workspace::place_new_worktree(ctx, &mut import_payload);
+            let git_res = ctx.call_supervisor("threadTransferImportGit", import_payload)?;
             imported_git = Some(git_res);
         }
 
@@ -1870,6 +1871,8 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                 "kind": "remote-threads-changed",
                 "threadIds": [thread_id],
             }));
+            drop(mgr);
+            prepare_moved_worktree(ctx, project_id, &result);
             V3Response::json(200, result)
         }
         Err(err_resp) => {
@@ -1894,6 +1897,20 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             }
             err_resp
         }
+    }
+}
+
+/// The move is committed, so a failed preparation is only reported.
+fn prepare_moved_worktree(ctx: &V3DispatchContext<'_>, project_id: &str, result: &Value) {
+    let Some(path) = result["worktreePath"].as_str() else {
+        return;
+    };
+    let body = json!({ "projectId": project_id, "worktreePath": path });
+    if let Err(response) = crate::http_v3::threads::prepare_worktree(ctx, &body) {
+        eprintln!(
+            "poracode-hostd: could not prepare a moved worktree: {}",
+            String::from_utf8_lossy(&response.body)
+        );
     }
 }
 

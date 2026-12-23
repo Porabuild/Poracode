@@ -61,7 +61,7 @@ pub(crate) fn start_worktree_setup(
         .map(|_| ())
 }
 
-pub(super) fn prepare_worktree(
+pub(crate) fn prepare_worktree(
     ctx: &V3DispatchContext<'_>,
     body: &Value,
 ) -> Result<(), V3Response> {

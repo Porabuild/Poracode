@@ -540,3 +540,150 @@ fn chunked_upload_whole_package_sha_commit_idempotent_replay_and_rollback() {
     .expect("release");
     assert_eq!(release_resp.status, 200);
 }
+
+#[test]
+fn a_moved_worktree_goes_where_the_target_project_keeps_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = Arc::new(EventBus::new());
+    let headers = auth_headers(&auth);
+
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).expect("repo");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command.args(args).current_dir(&repo);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command.output().expect("git");
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Test User"]);
+    git(&["config", "user.email", "test@example.com"]);
+    fs::write(repo.join("README.md"), "hello\n").expect("file");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "initial"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    let trees = dir.path().join("my-trees");
+    db.upsert_project(
+        &json!({
+            "id": "proj-1",
+            "name": "Proj",
+            "location": { "kind": "posix", "path": repo.to_string_lossy() },
+            "worktreeLocation": { "mode": "global", "basePath": trees.to_string_lossy() },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &events,
+    )
+    .expect("project");
+
+    let items = make_gzip_items(
+        r#"[{"id":"item-1","type":"user_message","state":"completed","payload":{"content":[]},"streams":{}}]"#,
+    );
+    let pkg_file = dir.path().join("built.pkg");
+    let written = write_thread_transfer_package(
+        &pkg_file,
+        make_header(
+            "src-thread-1",
+            json!([]),
+            json!({ "branch": "moved", "head": head, "worktreeCommit": head,
+                    "basis": [head], "changedFiles": 0, "bundle": false }),
+        ),
+        &[PackagePartInput {
+            name: "items",
+            source: PackagePartSource::Bytes(&items),
+        }],
+    )
+    .expect("package");
+    let bytes = fs::read(&pkg_file).expect("read");
+
+    let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+        dir.path().join("host"),
+        Arc::clone(&db),
+        Arc::clone(&events),
+        Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db))),
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    let ctx = V3DispatchContext {
+        owner_generation: "gen-1",
+        desktop_id: "desk-1",
+        host_label: "TargetHost",
+        host_mode: "desktop",
+        app_version: "1.0.0",
+        http_base_url: "http://127.0.0.1:8080",
+        ws_base_url: "ws://127.0.0.1:8080/ws",
+        direct_loopback_peer: true,
+        db: Some(&db),
+        auth: Some(&auth),
+        events: &events,
+        native_supervisor: Some(&supervisor),
+        supervisor_bridge: None,
+        supervisor_sessions: None,
+        provider_dispatcher: None,
+        settings: None,
+        base_dir: Some(dir.path()),
+        durable: None,
+        uploads: None,
+        local_images: None,
+        image_store: None,
+        uptime_ms: 0,
+        requests_total: 0,
+        ws_active: 0,
+        helpers: None,
+        service_support: None,
+        native_requests: None,
+        host_capabilities: None,
+        forwards: None,
+        environments: None,
+        computer_use: None,
+    };
+    let uploaded = dispatch_v3_api(
+        &V3Request {
+            method: "POST",
+            path: "/api/thread-transfers/transfer-place-01/package",
+            query: &[
+                ("offset".to_owned(), "0".to_owned()),
+                ("total".to_owned(), written.byte_length.to_string()),
+                ("sha256".to_owned(), written.sha256.clone()),
+            ],
+            headers: &headers,
+            body: &bytes,
+        },
+        &ctx,
+    )
+    .expect("upload");
+    assert_eq!(uploaded.status, 200);
+    let body = serde_json::to_vec(&json!({
+        "kind": "commit",
+        "transferId": "transfer-place-01",
+        "threadId": "dest-thread-9",
+        "projectId": "proj-1",
+        "byteLength": written.byte_length,
+        "sha256": written.sha256,
+    }))
+    .expect("body");
+    let committed = dispatch_v3_api(
+        &V3Request {
+            method: "POST",
+            path: "/api/thread-transfers/command",
+            query: &[],
+            headers: &headers,
+            body: &body,
+        },
+        &ctx,
+    )
+    .expect("commit");
+    let text = String::from_utf8_lossy(&committed.body).into_owned();
+    assert_eq!(committed.status, 200, "{text}");
+    let result: Value = serde_json::from_slice(&committed.body).expect("json");
+    let path = std::path::PathBuf::from(result["worktreePath"].as_str().expect("worktree"));
+    assert!(path.starts_with(&trees), "{path:?}");
+}
