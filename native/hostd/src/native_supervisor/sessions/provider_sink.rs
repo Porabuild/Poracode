@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// A turn is underway that the user has not asked to stop.
+fn turn_is_running(session: &LiveThreadSession) -> bool {
+    session.interrupting.is_none()
+        && (session.active_turn_id.is_some()
+            || matches!(
+                session.status,
+                ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
+            ))
+}
+
+/// Offers to resume the turn this state ends.
+fn mark_cut_off(state_event: &mut Value) {
+    state_event["interruptedTurn"] = json!("error");
+}
+
 pub(super) struct SessionProviderSink {
     pub(super) inner: Weak<ThreadSessionInner>,
     pub(super) thread_id: String,
@@ -200,6 +215,12 @@ impl ProviderEventSink for SessionProviderSink {
                             .refresh_delegated_state(session)
                             .or(thread_state_event);
                     }
+                    if event["state"] == "failed" && !confirmed_stop && !stopped {
+                        mark_cut_off(
+                            thread_state_event
+                                .get_or_insert_with(|| session.thread_state_event(false)),
+                        );
+                    }
                 }
                 "item.started" => {
                     if let (Some(id), Some(kind)) =
@@ -347,6 +368,7 @@ impl ProviderEventSink for SessionProviderSink {
             {
                 return;
             }
+            let cut_off = status == ThreadStatus::Error && turn_is_running(session);
             session.status = status;
             session.attention = attention;
             if matches!(
@@ -361,7 +383,11 @@ impl ProviderEventSink for SessionProviderSink {
             if matches!(status, ThreadStatus::Idle | ThreadStatus::Finished) {
                 session.active_turn_id = None;
             }
-            session.thread_state_event(false)
+            let mut event = session.thread_state_event(false);
+            if cut_off {
+                mark_cut_off(&mut event);
+            }
+            event
         };
         inner.publish_thread_state(&state_event);
         if status == ThreadStatus::Error {
@@ -448,6 +474,7 @@ impl ProviderEventSink for SessionProviderSink {
             if let Some(sid) = session.provider_session_id().map(str::to_owned) {
                 guard.index_session_ref(&self.thread_id, Some(&sid), None);
             }
+            let cut_off = turn_is_running(&session);
             session.active_turn_id = None;
             let retired = session.structured_handle.take();
             let failed = code.is_some_and(|c| c != 0) || message.is_some();
@@ -464,7 +491,11 @@ impl ProviderEventSink for SessionProviderSink {
                 session.status = ThreadStatus::Inactive;
                 session.attention = ThreadAttention::None;
             }
-            (session.thread_state_event(true), retired)
+            let mut event = session.thread_state_event(true);
+            if cut_off {
+                mark_cut_off(&mut event);
+            }
+            (event, retired)
         };
         let _ = inner
             .sessions_registry

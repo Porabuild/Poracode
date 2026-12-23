@@ -765,3 +765,76 @@ fn ending_a_session_finishes_the_rows_it_left_open() {
         }
     }
 }
+
+#[test]
+fn a_turn_cut_off_by_the_provider_is_marked_interrupted() {
+    type End = fn(&MockProviderHandle, &str);
+    let ends: [(&str, End); 3] = [
+        ("failed turn", |handle, turn| {
+            handle.sink.on_runtime_event(
+                json!({"type":"turn.completed", "turnId":turn, "state":"failed"}),
+            );
+        }),
+        ("error status", |handle, _| {
+            handle
+                .sink
+                .on_status_change(ThreadStatus::Error, ThreadAttention::Error);
+        }),
+        ("lost transport", |handle, _| {
+            handle.sink.on_exit(None, None)
+        }),
+    ];
+    for (name, end) in ends {
+        let h = harness();
+        let handle = chat(&h, "t");
+        let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+            .active_turn_id
+            .clone()
+            .expect("running turn");
+        end(&handle, &turn);
+        let thread =
+            h.db.execute_op("read_thread", &json!({"id":"t"}))
+                .expect("thread row");
+        assert_eq!(thread["interruptedTurn"], "error", "{name}");
+    }
+}
+
+#[test]
+fn the_next_turn_retires_the_interrupted_marker() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("running turn");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "turnId":turn, "state":"failed"}));
+    send(&h, "sendThreadInput", "t", "again");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.started", "turnId":"second"}));
+    let thread =
+        h.db.execute_op("read_thread", &json!({"id":"t"}))
+            .expect("thread row");
+    assert_eq!(thread["interruptedTurn"], Value::Null);
+}
+
+#[test]
+fn a_turn_the_user_stopped_is_not_marked_interrupted() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("running turn");
+    interrupt(&h, "t");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "turnId":turn, "state":"failed"}));
+    handle.sink.on_exit(Some(1), None);
+    let thread =
+        h.db.execute_op("read_thread", &json!({"id":"t"}))
+            .expect("thread row");
+    assert_ne!(thread["interruptedTurn"], "error");
+}
