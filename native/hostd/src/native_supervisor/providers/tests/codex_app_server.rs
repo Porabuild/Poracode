@@ -81,6 +81,14 @@ impl Events {
         }
     }
 
+    fn all(&self, kind: &str) -> Vec<Value> {
+        lock_unpoisoned(&self.events)
+            .iter()
+            .filter(|event| event["type"] == kind)
+            .cloned()
+            .collect()
+    }
+
     fn of_type(&self, kind: &str) -> Value {
         self.wait_for(kind, |event| event["type"] == kind)
     }
@@ -386,4 +394,69 @@ fn codex_chat_launches_carry_the_configured_sub_agent_defaults() {
         launch["argv"],
         json!(["-c", "agents.max_concurrent_threads_per_session=3"])
     );
+}
+
+/// A spawn whose child works, reports and finishes inside the parent's turn.
+const SPAWN_TURN: &str = r#"
+function handle(message, io) {
+  if (message.method !== 'turn/start') return false;
+  beginTurn(io, 't1');
+  io.reply({ turn: turn('turn-1', 'inProgress') });
+  const note = (method, threadId, params) => io.notify(method, { threadId, turnId: 'turn-1', ...params });
+  const spawn = { type: 'collabAgentToolCall', id: 'spawn', tool: 'spawnAgent', senderThreadId: 't1',
+    prompt: 'Read the docs', model: null, reasoningEffort: null };
+  io.notify('thread/started', { thread: { id: 'other', parentThreadId: 'unrelated' } });
+  note('item/started', 'other', { item: { type: 'commandExecution', id: 'x', command: 'nope' } });
+  note('item/started', 't1', { item: { ...spawn, status: 'inProgress', receiverThreadIds: [], agentsStates: {} } });
+  io.notify('thread/started', { thread: { id: 'child', parentThreadId: 't1' } });
+  note('turn/started', 'child', { turn: turn('c-1', 'inProgress') });
+  note('item/completed', 't1', { item: { ...spawn, status: 'completed', receiverThreadIds: ['child'],
+    agentsStates: { child: { status: 'running', message: null } } } });
+  note('item/started', 'child', { item: { type: 'commandExecution', id: 'ls', command: 'ls', status: 'inProgress' } });
+  note('item/completed', 'child', { item: { type: 'commandExecution', id: 'ls', command: 'ls', status: 'completed' } });
+  note('item/completed', 'child', { item: { type: 'agentMessage', id: 'said', text: 'Docs are fine.' } });
+  io.notify('turn/completed', { threadId: 'child', turn: turn('c-1', 'completed') });
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn codex_nests_a_sub_agents_work_under_the_call_that_spawned_it() {
+    let server = app_server(SPAWN_TURN, |_| {});
+    server.start("host-turn");
+    server.events.of_type("turn.completed");
+
+    let started = server.events.all("item.started");
+    let row = started
+        .iter()
+        .find(|event| event["payload"]["isSubAgent"] == true)
+        .expect("sub-agent row");
+    assert_eq!(row["itemType"], "tool_call");
+    assert_eq!(row["payload"]["args"]["prompt"], "Read the docs");
+    let children: Vec<&Value> = started
+        .iter()
+        .filter(|event| event["parentItemId"] == row["itemId"])
+        .collect();
+    let kinds: Vec<&Value> = children.iter().map(|event| &event["itemType"]).collect();
+    assert_eq!(
+        kinds,
+        ["user_message", "command_execution", "assistant_message"]
+    );
+    // Only the root thread's items stay at the top of the transcript.
+    assert_eq!(started.len(), children.len() + 1);
+
+    let done = server
+        .events
+        .all("item.completed")
+        .into_iter()
+        .find(|event| event["itemId"] == row["itemId"])
+        .expect("finished row");
+    assert_eq!(done["payload"]["status"], "success");
+    assert_eq!(done["payload"]["result"], "Docs are fine.");
+    assert!(server.events.all("item.updated").iter().any(|event| {
+        event["itemId"] == row["itemId"]
+            && event["payload"]["progress"]["lastToolName"].is_null()
+            && event["payload"]["progress"]["stepCount"] == 1
+    }));
 }

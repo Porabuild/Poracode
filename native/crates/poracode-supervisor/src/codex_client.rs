@@ -464,6 +464,8 @@ pub enum CodexNotification {
     ThreadStarted {
         /// App-server thread id.
         thread_id: String,
+        /// The raw thread object, which names a sub-agent's parent.
+        thread: Value,
     },
     /// `turn/started`.
     TurnStarted {
@@ -936,7 +938,7 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         self.pending_notifications
             .extend(replay.into_iter().filter(|notification| {
                 let thread = match notification {
-                    CodexNotification::ThreadStarted { thread_id }
+                    CodexNotification::ThreadStarted { thread_id, .. }
                     | CodexNotification::TurnStarted { thread_id, .. }
                     | CodexNotification::AgentMessageDelta { thread_id, .. }
                     | CodexNotification::ItemStarted { thread_id, .. }
@@ -1604,6 +1606,7 @@ fn parse_notification(method: &str, params: &Value) -> Result<CodexNotification,
             let thread = required_object(params, "thread", method)?;
             Ok(CodexNotification::ThreadStarted {
                 thread_id: required_string_field(thread, "id", "thread/started thread")?,
+                thread: thread.clone(),
             })
         }
         "turn/started" => {
@@ -2160,7 +2163,8 @@ mod tests {
         assert_eq!(
             seen[0],
             CodexNotification::ThreadStarted {
-                thread_id: "thread-1".to_owned()
+                thread_id: "thread-1".to_owned(),
+                thread: json!({"id":"thread-1"}),
             }
         );
         assert!(matches!(seen[1], CodexNotification::TurnCompleted { .. }));
@@ -3011,6 +3015,7 @@ mod tests {
             .pending_notifications
             .push_back(CodexNotification::ThreadStarted {
                 thread_id: "target".into(),
+                thread: json!({"id":"target"}),
             });
         let current = CodexThreadResumeParams::new("target");
         assert!(
@@ -3022,13 +3027,15 @@ mod tests {
         assert_eq!(
             client.next_notification().expect("existing"),
             Some(CodexNotification::ThreadStarted {
-                thread_id: "target".into()
+                thread_id: "target".into(),
+                thread: json!({"id":"target"}),
             })
         );
         assert_eq!(
             client.next_notification().expect("other"),
             Some(CodexNotification::ThreadStarted {
-                thread_id: "other".into()
+                thread_id: "other".into(),
+                thread: json!({"id":"other"}),
             })
         );
         let messages = written_messages(client.writer());

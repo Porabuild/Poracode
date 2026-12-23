@@ -1265,6 +1265,7 @@ pub(super) fn open_codex_session(
         .name(format!("provider-codex-{}", config.thread_id))
         .spawn(move || {
             let mut autonomous_turn: Option<String> = None;
+            let mut sub_agents = CodexSubAgents::default();
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
@@ -1324,6 +1325,10 @@ pub(super) fn open_codex_session(
                         params.settings = settings
                             .map(|s| s.turn)
                             .unwrap_or_else(|| initial_settings.turn.clone());
+                        sub_agents.set_defaults(
+                            params.settings["model"].as_str(),
+                            params.settings["effort"].as_str(),
+                        );
                         let mut on_started = |codex_tid: &str| {
                             *lock_unpoisoned(&worker_turn_slot) = Some(codex_tid.to_owned());
                             let cancelled = lock_unpoisoned(&worker_turns)
@@ -1344,7 +1349,7 @@ pub(super) fn open_codex_session(
                         let mut on_notif = |notif: &CodexNotification| {
                             worker_voice.notification(notif, &voice_writer);
                             requests.observe(notif);
-                            map_codex_notification(
+                            sub_agents.notification(
                                 notif,
                                 &worker_codex_tid,
                                 &turn_id,
@@ -1514,7 +1519,7 @@ pub(super) fn open_codex_session(
                                 }
                                 _ => {}
                             }
-                            map_codex_notification(
+                            sub_agents.notification(
                                 notif,
                                 &worker_codex_tid,
                                 "",
