@@ -148,8 +148,18 @@ impl DesktopRemoteAccessController {
     /// Start the initial HTTP/WS listener based on persisted settings.
     pub fn start_initial(&self) -> Result<SocketAddr, String> {
         let _rebind = lock_unpoisoned(&self.rebind_lock);
-        self.rebind_locked(false)
-            .map_err(|err| format!("desktop remote access start failed: {err}"))
+        let addr = self
+            .rebind_locked(false)
+            .map_err(|err| format!("desktop remote access start failed: {err}"))?;
+        self.warm_up_for_remote_clients();
+        Ok(addr)
+    }
+
+    /// Read the recent checkouts before the first remote client asks for them.
+    fn warm_up_for_remote_clients(&self) {
+        if lock_unpoisoned(&self.state).remote_enabled {
+            self.deps.durable.prewarm_git_read();
+        }
     }
 
     /// Apply desktop initialization metadata (`channel`, `devServerUrl`, `appVersion`).
@@ -356,6 +366,7 @@ impl DesktopRemoteAccessController {
             guard.tailscale_last_error = None;
         }
         self.rebind_locked(!enabled)?;
+        self.warm_up_for_remote_clients();
         let info = self.pairing_info_json()?;
         self.publish_pairing_changed(&info);
         Ok(info)

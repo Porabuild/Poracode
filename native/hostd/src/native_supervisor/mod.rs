@@ -537,6 +537,13 @@ impl NativeSupervisor {
                     .handle_git_project_snapshot(payload, forges),
             );
         }
+        if method == "gitReconcileTrackingRef" {
+            let forges = Some(self.forges.as_ref());
+            return Some(
+                self.git_workspace
+                    .handle_git_reconcile_tracking_ref(payload, forges),
+            );
+        }
         if self.git_workspace.handles_method(method) {
             return Some(self.git_workspace.dispatch(method, payload));
         }

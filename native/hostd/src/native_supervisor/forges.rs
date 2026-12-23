@@ -26,6 +26,7 @@ mod accounts;
 mod actions;
 mod attachments;
 mod azure;
+mod branch_head;
 mod candidates;
 mod capabilities;
 mod credentials;
@@ -56,6 +57,7 @@ mod workflow_yaml;
 
 use accounts::*;
 pub(super) use azure::merge_readiness;
+pub(super) use branch_head::BranchHead;
 pub use capabilities::ForgeKind;
 use gh::*;
 use logins::HostLogin;

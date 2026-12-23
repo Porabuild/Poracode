@@ -12,6 +12,8 @@ pub(super) struct Project<'a> {
     pub(super) host: &'a str,
     pub(super) id: &'a str,
     pub(super) location: Value,
+    /// The read model's clock at the start of this read.
+    pub(super) now: u64,
 }
 
 impl DurableServices {
@@ -35,10 +37,15 @@ impl DurableServices {
             host: self.git_host_id(),
             id: project_id,
             location: row["location"].clone(),
+            now,
         };
         let fetch_failed = work
             .fetch_older_than
             .and_then(|age| project.fetch(age, now));
+        // The project's own checkout lists its worktrees as part of its read.
+        if work.targets.keys().any(Option::is_some) && !work.targets.contains_key(&None) {
+            project.refresh_worktrees();
+        }
         let mut failed = Vec::new();
         for (path, target) in &work.targets {
             if self.shutdown.is_triggered() {
@@ -88,14 +95,14 @@ impl Project<'_> {
         git_key("target", &[self.host, self.id, path.unwrap_or_default()])
     }
 
-    fn worktree_location(&self, path: &str) -> Value {
+    pub(super) fn worktree_location(&self, path: &str) -> Value {
         thread_location(
             &json!({ "location": self.location }),
             &json!({ "worktreePath": path }),
         )
     }
 
-    fn has_worktree(&self, path: &str) -> bool {
+    pub(super) fn has_worktree(&self, path: &str) -> bool {
         self.svc
             .db
             .worktree_group_threads(self.id, path)
@@ -137,6 +144,52 @@ impl Project<'_> {
         }
     }
 
+    /// A client that watches only worktrees still needs the current list, and
+    /// the saved threads need to follow a worktree that moved.
+    fn refresh_worktrees(&self) {
+        let result = self.call(
+            "gitListWorktrees",
+            json!({ "projectLocation": self.location }),
+        );
+        let worktrees = match result {
+            Ok(mut result) => result["worktrees"].take(),
+            Err(error) => {
+                eprintln!("poracode-hostd: git worktree list failed: {error}");
+                return;
+            }
+        };
+        if !worktrees.is_array() {
+            return;
+        }
+        self.repair_worktree_links(&worktrees);
+        self.svc.events.update_git(|model| {
+            let key = self.project_key();
+            let mut entry = model.entry("projects", &key).cloned().unwrap_or(json!({}));
+            entry["ref"] = self.reference(None);
+            entry["worktrees"] = worktrees;
+            entry["refreshedAt"] = json!(format_iso_ms(now_ms()));
+            Some(json!({ "projects": { (key): entry } }))
+        });
+    }
+
+    /// Threads follow a worktree that was moved or renamed outside the app.
+    fn repair_worktree_links(&self, worktrees: &Value) {
+        let input = json!({ "projectId": self.id, "location": self.location,
+            "worktrees": worktrees });
+        match self.svc.db.execute_op("reconcile_worktree_links", &input) {
+            Ok(Value::Array(ids)) if !ids.is_empty() => {
+                self.svc
+                    .events
+                    .publish(json!({ "type": "remote-threads-changed", "threadIds": ids }));
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!(
+                "poracode-hostd: could not repair worktree links: {}",
+                error.message
+            ),
+        }
+    }
+
     fn refresh_root(&self) -> Result<(), String> {
         let read = self.svc.events.begin_git_read();
         let result = self.call(
@@ -144,6 +197,9 @@ impl Project<'_> {
             json!({ "projectLocation": self.location, "includeGhCheck": true }),
         )?;
         let status = &result["status"];
+        if result["worktrees"].is_array() {
+            self.repair_worktree_links(&result["worktrees"]);
+        }
         self.svc.events.update_git(|model| {
             let at = format_iso_ms(now_ms());
             let reference = self.reference(None);

@@ -88,7 +88,7 @@ impl Project<'_> {
         git_key("pr", &[self.host, self.id, &number.to_string()])
     }
 
-    fn branch_key(&self, branch: &str) -> String {
+    pub(super) fn branch_key(&self, branch: &str) -> String {
         git_key("pr-branch", &[self.host, self.id, branch])
     }
 
@@ -156,6 +156,7 @@ impl Project<'_> {
                 "targets": self.link_branch(model, branch, &json!(key)),
             }))
         });
+        self.reconcile_tracking_refs(&result["prs"], Some(branch));
         Ok(())
     }
 
@@ -207,6 +208,7 @@ impl Project<'_> {
                 "projectPullRequestLists": { (self.project_key()): list },
             }))
         });
+        self.reconcile_tracking_refs(&result["prs"], None);
         Ok(())
     }
 

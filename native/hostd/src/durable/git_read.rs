@@ -12,7 +12,9 @@ use crate::events::{BusMessage, V3LiveSink};
 use super::*;
 
 mod merges;
+mod prewarm;
 mod pulls;
+mod reconcile;
 mod refresh;
 mod summaries;
 #[cfg(test)]
@@ -73,6 +75,10 @@ struct State {
     /// The last failure reported for a project's fetch.
     fetch_errors: HashMap<String, String>,
     turns: TurnRefresh,
+    /// When each tracking-ref repair may be tried again.
+    reconciled: HashMap<String, u64>,
+    /// The startup warm-up has been queued.
+    prewarmed: bool,
     subscription: Option<String>,
     summaries_due: Option<u64>,
     /// The threads the summaries cover may have changed.
