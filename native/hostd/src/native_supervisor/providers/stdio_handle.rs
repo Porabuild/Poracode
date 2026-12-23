@@ -69,6 +69,7 @@ impl StdioSessionHandle {
                         "model",
                         "effort",
                         "reasoningEffort",
+                        "fast",
                         "approvalPolicy",
                         "mode",
                     ]

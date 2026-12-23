@@ -64,6 +64,14 @@ pub(super) fn tool_call_normalizer(provider_id: &str) -> Option<fn(&mut serde_js
     }
 }
 
+/// The model id for a fast toggle that is a model of its own.
+pub(super) fn fast_model(provider_id: &str) -> Option<fn(&str, Option<bool>) -> String> {
+    match provider_id {
+        "grok" => Some(super::grok_acp::fast_model),
+        _ => None,
+    }
+}
+
 /// Whether `/goal` prompts are the only record of the agent's goal.
 pub(super) fn goal_commands(provider_id: &str) -> bool {
     provider_id == "qoder"

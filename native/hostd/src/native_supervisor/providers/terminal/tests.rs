@@ -132,6 +132,17 @@ fn every_provider_honours_the_saved_model_and_effort() {
 }
 
 #[test]
+fn a_fast_toggle_that_is_a_sibling_model_launches_it() {
+    for (model, fast, expected) in [
+        ("model-x", true, "model-x-build-fast"),
+        ("model-x-build-fast", false, "model-x"),
+    ] {
+        let args = args("grok", json!({"model":model,"fast":fast}));
+        assert!(has(&args, &["-m", expected]), "{args:?}");
+    }
+}
+
+#[test]
 fn plan_mode_reaches_every_provider_that_takes_it_at_launch() {
     for (provider, expected) in [
         ("antigravity", &["--mode", "plan"][..]),

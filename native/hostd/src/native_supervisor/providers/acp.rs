@@ -678,7 +678,10 @@ pub(super) fn open_acp_session(
                 launch = launch.with_binary(cmd);
             }
             if let Some(model) = &config.model {
-                launch = launch.with_model(model);
+                let variant = acp_profiles::fast_model(&config.provider_id);
+                let fast = config.extra["config"]["fast"].as_bool();
+                launch =
+                    launch.with_model(&acp_selection::fast_variant(variant, model, fast, None));
             }
             if let Some(effort) = &config.reasoning_effort {
                 launch = launch.with_reasoning_effort(effort);
@@ -818,7 +821,11 @@ pub(super) fn open_acp_session(
     );
     activity.reader = manifest.and_then(|m| acp_profiles::update_reader(&m.id));
     activity.publish_controls(sink.as_ref(), acp_options.as_ref());
-    let initial_model = config.model.clone();
+    let fast_model = acp_profiles::fast_model(&config.provider_id);
+    let initial_fast = config.extra["config"]["fast"].as_bool();
+    let initial_model = config.model.as_deref().map(|model| {
+        acp_selection::fast_variant(fast_model, model, initial_fast, acp_options.as_ref())
+    });
     let initial_effort = config.reasoning_effort.clone();
     let launch_model = lane == RuntimeLane::GrokAcp
         || (lane == RuntimeLane::Acp
@@ -975,6 +982,15 @@ pub(super) fn open_acp_session(
                             .and_then(|value| value.get("model"))
                             .and_then(Value::as_str)
                             .or(initial_model.as_deref());
+                        let fast = turn_config
+                            .as_deref()
+                            .and_then(|value| value["fast"].as_bool())
+                            .or(initial_fast);
+                        let wired = model.map(|model| {
+                            let options = acp_options.as_ref();
+                            acp_selection::fast_variant(fast_model, model, fast, options)
+                        });
+                        let model = wired.as_deref();
                         let effort = turn_config
                             .as_deref()
                             .and_then(|value| {

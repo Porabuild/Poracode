@@ -121,6 +121,7 @@ mod devin_profile;
 mod fx_account;
 mod gemini_account;
 mod gemini_profile;
+mod grok_acp;
 mod grok_profile;
 mod kimi_account;
 mod line_diff;

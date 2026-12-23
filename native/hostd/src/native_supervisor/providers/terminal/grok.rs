@@ -1,3 +1,4 @@
+use super::super::grok_acp::fast_model;
 use super::session::{entries, is_uuid};
 use super::{
     Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider,
@@ -47,7 +48,9 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         TerminalSession::Resume(id) if never_stored(request, id) => launch.push(&["-s", id]),
         TerminalSession::Resume(id) => launch.push(&["-r", id]),
     }
-    launch.flag("-m", request.model());
+    let fast = request.config["fast"].as_bool();
+    let model = request.model().map(|model| fast_model(model, fast));
+    launch.flag("-m", model.as_deref());
     launch.flag("--reasoning-effort", request.effort());
     // Plan mode has no launch flag; approval is the only posture Grok honours.
     if matches!(

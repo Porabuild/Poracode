@@ -12,6 +12,7 @@ const update = (update) =>
 process.stdout.write('Agent is starting\n');
 let prompts = 0;
 let held;
+let chosen = 'none';
 lines.on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') {
@@ -22,11 +23,14 @@ lines.on('line', (line) => {
     update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'init' }] });
     const modes = { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'plan' }] };
     send({ id, result: { sessionId: 's1', modes } });
+  } else if (method === 'session/set_model') {
+    chosen = params.modelId;
+    send({ id, result: {} });
   } else if (method === 'session/cancel') {
     send({ id: held, error: { code: -32603, message: 'Request was aborted.' } });
   } else if (method === 'session/prompt') {
     if (params.prompt[0].text === 'hold') return void (held = id);
-    const answer = { type: 'text', text: 'answer' };
+    const answer = { type: 'text', text: params.prompt[0].text === 'model' ? chosen : 'answer' };
     update({ sessionUpdate: 'agent_message_chunk', content: answer });
     send({ id, result: { stopReason: 'end_turn' } });
     if (++prompts > 1) return process.stdout.end(() => process.exit(0));
@@ -83,7 +87,13 @@ fn of_type<'a>(seen: &'a Seen, kind: &'a str) -> impl Iterator<Item = &'a Value>
 }
 
 /// A session on the scripted agent, with the thread in agent mode.
-fn open(resume: Option<&str>) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::TempDir) {
+fn open(resume: Option<&str>) -> Opened {
+    open_on(RuntimeLane::Acp, "qwen", resume)
+}
+
+type Opened = (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::TempDir);
+
+fn open_on(lane: RuntimeLane, provider: &str, resume: Option<&str>) -> Opened {
     let dir = tempfile::tempdir().expect("fixture");
     let script = dir.path().join("agent.js");
     std::fs::write(&script, AGENT).expect("agent script");
@@ -92,20 +102,20 @@ fn open(resume: Option<&str>) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tem
             .expect("direct execd"),
     );
     let mut config =
-        ProviderSessionConfig::new("qwen", "thread", dir.path().to_string_lossy().as_ref())
+        ProviderSessionConfig::new(provider, "thread", dir.path().to_string_lossy().as_ref())
             .with_command_override("node")
             .with_args_override(vec![script.to_string_lossy().into_owned()]);
     config.resume_session_id = resume.map(str::to_owned);
     let manifests = default_class1_acp_manifests();
-    let manifest = manifests.iter().find(|m| m.id == "qwen").expect("manifest");
+    let manifest = manifests.iter().find(|m| m.id == provider);
     let sink = Arc::new(Sink::default());
     lock_unpoisoned(&sink.0)
         .config
         .insert("mode".to_owned(), json!("agent"));
     let session = open_acp_session(
         &execd,
-        RuntimeLane::Acp,
-        Some(manifest),
+        lane,
+        manifest,
         &config,
         Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
     )
@@ -220,4 +230,25 @@ fn a_prompt_the_agent_aborts_after_stop_is_cancelled() {
     let seen = lock_unpoisoned(&sink.0);
     assert_eq!(of_type(&seen, "error").count(), 0, "{:?}", seen.events);
     assert!(of_type(&seen, "turn.completed").all(|event| event["state"] == "cancelled"));
+}
+
+#[test]
+fn the_fast_toggle_requests_the_fast_sibling_model() {
+    let (session, sink, _dir) = open_on(RuntimeLane::GrokAcp, "grok", None);
+    session
+        .start_turn(
+            "one",
+            "model",
+            Some(&json!({"model":"grok-4", "fast":true})),
+        )
+        .expect("enqueue");
+    sink.wait("turn end", |seen| {
+        of_type(seen, "turn.completed").next().is_some()
+    });
+    let seen = lock_unpoisoned(&sink.0);
+    assert!(
+        of_type(&seen, "content.delta").any(|event| event["delta"] == "grok-4-build-fast"),
+        "{:?}",
+        seen.events
+    );
 }
