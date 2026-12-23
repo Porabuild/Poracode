@@ -248,6 +248,15 @@ impl ServiceState {
     }
 }
 
+/// A saved project script a shell is started to run.
+#[derive(Clone, Copy)]
+pub(crate) enum ProjectScript<'a> {
+    /// A failure stays on screen for the user to act on.
+    Setup(&'a str),
+    /// Ends either way; the caller waits for it.
+    Cleanup(&'a str),
+}
+
 struct ShellStartGuard<'a>(&'a Mutex<ServiceState>, String, &'a Condvar);
 
 impl Drop for ShellStartGuard<'_> {
@@ -623,7 +632,7 @@ impl TerminalAndCoreService {
             "projectLocation": location,
             "windowsShellRuntime": "powershell",
         });
-        self.start_shell(&request, Some(script))?;
+        self.start_shell(&request, Some(ProjectScript::Cleanup(script)))?;
         let deadline = Instant::now() + SCRIPT_TIMEOUT;
         while lock_unpoisoned(&self.state)
             .sessions
@@ -644,7 +653,7 @@ impl TerminalAndCoreService {
     pub(crate) fn start_shell(
         &self,
         payload: &Value,
-        setup_script: Option<&str>,
+        script: Option<ProjectScript<'_>>,
     ) -> Result<(), String> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err("Terminal service is shutting down.".to_owned());
@@ -714,8 +723,10 @@ impl TerminalAndCoreService {
         );
         // Only a saved host project script may supply this argument. Never
         // derive it from a remote startShell payload or write into a later PTY.
-        if let Some(script) = setup_script {
-            let lines: Vec<_> = script
+        if let Some(script) = script {
+            let (ProjectScript::Setup(text) | ProjectScript::Cleanup(text)) = script;
+            let stays = matches!(script, ProjectScript::Setup(_));
+            let lines: Vec<_> = text
                 .lines()
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && !s.starts_with('#'))
@@ -723,6 +734,16 @@ impl TerminalAndCoreService {
             if lines.is_empty() {
                 return Ok(());
             }
+            // Version managers are set up by the interactive shell's startup
+            // files. A setup that fails leaves that shell to the user.
+            let run = |shell: &str| {
+                let chain = lines.join(" && ");
+                if stays {
+                    format!("{chain} && exit; exec {shell} -i -l")
+                } else {
+                    chain
+                }
+            };
             match &location {
                 ProjectLocation::Windows { .. } => {
                     if command.to_ascii_lowercase().ends_with("cmd.exe") {
@@ -731,18 +752,27 @@ impl TerminalAndCoreService {
                     let chain = lines.iter().rev().fold("exit 0".to_owned(), |tail, line| {
                         format!("{line}; if ($?) {{ {tail} }}")
                     });
-                    args.extend(["-Command".to_owned(), format!("{chain}; exit 1")]);
+                    if stays {
+                        args.extend(["-NoExit".to_owned(), "-Command".to_owned(), chain]);
+                    } else {
+                        args.extend(["-Command".to_owned(), format!("{chain}; exit 1")]);
+                    }
                 }
                 ProjectLocation::Wsl { .. } => {
+                    // The distribution user's own shell, which `--exec` skips.
                     args.extend([
                         "--exec".into(),
-                        "/bin/bash".into(),
-                        "-lc".into(),
-                        lines.join(" && "),
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        r#"SHELL="${SHELL:-/bin/bash}"; export SHELL; exec "$SHELL" -i -l -c "$1""#
+                            .into(),
+                        "sh".into(),
+                        run(r#""$SHELL""#),
                     ]);
                 }
                 ProjectLocation::Posix { .. } => {
-                    args.extend(["-c".into(), lines.join(" && ")]);
+                    let shell = format!("'{}'", command.replace('\'', r"'\''"));
+                    args = vec!["-i".into(), "-l".into(), "-c".into(), run(&shell)];
                 }
             }
         }

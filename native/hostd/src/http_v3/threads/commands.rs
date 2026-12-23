@@ -56,7 +56,9 @@ pub(crate) fn start_worktree_setup(
                 "shellId":format!("shell:worktree-setup:{hash:08x}"),"projectLocation":worktree,
                 "worktreePath":registered,"windowsShellRuntime":"powershell"
             }),
-            Some(script),
+            Some(crate::native_supervisor::terminal::ProjectScript::Setup(
+                script,
+            )),
         )
         .map(|_| ())
 }
@@ -152,6 +154,12 @@ pub(crate) fn prepare_worktree(
         start_worktree_setup(native, &project, registered, script)
             .map_err(|msg| V3Response::error(502, "worktree_setup_failed", &msg))?;
     }
+    // A desktop owning this host shows the setup terminal.
+    let _ = ctx.call_native_request(
+        "dispatch-thread-command",
+        json!({"kind":"prepare-worktree", "threadId":body["threadId"], "projectId":project_id,
+            "worktreePath":registered}),
+    );
     Ok(())
 }
 
@@ -645,7 +653,8 @@ pub(super) fn handle_thread_command(
                     V3Response::error(error.status, &error.code, &error.message)
                 }
                 Ok((true, project_id)) if body["isNewWorktree"] == true => {
-                    let request = json!({ "projectId": project_id, "worktreePath": path });
+                    let request = json!({ "threadId": thread_id, "projectId": project_id,
+                        "worktreePath": path });
                     match prepare_worktree(ctx, &request) {
                         Ok(()) => V3Response::json(200, json!({ "ok": true })),
                         Err(response) => response,

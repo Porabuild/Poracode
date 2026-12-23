@@ -619,3 +619,49 @@ fn a_project_script_runs_in_the_worktree_and_leaves_no_shell() {
     assert!(temp.path().join("cleaned").is_dir());
     assert!(lock_unpoisoned(&service.state).sessions.is_empty());
 }
+
+#[test]
+fn only_a_failed_setup_script_leaves_its_shell_open() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (service, _) = make_service(temp.path());
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    let start = |shell_id: &str, script: &str| {
+        let request = json!({
+            "shellId": shell_id,
+            "projectLocation": { "kind": kind, "path": temp.path().to_string_lossy() },
+            "windowsShellRuntime": "powershell",
+        });
+        service
+            .start_shell(&request, Some(ProjectScript::Setup(script)))
+            .expect("setup shell");
+    };
+    let running = |shell_id: &str| {
+        lock_unpoisoned(&service.state)
+            .sessions
+            .contains_key(shell_id)
+    };
+    let wait_until = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    start("shell:good", "mkdir good\n");
+    wait_until(&|| temp.path().join("good").is_dir() && !running("shell:good"));
+
+    start("shell:bad", "git --no-such-flag\n");
+    let reported = || {
+        let state = lock_unpoisoned(&service.state);
+        state.sessions.get("shell:bad").is_some_and(|session| {
+            let output = lock_unpoisoned(session).scrollback.materialize();
+            output.contains("no-such-flag")
+        })
+    };
+    wait_until(&reported);
+    // Long enough for a shell that was going to exit to have done so.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(running("shell:bad"));
+    service.close_shell("shell:bad").expect("closed");
+}
