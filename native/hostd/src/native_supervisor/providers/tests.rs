@@ -2249,6 +2249,7 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
 }
 
 mod codex_app_server;
+mod acp_config_options;
 mod acp_files;
 mod acp_questions;
 mod acp_tool_calls;

@@ -2241,6 +2241,39 @@ fn generation_fencing_drops_stale_callbacks_after_replacement() {
 }
 
 #[test]
+fn a_session_publishes_its_controls_and_a_replacement_retires_them() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    let start = gui_start_payload("t-controls", "mock-acp", "");
+    h.service
+        .dispatch("startThread", &start)
+        .expect("start gen 1");
+    let states = |h: &Harness| -> Vec<Value> {
+        h.drain_events()
+            .into_iter()
+            .filter(|event| event["type"] == "thread-state")
+            .map(|event| event["sessionConfigOptions"].clone())
+            .collect()
+    };
+    assert!(states(&h).iter().all(Value::is_null));
+
+    let inventory = json!([{"type":"boolean", "id":"web", "currentValue":true}]);
+    let first = h.backend.handle_at(0);
+    first.sink.on_session_config_options(inventory.clone());
+    first.sink.on_session_config_options(inventory.clone());
+    assert_eq!(states(&h), [inventory.clone()]);
+
+    h.service
+        .dispatch("startThread", &start)
+        .expect("start gen 2");
+    let replaced = h.drain_events();
+    assert!(replaced.iter().any(|event| {
+        event["type"] == "thread-state" && event.get("sessionConfigOptions") == Some(&Value::Null)
+    }));
+    first.sink.on_session_config_options(inventory);
+    assert!(states(&h).is_empty());
+}
+
+#[test]
 fn reconnect_reads_live_background_tasks_and_follow_up_queue() {
     let h = Harness::new(vec![fake_manifest("mock-acp")]);
     h.service

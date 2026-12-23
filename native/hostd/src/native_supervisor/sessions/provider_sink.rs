@@ -244,6 +244,27 @@ impl ProviderEventSink for SessionProviderSink {
         inner.publish_thread_state(&state_event);
     }
 
+    fn on_session_config_options(&self, options: Value) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let state_event = {
+            let mut guard = lock_unpoisoned(&inner.state);
+            let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
+                return;
+            };
+            if session.generation != self.generation
+                || session.persistence_failed
+                || session.session_config_options.as_ref() == Some(&options)
+            {
+                return;
+            }
+            session.session_config_options = Some(options);
+            session.thread_state_event(false)
+        };
+        inner.publish_thread_state(&state_event);
+    }
+
     fn on_status_change(&self, status: ThreadStatus, attention: ThreadAttention) {
         let Some(inner) = self.inner.upgrade() else {
             return;

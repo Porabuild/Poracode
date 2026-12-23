@@ -772,6 +772,13 @@ pub(super) fn open_acp_session(
         return Err(error);
     }
     sink.on_session_ref(&acp_session_id);
+    let fast_binding = acp_profiles::fast_binding(manifest.map_or(&config.provider_id, |m| &m.id));
+    let publish_controls = move |sink: &dyn ProviderEventSink, options: Option<&Value>| {
+        if let Some(inventory) = acp_config_options::inventory(options, fast_binding) {
+            sink.on_session_config_options(inventory);
+        }
+    };
+    publish_controls(sink.as_ref(), opened.config_options.as_ref());
     let deepseek_approval = config.approval_mode.clone();
     let mode_profile = manifest.map_or(acp_modes::STANDARD, |m| acp_profiles::modes(&m.id));
     let mut session_modes =
@@ -966,6 +973,7 @@ pub(super) fn open_acp_session(
                                         }),
                                     )
                                 };
+                            publish_controls(worker_sink.as_ref(), acp_options.as_ref());
                             if let Err(error) = selection_result {
                                 // The model may already have changed before the effort failed.
                                 selected_model = None;
@@ -1010,6 +1018,13 @@ pub(super) fn open_acp_session(
                                 && let Some(mode) = update.payload["currentModeId"].as_str()
                             {
                                 session_modes.current = Some(mode.to_owned());
+                            }
+                            if update.kind
+                                == SessionUpdateKind::Other("config_option_update".to_owned())
+                                && update.payload["configOptions"].is_array()
+                            {
+                                acp_options = Some(update.payload["configOptions"].clone());
+                                publish_controls(worker_sink.as_ref(), acp_options.as_ref());
                             }
                             map_acp_session_update(
                                 update,

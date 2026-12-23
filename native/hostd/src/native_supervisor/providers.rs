@@ -87,6 +87,7 @@ use codex_voice_transcript::CodexVoiceTranscript;
 
 pub(crate) mod account_support;
 mod acp;
+mod acp_config_options;
 mod acp_content;
 mod acp_paths;
 mod acp_questions;
@@ -480,6 +481,9 @@ pub trait ProviderEventSink: Send + Sync {
 
     /// Notify host session registry when a resumable provider session id is observed.
     fn on_session_ref(&self, _session_ref: &str) {}
+
+    /// The session controls the live agent advertises.
+    fn on_session_config_options(&self, _options: Value) {}
 
     /// Notify host session registry of an explicit status/attention change.
     fn on_status_change(&self, _status: ThreadStatus, _attention: ThreadAttention) {}

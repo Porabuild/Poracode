@@ -1,5 +1,6 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
+use super::acp_config_options::FastBinding;
 use super::acp_modes::{ModeProfile, STANDARD};
 use super::acp_steering::SteeringProfile;
 use super::mcp_delivery::McpAssumption;
@@ -27,6 +28,24 @@ pub(super) fn modes(manifest_id: &str) -> ModeProfile {
         "fx" => super::fx_acp::MODES,
         "kimi" => super::kimi_acp::MODES,
         _ => STANDARD,
+    }
+}
+
+/// The native select behind the fast toggle, for agents that do not advertise
+/// it as a `true`/`false` pair.
+pub(super) fn fast_binding(provider_id: &str) -> Option<FastBinding> {
+    match provider_id {
+        "devin" => Some(FastBinding {
+            config_id: "speed",
+            disabled: "standard",
+            enabled: "fast",
+        }),
+        "fx" => Some(FastBinding {
+            config_id: "fast",
+            disabled: "false",
+            enabled: "true",
+        }),
+        _ => None,
     }
 }
 
