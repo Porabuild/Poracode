@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   forgeAccountRefSchema,
+  forgeGetRepositoryResultSchema,
   forgeMergePrAtHeadPayloadSchema,
+  forgeReviewCapabilitiesSchema,
+  ghGetWorkflowRunResultSchema,
+  ghListPullRequestsResultSchema,
   ghMergePrPayloadSchema,
   prDataSchema,
 } from "@/shared/contracts";
+import hostReplies from "@/shared/fixtures/forge-host-replies.json";
 import { forgeProcedures } from "@/shared/ipc/procedures/forge";
 import { githubProcedures } from "@/shared/ipc/procedures/github";
 import { REMOTE_PROCEDURE_SPECS } from "@/shared/remote/procedures";
@@ -60,5 +65,23 @@ describe("additive review contract compatibility", () => {
     expect(result.error?.issues.map((issue) => ({ code: issue.code, path: issue.path }))).toEqual([
       { code: "custom", path: ["host"] },
     ]);
+  });
+});
+
+// The host's own tests produce this file, so these are the replies it sends.
+describe("forge host replies", () => {
+  it("are accepted as sent", () => {
+    expect(forgeGetRepositoryResultSchema.parse(hostReplies.repository)).toEqual(
+      hostReplies.repository,
+    );
+    expect(ghListPullRequestsResultSchema.parse(hostReplies.pullRequests)).toEqual(
+      hostReplies.pullRequests,
+    );
+    expect(ghGetWorkflowRunResultSchema.parse(hostReplies.workflowRun)).toEqual(
+      hostReplies.workflowRun,
+    );
+    for (const capabilities of Object.values(hostReplies.capabilities)) {
+      expect(forgeReviewCapabilitiesSchema.parse(capabilities)).toEqual(capabilities);
+    }
   });
 });

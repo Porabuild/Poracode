@@ -1352,3 +1352,6 @@ fn restack_rejects_cross_repository_pr() {
         .unwrap_err();
     assert!(err.contains("fork"), "{err}");
 }
+
+/// Replies as clients receive them, checked against the wire schemas.
+mod wire;

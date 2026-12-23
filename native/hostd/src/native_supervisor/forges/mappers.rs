@@ -76,23 +76,11 @@ pub(super) fn map_gh_pr_summary(
             })
         })
     });
-    let labels: Option<Vec<Value>> = raw["labels"].as_array().map(|arr| {
-        arr.iter()
-            .filter_map(|l| {
-                l["name"]
-                    .as_str()
-                    .map(|name| json!({ "name": name, "color": l["color"].as_str() }))
-            })
-            .collect()
-    });
     let mut obj = Map::new();
     obj.insert("pr".into(), pr);
     obj.insert("headBranch".into(), json!(head_branch));
-    if let Some(login) = raw["author"]["login"].as_str() {
-        obj.insert(
-            "author".into(),
-            json!({ "login": login, "avatarUrl": raw["author"]["avatarUrl"].as_str() }),
-        );
+    if let Some(author) = map_author(&raw["author"]) {
+        obj.insert("author".into(), author);
     }
     obj.insert(
         "additions".into(),
@@ -104,8 +92,11 @@ pub(super) fn map_gh_pr_summary(
     );
     obj.insert("repository".into(), json!(repo.repository));
     obj.insert("reviewRequested".into(), json!(review_requested));
-    if let Some(lbls) = labels {
-        obj.insert("labels".into(), Value::Array(lbls));
+    if raw["labels"].is_array() {
+        obj.insert(
+            "labels".into(),
+            Value::Array(map_list(&raw["labels"], map_label)),
+        );
     }
     Value::Object(obj)
 }
@@ -366,42 +357,60 @@ pub(super) fn map_gh_pr_check(raw: &Value) -> Value {
     Value::Object(obj)
 }
 
+fn map_workflow_step(raw: &Value) -> Value {
+    object_of([
+        ("number", Some(json!(raw["number"].as_i64().unwrap_or(0)))),
+        (
+            "name",
+            Some(json!(raw["name"].as_str().unwrap_or_default())),
+        ),
+        (
+            "status",
+            Some(json!(raw["status"].as_str().unwrap_or_default())),
+        ),
+        (
+            "conclusion",
+            Some(json!(raw["conclusion"].as_str().unwrap_or_default())),
+        ),
+        ("startedAt", text(raw, "startedAt").map(Value::from)),
+        ("completedAt", text(raw, "completedAt").map(Value::from)),
+    ])
+}
+
+fn map_workflow_job(raw: &Value) -> Value {
+    let id = raw["databaseId"]
+        .as_i64()
+        .or_else(|| raw["id"].as_i64())
+        .unwrap_or(0);
+    let steps: Vec<Value> = raw["steps"]
+        .as_array()
+        .map(|steps| steps.iter().map(map_workflow_step).collect())
+        .unwrap_or_default();
+    object_of([
+        ("id", Some(json!(id))),
+        (
+            "name",
+            Some(json!(raw["name"].as_str().unwrap_or_default())),
+        ),
+        (
+            "status",
+            Some(json!(raw["status"].as_str().unwrap_or_default())),
+        ),
+        (
+            "conclusion",
+            Some(json!(raw["conclusion"].as_str().unwrap_or_default())),
+        ),
+        ("startedAt", text(raw, "startedAt").map(Value::from)),
+        ("completedAt", text(raw, "completedAt").map(Value::from)),
+        ("url", text(raw, "url").map(Value::from)),
+        ("steps", Some(Value::Array(steps))),
+    ])
+}
+
 pub(super) fn map_gh_workflow_run(raw: &Value) -> Value {
     let jobs: Vec<Value> = raw["jobs"]
         .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|j| {
-                    let steps: Vec<Value> = j["steps"]
-                        .as_array()
-                        .map(|st| {
-                            st.iter()
-                                .map(|s| {
-                                    json!({
-                                        "number": s["number"].as_i64().unwrap_or(0),
-                                        "name": s["name"].as_str().unwrap_or_default(),
-                                        "status": s["status"].as_str().unwrap_or_default(),
-                                        "conclusion": s["conclusion"].as_str().unwrap_or_default(),
-                                        "startedAt": s["startedAt"].as_str(),
-                                        "completedAt": s["completedAt"].as_str(),
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    json!({
-                        "id": j["databaseId"].as_i64().or_else(|| j["id"].as_i64()).unwrap_or(0),
-                        "name": j["name"].as_str().unwrap_or_default(),
-                        "status": j["status"].as_str().unwrap_or_default(),
-                        "conclusion": j["conclusion"].as_str().unwrap_or_default(),
-                        "startedAt": j["startedAt"].as_str(),
-                        "completedAt": j["completedAt"].as_str(),
-                        "url": j["url"].as_str(),
-                        "steps": steps,
-                    })
-                })
-                .collect()
-        })
+        .map(|jobs| jobs.iter().map(map_workflow_job).collect())
         .unwrap_or_default();
     json!({
         "id": raw["databaseId"].as_i64().unwrap_or(0),

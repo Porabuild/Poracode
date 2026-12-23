@@ -561,17 +561,21 @@ impl ForgeService {
             payload.as_bytes(),
         )?;
         let c: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({}));
-        Ok(json!({
+        let mut author = json!({ "login": c["user"]["login"].as_str().unwrap_or("viewer") });
+        if let Some(avatar) = c["user"]["avatar_url"].as_str() {
+            author["avatarUrl"] = json!(avatar);
+        }
+        let mut comment = json!({
             // The node id is what threads, edits and reactions use.
             "id": c["node_id"].as_str().unwrap_or_default(),
-            "author": {
-                "login": c["user"]["login"].as_str().unwrap_or("viewer"),
-                "avatarUrl": c["user"]["avatar_url"].as_str(),
-            },
+            "author": author,
             "body": c["body"].as_str().unwrap_or(body),
             "createdAt": c["created_at"].as_str().unwrap_or(&iso_now()),
-            "url": c["html_url"].as_str(),
-        }))
+        });
+        if let Some(url) = c["html_url"].as_str() {
+            comment["url"] = json!(url);
+        }
+        Ok(comment)
     }
 
     pub(super) fn submit_pr_review(&self, params: &Value) -> Result<Value, String> {
