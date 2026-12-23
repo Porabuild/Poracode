@@ -42,8 +42,8 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
 
 /// Transcripts live in `sessions/<cwd slug>/*.jsonl`.
 fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
-    let root = match scope.var("PI_CODING_AGENT_SESSION_DIR") {
-        Some(sessions) => Some(sessions.into()),
+    let root = match scope.path_var("PI_CODING_AGENT_SESSION_DIR") {
+        Some(sessions) => Some(sessions),
         None => scope
             .dir("PI_CODING_AGENT_DIR", ".pi/agent")
             .map(|agent| agent.join("sessions")),

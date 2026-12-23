@@ -68,6 +68,9 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
 
 /// fx lists the project's sessions itself.
 fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
+    if scope.wsl {
+        return Err("fx sessions inside WSL cannot be listed yet".to_owned());
+    }
     let command = resolve_binary(&scope.command).unwrap_or_else(|| PathBuf::from(&scope.command));
     let output = binary::run_command_with_timeout(
         &command,

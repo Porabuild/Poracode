@@ -8,8 +8,8 @@ use poracode_supervisor::ThreadStatus;
 use tempfile::TempDir;
 
 use super::{
-    HookCommand, SessionIds, SessionScope, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalSession, is_session_id, terminal_provider,
+    Distro, HookCommand, SessionIds, SessionScope, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalSession, is_session_id, terminal_provider,
 };
 
 fn scope_at(home: &Path) -> SessionScope {
@@ -21,6 +21,7 @@ fn scope_at(home: &Path) -> SessionScope {
             .map(|key| (key.to_owned(), home.clone()))
             .into(),
         wsl: false,
+        distro: None,
     }
 }
 
@@ -84,6 +85,7 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
             command: String::new(),
             env: Default::default(),
             wsl: false,
+            distro: None,
         },
     })
 }
@@ -809,6 +811,7 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
             command: String::new(),
             env: BTreeMap::new(),
             wsl: false,
+            distro: None,
         };
         let argv = terminal_provider("claude").expect("claude").argv;
         argv(&TerminalLaunchRequest {
@@ -944,4 +947,38 @@ fn typed_prompts_keep_their_lines_and_wait_for_the_composer() {
     let setup = composer("devin").setup.expect("devin setup");
     assert_eq!(setup(&json!({"mode":"plan"})), Some("/plan"));
     assert_eq!(setup(&json!({})), None);
+}
+
+#[test]
+fn a_session_stored_inside_a_distribution_is_claimed_by_its_linux_project() {
+    let root = tempfile::tempdir().expect("distribution root");
+    let sessions = root.path().join("home/me/.codex/sessions/2026/01/02");
+    std::fs::create_dir_all(&sessions).expect("sessions");
+    let id = "019a0000-0000-7000-8000-000000000001";
+    let meta = json!({"type":"session_meta", "payload":{"id":id, "originator":"codex-tui",
+        "source":"cli", "cwd":"/home/me/app"}});
+    std::fs::write(
+        sessions.join(format!("rollout-2026-01-02T00-00-00-{id}.jsonl")),
+        format!("{meta}\n"),
+    )
+    .expect("rollout");
+    let scope = SessionScope {
+        cwd: "/home/me/app".to_owned(),
+        command: String::new(),
+        env: Default::default(),
+        wsl: true,
+        distro: Some(Distro {
+            root: root.path().to_owned(),
+            home: "/home/me".to_owned(),
+        }),
+    };
+    let SessionIds::Stored(store) = &terminal_provider("codex").expect("codex").session_ids else {
+        panic!("codex stores its sessions");
+    };
+    let claimed: Vec<_> = (store.list)(&scope)
+        .expect("listed")
+        .iter()
+        .filter_map(|session| (store.claim)(&scope, session))
+        .collect();
+    assert_eq!(claimed, [id]);
 }

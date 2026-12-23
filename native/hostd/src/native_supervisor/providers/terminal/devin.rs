@@ -70,7 +70,7 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
 }
 
 fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
-    let data = if cfg!(windows) {
+    let data = if cfg!(windows) && !scope.wsl {
         scope.dir("APPDATA", "AppData/Roaming")
     } else {
         scope.dir("XDG_DATA_HOME", ".local/share")

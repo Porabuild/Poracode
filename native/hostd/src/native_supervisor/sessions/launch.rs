@@ -1,7 +1,8 @@
 //! Starting and restoring thread sessions.
 
 use super::super::providers::{
-    Composer, SessionIds, SessionScope, TerminalLaunchRequest, TerminalPreparation, TerminalSession,
+    Composer, Distro, SessionIds, SessionScope, TerminalLaunchRequest, TerminalPreparation,
+    TerminalSession,
 };
 use super::instance_launch::{InstanceLaunch, InstanceRequest, apply_instance};
 use super::*;
@@ -1081,11 +1082,21 @@ impl ThreadSessionService {
         {
             return Err("The saved session id is not valid.".into());
         }
+        let stored_ids = matches!(
+            terminal.map(|terminal| &terminal.session_ids),
+            Some(SessionIds::Stored(_))
+        );
         let mut scope = SessionScope {
-            cwd: cwd.clone(),
+            cwd: wsl
+                .as_ref()
+                .map_or_else(|| cwd.clone(), |wsl| wsl.cwd.clone()),
             command: command.clone(),
             env: env.clone(),
             wsl: wsl_launch,
+            distro: wsl
+                .as_ref()
+                .filter(|_| stored_ids)
+                .and_then(|wsl| Distro::resolve(&wsl.distro)),
         };
         scope.env.extend(profile_env.clone());
         let mut prepared = terminal

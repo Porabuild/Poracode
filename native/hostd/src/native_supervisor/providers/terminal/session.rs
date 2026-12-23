@@ -1,6 +1,7 @@
 //! How a provider's CLI names conversations, and the helpers for finding the
 //! ones it names itself.
 
+use crate::native_supervisor::{mcp::resolve_wsl_home, wsl::location_unc_path};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -48,8 +49,31 @@ pub(crate) struct SessionScope {
     /// The CLI being launched.
     pub(crate) command: String,
     pub(crate) env: BTreeMap<String, String>,
-    /// The CLI's files are inside a WSL distribution, out of reach here.
+    /// The CLI runs inside a WSL distribution.
     pub(crate) wsl: bool,
+    /// That distribution's files, when they can be reached from here.
+    pub(crate) distro: Option<Distro>,
+}
+
+/// A WSL distribution's filesystem as the host opens it.
+pub(crate) struct Distro {
+    /// Its `/`.
+    pub(crate) root: PathBuf,
+    /// The user's home, as a path inside it.
+    pub(crate) home: String,
+}
+
+impl Distro {
+    pub(crate) fn resolve(name: &str) -> Option<Self> {
+        Some(Self {
+            root: location_unc_path(name, "/").into(),
+            home: resolve_wsl_home(name)?,
+        })
+    }
+
+    fn path(&self, inside: &str) -> PathBuf {
+        self.root.join(inside.trim_start_matches('/'))
+    }
 }
 
 impl SessionScope {
@@ -60,17 +84,26 @@ impl SessionScope {
             .filter(|value| !value.trim().is_empty())
     }
 
+    /// The directory `variable` names, as a path the host can open.
+    pub(crate) fn path_var(&self, variable: &str) -> Option<PathBuf> {
+        let path = self.var(variable)?;
+        Some(match &self.distro {
+            Some(distro) => distro.path(path),
+            None => PathBuf::from(path),
+        })
+    }
+
     pub(crate) fn home(&self) -> Option<PathBuf> {
-        self.var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .map(PathBuf::from)
+        match &self.distro {
+            Some(distro) => Some(distro.path(&distro.home)),
+            None => self.path_var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
+        }
     }
 
     /// The directory named by `variable`, else `fallback` under the home.
     pub(crate) fn dir(&self, variable: &str, fallback: &str) -> Option<PathBuf> {
-        match self.var(variable) {
-            Some(path) => Some(PathBuf::from(path)),
-            None => self.home().map(|home| home.join(fallback)),
-        }
+        self.path_var(variable)
+            .or_else(|| self.home().map(|home| home.join(fallback)))
     }
 
     pub(crate) fn is_cwd(&self, path: &str) -> bool {

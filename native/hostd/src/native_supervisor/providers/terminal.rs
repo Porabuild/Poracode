@@ -34,7 +34,9 @@ pub(crate) use companion::{
     PreparedTerminal, TerminalCompanion, TerminalPreparation, TerminalPrepareFn,
 };
 pub(crate) use composer::{Composer, LaunchPrompt, Paste};
-pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
+pub(crate) use session::{
+    Distro, SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession,
+};
 
 pub(crate) use status::{OscStatusFn, TerminalState, TerminalStatus};
 
