@@ -75,6 +75,11 @@ impl RemoteTrust {
         self.pending = false;
     }
 
+    /// Replace the trusted proxies with a comma-separated list.
+    pub(crate) fn set_proxy_list(&mut self, raw: &str) {
+        self.proxies = parse_proxies(raw);
+    }
+
     #[cfg(test)]
     pub(crate) fn set_proxies(&mut self, proxies: Vec<String>) {
         self.proxies = proxies;

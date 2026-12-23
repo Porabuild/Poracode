@@ -829,6 +829,11 @@ impl HttpServer {
         self.state.forwards.clone()
     }
 
+    /// Proxies whose forwarding headers name the visitor, comma separated.
+    pub fn trust_proxies(&self, list: &str) {
+        self.state.update_trust(|trust| trust.set_proxy_list(list));
+    }
+
     /// The relay serves this host's web app and forwards its visitors' `Origin`.
     pub fn trust_relay_origin(&self, public_url: &str) {
         self.state

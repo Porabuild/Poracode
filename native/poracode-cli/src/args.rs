@@ -121,6 +121,10 @@ pub struct ServeOptions {
     pub port: Option<u16>,
     /// Open the web app URL in the default browser once ready.
     pub open: bool,
+    /// Server configuration file; `None` reads the profile's own.
+    pub config: Option<PathBuf>,
+    /// Comma-separated proxy addresses whose forwarding headers name the visitor.
+    pub trusted_proxies: Option<String>,
     /// Optional profile namespace forwarded to `--profile-namespace`.
     pub profile_namespace: Option<String>,
     /// Optional host mode (`desktop`, `helper`, `cli`) forwarded to `--host-mode`.
@@ -241,7 +245,8 @@ Usage:
   {HELPER_NAME} service status [--root <dir> | --prefix <dir>] [--json]
   {HELPER_NAME} backup [--root <dir>] --out <dir> [--json] [--allow-live]
   {HELPER_NAME} doctor [--root <dir>] [--resources <dir>] [--json]
-  {HELPER_NAME} serve [--root <dir>] [--host <ip>] [--port <port>] [--framed-ipc] [-- <hostd args>]
+  {HELPER_NAME} serve [--root <dir>] [--open|--no-open] [--config <path>] [--host <ip>] [--port <port>]
+             [--trusted-proxies <list>] [--framed-ipc] [-- <hostd args>]
   {HELPER_NAME} relay [--host <ip>] [--port <port>] [-- <relay args>]
   {HELPER_NAME} pair [--root <dir>] [--json]
   {HELPER_NAME} stop [--root <dir>]
@@ -502,6 +507,7 @@ fn parse_doctor(mut parser: Parser) -> Result<Command, String> {
 
 fn parse_serve(mut parser: Parser) -> Result<Command, String> {
     let mut options = ServeOptions::default();
+    let mut open = None;
     while let Some(argument) = parser.next() {
         if argument == "--" {
             options.passthrough = parser.remaining();
@@ -514,7 +520,18 @@ fn parse_serve(mut parser: Parser) -> Result<Command, String> {
             }
             "--host" => options.host = Some(parser.value(inline, "--host")?),
             "--port" => options.port = Some(parse_port(parser.value(inline, "--port")?)?),
-            "--open" if inline.is_none() => options.open = true,
+            "--open" | "--no-open" if inline.is_none() => {
+                if open.replace(name == "--open").is_some() {
+                    return Err("pass --open or --no-open once".to_owned());
+                }
+                options.open = name == "--open";
+            }
+            "--config" => {
+                options.config = Some(PathBuf::from(parser.value(inline, "--config")?));
+            }
+            "--trusted-proxies" => {
+                options.trusted_proxies = Some(parser.value(inline, "--trusted-proxies")?);
+            }
             "--profile-namespace" => {
                 options.profile_namespace = Some(parser.value(inline, "--profile-namespace")?);
             }
@@ -1045,6 +1062,25 @@ mod tests {
                 ..ServeOptions::default()
             })
         );
+    }
+
+    #[test]
+    fn serve_takes_the_server_config_and_web_app_options() {
+        assert_eq!(
+            parse_ok(&[
+                "serve",
+                "--config=/etc/poracode.json",
+                "--trusted-proxies",
+                "10.0.0.1,10.1.0.0/16",
+                "--no-open",
+            ]),
+            Command::Serve(ServeOptions {
+                config: Some(PathBuf::from("/etc/poracode.json")),
+                trusted_proxies: Some("10.0.0.1,10.1.0.0/16".to_owned()),
+                ..ServeOptions::default()
+            })
+        );
+        parse_err(&["serve", "--open", "--no-open"]);
     }
 
     #[test]

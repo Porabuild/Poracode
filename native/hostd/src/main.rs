@@ -392,6 +392,7 @@ struct ServeOptions {
     relay_server_id: Option<String>,
     relay_secret: Option<String>,
     relay_origin_secret: Option<String>,
+    trusted_proxies: Option<String>,
     desktop_ipc: bool,
     desktop_fd3: bool,
     delegated_owner: bool,
@@ -464,6 +465,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         relay_server_id: None,
         relay_secret: None,
         relay_origin_secret: None,
+        trusted_proxies: None,
         desktop_ipc: false,
         desktop_fd3: false,
         delegated_owner: false,
@@ -590,6 +592,10 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     .parse()
                     .map_err(|_| format!("--port must be a port number, got {value}"))?;
                 options.port_explicit = true;
+            }
+            "--trusted-proxies" => {
+                options.trusted_proxies =
+                    Some(flag_value(args, &mut index, inline, "--trusted-proxies")?);
             }
             "--shutdown-drain-ms" => {
                 let value = flag_value(args, &mut index, inline, "--shutdown-drain-ms")?;
@@ -2851,6 +2857,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("failed to read bound address: {error}"));
         }
     };
+    if let Some(proxies) = &options.trusted_proxies {
+        server.trust_proxies(proxies);
+    }
     if options.server_banner {
         let _ = poracode_hostd::remote_profile::remember_port(&root, &options.host, addr.port());
     }

@@ -615,10 +615,40 @@ pub(crate) fn saved_serve_options(
     options: &crate::args::ServeOptions,
     root: &Path,
 ) -> Result<crate::args::ServeOptions, String> {
+    let config_path = options
+        .config
+        .clone()
+        .unwrap_or_else(|| crate::server_config::default_config_path(root));
+    let config = crate::server_config::load(&config_path)?;
+    if config.is_some() {
+        eprintln!("poracode-cli: config file: {}", config_path.display());
+    }
+    resolve_serve_options(
+        options,
+        root,
+        &config.unwrap_or_default(),
+        &non_empty_env,
+        &crate::server_config::tailnet_ipv4,
+    )
+}
+
+fn resolve_serve_options(
+    options: &crate::args::ServeOptions,
+    root: &Path,
+    config: &crate::server_config::ServerConfig,
+    env: &dyn Fn(&str) -> Option<String>,
+    tailnet_address: &dyn Fn() -> Option<String>,
+) -> Result<crate::args::ServeOptions, String> {
     let doc = read_settings_object(&root.join(SETTINGS_FILE))?;
-    let Some(remote) = doc.get("remoteAccess").and_then(Value::as_object) else {
-        return Ok(options.clone());
-    };
+    let mut remote = doc
+        .get("remoteAccess")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let env_host = env("PORACODE_REMOTE_ACCESS_HOST");
+    let env_mode = crate::server_config::environment_bind_mode(env("PORACODE_REMOTE_BIND_MODE"));
+    crate::server_config::apply(&mut remote, config, env_host.is_some(), env_mode.as_deref());
+    let remote = &remote;
     let mut resolved = options.clone();
     let mode = remote
         .get("bindMode")
@@ -627,29 +657,31 @@ pub(crate) fn saved_serve_options(
     if !matches!(mode, "loopback" | "lan" | "tailnet") {
         return Err("saved bind mode is invalid".into());
     }
-    let tls_cert = non_empty_env("PORACODE_REMOTE_TLS_CERT");
-    let tls_key = non_empty_env("PORACODE_REMOTE_TLS_KEY");
+    let tls_cert = env("PORACODE_REMOTE_TLS_CERT");
+    let tls_key = env("PORACODE_REMOTE_TLS_KEY");
     let tls_configured = resolve_saved_tls(
         &mut resolved,
         remote,
         tls_cert.as_deref(),
         tls_key.as_deref(),
     )?;
-    let lan_acknowledged = non_empty_env("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Some("1");
+    let lan_acknowledged = env("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Some("1");
     if mode == "lan" && !tls_configured && !lan_acknowledged {
         return Err("saved LAN binding requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1".into());
     }
-    let env_host = non_empty_env("PORACODE_REMOTE_ACCESS_HOST");
     let saved_host = remote.get("host").and_then(Value::as_str);
     let host = resolved
         .host
         .as_deref()
         .or(env_host.as_deref())
         .or(saved_host);
-    if mode == "tailnet" && host.is_none() {
-        eprintln!("poracode-cli: no tailnet address configured, listening on loopback only");
+    let detected = (mode == "tailnet" && host.is_none())
+        .then(tailnet_address)
+        .flatten();
+    if mode == "tailnet" && host.is_none() && detected.is_none() {
+        eprintln!("poracode-cli: no Tailscale address found, listening on loopback only");
     }
-    let selected_host = host.unwrap_or(if mode == "lan" {
+    let selected_host = host.or(detected.as_deref()).unwrap_or(if mode == "lan" {
         "0.0.0.0"
     } else {
         "127.0.0.1"
@@ -664,13 +696,14 @@ pub(crate) fn saved_serve_options(
     if !loopback && !tailnet && !tls_configured && !lan_acknowledged {
         return Err("saved network binding requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1".into());
     }
-    if resolved.host.is_none() && env_host.is_none() {
+    if resolved.host.is_none() && (host.is_some() || remote.contains_key("bindMode")) {
         resolved.host = Some(selected_host.to_owned());
     }
+    if resolved.port.is_none() {
+        resolved.port =
+            env("PORACODE_REMOTE_ACCESS_PORT").and_then(|value| value.parse::<u16>().ok());
+    }
     if resolved.port.is_none()
-        && non_empty_env("PORACODE_REMOTE_ACCESS_PORT")
-            .and_then(|value| value.parse::<u16>().ok())
-            .is_none()
         && let Some(port) = remote.get("port")
     {
         resolved.port = Some(
@@ -682,8 +715,8 @@ pub(crate) fn saved_serve_options(
     let explicit_relay = options.passthrough.iter().any(|arg| {
         let flag = arg.split('=').next().unwrap_or_default();
         matches!(flag, "--relay-url" | "--relay-addr")
-    }) || non_empty_env("PORACODE_REMOTE_RELAY_URL").is_some()
-        || non_empty_env("PORACODE_HOSTD_RELAY_ADDR").is_some();
+    }) || env("PORACODE_REMOTE_RELAY_URL").is_some()
+        || env("PORACODE_HOSTD_RELAY_ADDR").is_some();
     if !explicit_relay && let Some(relay) = remote.get("relayUrl") {
         let value = relay.as_str().ok_or("saved relay URL is invalid")?;
         if !valid_relay_url(value) {
@@ -694,6 +727,30 @@ pub(crate) fn saved_serve_options(
         }
         resolved.passthrough.push("--relay-url".into());
         resolved.passthrough.push(value.to_owned());
+    }
+    let has_flag = |flag: &str| {
+        options
+            .passthrough
+            .iter()
+            .any(|arg| arg.split('=').next() == Some(flag))
+    };
+    let proxies = options.trusted_proxies.clone().or_else(|| {
+        env("PORACODE_REMOTE_TRUSTED_PROXIES")
+            .is_none()
+            .then(|| config.trusted_proxies())
+            .flatten()
+    });
+    if let Some(proxies) = proxies {
+        resolved
+            .passthrough
+            .extend(["--trusted-proxies".into(), proxies]);
+    }
+    let drain =
+        crate::server_config::drain_deadline_ms(env("PORACODE_SHUTDOWN_DRAIN_DEADLINE_MS"), config);
+    if let Some(drain) = drain.filter(|_| !has_flag("--shutdown-drain-ms")) {
+        resolved
+            .passthrough
+            .extend(["--shutdown-drain-ms".into(), drain.to_string()]);
     }
     Ok(resolved)
 }
@@ -3730,6 +3787,98 @@ mod tests {
     }
 
     #[test]
+    fn server_config_file_drives_serve_and_yields_to_environment_and_flags() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("profile.host-v1");
+        fs::create_dir(&root).expect("root");
+        fs::write(
+            root.join(SETTINGS_FILE),
+            r#"{"remoteAccess":{"bindMode":"loopback","host":"127.0.0.9","port":49100}}"#,
+        )
+        .expect("settings");
+        fs::write(
+            dir.path().join("profile.server.json"),
+            r#"{"bindMode":"lan","port":49300,"tlsCert":"/c.pem","tlsKey":"/k.pem",
+                "relayUrl":"wss://relay.example/host","trustedProxies":["10.0.0.1","10.1.0.0/16"],
+                "shutdownDrainDeadlineMs":20000}"#,
+        )
+        .expect("config");
+        let config = crate::server_config::load(&crate::server_config::default_config_path(&root))
+            .expect("valid config")
+            .expect("present config");
+        let resolve = |options: &crate::args::ServeOptions, vars: &[(&str, &str)]| {
+            resolve_serve_options(
+                options,
+                &root,
+                &config,
+                &|name| {
+                    vars.iter()
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                &|| None,
+            )
+            .expect("resolved")
+        };
+
+        let file = resolve(&Default::default(), &[]);
+        assert_eq!(file.host.as_deref(), Some("0.0.0.0"));
+        assert_eq!(file.port, Some(49300));
+        assert_eq!(
+            file.passthrough,
+            [
+                "--tls-cert",
+                "/c.pem",
+                "--tls-key",
+                "/k.pem",
+                "--relay-url",
+                "wss://relay.example/host",
+                "--trusted-proxies",
+                "10.0.0.1,10.1.0.0/16",
+                "--shutdown-drain-ms",
+                "20000",
+            ]
+        );
+
+        let environment = resolve(
+            &Default::default(),
+            &[
+                ("PORACODE_REMOTE_BIND_MODE", "loopback"),
+                ("PORACODE_REMOTE_ACCESS_PORT", "49400"),
+                ("PORACODE_REMOTE_TRUSTED_PROXIES", "10.9.9.9"),
+            ],
+        );
+        assert_eq!(environment.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(environment.port, Some(49400));
+        // The host process reads the variable itself.
+        assert!(
+            !environment
+                .passthrough
+                .contains(&"--trusted-proxies".to_owned())
+        );
+
+        let flags = resolve(
+            &crate::args::ServeOptions {
+                host: Some("127.0.0.3".into()),
+                port: Some(49500),
+                trusted_proxies: Some("10.2.2.2".into()),
+                ..Default::default()
+            },
+            &[("PORACODE_REMOTE_ACCESS_HOST", "127.0.0.4")],
+        );
+        assert_eq!(flags.host.as_deref(), Some("127.0.0.3"));
+        assert_eq!(flags.port, Some(49500));
+        assert!(flags.passthrough.contains(&"10.2.2.2".to_owned()));
+
+        let missing = crate::args::ServeOptions {
+            config: Some(dir.path().join("broken.json")),
+            ..Default::default()
+        };
+        fs::write(dir.path().join("broken.json"), r#"{"nope":1}"#).expect("config");
+        assert!(saved_serve_options(&missing, &root).is_err());
+    }
+
+    #[test]
     fn saved_lan_with_tls_uses_the_lan_bind() {
         let root = tempfile::tempdir().expect("profile");
         fs::write(
@@ -3765,17 +3914,29 @@ mod tests {
             relay.passthrough,
             ["--relay-url", "wss://relay.example/host"]
         );
-        for (settings, expected) in [
-            (r#"{"remoteAccess":{"bindMode":"tailnet"}}"#, "127.0.0.1"),
-            (
-                r#"{"remoteAccess":{"bindMode":"tailnet","host":"100.64.5.2"}}"#,
-                "100.64.5.2",
-            ),
-        ] {
-            std::fs::write(root.path().join(SETTINGS_FILE), settings).expect("settings");
-            let resolved = saved_serve_options(&options, root.path()).expect("tailnet settings");
+        std::fs::write(
+            root.path().join(SETTINGS_FILE),
+            r#"{"remoteAccess":{"bindMode":"tailnet"}}"#,
+        )
+        .expect("settings");
+        for (address, expected) in [(None, "127.0.0.1"), (Some("100.64.9.9"), "100.64.9.9")] {
+            let resolved = resolve_serve_options(
+                &options,
+                root.path(),
+                &Default::default(),
+                &|_| None,
+                &|| address.map(str::to_owned),
+            )
+            .expect("detected tailnet address");
             assert_eq!(resolved.host.as_deref(), Some(expected));
         }
+        std::fs::write(
+            root.path().join(SETTINGS_FILE),
+            r#"{"remoteAccess":{"bindMode":"tailnet","host":"100.64.5.2"}}"#,
+        )
+        .expect("settings");
+        let resolved = saved_serve_options(&options, root.path()).expect("tailnet settings");
+        assert_eq!(resolved.host.as_deref(), Some("100.64.5.2"));
         for settings in [
             r#"{"remoteAccess":{"bindMode":"lan"}}"#,
             r#"{"remoteAccess":{"bindMode":"tailnet","host":"0.0.0.0"}}"#,
