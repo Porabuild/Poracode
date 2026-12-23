@@ -304,6 +304,7 @@ void test("CLI resources precede declarations and generated-worker resources fol
             path.join(process.cwd(),"resources","hostd-env.json"),
             JSON.stringify({
               targetDir: process.env.CARGO_TARGET_DIR,
+              buildDir: process.env.CARGO_BUILD_BUILD_DIR,
               profile: process.env.PORACODE_NATIVE_CARGO_PROFILE,
               skipClean: process.env.PORACODE_NATIVE_SKIP_CLEAN,
             }),
@@ -364,6 +365,12 @@ void test("CLI resources precede declarations and generated-worker resources fol
       false,
       "smoke builds must reuse a persistent Cargo target directory outside appRoot",
     );
+    assert.equal(
+      hostdEnv.buildDir,
+      join(repoRoot, "native", "target", "smoke"),
+      "smoke builds must not share Cargo intermediates with another worktree or checkout build",
+    );
+    assert.equal(resolveSmokeCargoTargetDir(repoRoot, {}), hostdEnv.buildDir);
     assert.equal(hostdEnv.profile, "ci-release");
     assert.equal(hostdEnv.skipClean, "1");
     assert.equal(

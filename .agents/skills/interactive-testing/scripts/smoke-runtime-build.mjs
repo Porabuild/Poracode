@@ -1,15 +1,16 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { isBuiltin, createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { localCargoEnv } from "../../../../scripts/heavy-run-gate.mjs";
+import { seedNativeBuild } from "../../../../scripts/lib/native-build-seed.mjs";
 import { resolveSmokeOptimizedHelpers } from "./smoke-runner-cli.mjs";
 import { copyTree, linkBuildDependencies } from "./smoke-runtime-files.mjs";
 
 const execute = promisify(execFile);
+const SMOKE_BUILD_DIRECTORY = join("target", "smoke");
 
 // Every Rust helper and generated resource a managed session needs. The
 // prepare scripts stage into the session runtime, so a fresh worktree never
@@ -115,23 +116,21 @@ export function smokeRuntimeDependencyRoots(packageManifest, bundles) {
 
 /**
  * Resolves a persistent Cargo target directory outside `appRoot` so managed
- * smoke builds reuse warm dependency artifacts across sessions instead of
- * cold-compiling every Rust helper into a throwaway directory and deleting it.
+ * smoke builds reuse warm artifacts across sessions. It belongs to one checkout:
+ * another worktree's build could replace a helper before it is staged.
  */
 export function resolveSmokeCargoTargetDir(repoRoot, env = process.env) {
   const explicit = env.CARGO_TARGET_DIR?.trim();
-  if (explicit) return resolve(explicit);
-  try {
-    const common = execFileSync(
-      "git",
-      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
-    ).trim();
-    if (common) return join(common, "poracode-smoke-cargo-target");
-  } catch {
-    // Non-git fixture or detached temp checkout: keep cache outside appRoot.
-  }
-  return join(tmpdir(), "poracode-smoke-cargo-target");
+  return explicit ? resolve(explicit) : smokeCargoBuildDir(repoRoot);
+}
+
+/**
+ * The snapshot keeps source mtimes, so its intermediates stay apart from other
+ * worktrees and from this checkout's own builds, where an edit made after the
+ * snapshot would look already compiled.
+ */
+function smokeCargoBuildDir(repoRoot) {
+  return join(repoRoot, "native", SMOKE_BUILD_DIRECTORY);
 }
 
 async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
@@ -147,12 +146,13 @@ async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
   }
   await mkdir(join(appRoot, "resources"), { recursive: true });
   const cargoTargetDir = resolveSmokeCargoTargetDir(repoRoot, process.env);
-  // The snapshot copied every source file freshly into appRoot with current
-  // mtimes, so Cargo rebuilds changed workspace crates accurately without
-  // cleaning shared workspace outputs between the 12 helper scripts.
+  // Seed the checkout first: creating `target/smoke` would hide that it is new.
+  seedNativeBuild(join(repoRoot, "native"));
+  seedNativeBuild(join(repoRoot, "native"), { directory: SMOKE_BUILD_DIRECTORY });
   const helperEnv = {
     ...localCargoEnv(process.env),
     CARGO_TARGET_DIR: cargoTargetDir,
+    CARGO_BUILD_BUILD_DIR: smokeCargoBuildDir(repoRoot),
     PORACODE_NATIVE_CARGO_PROFILE:
       process.env.PORACODE_NATIVE_CARGO_PROFILE || (optimizedHelpers ? "release" : "ci-release"),
     PORACODE_NATIVE_SKIP_CLEAN: process.env.PORACODE_NATIVE_SKIP_CLEAN || "1",

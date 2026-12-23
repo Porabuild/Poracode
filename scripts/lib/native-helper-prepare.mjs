@@ -30,6 +30,9 @@ import { fileURLToPath } from "node:url";
 const heavyGateUrl = new URL("../heavy-run-gate.mjs", import.meta.url);
 const heavyGate = existsSync(heavyGateUrl) ? await import(heavyGateUrl.href) : null;
 
+const seedUrl = new URL("./native-build-seed.mjs", import.meta.url);
+const buildSeed = existsSync(seedUrl) ? await import(seedUrl.href) : null;
+
 export function nativeCargoEnv(env = process.env) {
   return heavyGate ? heavyGate.localCargoEnv(env) : env;
 }
@@ -312,6 +315,17 @@ export function resolveCargoProfile(baseProfile, env = process.env, { hostOnly =
   return baseProfile;
 }
 
+/**
+ * Fast local builds keep workspace outputs: `native/.cargo/config.toml` gives
+ * each checkout private intermediates, so Cargo's own freshness check is
+ * reliable and cleaning would discard the incremental cache.
+ */
+export function shouldSkipClean(env, profile) {
+  const explicit = env.PORACODE_NATIVE_SKIP_CLEAN?.trim();
+  if (explicit) return explicit === "1";
+  return (profile === "ci-release" || profile === "dev") && !env.CI;
+}
+
 function freshnessPath(targetDirectory, destination) {
   const key = createHash("sha256").update(resolve(destination)).digest("hex");
   return join(targetDirectory, ".poracode-helper-freshness", `${key}.json`);
@@ -417,7 +431,7 @@ export function prepareWindowsOrLinux(
   fingerprint,
   force,
   targetDirectory,
-  { skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1", env = process.env } = {},
+  { skipClean = false, env = process.env } = {},
 ) {
   let built = false;
   for (const target of targets) {
@@ -486,7 +500,7 @@ export function prepareMac(
   {
     hostArch = process.arch,
     macHostArchOnly = process.env.PORACODE_MAC_HOST_ARCH_ONLY === "1",
-    skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1",
+    skipClean = false,
     env = process.env,
   } = {},
 ) {
@@ -711,7 +725,7 @@ export function runNativeHelperPrepare(spec, io = {}) {
   const env = baseEnv;
   const targetDirectory = cargoTargetDirectory(spec.crateRoot);
   const fingerprint = helperSourceFingerprint(ctx, targetDirectory, env);
-  const skipClean = env.PORACODE_NATIVE_SKIP_CLEAN === "1";
+  const skipClean = shouldSkipClean(env, profile);
   const macHostArchOnly = env.PORACODE_MAC_HOST_ARCH_ONLY === "1";
   const allCurrent =
     !options.force &&
@@ -749,7 +763,10 @@ export function runNativeHelperPrepare(spec, io = {}) {
   const built = allCurrent
     ? runPrepareBuild(env)
     : withNativeBuildGateSync(
-        (gateEnv) => runPrepareBuild(nativeCargoEnv({ ...env, ...gateEnv })),
+        (gateEnv) => {
+          buildSeed?.seedNativeBuild(join(spec.repoRoot, "native"), { env });
+          return runPrepareBuild(nativeCargoEnv({ ...env, ...gateEnv }));
+        },
         { command: spec.scriptName, cwd: spec.repoRoot, env },
       );
   const executable = runnableBinary(ctx, platform);

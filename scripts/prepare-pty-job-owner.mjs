@@ -115,7 +115,10 @@ export function preparePtyJobOwner({
   }
   const runBuild = (gateEnv = {}) =>
     withTemporaryCargoTarget(repoRoot, "pty-job-owner-build-", (buildDirectory) => {
-      const cargoEnv = nativeCargoEnv({ ...process.env, ...gateEnv });
+      const cargoEnv = {
+        ...nativeCargoEnv({ ...process.env, ...gateEnv }),
+        CARGO_BUILD_BUILD_DIR: buildDirectory,
+      };
       const built = {};
       for (const { target, triple } of PTY_JOB_OWNER_BUILD_TARGETS) {
         if (!rebuild.includes(target)) continue;

@@ -82,6 +82,15 @@ unimplemented = "deny"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
+# Line tables keep file and line numbers in backtraces while shrinking codegen,
+# link time and target size. For a debugger session that needs variables, set
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

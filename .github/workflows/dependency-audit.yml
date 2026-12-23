@@ -1,9 +1,10 @@
 name: Dependency audit
 
-# Production dependency advisories (high and critical). Runs when manifests or
-# the lockfile change, and weekly so advisories published against unchanged
-# dependencies still surface. It is deliberately not a required check: a new
-# upstream advisory must not block unrelated merges.
+# Production dependency advisories: npm (high and critical) and every Rust
+# workspace crate. Runs when manifests or lockfiles change, and weekly so
+# advisories published against unchanged dependencies still surface. It is
+# deliberately not a required check: a new upstream advisory must not block
+# unrelated merges.
 on:
   pull_request:
     branches: [master]
@@ -13,6 +14,8 @@ on:
       - "bunfig.toml"
       - "website/package.json"
       - "packages/*/package.json"
+      - "native/Cargo.lock"
+      - "native/hostd/deny.toml"
       - ".github/workflows/dependency-audit.yml"
   push:
     branches: [master]
@@ -22,6 +25,8 @@ on:
       - "bunfig.toml"
       - "website/package.json"
       - "packages/*/package.json"
+      - "native/Cargo.lock"
+      - "native/hostd/deny.toml"
       - ".github/workflows/dependency-audit.yml"
   schedule:
     - cron: "23 6 * * 1"
@@ -52,3 +57,27 @@ jobs:
       # advisories are reported by `bun audit` locally but do not fail here.
       - name: Audit production dependencies
         run: bun audit --production --audit-level=high
+
+  rust:
+    name: Rust advisory audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
+
+      # The per-helper CI lanes check only their own crates, and only when Rust
+      # sources change. Licenses and bans stay with those lanes.
+      - name: Audit every workspace crate
+        working-directory: native
+        run: cargo deny --locked --workspace --config hostd/deny.toml check advisories

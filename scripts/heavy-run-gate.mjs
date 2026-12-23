@@ -9,8 +9,10 @@
  * Lanes:
  * - `"heavy"` (default, 1 slot via `PORACODE_HEAVY_GATE_SLOTS`): Vitest suites,
  *   Cargo/native helper builds, smoke runtime builds, browser tests, native
- *   foundation, and local CI. Running one heavy job at a time uncontended
- *   finishes faster while parallel coding agents keep editing code smoothly.
+ *   foundation, and local CI. A second run is admitted when the machine has
+ *   the cores and free memory for it (see `createSpareSlot`); otherwise one
+ *   uncontended job at a time finishes faster than two that page. Setting
+ *   `PORACODE_HEAVY_GATE_SLOTS` fixes the count and turns the extra slot off.
  * - `"fast"` (1 slot via `PORACODE_FAST_GATE_SLOTS`): quick static checks
  *   (`fmt:check`, `lint`, `typecheck`, changed-file `rustfmt`) that run in
  *   1–3s and must never wait behind a multi-minute test or Cargo build, while
@@ -45,6 +47,10 @@ const HEARTBEAT_MS = 5_000;
 export const FOREIGN_HEARTBEAT_STALE_MS = 30_000;
 /** A slot directory with no readable owner file is a crash between mkdir and write. */
 const ORPHAN_GRACE_MS = 10_000;
+const SPARE_SLOT_MIN_CPUS = 12;
+/** One hostd rustc peaks near 7.5 GB; leave room for two such builds and the desktop. */
+export const SPARE_SLOT_FREE_BYTES = 20 * 1024 ** 3;
+const SPARE_CHECK_MS = 30_000;
 
 const HEARTBEAT_WORKER_CODE = `
 import fs from "node:fs";
@@ -76,6 +82,65 @@ export function resolveSlots(env = process.env, { lane = "heavy" } = {}) {
   return Number.isInteger(slots) && slots > 0 ? slots : DEFAULT_SLOTS;
 }
 
+/** Memory that new processes can still allocate, or 0 when it cannot be read. */
+export function allocatableBytes() {
+  // macOS leaves out reclaimable pages, so the extra slot rarely opens there.
+  if (process.platform !== "win32") return os.freemem();
+  // Windows fails allocations at its commit limit, often with RAM still free.
+  // WMI is queried directly because a PowerShell 7 parent breaks module loading.
+  const query =
+    "([wmisearcher]'SELECT FreeVirtualMemory FROM Win32_OperatingSystem').Get() | ForEach-Object { $_.FreeVirtualMemory }";
+  try {
+    const kib = Number.parseInt(
+      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 10_000,
+        windowsHide: true,
+      }),
+      10,
+    );
+    return Number.isInteger(kib) ? kib * 1024 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Decides whether a queued heavy run may use one slot beyond the default.
+ * Returns undefined where the count is fixed: an explicit slot setting, the
+ * fast lane, small machines, WSL2 guests, which cannot see host memory, and a
+ * shared CARGO_TARGET_DIR, where two builds would overwrite each other's output.
+ */
+export function createSpareSlot(
+  env = process.env,
+  {
+    lane = "heavy",
+    cpus = os.availableParallelism(),
+    wsl = isWslEnvironment(env),
+    freeBytes = allocatableBytes,
+    now = Date.now,
+  } = {},
+) {
+  if (lane !== "heavy" || env.PORACODE_HEAVY_GATE_SLOTS?.trim()) return undefined;
+  if (cpus < SPARE_SLOT_MIN_CPUS || wsl || env.CARGO_TARGET_DIR?.trim()) return undefined;
+  let nextCheck = 0;
+  const spare = {
+    note: "",
+    admits() {
+      if (now() < nextCheck) return false;
+      nextCheck = now() + SPARE_CHECK_MS;
+      const free = freeBytes();
+      const admitted = free >= SPARE_SLOT_FREE_BYTES;
+      spare.note = admitted
+        ? ""
+        : ` A second run starts with ${SPARE_SLOT_FREE_BYTES / 1024 ** 3} GB of allocatable memory; ${(free / 1024 ** 3).toFixed(1)} GB is free.`;
+      return admitted;
+    },
+  };
+  return spare;
+}
+
 export function resolveLaneRoot(root, lane = "heavy") {
   return lane === "fast" ? join(root, "fast") : root;
 }
@@ -100,7 +165,15 @@ export function defaultCargoBuildJobs(
 
 export function localCargoEnv(env = process.env, options = {}) {
   const jobs = defaultCargoBuildJobs(env, options);
-  return jobs && !env.CARGO_BUILD_JOBS?.trim() ? { ...env, CARGO_BUILD_JOBS: jobs } : env;
+  return {
+    ...env,
+    ...(jobs && !env.CARGO_BUILD_JOBS?.trim() ? { CARGO_BUILD_JOBS: jobs } : {}),
+    // Release-derived profiles default to non-incremental. Local helper loops
+    // rebuild the same large crates repeatedly; CI starts from a clean checkout.
+    ...(env.CI || env.CARGO_PROFILE_CI_RELEASE_INCREMENTAL?.trim()
+      ? {}
+      : { CARGO_PROFILE_CI_RELEASE_INCREMENTAL: "true" }),
+  };
 }
 
 export function pidAlive(pid) {
@@ -221,6 +294,16 @@ function reclaim(slotDir, staleOptions) {
   fs.rmSync(trash, { recursive: true, force: true });
 }
 
+/** Every held slot, including a spare one outside the default range. */
+function liveSlots(root, staleOptions) {
+  if (!fs.existsSync(root)) return [];
+  return fs
+    .readdirSync(root)
+    .filter((name) => /^slot-\d+$/u.test(name))
+    .map((name) => join(root, name))
+    .filter((dir) => !isStale(dir, staleOptions));
+}
+
 /** Returns `{ dir, peers }` when a slot was taken, or `{ holders }` when all are busy. */
 export function tryAcquire(root, slots, owner, staleOptions) {
   fs.mkdirSync(root, { recursive: true });
@@ -232,10 +315,7 @@ export function tryAcquire(root, slots, owner, staleOptions) {
       try {
         fs.mkdirSync(dir);
         fs.writeFileSync(join(dir, "owner.json"), JSON.stringify(record));
-        const peers = Array.from({ length: slots }, (_, slot) => join(root, `slot-${slot}`)).filter(
-          (candidate) => fs.existsSync(candidate),
-        ).length;
-        return { dir, peers };
+        return { dir, peers: liveSlots(root, staleOptions).length };
       } catch (error) {
         if (error?.code !== "EEXIST") throw error;
         if (attempt === 0 && isStale(dir, staleOptions)) {
@@ -248,6 +328,17 @@ export function tryAcquire(root, slots, owner, staleOptions) {
     }
   }
   return { holders };
+}
+
+/**
+ * Counts holders rather than free directories: a spare holder can outlive the
+ * default one, and the free default slot must not admit a run without the check.
+ */
+function takeSlot(root, slots, owner, spare) {
+  const live = liveSlots(root);
+  if (live.length < slots) return tryAcquire(root, slots, owner);
+  if (live.length === slots && spare?.admits()) return tryAcquire(root, slots + 1, owner);
+  return { holders: live.map(readOwner) };
 }
 
 export function startHeartbeat(slot, intervalMs = HEARTBEAT_MS) {
@@ -289,11 +380,16 @@ function describeHolder(holder) {
   return `${holder.command ?? "?"} in ${holder.cwd ?? "?"} (pid ${holder.pid}${osTag})`;
 }
 
-export async function acquire(root, slots, owner, { lane = "heavy", log = console.error } = {}) {
+export async function acquire(
+  root,
+  slots,
+  owner,
+  { lane = "heavy", log = console.error, spare } = {},
+) {
   let waitingSince = 0;
   let lastReport = 0;
   for (;;) {
-    const result = tryAcquire(root, slots, owner);
+    const result = takeSlot(root, slots, owner, spare);
     if (result.dir) {
       if (waitingSince) {
         log(
@@ -307,20 +403,25 @@ export async function acquire(root, slots, owner, { lane = "heavy", log = consol
     if (now - lastReport >= REPORT_MS) {
       lastReport = now;
       log(
-        `[heavy-run-gate] ${slots} ${lane} run(s) already active; waiting. Held by: ${result.holders
+        `[heavy-run-gate] ${result.holders.length} ${lane} run(s) already active; waiting. Held by: ${result.holders
           .map(describeHolder)
-          .join("; ")}`,
+          .join("; ")}.${spare?.note ?? ""}`,
       );
     }
     await sleep(POLL_MS);
   }
 }
 
-export function acquireSync(root, slots, owner, { lane = "heavy", log = console.error } = {}) {
+export function acquireSync(
+  root,
+  slots,
+  owner,
+  { lane = "heavy", log = console.error, spare } = {},
+) {
   let waitingSince = 0;
   let lastReport = 0;
   for (;;) {
-    const result = tryAcquire(root, slots, owner);
+    const result = takeSlot(root, slots, owner, spare);
     if (result.dir) {
       if (waitingSince) {
         log(
@@ -334,9 +435,9 @@ export function acquireSync(root, slots, owner, { lane = "heavy", log = console.
     if (now - lastReport >= REPORT_MS) {
       lastReport = now;
       log(
-        `[heavy-run-gate] ${slots} ${lane} run(s) already active; waiting. Held by: ${result.holders
+        `[heavy-run-gate] ${result.holders.length} ${lane} run(s) already active; waiting. Held by: ${result.holders
           .map(describeHolder)
-          .join("; ")}`,
+          .join("; ")}.${spare?.note ?? ""}`,
       );
     }
     sleepSync(POLL_MS);
@@ -404,7 +505,7 @@ export async function withHeavyGate(
   process.on("SIGTERM", onTerm);
   process.on("exit", dropSlot);
   try {
-    slot = await acquire(root, slots, owner, { lane });
+    slot = await acquire(root, slots, owner, { lane, spare: createSpareSlot(env, { lane }) });
     startHeartbeat(slot);
     process.off("SIGINT", onInt);
     process.off("SIGTERM", onTerm);
@@ -445,7 +546,7 @@ export function withHeavyGateSync(
   };
   process.on("exit", dropSlot);
   try {
-    slot = acquireSync(root, slots, owner, { lane });
+    slot = acquireSync(root, slots, owner, { lane, spare: createSpareSlot(env, { lane }) });
     startHeartbeat(slot);
     return fn(gateChildEnv(lane, slots, slot.peers, env));
   } finally {
