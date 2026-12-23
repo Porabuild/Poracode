@@ -2464,7 +2464,6 @@ pub(super) fn get_pr_commit_diff(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::events::EventBus;
     use crate::native_supervisor::forges::mock_http::MockHttpServer;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -2495,7 +2494,6 @@ mod tests {
         ]);
         let svc = ForgeService::new_with_api_override(
             dir.path().to_path_buf(),
-            Arc::new(EventBus::new()),
             mock.base_url.clone(),
             "Bearer test-bb".to_owned(),
         );
@@ -2640,7 +2638,6 @@ mod tests {
         ]);
         let svc = ForgeService::new_with_api_override(
             dir.path().to_path_buf(),
-            Arc::new(EventBus::new()),
             mock.base_url.clone(),
             "Bearer test-az".to_owned(),
         );
@@ -2732,7 +2729,6 @@ mod tests {
 
         let svc = ForgeService::new_with_api_override(
             dir.path().to_path_buf(),
-            Arc::new(EventBus::new()),
             mock.base_url.clone(),
             "Bearer test-bb".to_owned(),
         );
@@ -2901,7 +2897,6 @@ mod tests {
 
         let svc = ForgeService::new_with_api_override(
             dir.path().to_path_buf(),
-            Arc::new(EventBus::new()),
             mock.base_url.clone(),
             "Bearer test-az".to_owned(),
         );

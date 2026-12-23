@@ -264,7 +264,7 @@ impl NativeSupervisor {
         if let Some(auth) = &settings {
             terminal = terminal.with_settings(Arc::clone(auth));
         }
-        let forges = Arc::new(ForgeService::new(base_dir.clone(), Arc::clone(&events)));
+        let forges = Arc::new(ForgeService::new(base_dir.clone()));
         let mut mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {
             mcp = mcp.with_settings(Arc::clone(auth));

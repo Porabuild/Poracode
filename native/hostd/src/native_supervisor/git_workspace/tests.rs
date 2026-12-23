@@ -3142,8 +3142,8 @@ fn a_project_snapshot_reports_pull_request_availability_from_the_remote() {
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    let (svc, bus) = make_service(tmp.path());
-    let forges = crate::native_supervisor::forges::ForgeService::new(tmp.path().to_path_buf(), bus);
+    let (svc, _) = make_service(tmp.path());
+    let forges = crate::native_supervisor::forges::ForgeService::new(tmp.path().to_path_buf());
     let payload = json!({ "projectLocation": posix_loc(&repo), "includeGhCheck": true });
     let available = || {
         svc.handle_git_project_snapshot(&payload, Some(&forges))

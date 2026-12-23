@@ -36,6 +36,7 @@ use crate::shutdown::ShutdownSignal;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
 mod control;
+mod forge_activity;
 mod git_state;
 mod housekeeping;
 mod memory_capture;
@@ -60,6 +61,7 @@ pub(crate) use schedule_permissions::{agent_status, unrestricted_from};
 pub(crate) use schedule_service::ScheduleError;
 
 pub use control::*;
+use forge_activity::spawn_forge_activity_observer;
 pub use git_state::*;
 use housekeeping::*;
 use memory_capture::*;
@@ -224,6 +226,7 @@ pub struct DurableServices {
     /// Held while a run's state changes; taken after `schedule_tick`.
     schedule_settle: Mutex<()>,
     schedule_observer_subscription: Mutex<Option<String>>,
+    forge_activity_subscription: Mutex<Option<String>>,
     pr_watch_state: Mutex<PrWatchState>,
     shutdown: Arc<ShutdownSignal>,
     workers: Mutex<Vec<JoinHandle<()>>>,
@@ -273,6 +276,7 @@ impl DurableServices {
             schedule_tick: Mutex::new(()),
             schedule_settle: Mutex::new(()),
             schedule_observer_subscription: Mutex::new(None),
+            forge_activity_subscription: Mutex::new(None),
             pr_watch_state: Mutex::new(PrWatchState::default()),
             shutdown: Arc::new(ShutdownSignal::new()),
             workers: Mutex::new(Vec::new()),
@@ -466,6 +470,7 @@ impl DurableServices {
         workers.push(spawn_schedule_observer(Arc::clone(self))?);
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
         workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
+        workers.push(spawn_forge_activity_observer(Arc::clone(self))?);
         workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
         workers.push(spawn_housekeeping(Arc::clone(self))?);
         workers.push(spawn_project_icons(Arc::clone(self))?);
@@ -484,6 +489,9 @@ impl DurableServices {
         self.db.wake_pr_watches();
         self.db.wake_projects();
         if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
+            self.events.unsubscribe(&id);
+        }
+        if let Some(id) = lock_unpoisoned(&self.forge_activity_subscription).take() {
             self.events.unsubscribe(&id);
         }
         {

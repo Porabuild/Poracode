@@ -22,8 +22,6 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::events::EventBus;
-
 mod accounts;
 mod actions;
 mod attachments;
@@ -221,7 +219,6 @@ type PollFlight = Arc<std::sync::OnceLock<Result<Value, String>>>;
 
 pub struct ForgeService {
     base_dir: PathBuf,
-    events: Arc<EventBus>,
     http_agent: ureq::Agent,
     pub(super) runtime: Arc<dyn ForgeRuntime>,
     accounts: AccountCache,
@@ -238,7 +235,7 @@ pub struct ForgeService {
 }
 
 impl ForgeService {
-    pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
+    pub fn new(base_dir: PathBuf) -> Self {
         let http_agent = match tls_config() {
             Ok(tls) => ureq::Agent::config_builder()
                 .http_status_as_error(false)
@@ -257,7 +254,6 @@ impl ForgeService {
         };
         Self {
             base_dir,
-            events,
             http_agent,
             runtime: Arc::new(SystemRuntime::default()),
             accounts: AccountCache::default(),
@@ -277,23 +273,18 @@ impl ForgeService {
     #[cfg(test)]
     pub(super) fn new_with_api_override(
         base_dir: PathBuf,
-        events: Arc<EventBus>,
         api_root_override: String,
         api_auth_override: String,
     ) -> Self {
-        let mut svc = Self::new(base_dir, events);
+        let mut svc = Self::new(base_dir);
         svc.api_root_override = Some(api_root_override);
         svc.api_auth_override = Some(api_auth_override);
         svc
     }
 
     #[cfg(test)]
-    pub(super) fn with_runtime(
-        base_dir: PathBuf,
-        events: Arc<EventBus>,
-        runtime: Arc<dyn ForgeRuntime>,
-    ) -> Self {
-        let mut svc = Self::new(base_dir, events);
+    pub(super) fn with_runtime(base_dir: PathBuf, runtime: Arc<dyn ForgeRuntime>) -> Self {
+        let mut svc = Self::new(base_dir);
         svc.runtime = runtime;
         svc.wsl_http_helpers = Some(["x64".to_owned(), "arm64".to_owned()]);
         svc

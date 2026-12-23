@@ -73,11 +73,7 @@ fn fake_machine(
         env: pairs(env),
         files: pairs(files),
     });
-    let service = ForgeService::with_runtime(
-        dir.path().to_path_buf(),
-        Arc::new(EventBus::new()),
-        runtime.clone(),
-    );
+    let service = ForgeService::with_runtime(dir.path().to_path_buf(), runtime.clone());
     (service, runtime, dir)
 }
 
@@ -243,7 +239,6 @@ fn forge_get_repository_on_temp_git_repo() {
     std::thread::spawn(move || host.incoming().for_each(drop));
     let svc = ForgeService::new_with_api_override(
         dir.path().to_path_buf(),
-        Arc::new(EventBus::new()),
         format!("http://{address}"),
         "Bearer test".to_owned(),
     );

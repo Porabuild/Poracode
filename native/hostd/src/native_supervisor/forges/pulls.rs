@@ -216,10 +216,6 @@ impl ForgeService {
                 prs.insert(head, item["pr"].clone());
             }
         }
-        self.events.publish(json!({
-            "type": "remote-forge-activity",
-            "repository": repo.repository,
-        }));
         let mut result = json!({
             "status": "ready",
             "prs": prs,
