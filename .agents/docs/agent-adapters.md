@@ -139,9 +139,12 @@ for the Node sidecar code. A provider consists of these parts:
   `terminal_provider` (`providers/terminal.rs`): argv and environment, session
   ids, MCP and hook attachment, output status rules and OSC parsing, and the
   launch prompt. `sessions/launch.rs` composes it.
-- **Session import** — `session_roots` and `session_ext` on the detection spec.
-  `listImportableSessions` scans only inside those roots and writes nothing to
-  provider homes. Remote clients import with the host's `import-session` thread
+- **Session import** — a provider declares `SessionImportSupport` (account
+  directory, store, filename filter, summary and transcript readers) in
+  `providers/<kind>_import.rs` and registers it in `providers/session_import.rs`.
+  `native_supervisor/session_import.rs` owns bounds, paging and replay, includes
+  each saved profile's home, reads only inside those stores and writes nothing
+  to provider homes. Remote clients import with the host's `import-session` thread
   command (capability `sessionImport` v1); `importSessionTranscript` stays
   desktop-local.
 

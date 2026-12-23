@@ -1,4 +1,4 @@
-//! Native agent detection, usage, ACP registry, hooks, session import, LSP,
+//! Native agent detection, usage, ACP registry, hooks, LSP,
 //! and HexVoice service (`DetectionUsageService`) for `poracode-hostd`.
 //!
 //! PROVIDER ISOLATION: All built-in provider metadata is declared in the
@@ -9,7 +9,7 @@ use poracode_forge_http::tls_config;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::env;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
 
 use super::agent_cli::AgentTarget;
 use super::binary_exec::{command_for_binary, run_command_with_timeout};
@@ -36,6 +35,7 @@ use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_with_versions,
 };
 use super::providers::account_support::package_support;
+use super::session_import::{ImportStore, SessionImportScanner, import_events, import_stores};
 use super::usage::UsageService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
@@ -129,8 +129,6 @@ pub struct AgentDetectionSpec {
     pub auth_logout_supported: bool,
     pub first_class_acp_registry_id: Option<&'static str>,
     pub hook_plugin_bundled_version: &'static str,
-    pub session_roots: &'static [&'static str],
-    pub session_ext: Option<&'static str>,
     pub supports_one_shot: bool,
     pub supports_resume: bool,
     pub presentation_mode: &'static str,
@@ -172,8 +170,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".claude/projects"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -232,8 +228,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".codex/sessions"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -289,8 +283,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".gemini/tmp"],
-        session_ext: Some("json"),
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -334,8 +326,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -382,8 +372,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -423,8 +411,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -467,8 +453,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -526,8 +510,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -583,8 +565,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -630,8 +610,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -671,8 +649,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -725,8 +701,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "gui",
@@ -782,8 +756,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[".pi/agent/sessions"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -823,8 +795,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: Some("factory-droid"),
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "gui",
@@ -876,8 +846,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -922,8 +890,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "gui",
@@ -966,8 +932,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -1324,6 +1288,7 @@ pub struct DetectionUsageService {
     /// Sign-ins that finished or were cancelled; their ids cannot start again.
     retired_logins: Mutex<VecDeque<String>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
+    session_import: SessionImportScanner,
     hex_jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
     hex_voice: super::hex_voice::HexVoiceRuntime,
     account_cache: Mutex<HashMap<String, (u128, Value)>>,
@@ -1377,6 +1342,7 @@ impl DetectionUsageService {
             acp_auth_ops: Mutex::new(HashMap::new()),
             retired_logins: Mutex::new(VecDeque::new()),
             lsp_sessions: Mutex::new(HashMap::new()),
+            session_import: SessionImportScanner::default(),
             hex_jobs: Arc::new(Mutex::new(HashMap::new())),
             hex_voice,
             account_cache: Mutex::new(HashMap::new()),
@@ -2669,94 +2635,23 @@ impl DetectionUsageService {
 
     // --- Session Import ---
 
+    fn session_import_stores(&self) -> Result<Vec<ImportStore>, String> {
+        let user_home = user_home_dir().ok_or_else(|| "Home directory unavailable".to_owned())?;
+        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        )?;
+        Ok(import_stores(&self.base_dir, &shared_settings, &user_home))
+    }
+
     fn list_importable_sessions(&self, params: &Value) -> Result<Value, String> {
-        let filter_kind = params["agentKind"].as_str();
-        let filter_cwd = params["cwd"].as_str();
-        let query = params["query"]
-            .as_str()
-            .map(|q| q.trim().to_ascii_lowercase())
-            .filter(|q| !q.is_empty());
-
-        let Some(home) = user_home_dir() else {
-            return Ok(json!({
-                "sessions": [],
-                "facets": { "agentKinds": [], "folders": [] },
-                "truncated": false,
-            }));
-        };
-
-        let mut sessions = Vec::new();
-        let mut facet_kinds = BTreeSet::new();
-        let mut facet_folders = BTreeSet::new();
-        let mut truncated = false;
-
-        for spec in AGENT_DETECTION_SPECS {
-            if let Some(k) = filter_kind
-                && spec.kind != k
-            {
-                continue;
-            }
-            if spec.session_roots.is_empty() {
-                continue;
-            }
-            let ext = spec.session_ext.unwrap_or("jsonl");
-            for rel_root in spec.session_roots {
-                let root = home.join(rel_root);
-                if !root.is_dir() {
-                    continue;
-                }
-                let mut files = Vec::new();
-                collect_session_files(&root, ext, 0, &mut files, &mut truncated);
-                for file_path in files {
-                    if let Some(item) = parse_importable_session_summary(spec.kind, &file_path) {
-                        let item_cwd = item["cwd"].as_str();
-                        if let Some(fc) = filter_cwd
-                            && item_cwd != Some(fc)
-                        {
-                            continue;
-                        }
-                        if let Some(q) = &query {
-                            let preview =
-                                item["preview"].as_str().unwrap_or("").to_ascii_lowercase();
-                            let title = item["title"].as_str().unwrap_or("").to_ascii_lowercase();
-                            let cwd_l = item_cwd.unwrap_or("").to_ascii_lowercase();
-                            if !preview.contains(q) && !title.contains(q) && !cwd_l.contains(q) {
-                                continue;
-                            }
-                        }
-                        facet_kinds.insert(spec.kind.to_owned());
-                        if let Some(c) = item_cwd {
-                            facet_folders.insert(c.to_owned());
-                        }
-                        sessions.push(item);
-                        if sessions.len() >= 200 {
-                            truncated = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        sessions.sort_by(|a, b| {
-            b["updatedAt"]
-                .as_str()
-                .unwrap_or("")
-                .cmp(a["updatedAt"].as_str().unwrap_or(""))
-        });
-
-        Ok(json!({
-            "sessions": sessions,
-            "facets": {
-                "agentKinds": facet_kinds.into_iter().collect::<Vec<_>>(),
-                "folders": facet_folders.into_iter().collect::<Vec<_>>(),
-            },
-            "truncated": truncated,
-        }))
+        Ok(self
+            .session_import
+            .list(&self.session_import_stores()?, params))
     }
 
     fn import_session_transcript(&self, params: &Value) -> Result<Value, String> {
-        let (count, events) = Self::session_import_events(params)?;
+        let (count, events) = self.session_import_events(params)?;
         for chunk in events.chunks(200) {
             self.events.publish(json!({
                 "type": "thread-runtime-events",
@@ -2767,82 +2662,11 @@ impl DetectionUsageService {
         Ok(json!({ "messageCount": count }))
     }
 
-    pub(crate) fn session_import_events(params: &Value) -> Result<(usize, Vec<Value>), String> {
-        let thread_id = params["threadId"]
-            .as_str()
-            .ok_or_else(|| "threadId is required".to_owned())?;
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let path_str = params["path"]
-            .as_str()
-            .ok_or_else(|| "path is required".to_owned())?;
-        let provider_session_id = params["providerSessionId"]
-            .as_str()
-            .ok_or_else(|| "providerSessionId is required".to_owned())?;
-
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| "Unsupported session import agent".to_owned())?;
-        let home = user_home_dir().ok_or_else(|| "Home directory unavailable".to_owned())?;
-        let canonical = Path::new(path_str)
-            .canonicalize()
-            .map_err(|_| "Unknown transcript path".to_owned())?;
-        let allowed = spec.session_roots.iter().any(|rel| {
-            home.join(rel)
-                .canonicalize()
-                .is_ok_and(|r| canonical.starts_with(&r))
-        });
-        if !allowed
-            || !canonical.is_file()
-            || canonical.extension().and_then(|e| e.to_str()) != spec.session_ext
-        {
-            return Err("Unknown transcript path".to_owned());
-        }
-        if !parse_importable_session_summary(agent_kind, &canonical)
-            .is_some_and(|session| session["providerSessionId"] == provider_session_id)
-        {
-            return Err("The transcript no longer matches the selected session.".to_owned());
-        }
-
-        let messages = read_transcript_messages(&canonical);
-        if messages.is_empty() {
-            return Err("No messages could be imported from this transcript.".to_owned());
-        }
-        let count = messages.len();
-        let mut events = Vec::new();
-        for (role, text) in messages {
-            let item_id = format!("import-{}", Uuid::new_v4());
-            if role == "user" {
-                events.push(json!({
-                    "type": "item.started",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "itemType": "user_message",
-                    "payload": { "content": [{ "kind": "text", "text": text }] },
-                }));
-            } else {
-                events.push(json!({
-                    "type": "item.started",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "itemType": "assistant_message",
-                }));
-                events.push(json!({
-                    "type": "content.delta",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "stream": "assistant_text",
-                    "delta": text,
-                }));
-            }
-            events.push(json!({
-                "type": "item.completed",
-                "threadId": thread_id,
-                "itemId": item_id,
-            }));
-        }
-
-        Ok((count, events))
+    pub(crate) fn session_import_events(
+        &self,
+        params: &Value,
+    ) -> Result<(usize, Vec<Value>), String> {
+        import_events(&self.session_import_stores()?, params)
     }
 
     // --- LSP (Content-Length JSON-RPC over stdio) ---
@@ -4575,132 +4399,6 @@ fn resolve_lsp_command(
     None
 }
 
-// --- Session Import Helpers ---
-
-fn collect_session_files(
-    dir: &Path,
-    ext: &str,
-    depth: usize,
-    out: &mut Vec<PathBuf>,
-    truncated: &mut bool,
-) {
-    if depth > 4 || out.len() >= 250 {
-        if out.len() >= 250 {
-            *truncated = true;
-        }
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if ft.is_dir() {
-            collect_session_files(&path, ext, depth + 1, out, truncated);
-        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
-            out.push(path);
-        }
-    }
-}
-
-fn parse_importable_session_summary(agent_kind: &str, path: &Path) -> Option<Value> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut preview = String::new();
-    let mut cwd: Option<String> = None;
-    let mut session_id = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("session")
-        .to_owned();
-    let mut lines_read = 0usize;
-    while lines_read < 30 {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 {
-            break;
-        }
-        lines_read += 1;
-        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-            if let Some(id) = val["sessionId"].as_str().or_else(|| val["id"].as_str())
-                && !id.is_empty()
-            {
-                session_id = id.to_owned();
-            }
-            if cwd.is_none()
-                && let Some(c) = val["cwd"].as_str()
-            {
-                cwd = Some(c.to_owned());
-            }
-            if preview.is_empty()
-                && let Some(txt) = val["message"]["content"]
-                    .as_str()
-                    .or_else(|| val["text"].as_str())
-                    .filter(|s| !s.trim().is_empty())
-            {
-                preview = txt.lines().next().unwrap_or("").chars().take(160).collect();
-            }
-        }
-    }
-    let mtime_ms = fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis());
-    let cwd_exists = cwd.as_deref().is_some_and(|c| Path::new(c).exists());
-    let mut obj = Map::new();
-    obj.insert("id".into(), json!(format!("{agent_kind}:{session_id}")));
-    obj.insert("agentKind".into(), json!(agent_kind));
-    obj.insert("providerSessionId".into(), json!(session_id));
-    obj.insert("path".into(), json!(path.to_string_lossy()));
-    if let Some(c) = cwd {
-        obj.insert("cwd".into(), json!(c));
-    }
-    obj.insert("updatedAt".into(), json!(iso_from_ms(mtime_ms)));
-    obj.insert("preview".into(), json!(preview));
-    obj.insert("cwdExists".into(), json!(cwd_exists));
-    Some(Value::Object(obj))
-}
-
-fn read_transcript_messages(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let mut messages = Vec::new();
-    for line in text.lines() {
-        let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        let role = val["type"]
-            .as_str()
-            .or_else(|| val["role"].as_str())
-            .or_else(|| val["message"]["role"].as_str())
-            .unwrap_or("");
-        let norm_role = if role == "user" || role == "human" {
-            "user"
-        } else if role == "assistant" || role == "model" {
-            "assistant"
-        } else {
-            continue;
-        };
-        if let Some(content) = val["message"]["content"]
-            .as_str()
-            .or_else(|| val["content"].as_str())
-            .or_else(|| val["text"].as_str())
-            .filter(|s| !s.is_empty())
-        {
-            messages.push((norm_role.to_owned(), content.to_owned()));
-        }
-    }
-    messages
-}
-
 pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {
     if audio.len() < 44 {
         return false;
@@ -4734,7 +4432,7 @@ pub(super) fn iso_now() -> String {
     iso_from_ms(now_ms())
 }
 
-fn iso_from_ms(ms: u128) -> String {
+pub(super) fn iso_from_ms(ms: u128) -> String {
     let secs = (ms / 1000) as i64;
     let millis = ms % 1000;
     let days = secs.div_euclid(86_400);

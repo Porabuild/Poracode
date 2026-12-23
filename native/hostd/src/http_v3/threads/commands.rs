@@ -163,8 +163,11 @@ pub(crate) fn prepare_worktree(
     Ok(())
 }
 
-pub(crate) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Response> {
-    use crate::native_supervisor::detection_usage::DetectionUsageService;
+pub(crate) fn import_session(
+    db: &crate::db::EmbeddedDb,
+    supervisor: Option<&crate::native_supervisor::NativeSupervisor>,
+    body: &Value,
+) -> Result<(), V3Response> {
     for key in [
         "projectId",
         "title",
@@ -212,7 +215,15 @@ pub(crate) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result
             "Session already imported.",
         ));
     }
-    let (_, events) = DetectionUsageService::session_import_events(body)
+    let supervisor = supervisor.ok_or_else(|| {
+        V3Response::error(
+            503,
+            "supervisor_unavailable",
+            "Supervisor is not available.",
+        )
+    })?;
+    let (_, events) = supervisor
+        .session_import_events(body)
         .map_err(|msg| V3Response::error(400, "invalid_session", &msg))?;
     let now = now_iso();
     let thread = json!({
@@ -395,7 +406,7 @@ pub(super) fn handle_thread_command(
             let result = if kind == "prepare-worktree" {
                 prepare_worktree(ctx, &body)
             } else {
-                import_session(db, &body).map(|()| {
+                import_session(db, ctx.native_supervisor, &body).map(|()| {
                     ctx.events
                         .publish(json!({"type":"remote-threads-changed","threadIds":[thread_id]}));
                 })

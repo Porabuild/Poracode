@@ -40,6 +40,7 @@ mod pi_mcp;
 mod plugin_mcp;
 mod private_mcp;
 pub mod providers;
+mod session_import;
 pub mod sessions;
 pub mod sidecar_host;
 mod skill_entries;
@@ -796,6 +797,14 @@ impl NativeSupervisor {
     /// Borrow the terminal & core service.
     pub fn terminal(&self) -> &TerminalAndCoreService {
         &self.terminal
+    }
+
+    /// The runtime events that replay one saved CLI conversation.
+    pub(crate) fn session_import_events(
+        &self,
+        params: &Value,
+    ) -> Result<(usize, Vec<Value>), String> {
+        self.detection_usage.session_import_events(params)
     }
 
     /// Borrow the shared session registry.
