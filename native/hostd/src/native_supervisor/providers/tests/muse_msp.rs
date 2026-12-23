@@ -542,3 +542,44 @@ fn every_mcp_server_goes_through_the_schema_relay() {
     assert!(envelopes["restricted"].0["schemaOnly"].is_null());
     assert_eq!(envelopes["restricted"].0["disabledTools"], json!(["drop"]));
 }
+
+const STUCK_TOOL: &str = r#"
+let turns = 0;
+function handle({ method }, io) {
+  if (method === 'turn/start') {
+    beginTurn(io, `turn-${++turns}`);
+    if (turns > 1) {
+      completeTurn(io, `turn-${turns}`);
+      return true;
+    }
+    io.notify('item/started', { turnId: 'turn-1', item: {
+      itemId: 'i1', kind: 'toolCall', toolCallId: 't1', toolName: 'bash',
+      arguments: '{"command":"sleep 60"}', status: 'inProgress',
+    } });
+    return true;
+  }
+  if (method === 'turn/interrupt') {
+    completeTurn(io, 'turn-1', 'cancelled');
+    io.reply({});
+    return true;
+  }
+}
+"#;
+
+#[test]
+fn stop_settles_the_rows_of_the_turn() {
+    let muse = muse_host(STUCK_TOOL, |_| {});
+    muse.start("one", "hello");
+    let row = muse
+        .events
+        .wait_for("tool row", |event| event["itemType"] == "tool_call");
+    muse.session.interrupt(Some("one")).expect("stop");
+    assert_eq!(muse.events.turn_ended("one"), "cancelled");
+    let settled = muse.events.wait_for("settled row", |event| {
+        event["type"] == "item.completed" && event["itemId"] == row["itemId"]
+    });
+    assert_eq!(settled["payload"]["status"], "error");
+    // The interrupt is acknowledged after its turn has already ended.
+    muse.start("two", "again");
+    assert_eq!(muse.events.turn_ended("two"), "completed");
+}
