@@ -420,6 +420,18 @@ pub(crate) use transfer::*;
 use watcher::*;
 pub(crate) use worktrees::*;
 
+/// A folder under the data root's worktree directory for a checkout the host
+/// removes itself, as the project's own system names it.
+pub(in crate::native_supervisor) fn scratch_worktree_path(
+    base_dir: &Path,
+    location: &Value,
+    name: &str,
+) -> Result<String, String> {
+    let location = ProjectLocation::deserialize(location)
+        .map_err(|_| "projectLocation is invalid".to_owned())?;
+    location::compute_default_worktree_path(base_dir, &location, name, None, false)
+}
+
 pub struct GitWorkspaceService {
     // The folder holding the built-in `worktrees` directory, when it is not
     // `base_dir`.

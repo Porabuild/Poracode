@@ -12,6 +12,7 @@
       },
       "capabilities": {
         "viewedFiles": "forge",
+        "reviewGuides": true,
         "commentEditing": ["conversation", "inline"],
         "mergeMethods": ["merge", "squash", "rebase"],
         "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -41,6 +42,7 @@
   "capabilities": {
     "github": {
       "viewedFiles": "forge",
+      "reviewGuides": true,
       "commentEditing": ["conversation", "inline"],
       "mergeMethods": ["merge", "squash", "rebase"],
       "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -67,6 +69,7 @@
     },
     "gitlab": {
       "viewedFiles": "host",
+      "reviewGuides": true,
       "commentEditing": ["conversation", "inline"],
       "mergeMethods": ["merge", "squash"],
       "reviewDecisions": ["approve", "comment"],
@@ -90,6 +93,7 @@
     },
     "forgejo": {
       "viewedFiles": "host",
+      "reviewGuides": true,
       "commentEditing": ["conversation"],
       "mergeMethods": ["merge", "squash", "rebase"],
       "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -113,6 +117,7 @@
     },
     "gitea": {
       "viewedFiles": "host",
+      "reviewGuides": true,
       "commentEditing": ["conversation"],
       "mergeMethods": ["merge", "squash", "rebase"],
       "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -137,6 +142,7 @@
     "bitbucket": {
       "commentEditing": ["conversation", "inline"],
       "viewedFiles": "host",
+      "reviewGuides": true,
       "mergeMethods": ["merge", "squash", "rebase"],
       "reviewDecisions": ["approve", "request-changes", "comment"],
       "draft": true,
@@ -157,6 +163,7 @@
     },
     "azure-devops": {
       "viewedFiles": "host",
+      "reviewGuides": true,
       "mergeMethods": ["merge", "squash", "rebase"],
       "reviewDecisions": ["approve", "request-changes", "comment"],
       "draft": true,
@@ -178,6 +185,7 @@
     },
     "gitcafe": {
       "viewedFiles": "host",
+      "reviewGuides": true,
       "commentEditing": ["conversation"],
       "mergeMethods": ["merge", "squash", "rebase"],
       "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -216,6 +224,7 @@
             },
             "capabilities": {
               "viewedFiles": "forge",
+              "reviewGuides": true,
               "commentEditing": ["conversation", "inline"],
               "mergeMethods": ["merge", "squash", "rebase"],
               "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -328,6 +337,7 @@
                 },
                 "capabilities": {
                   "viewedFiles": "host",
+                  "reviewGuides": true,
                   "commentEditing": ["conversation", "inline"],
                   "mergeMethods": ["merge", "squash"],
                   "reviewDecisions": ["approve", "comment"],
@@ -405,6 +415,7 @@
             },
             "capabilities": {
               "viewedFiles": "host",
+              "reviewGuides": true,
               "commentEditing": ["conversation", "inline"],
               "mergeMethods": ["merge", "squash"],
               "reviewDecisions": ["approve", "comment"],
@@ -455,6 +466,7 @@
             },
             "capabilities": {
               "viewedFiles": "host",
+              "reviewGuides": true,
               "commentEditing": ["conversation", "inline"],
               "mergeMethods": ["merge", "squash"],
               "reviewDecisions": ["approve", "comment"],
@@ -713,6 +725,7 @@
           },
           "capabilities": {
             "viewedFiles": "host",
+            "reviewGuides": true,
             "commentEditing": ["conversation", "inline"],
             "mergeMethods": ["merge", "squash"],
             "reviewDecisions": ["approve", "comment"],
@@ -767,6 +780,7 @@
                 },
                 "capabilities": {
                   "viewedFiles": "host",
+                  "reviewGuides": true,
                   "commentEditing": ["conversation"],
                   "mergeMethods": ["merge", "squash", "rebase"],
                   "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -843,6 +857,7 @@
             },
             "capabilities": {
               "viewedFiles": "host",
+              "reviewGuides": true,
               "commentEditing": ["conversation"],
               "mergeMethods": ["merge", "squash", "rebase"],
               "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -893,6 +908,7 @@
             },
             "capabilities": {
               "viewedFiles": "host",
+              "reviewGuides": true,
               "commentEditing": ["conversation"],
               "mergeMethods": ["merge", "squash", "rebase"],
               "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -1139,6 +1155,7 @@
           },
           "capabilities": {
             "viewedFiles": "host",
+            "reviewGuides": true,
             "commentEditing": ["conversation"],
             "mergeMethods": ["merge", "squash", "rebase"],
             "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -1192,6 +1209,7 @@
                 },
                 "capabilities": {
                   "viewedFiles": "host",
+                  "reviewGuides": true,
                   "commentEditing": ["conversation"],
                   "mergeMethods": ["merge", "squash", "rebase"],
                   "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -1268,6 +1286,7 @@
             },
             "capabilities": {
               "viewedFiles": "host",
+              "reviewGuides": true,
               "commentEditing": ["conversation"],
               "mergeMethods": ["merge", "squash"],
               "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -1317,6 +1336,7 @@
             },
             "capabilities": {
               "viewedFiles": "host",
+              "reviewGuides": true,
               "commentEditing": ["conversation"],
               "mergeMethods": ["merge", "squash"],
               "reviewDecisions": ["approve", "request-changes", "comment"],
@@ -1564,6 +1584,7 @@
           },
           "capabilities": {
             "viewedFiles": "host",
+            "reviewGuides": true,
             "commentEditing": ["conversation"],
             "mergeMethods": ["merge", "squash", "rebase"],
             "reviewDecisions": ["approve", "request-changes", "comment"],

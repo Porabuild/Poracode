@@ -481,11 +481,15 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.pr_files(&repo, pr_number)
+    }
+
+    pub(super) fn pr_files(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
         if repo.forge != ForgeKind::GitHub {
-            return self.api_get_pr_files(&repo, pr_number);
+            return self.api_get_pr_files(repo, pr_number);
         }
         let num_str = pr_number.to_string();
-        let out = self.run_gh(&repo, &["pr", "view", &num_str, "--json", "files"])?;
+        let out = self.run_gh(repo, &["pr", "view", &num_str, "--json", "files"])?;
         let parsed: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({}));
         let files: Vec<Value> = parsed["files"]
             .as_array()
@@ -509,11 +513,15 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.pr_diff(&repo, pr_number)
+    }
+
+    pub(super) fn pr_diff(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
         if repo.forge != ForgeKind::GitHub {
-            return self.api_get_pr_diff(&repo, pr_number);
+            return self.api_get_pr_diff(repo, pr_number);
         }
         let num_str = pr_number.to_string();
-        let mut diff = self.run_gh(&repo, &["pr", "diff", &num_str])?;
+        let mut diff = self.run_gh(repo, &["pr", "diff", &num_str])?;
         if diff.len() > MAX_DIFF_BYTES {
             diff.truncate(MAX_DIFF_BYTES);
         }
@@ -525,10 +533,14 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.pr_details(&repo, pr_number)
+    }
+
+    pub(super) fn pr_details(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
         if repo.forge != ForgeKind::GitHub {
-            return self.api_get_pr_details(&repo, pr_number);
+            return self.api_get_pr_details(repo, pr_number);
         }
-        self.gh_pr_details(&repo, pr_number)
+        self.gh_pr_details(repo, pr_number)
     }
 
     pub(super) fn get_pr_review_comments(&self, params: &Value) -> Result<Value, String> {
@@ -536,10 +548,18 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.pr_review_threads(&repo, pr_number)
+    }
+
+    pub(super) fn pr_review_threads(
+        &self,
+        repo: &ResolvedRepo,
+        pr_number: u64,
+    ) -> Result<Value, String> {
         if repo.forge != ForgeKind::GitHub {
-            return self.api_get_pr_review_threads(&repo, pr_number);
+            return self.api_get_pr_review_threads(repo, pr_number);
         }
-        self.gh_review_threads(&repo, pr_number)
+        self.gh_review_threads(repo, pr_number)
     }
 
     pub(super) fn post_pr_comment(&self, params: &Value) -> Result<Value, String> {

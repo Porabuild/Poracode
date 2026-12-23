@@ -45,6 +45,7 @@ mod remote;
 mod rest;
 mod review;
 mod review_diff;
+mod review_guide;
 mod review_store;
 mod runtime;
 mod stacks;
@@ -60,6 +61,8 @@ use gh::*;
 use logins::HostLogin;
 use mappers::*;
 pub use remote::*;
+pub(in crate::native_supervisor) use review_guide::ReviewGuideWriter;
+use review_guide::ReviewGuides;
 pub(in crate::native_supervisor) use runtime::*;
 pub use util::resolve_binary;
 pub(super) use util::url_encode;
@@ -227,7 +230,7 @@ pub struct ForgeService {
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
     pub(super) azure_patch_flights: super::forges_bitbucket_azure::AzurePatchFlights,
     viewed_files_lock: Mutex<()>,
-    review_guides_lock: Mutex<()>,
+    guides: Arc<ReviewGuides>,
     #[cfg(test)]
     api_root_override: Option<String>,
     #[cfg(test)]
@@ -262,7 +265,7 @@ impl ForgeService {
             polling_problems: Mutex::new(HashMap::new()),
             azure_patch_flights: Default::default(),
             viewed_files_lock: Mutex::new(()),
-            review_guides_lock: Mutex::new(()),
+            guides: Arc::default(),
             #[cfg(test)]
             api_root_override: None,
             #[cfg(test)]
@@ -295,6 +298,7 @@ impl ForgeService {
     }
 
     pub fn clean_shutdown(&self) {
+        self.guides.shutdown();
         if let Ok(mut guard) = self.polling_problems.lock() {
             guard.clear();
         }

@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::forges::ReviewGuideWriter;
 use super::git_workspace::GitWorkspaceService;
 use super::providers::one_shot::{
     OneShotLane, OneShotProfiles, OneShotRequest, OneShotSelection, ProviderProfile,
@@ -93,6 +94,7 @@ const COMMIT_MESSAGE_TIMEOUT: Duration = Duration::from_secs(120);
 const MEMORY_GEN_TIMEOUT: Duration = Duration::from_secs(120);
 const PR_SUMMARY_TIMEOUT: Duration = Duration::from_secs(120);
 const JUDGE_TIMEOUT: Duration = Duration::from_secs(300);
+const REVIEW_GUIDE_TIMEOUT: Duration = Duration::from_secs(600);
 
 const MAX_TITLE_PROMPT_CHARS: usize = 2_000;
 const MAX_TITLE_OUTPUT_CHARS: usize = 50;
@@ -1398,6 +1400,39 @@ impl GenerationService {
     }
 }
 
+impl ReviewGuideWriter for GenerationService {
+    fn check(&self, agent_kind: &str) -> Result<(), String> {
+        if super::providers::one_shot::reads_workspace_only(agent_kind) {
+            Ok(())
+        } else {
+            Err("Select a guide writer that supports an enforced read-only workspace.".to_owned())
+        }
+    }
+
+    fn write(
+        &self,
+        agent_kind: &str,
+        cwd: &str,
+        selection: &Value,
+        prompt: String,
+    ) -> Result<String, String> {
+        self.check(agent_kind)?;
+        let selection: Option<ModelSelection> = serde::Deserialize::deserialize(selection)
+            .map_err(|e| format!("Invalid model selection: {e}"))?;
+        self.run_with_fallback(
+            &OneShotTarget {
+                agent_kind,
+                cwd,
+                selection: selection.as_ref(),
+                lane: OneShotLane::ReadOnlyWorkspace,
+            },
+            vec![PromptAttempt::new("checkout", prompt)],
+            &Arc::new(AtomicBool::new(false)),
+            REVIEW_GUIDE_TIMEOUT,
+        )
+    }
+}
+
 fn cancel_all_in_map(map: &Mutex<HashMap<String, Arc<AtomicBool>>>) {
     let guard = lock_unpoisoned(map);
     for flag in guard.values() {
@@ -2628,6 +2663,7 @@ mod tests {
         calls: Mutex<Vec<String>>,
         efforts: Mutex<Vec<Option<String>>>,
         resumes: Mutex<Vec<Option<String>>>,
+        lanes: Mutex<Vec<OneShotLane>>,
         handler: ScriptedHandler,
     }
 
@@ -2650,6 +2686,7 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 efforts: Mutex::new(Vec::new()),
                 resumes: Mutex::new(Vec::new()),
+                lanes: Mutex::new(Vec::new()),
                 handler: Box::new(f),
             })
         }
@@ -2669,6 +2706,7 @@ mod tests {
             lock_unpoisoned(&self.calls).push(request.prompt.clone());
             lock_unpoisoned(&self.efforts).push(request.selection.effort.clone());
             lock_unpoisoned(&self.resumes).push(request.resume.clone());
+            lock_unpoisoned(&self.lanes).push(request.lane);
             (self.handler)(
                 &request.kind,
                 &request.cwd,
@@ -2739,6 +2777,43 @@ mod tests {
         assert_eq!(resumes[0].as_deref(), Some("s-1"));
         assert_eq!(resumes[2].as_deref(), Some("s-1"));
         assert_eq!(resumes[3..], [None]);
+    }
+
+    #[test]
+    fn a_review_guide_is_written_only_by_an_agent_held_to_reading() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let runner = ScriptedRunner::new(|kind, cwd, model, prompt, _, timeout| {
+            assert_eq!(
+                (kind, cwd, model, prompt),
+                ("claude", "/checkout", Some("m"), "write")
+            );
+            assert_eq!(timeout, Duration::from_secs(600));
+            Ok("the guide".to_owned())
+        });
+        let (service, _) = make_test_service(Arc::clone(&runner), temp.path(), 1);
+        let write = |agent_kind: &str, selection: Value| {
+            ReviewGuideWriter::write(
+                &service,
+                agent_kind,
+                "/checkout",
+                &selection,
+                "write".to_owned(),
+            )
+        };
+
+        assert_eq!(
+            write("claude", json!({ "model": "m" })).as_deref(),
+            Ok("the guide")
+        );
+        assert_eq!(
+            *lock_unpoisoned(&runner.lanes),
+            [OneShotLane::ReadOnlyWorkspace]
+        );
+        // A command that cannot be held to reading is never started.
+        assert!(write("codex", Value::Null).is_err());
+        assert_eq!(runner.recorded_prompts().len(), 1);
+        service.clean_shutdown();
+        assert!(write("claude", Value::Null).is_err());
     }
 
     #[test]

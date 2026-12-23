@@ -46,6 +46,7 @@ impl ForgeKind {
         match self {
             Self::GitHub => json!({
                 "viewedFiles": "forge",
+                "reviewGuides": true,
                 "commentEditing": ["conversation", "inline"],
                 "mergeMethods": all_merges,
                 "reviewDecisions": all_reviews,
@@ -72,6 +73,7 @@ impl ForgeKind {
             }),
             Self::GitLab => json!({
                 "viewedFiles": "host",
+                "reviewGuides": true,
                 "commentEditing": ["conversation", "inline"],
                 "mergeMethods": ["merge", "squash"],
                 "reviewDecisions": ["approve", "comment"],
@@ -95,6 +97,7 @@ impl ForgeKind {
             }),
             Self::Forgejo | Self::Gitea => json!({
                 "viewedFiles": "host",
+                "reviewGuides": true,
                 "commentEditing": ["conversation"],
                 "mergeMethods": all_merges,
                 "reviewDecisions": all_reviews,
@@ -119,6 +122,7 @@ impl ForgeKind {
             Self::Bitbucket => json!({
                 "commentEditing": ["conversation", "inline"],
                 "viewedFiles": "host",
+                "reviewGuides": true,
                 "mergeMethods": all_merges,
                 "reviewDecisions": all_reviews,
                 "draft": true,
@@ -139,6 +143,7 @@ impl ForgeKind {
             }),
             Self::AzureDevOps => json!({
                 "viewedFiles": "host",
+                "reviewGuides": true,
                 "mergeMethods": all_merges,
                 "reviewDecisions": all_reviews,
                 "draft": true,
@@ -160,6 +165,7 @@ impl ForgeKind {
             }),
             Self::GitCafe => json!({
                 "viewedFiles": "host",
+                "reviewGuides": true,
                 "commentEditing": ["conversation"],
                 "mergeMethods": all_merges,
                 "reviewDecisions": all_reviews,

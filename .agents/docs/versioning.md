@@ -371,8 +371,8 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: The `{version: 1, reviews}` document that earlier releases wrote, holding path/fingerprint pairs per review. A file without `version`, written by early native hosts, reads as empty. A damaged or other-version file is refused and not written over.
 - **Host review guides**
   - Version constant: `native/hostd/src/native_supervisor/forges/review_store.rs` `DOCUMENT_VERSION` (1), `review-guides.json`; `src/shared/contracts/forge.ts` `forgeReviewGuideSchema.version` (1)
-  - Mirrored copies / consumers: Authorized clients of the same host/repository; generated remote-v3 bindings
-  - Old artifacts: The Rust host returns a stored `{version: 1, guides}` entry, always marked stale. A file without `version` reads as empty; a damaged or other-version file is refused. Gap: it never generates a guide.
+  - Mirrored copies / consumers: Authorized clients of the same host/repository; generated remote-v3 bindings. `forges/review_guide.rs` mirrors the limits of `forgeReviewGuideContentSchema`
+  - Old artifacts: `{version: 1, guides}` entries of earlier releases are returned as stored. A guide is stale when its fingerprint differs from the current head, base, description, files, diff and open threads; the fingerprint hashes this host's JSON, so guides written by the Node host read as stale until rewritten. A file without `version` reads as empty; a damaged or other-version file is refused and not written over.
 - **Offline review snapshots**
   - Version constant: iOS/Android `ForgeReviewDiskCache` version 1; PWA `src/renderer/browser/offlineReviewCache.ts` database/row version 1
   - Mirrored copies / consumers: Native disk caches and browser IndexedDB

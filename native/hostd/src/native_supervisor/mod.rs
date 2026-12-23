@@ -131,7 +131,7 @@ pub struct NativeSupervisor {
     skills_plugins: Arc<SkillsPluginsService>,
     detection_usage: DetectionUsageService,
     sessions_service: Arc<ThreadSessionService>,
-    generation_service: GenerationService,
+    generation_service: Arc<GenerationService>,
     sessions: Arc<SupervisorSessionRegistry>,
     event_buffer: Mutex<RuntimeEventBuffer>,
     hook_coordinator: Arc<HookCoordinator>,
@@ -362,6 +362,8 @@ impl NativeSupervisor {
             .with_settings(generation_settings)
             .with_settings_events(generation_events)
             .with_experiments(Arc::clone(&git_workspace));
+        let generation_service = Arc::new(generation_service);
+        forges.set_review_guide_writer(Arc::clone(&generation_service) as _);
 
         Self {
             db: Arc::clone(&generation_db),

@@ -34,7 +34,7 @@ fn merge_request(title: &str) -> Value {
 
 const NOTE_DIFF: &str = "@@ -1,2 +1,3 @@\n one\n+two\n three\n";
 
-fn answer(method: &str, target: &str) -> Option<Value> {
+pub(super) fn answer(method: &str, target: &str) -> Option<Value> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let note = |id: u64, system: bool, body: &str| {
         json!({

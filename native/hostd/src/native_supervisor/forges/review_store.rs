@@ -1,11 +1,11 @@
-//! Viewed files and review guides. GitHub keeps viewed marks itself; for other
-//! hosts they are kept here, in the document earlier releases wrote.
+//! Viewed files, and the versioned documents review state is kept in. GitHub
+//! keeps viewed marks itself; for other hosts they are kept here, in the
+//! document earlier releases wrote.
 
 use super::review_diff::{split_unified_diff, viewed_fingerprint};
 use super::*;
 
 const VIEWED_FILES: &str = "review-viewed-files.json";
-const REVIEW_GUIDES: &str = "review-guides.json";
 const DOCUMENT_VERSION: u64 = 1;
 
 const VIEWED_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
@@ -20,7 +20,7 @@ const VIEWED_QUERY: &str = r#"query($owner: String!, $name: String!, $number: In
   }
 }"#;
 
-fn pr_number(params: &Value) -> Result<u64, String> {
+pub(super) fn pr_number(params: &Value) -> Result<u64, String> {
     params["prNumber"]
         .as_u64()
         .ok_or_else(|| "prNumber is required".to_owned())
@@ -28,7 +28,7 @@ fn pr_number(params: &Value) -> Result<u64, String> {
 
 /// The `entries` object of a stored document. A document this build cannot read
 /// is an error, so that it is never written over.
-fn read_document(path: &Path, entries: &str) -> Result<Map<String, Value>, String> {
+pub(super) fn read_document(path: &Path, entries: &str) -> Result<Map<String, Value>, String> {
     let unreadable = || format!("{} could not be read.", path.display());
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -47,7 +47,11 @@ fn read_document(path: &Path, entries: &str) -> Result<Map<String, Value>, Strin
     }
 }
 
-fn write_document(path: &Path, entries: &str, values: Map<String, Value>) -> Result<(), String> {
+pub(super) fn write_document(
+    path: &Path,
+    entries: &str,
+    values: Map<String, Value>,
+) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("Failed writing state file: {error}");
     let document = json!({ "version": DOCUMENT_VERSION, entries: values });
     if let Some(parent) = path.parent() {
@@ -207,31 +211,5 @@ impl ForgeService {
             Value::Array(marks)
         };
         self.host_viewed_result(&repo, number, Some(marks))
-    }
-
-    pub(super) fn get_pr_review_guide(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
-        let number = pr_number(params)?;
-        let diff = self.get_pr_diff(params)?;
-        let diff_hash = sha256_hex(diff["diff"].as_str().unwrap_or_default().as_bytes());
-        let key = json!([repo.forge.as_str(), repo.host, repo.repository, number]).to_string();
-        let guide = {
-            let _guard = self
-                .review_guides_lock
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            read_document(&self.base_dir.join(REVIEW_GUIDES), "guides")?.remove(&key)
-        };
-        // A stored guide describes a state this build cannot compare against.
-        Ok(json!({
-            "status": if guide.is_some() { "ready" } else { "empty" },
-            "stale": guide.is_some(),
-            "guide": guide,
-            "diffHash": diff_hash,
-        }))
-    }
-
-    pub(super) fn write_pr_review_guide(&self, _params: &Value) -> Result<Value, String> {
-        Err("This host cannot generate review guides yet.".to_owned())
     }
 }

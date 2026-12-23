@@ -1381,6 +1381,7 @@ mod gitlab_api;
 mod logins;
 /// Self-contained REST forges against a local server.
 mod rest;
+mod review_guide;
 /// Replies as clients receive them, checked against the wire schemas.
 mod wire;
 
@@ -1419,4 +1420,24 @@ fn review_availability_follows_the_forge_of_the_remote() {
         false
     ));
     assert!(!available("", true));
+}
+
+#[test]
+fn every_source_host_offers_review_guides() {
+    for forge in [
+        ForgeKind::GitHub,
+        ForgeKind::GitLab,
+        ForgeKind::Forgejo,
+        ForgeKind::Gitea,
+        ForgeKind::Bitbucket,
+        ForgeKind::AzureDevOps,
+        ForgeKind::GitCafe,
+    ] {
+        assert_eq!(
+            forge.capabilities_json(false)["reviewGuides"],
+            true,
+            "{}",
+            forge.as_str()
+        );
+    }
 }
