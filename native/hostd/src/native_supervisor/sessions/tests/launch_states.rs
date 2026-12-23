@@ -64,3 +64,47 @@ fn a_command_that_runs_no_turn_does_not_show_one() {
     let seen = statuses(&h);
     assert!(!seen.iter().any(|status| status == "working"), "{seen:?}");
 }
+
+/// The last state of `thread` after the host closed.
+fn state_after_closing(h: &Harness, thread: &str) -> Value {
+    h.drain_events();
+    h.service.clean_shutdown();
+    h.drain_events()
+        .into_iter()
+        .rfind(|event| event["type"] == "thread-state" && event["threadId"] == thread)
+        .expect("thread state")
+}
+
+#[test]
+fn a_turn_cut_off_by_closing_the_host_can_be_picked_up_again() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    for (thread, prompt) in [("busy", "hello"), ("quiet", "")] {
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload(thread, "mock-acp", prompt),
+            )
+            .expect("start");
+    }
+    let quiet = lock_unpoisoned(&h.service.inner.state).sessions["quiet"].turn_cut_off();
+    assert!(!quiet);
+    let state = state_after_closing(&h, "busy");
+    assert_eq!(state["status"], "inactive");
+    assert_eq!(state["interruptedTurn"], "restart");
+}
+
+#[test]
+fn a_turn_the_user_stopped_is_not_offered_again() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "mock-acp", "hello"))
+        .expect("start");
+    h.service
+        .dispatch("interruptThread", &json!({"threadId":"t"}))
+        .expect("stop");
+    assert!(
+        state_after_closing(&h, "t")
+            .get("interruptedTurn")
+            .is_none()
+    );
+}

@@ -465,6 +465,16 @@ impl LiveThreadSession {
         Value::Object(obj)
     }
 
+    /// Whether closing the host now ends a turn that nobody asked to stop. Such
+    /// a turn can be picked up again after the restart.
+    fn turn_cut_off(&self) -> bool {
+        self.interrupting.is_none()
+            && (matches!(
+                self.status,
+                ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
+            ) || self.attention == ThreadAttention::Working)
+    }
+
     fn provider_session_id(&self) -> Option<&str> {
         self.session_ref
             .as_ref()
@@ -1104,9 +1114,13 @@ impl ThreadSessionService {
                     if let Some(prev_sid) = session.provider_session_id().map(str::to_owned) {
                         guard.index_session_ref(&tid, Some(&prev_sid), None);
                     }
+                    let cut_off = session.turn_cut_off();
                     session.status = ThreadStatus::Inactive;
                     session.attention = ThreadAttention::None;
-                    let event = session.thread_state_event(true);
+                    let mut event = session.thread_state_event(true);
+                    if cut_off {
+                        event["interruptedTurn"] = json!("restart");
+                    }
                     let structured = session.structured_handle.take();
                     let pty = session.terminal.take().and_then(|mut t| t.handle.take());
                     out.push(DrainedSession {
