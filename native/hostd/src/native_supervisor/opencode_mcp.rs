@@ -156,7 +156,7 @@ impl OpenCodeMcp {
             .proxy(None)
             .http_status_as_error(false)
             .max_redirects(0)
-            .timeout_global(Some(remaining.min(Duration::from_secs(3))))
+            .timeout_global(Some(remaining))
             .build()
             .into();
         let mut url = self.base.clone();
@@ -640,5 +640,33 @@ mod tests {
         );
         assert!(configs(&[server("computer.use", &[])]).is_err());
         assert!(configs(&[server("a.b", &[]), server("a_b", &[])]).is_err());
+    }
+
+    #[test]
+    fn a_slow_server_may_use_the_whole_sync_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            let mut reader = BufReader::new(&stream);
+            while reader.read_line(&mut line).expect("read") > 2 {
+                line.clear();
+            }
+            thread::sleep(Duration::from_millis(3_300));
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("reply");
+        });
+        let mcp = OpenCodeMcp::new(address, None, "C:/work", "ses_1").expect("client");
+        mcp.request(
+            Instant::now() + Duration::from_secs(15),
+            "DELETE",
+            &["api", "experimental", "mcp", "slow"],
+            None,
+            true,
+        )
+        .expect("a reply after three seconds still counts");
+        server.join().expect("server");
     }
 }
