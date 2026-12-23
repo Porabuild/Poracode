@@ -633,3 +633,39 @@ fn acp_manifests_flag_loads_class1_manifests_and_refuses_invalid_documents() {
     assert!(error.contains("exceeds the"), "{error}");
     assert!(error.contains("byte limit"), "{error}");
 }
+
+#[test]
+fn only_thread_removal_gets_the_long_relay_forward_timeout() {
+    let request = |method: &str, path: &str, kind: &str| RelayRequest {
+        id: "1".to_owned(),
+        method: method.to_owned(),
+        path: path.to_owned(),
+        headers: BTreeMap::new(),
+        client_id: None,
+        forward: None,
+        body: json!({ "kind": kind }).to_string().into_bytes(),
+    };
+    let long = Duration::from_secs(300);
+    let short = Duration::from_secs(60);
+    for kind in [
+        "archive",
+        "delete",
+        "delete-worktree-group",
+        "remove-threads",
+    ] {
+        for path in [
+            "/api/threads/t1/command",
+            "/api/environments/e1/proxy/api/threads/t1/command?x=1",
+        ] {
+            assert_eq!(relay_forward_timeout(&request("POST", path, kind)), long);
+        }
+    }
+    for (method, path, kind) in [
+        ("POST", "/api/threads/t1/command", "rename"),
+        ("GET", "/api/threads/t1/command", "delete"),
+        ("POST", "/api/projects/command", "delete"),
+        ("POST", "/api/threads/t1/command/extra", "delete"),
+    ] {
+        assert_eq!(relay_forward_timeout(&request(method, path, kind)), short);
+    }
+}

@@ -1089,7 +1089,10 @@ impl Drop for RelayAttachment {
 /// Timeouts for the loopback hop; they also bound relay shutdown while the
 /// pump is inside a handler.
 const RELAY_FORWARD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(30);
+const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(60);
+/// Removing threads stops their providers and can delete worktrees. Mirrored by
+/// the relay server.
+const RELAY_THREAD_REMOVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Upper bound for one proxied response body. The relay control frame budget
 /// is 128 MiB; staying below it keeps a single response from exhausting the
 /// host while the relay could not carry it anyway.
@@ -1241,7 +1244,7 @@ fn forward_http_request(
     let target = relay_forward_target(local_addr);
     let mut stream = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
     stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    stream.set_read_timeout(Some(relay_forward_timeout(&request)))?;
     stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     if let Some(control) = control {
         control.register_socket(stream.try_clone_private()?)?;
@@ -1251,6 +1254,34 @@ fn forward_http_request(
         return exchange_relay_request(&mut secure, target, &mut request, hop);
     }
     exchange_relay_request(&mut stream, target, &mut request, hop)
+}
+
+/// How long the loopback hop may wait on the host for a relayed request.
+fn relay_forward_timeout(request: &RelayRequest) -> Duration {
+    let target = request.path.split('?').next().unwrap_or_default();
+    let path = match poracode_hostd::environment_proxy::parse_proxy_target(target) {
+        Ok(Some(proxied)) => proxied.raw_child_path,
+        Ok(None) => target.to_owned(),
+        Err(_) => return RELAY_FORWARD_IO_TIMEOUT,
+    };
+    let removes = request.forward.is_none()
+        && request.method == "POST"
+        && request.body.len() <= 1024 * 1024
+        && path
+            .strip_prefix("/api/threads/")
+            .and_then(|rest| rest.strip_suffix("/command"))
+            .is_some_and(|thread| !thread.is_empty() && !thread.contains('/'))
+        && serde_json::from_slice::<Value>(&request.body).is_ok_and(|command| {
+            matches!(
+                command["kind"].as_str(),
+                Some("archive" | "delete" | "delete-worktree-group" | "remove-threads")
+            )
+        });
+    if removes {
+        RELAY_THREAD_REMOVAL_TIMEOUT
+    } else {
+        RELAY_FORWARD_IO_TIMEOUT
+    }
 }
 
 fn relay_visitor(client: Option<&str>) -> &str {
@@ -1360,7 +1391,7 @@ fn forward_http_stream_request(
     let target = relay_forward_target(local_addr);
     let socket = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
     socket.set_nodelay(true)?;
-    socket.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    socket.set_read_timeout(Some(relay_forward_timeout(&request)))?;
     socket.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     output.register_socket(socket.try_clone_private()?)?;
     if let Some(pin) = local_tls {

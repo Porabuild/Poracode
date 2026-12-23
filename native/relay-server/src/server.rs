@@ -1528,6 +1528,32 @@ fn forward_host_ws_data(
     }
 }
 
+/// Removing threads stops their providers and can delete worktrees, far past
+/// the ordinary request deadline. Mirrored by the host's relay adapter.
+const THREAD_REMOVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+fn is_thread_removal(method: &str, path: &str, body: &[u8]) -> bool {
+    if method != "POST" || body.len() > 1024 * 1024 {
+        return false;
+    }
+    let mut path = path.split_once('?').map_or(path, |(path, _)| path);
+    if let Some(rest) = path.strip_prefix("/api/environments/") {
+        match rest.split_once("/proxy") {
+            Some((id, child)) if !id.contains('/') => path = child,
+            _ => return false,
+        }
+    }
+    path.strip_prefix("/api/threads/")
+        .and_then(|rest| rest.strip_suffix("/command"))
+        .is_some_and(|thread| !thread.is_empty() && !thread.contains('/'))
+        && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|command| {
+            matches!(
+                command["kind"].as_str(),
+                Some("archive" | "delete" | "delete-worktree-group" | "remove-threads")
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_visitor_http(
     shared: Arc<Shared>,
@@ -1582,6 +1608,11 @@ fn handle_visitor_http(
         }
     }
     let path = visitor_target(&request.target, &dispatch_path);
+    let mut timeout = shared.config.timeouts.request;
+    // Zero means no deadline at all.
+    if forward.is_none() && !timeout.is_zero() && is_thread_removal(&request.method, &path, &body) {
+        timeout = timeout.max(THREAD_REMOVAL_TIMEOUT);
+    }
     let id = ids::uuid_v4();
     let frame = protocol::request_frame(
         &id,
@@ -1635,6 +1666,7 @@ fn handle_visitor_http(
         &id,
         &pending,
         receiver,
+        timeout,
     );
     shared.remove_pending(&id);
 }
@@ -1744,8 +1776,8 @@ fn pump_pending_response(
     id: &str,
     pending: &Arc<PendingRequest>,
     receiver: Receiver<PendingEvent>,
+    timeout: Duration,
 ) {
-    let timeout = shared.config.timeouts.request;
     let mut deadline = deadline_after(timeout);
     let mut opened = false;
     loop {
@@ -2374,6 +2406,7 @@ mod tests {
             "req",
             &pending,
             receiver,
+            shared.config.timeouts.request,
         );
         assert!(shared.pending_for("srv", "req").is_none());
         let frames: Vec<_> = frames.try_iter().collect();
@@ -2490,6 +2523,7 @@ mod tests {
                     "req",
                     &pending,
                     receiver,
+                    shared.config.timeouts.request,
                 );
                 let _ = done_tx.send(());
             })

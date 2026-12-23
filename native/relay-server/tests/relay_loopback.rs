@@ -812,3 +812,45 @@ fn base64(data: &[u8]) -> String {
     }
     out
 }
+
+#[test]
+fn only_thread_removal_outlasts_the_request_deadline() {
+    let relay = start_relay(RelaxedConfig {
+        request_timeout: Some(Duration::from_millis(400)),
+        ..RelaxedConfig::default()
+    });
+    let (mut host, _) = register_host(address(&relay), "srv", "secret");
+    for (path, kind, status) in [
+        ("/api/threads/t1/command", "delete", 200),
+        (
+            "/api/environments/e1/proxy/api/threads/t1/command",
+            "archive",
+            200,
+        ),
+        ("/api/threads/t1/command", "rename", 502),
+        ("/api/projects/command", "delete", 502),
+    ] {
+        let body = json!({ "kind": kind }).to_string();
+        let mut visitor = Buffered::connect(address(&relay));
+        visitor.write_all(
+            format!(
+                "POST /s/srv{path} HTTP/1.1\r\nHost: relay\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        let request = host.read_json();
+        thread::sleep(Duration::from_millis(900));
+        if status == 200 {
+            let id = request["id"].as_str().unwrap();
+            host.send_text(
+                &json!({"t": "res", "id": id, "status": 200, "headers": {}, "body": ""})
+                    .to_string(),
+            );
+        } else {
+            assert_eq!(host.read_json()["t"], "req-cancel", "{path} {kind}");
+        }
+        let response = parse_response(&visitor.read_to_end());
+        assert_eq!(response.status, status, "{path} {kind}");
+    }
+}
