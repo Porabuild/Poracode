@@ -138,6 +138,7 @@ impl GitWorkspaceService {
             let Some(remote_info) = parse_remote_url(remote_url.trim()) else {
                 return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
             };
+            let remote_info = self.remote_identity.resolve(&location, remote_info, None);
             if !remote_info.url.starts_with("http://") && !remote_info.url.starts_with("https://") {
                 return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
             }

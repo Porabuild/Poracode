@@ -216,7 +216,7 @@ impl GitWorkspaceService {
             .remove("remoteOutput")
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
-        obj.remove("hasSshOverrides");
+        let has_ssh_overrides = obj.remove("hasSshOverrides").and_then(|v| v.as_bool());
         let is_repo = obj.get("isRepo").and_then(Value::as_bool).unwrap_or(false);
         if !is_repo {
             return Some(if detail == "summary" {
@@ -230,6 +230,10 @@ impl GitWorkspaceService {
         } else {
             parse_remote_info(&remote_out)
         };
+        let remote_info = remote_info.map(|info| {
+            self.remote_identity
+                .resolve(location, info, has_ssh_overrides)
+        });
         if let Some(existing_has) = obj.get("hasRemote").and_then(Value::as_bool) {
             obj.insert(
                 "hasRemote".to_owned(),
@@ -371,6 +375,8 @@ impl GitWorkspaceService {
             &mut parsed.behind,
         );
         let (has_remote, remote_info) = parse_remote_info(&remote_out);
+        let remote_info =
+            remote_info.map(|info| self.remote_identity.resolve(location, info, None));
         apply_numstat_counts(
             &mut parsed,
             staged_numstat.as_deref(),

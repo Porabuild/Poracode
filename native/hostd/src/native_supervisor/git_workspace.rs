@@ -394,6 +394,7 @@ mod experiments;
 mod files;
 mod location;
 mod parse;
+mod remote_identity;
 mod search;
 mod shell_env;
 pub(crate) use shell_env::wsl_full_login_env;
@@ -411,6 +412,7 @@ use exec::*;
 pub(crate) use files::*;
 use location::*;
 use parse::*;
+use remote_identity::RemoteIdentity;
 use search::*;
 use status::*;
 use sync::*;
@@ -433,6 +435,7 @@ pub struct GitWorkspaceService {
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     fetch_problems: Mutex<HashMap<String, GitRemoteFetchProblem>>,
     untracked_stats_cache: Mutex<HashMap<String, (String, usize)>>,
+    remote_identity: RemoteIdentity,
     watcher: Arc<WatcherCoordinator>,
     shutdown: AtomicBool,
 }
@@ -456,6 +459,7 @@ impl GitWorkspaceService {
             repo_locks: Mutex::new(HashMap::new()),
             fetch_problems: Mutex::new(HashMap::new()),
             untracked_stats_cache: Mutex::new(HashMap::new()),
+            remote_identity: RemoteIdentity::default(),
             watcher: WatcherCoordinator::new(events),
             shutdown: AtomicBool::new(false),
         };
