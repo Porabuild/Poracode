@@ -35,7 +35,9 @@ const HEX_ENV_EXECUTABLE: &str = "PORACODE_HEX_EXECUTABLE";
 const INSTALL_MAX_BYTES: u64 = 128 * 1024 * 1024;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
-const INFERENCE_TIMEOUT: Duration = Duration::from_secs(120);
+const INFERENCE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+/// Preparing a model downloads it first.
+const PREPARATION_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const MAX_HANDSHAKE_BYTES: usize = 16 * 1024;
 const MAX_SSE_LINE_BYTES: usize = 64 * 1024;
 
@@ -771,12 +773,17 @@ impl HexDaemonClient {
 
     #[cfg(test)]
     fn from_mock_endpoint(url: String, token: String) -> Self {
+        Self::from_mock_endpoint_bounded(url, token, HTTP_TIMEOUT)
+    }
+
+    #[cfg(test)]
+    fn from_mock_endpoint_bounded(url: String, token: String, bound: Duration) -> Self {
         let http_agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .proxy(None)
             .max_idle_connections(0)
-            .timeout_global(Some(HTTP_TIMEOUT))
+            .timeout_global(Some(bound))
             .build()
             .into();
         Self {
@@ -849,6 +856,9 @@ impl HexDaemonClient {
         let resp = self
             .http_agent
             .post(&url)
+            .config()
+            .timeout_global(Some(PREPARATION_TIMEOUT))
+            .build()
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("Accept", "text/event-stream")
             .send(&[] as &[u8])
@@ -1616,6 +1626,33 @@ mod tests {
         fs::write(&pe, pe_bytes).unwrap();
         assert!(verify_windows_pe(&pe, "x64").is_ok());
         assert!(verify_windows_pe(&pe, "arm64").is_err());
+    }
+
+    #[test]
+    fn a_model_download_outlives_the_bound_on_ordinary_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 2048]);
+            thread::sleep(Duration::from_millis(600));
+            let body = "data: {\"type\":\"ok\"}\n\n";
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        });
+        let daemon = HexDaemonClient::from_mock_endpoint_bounded(
+            format!("http://{addr}"),
+            "token".to_owned(),
+            Duration::from_millis(100),
+        );
+        let prepared = daemon.prepare_model("base", Some("en"), |_| {}, None);
+        server.join().unwrap();
+        assert_eq!(prepared, Ok(()));
     }
 
     #[test]
