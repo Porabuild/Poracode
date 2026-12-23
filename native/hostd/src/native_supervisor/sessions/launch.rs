@@ -1125,6 +1125,7 @@ impl ThreadSessionService {
                     config: &config,
                     agent_settings,
                     cli_version: &cli_version,
+                    browser_tools: browser_access.iter().any(|(flag, _)| *flag == "browserMcp"),
                     model_pinned: profile_args.iter().any(|arg| arg == "--model"),
                     session: match (&saved_session_id, &assigned_session_id) {
                         (Some(id), _) => TerminalSession::Resume(id),

@@ -73,6 +73,7 @@ mod acp_selection;
 mod antigravity_acp;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
+pub(crate) use codex_bundled_sidecars::browser_skill_args;
 mod codex_usage;
 mod codex_voice_transcript;
 mod commandcode_acp;

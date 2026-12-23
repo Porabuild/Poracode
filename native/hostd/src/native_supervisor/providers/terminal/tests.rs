@@ -40,6 +40,7 @@ fn launch_session(
     (terminal.argv)(&TerminalLaunchRequest {
         config: &json!({}),
         cli_version: &|| None,
+        browser_tools: false,
         agent_settings: &Value::Null,
         model_pinned: false,
         hooked: false,
@@ -72,6 +73,7 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
     (terminal.argv)(&TerminalLaunchRequest {
         config: &config,
         cli_version: &|| None,
+        browser_tools: false,
         agent_settings: &agent_settings,
         model_pinned: pinned,
         hooked: false,
@@ -646,6 +648,7 @@ fn codex_launches_carry_the_configured_sub_agent_defaults() {
     let options = (terminal_provider("codex").expect("codex").argv)(&TerminalLaunchRequest {
         config: &json!({}),
         cli_version: &|| Some("0.167.0".to_owned()),
+        browser_tools: false,
         agent_settings: &settings,
         model_pinned: false,
         hooked: false,
@@ -676,6 +679,7 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
         argv(&TerminalLaunchRequest {
             config: &config,
             cli_version: &|| None,
+            browser_tools: false,
             agent_settings: &Value::Null,
             model_pinned: false,
             hooked,

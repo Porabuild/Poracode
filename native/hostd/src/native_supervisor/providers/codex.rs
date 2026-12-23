@@ -1214,9 +1214,16 @@ pub(super) fn open_codex_session(
         .iter()
         .position(|arg| arg == "app-server")
         .unwrap_or(args.len());
-    let overrides = codex_agent_setting_args(&config.extra["agentSettings"], &|| {
+    let mut overrides = codex_agent_setting_args(&config.extra["agentSettings"], &|| {
         launch_cli_version(command, &config.env, config.wsl.as_ref())
     });
+    let browser = config
+        .mcp_servers
+        .iter()
+        .any(|server| matches!(server, McpServer::Http { name, .. } if name == "browser"));
+    if browser && config.wsl.is_none() {
+        overrides.extend(browser_skill_args(&config.env, Path::new(&config.cwd)));
+    }
     args.splice(subcommand..subcommand, overrides);
     let restricted = config.restricted_mcp;
     if restricted && (!config.mcp_servers.is_empty() || !config.user_mcp_servers.is_empty()) {

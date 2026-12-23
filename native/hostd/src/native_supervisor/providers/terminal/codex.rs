@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::session::{entries_at_depth, name, read_text_prefix};
 use serde_json::Value;
 
@@ -7,7 +9,9 @@ use super::{
     TerminalStatus, attach::TerminalAttachment, status::AutoResponse, status::IDLE,
     status::NEEDS_APPROVAL, status::spinner_title,
 };
-use crate::native_supervisor::providers::{codex_agent_setting_args, codex_context_tokens};
+use crate::native_supervisor::providers::{
+    browser_skill_args, codex_agent_setting_args, codex_context_tokens,
+};
 use crate::native_supervisor::terminal_mcp;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -77,6 +81,12 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         request.agent_settings,
         request.cli_version,
     ));
+    if request.browser_tools && !request.scope.wsl {
+        launch.options.extend(browser_skill_args(
+            &request.scope.env,
+            Path::new(&request.scope.cwd),
+        ));
+    }
     launch
 }
 
