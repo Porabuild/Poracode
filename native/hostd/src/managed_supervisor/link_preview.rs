@@ -192,7 +192,7 @@ fn append_html_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> bool {
     !contains_head_end(chunk)
 }
 
-pub(super) fn client_tls_config() -> Result<TlsConnector, String> {
+pub(crate) fn client_tls_config() -> Result<TlsConnector, String> {
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {

@@ -27,6 +27,7 @@ use crate::events::EventBus;
 
 const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 mod oauth_flow;
+mod oauth_relay;
 mod oauth_store;
 use super::skills_plugins::accounts::CREDENTIAL_PREFIX;
 use crate::secret_keyring::SecretKeyring;
@@ -153,6 +154,7 @@ pub struct McpService {
     oauth_flows: Mutex<HashMap<String, Arc<ActiveOAuthFlow>>>,
     oauth_by_key: Mutex<HashMap<String, String>>,
     oauth_store_lock: Mutex<()>,
+    oauth_relay: oauth_relay::OAuthRelay,
     oauth_refresh: Mutex<HashMap<String, Weak<Mutex<Option<bool>>>>>,
     auth_active: Mutex<HashMap<String, ActiveAuthOp>>,
     auth_completed: Mutex<HashMap<String, AuthOpReceipt>>,
@@ -187,6 +189,7 @@ impl McpService {
             oauth_flows: Mutex::new(HashMap::new()),
             oauth_by_key: Mutex::new(HashMap::new()),
             oauth_store_lock: Mutex::new(()),
+            oauth_relay: Default::default(),
             oauth_refresh: Mutex::new(HashMap::new()),
             auth_active: Mutex::new(HashMap::new()),
             auth_completed: Mutex::new(HashMap::new()),
@@ -201,6 +204,7 @@ impl McpService {
 
     pub fn clean_shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
+        self.oauth_relay.close();
         if let Ok(mut flows) = self.oauth_flows.lock() {
             for (_, flow) in flows.drain() {
                 flow.cancel();
@@ -1079,6 +1083,8 @@ impl McpService {
     }
 
     fn cancel_flow_for_key(&self, key: &str) {
+        // Whoever signs in next is not the account the relay served.
+        self.oauth_relay.invalidate(key);
         let flow_id = self
             .oauth_by_key
             .lock()
@@ -1293,6 +1299,15 @@ impl McpService {
             return None;
         }
         Some(entry.access_token.clone())
+    }
+
+    /// Whether a sign-in for `url` can still produce a token.
+    fn has_authorization(&self, url: &str) -> bool {
+        self.credential_status(url).0 == "connected"
+    }
+
+    fn current_token(&self, url: &str) -> Option<String> {
+        self.valid_tokens_for_keys(&[url]).remove(url)
     }
 
     pub(super) fn valid_tokens_for_keys(&self, keys: &[&str]) -> HashMap<String, String> {

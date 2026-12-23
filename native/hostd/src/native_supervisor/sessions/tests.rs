@@ -1392,9 +1392,17 @@ fn wsl_mcp_resolves_saved_and_remote_plugin_servers_only_on_supported_lanes() {
         0, &h.events,
     ).expect("thread");
     let resolve = |scope, config: &Value| {
-        h.service
-            .inner
-            .resolve_mcp_servers(&settings, "t", config, scope, &mut Vec::new())
+        h.service.inner.resolve_mcp_servers(
+            &settings,
+            "t",
+            config,
+            scope,
+            McpAgent {
+                provider_id: "codex",
+                wsl_distro: None,
+            },
+            &mut Vec::new(),
+        )
     };
     let servers = resolve(McpScope::WslRelay, &json!({})).unwrap();
     assert_eq!(

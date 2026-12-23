@@ -394,6 +394,18 @@ impl ThreadSessionService {
                     &thread_id,
                     &config,
                     scope,
+                    McpAgent {
+                        provider_id: &plan.provider_id,
+                        wsl_distro: (scope == McpScope::WslRelay)
+                            .then(|| {
+                                super::super::subagent_runs::wsl_distro(
+                                    &payload["projectLocation"],
+                                    &config,
+                                )
+                            })
+                            .flatten()
+                            .as_deref(),
+                    },
                     &mut mcp.omitted,
                 )?;
                 if !mcp.omitted.is_empty() {

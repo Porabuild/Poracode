@@ -5,6 +5,14 @@ use super::*;
 
 /// Whether a structured launch in a distribution can be given MCP servers
 /// through the Windows relay.
+/// Who the servers are resolved for.
+#[derive(Clone, Copy)]
+pub(super) struct McpAgent<'a> {
+    pub(super) provider_id: &'a str,
+    /// Set when the agent runs inside this distribution.
+    pub(super) wsl_distro: Option<&'a str>,
+}
+
 pub(super) fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
     match lane {
         RuntimeLane::CodexJsonRpc => true,
@@ -163,6 +171,7 @@ impl ThreadSessionInner {
         thread_id: &str,
         config: &Value,
         scope: McpScope,
+        agent: McpAgent<'_>,
         // Receives the servers left out because a secret could not be opened.
         locked: &mut Vec<String>,
     ) -> Result<Vec<super::super::user_mcp::UserMcpServer>, String> {
@@ -184,6 +193,12 @@ impl ThreadSessionInner {
         *locked = super::super::user_mcp::open_secrets(&self.secrets, &mut servers);
         let mcp = lock_unpoisoned(&self.mcp).clone();
         if let Some(mcp) = mcp {
+            let in_distro = scope == McpScope::WslRelay;
+            if super::super::providers::relays_mcp_oauth(agent.provider_id)
+                && in_distro == agent.wsl_distro.is_some()
+            {
+                mcp.relay_authorization(&mut servers, agent.wsl_distro);
+            }
             super::super::user_mcp::apply_cached_tokens(&mcp, &mut servers);
         }
         if let Some(plugins) = self.plugins.get()

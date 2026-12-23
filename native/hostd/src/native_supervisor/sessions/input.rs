@@ -643,7 +643,7 @@ impl ThreadSessionInner {
             };
             let stale = || "Session changed before MCP refresh.".to_owned();
             let mut mcp = LaunchMcp::default();
-            let (scope, title, policies, launched_in_wsl) = {
+            let (scope, title, policies, launched_in_wsl, provider_id, wsl_distro) = {
                 let mut state = lock_unpoisoned(&self.state);
                 let session = state
                     .sessions
@@ -721,6 +721,8 @@ impl ThreadSessionInner {
                     session.mcp_title.clone(),
                     (disabled, session.disabled_built_in_mcp_tools.clone()),
                     session.wsl_launch,
+                    session.provider_id.clone(),
+                    session.wsl_distro.clone(),
                 )
             };
             // A chat in a distribution runs on without servers it cannot be
@@ -748,8 +750,18 @@ impl ThreadSessionInner {
                 Vec::new()
             } else {
                 let mut locked = Vec::new();
-                let servers =
-                    self.resolve_mcp_servers(&settings, thread_id, config, scope, &mut locked)?;
+                let agent = McpAgent {
+                    provider_id: &provider_id,
+                    wsl_distro: wsl_distro.as_deref(),
+                };
+                let servers = self.resolve_mcp_servers(
+                    &settings,
+                    thread_id,
+                    config,
+                    scope,
+                    agent,
+                    &mut locked,
+                )?;
                 let unreported = {
                     let mut state = lock_unpoisoned(&self.state);
                     let session = state

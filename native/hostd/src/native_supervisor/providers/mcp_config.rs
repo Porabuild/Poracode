@@ -13,6 +13,12 @@ pub(crate) fn builtin_mcp_timeout_ms(name: &str) -> u64 {
     }
 }
 
+/// Agents that reach the host's loopback, so their saved servers' sign-ins can
+/// stay behind the host's relay. The others are handed a current token.
+pub(crate) fn relays_mcp_oauth(provider_id: &str) -> bool {
+    matches!(provider_id, "claude" | "codex" | "devin" | "grok")
+}
+
 pub(crate) fn builtin_mcp_http(server: &McpServer) -> Result<(&str, &str, &str), String> {
     let McpServer::Http { name, url, headers } = server else {
         return Err("Unsupported built-in MCP server.".to_owned());
