@@ -477,6 +477,27 @@ fn an_agent_finishes_its_open_rows_however_the_session_ends() {
 }
 
 #[test]
+fn a_late_stop_leaves_the_replacement_session_alone() {
+    let h = harness();
+    lock_unpoisoned(&h.backend.next_state).open_row = true;
+    chat(&h, "t");
+    let stopped = lock_unpoisoned(&h.service.inner.state).sessions["t"].generation;
+    h.service
+        .dispatch("closeThread", &json!({"threadId":"t"}))
+        .expect("close");
+    chat(&h, "t");
+    h.drain_events();
+
+    h.service.inner.close_stopped_session("t", stopped);
+    assert!(live(&h, "t"));
+    assert!(
+        !h.drain_events()
+            .iter()
+            .any(|event| event.to_string().contains("open-row"))
+    );
+}
+
+#[test]
 fn a_stop_that_retires_the_provider_keeps_the_queue_usable() {
     let h = harness();
     lock_unpoisoned(&h.backend.next_state).stop_retires_session = true;
