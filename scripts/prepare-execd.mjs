@@ -314,7 +314,10 @@ export function prepareExecd({
     withTemporaryCargoTarget(sourceRoot, "execd-build-", (temporaryDirectory) => {
       // Resolve Windows short names before comparing compiler output custody.
       const buildDirectory = realpathSync.native(temporaryDirectory);
-      const cargoEnvBase = nativeCargoEnv({ ...process.env, ...gateEnv });
+      const cargoEnvBase = {
+        ...nativeCargoEnv({ ...process.env, ...gateEnv }),
+        CARGO_BUILD_BUILD_DIR: buildDirectory,
+      };
       const built = {};
       for (const { target, triple } of rebuild) {
         try {

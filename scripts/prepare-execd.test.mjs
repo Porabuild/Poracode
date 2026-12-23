@@ -208,6 +208,7 @@ void test("handshakes the host, structurally checks the cross target, and remove
       if (command === "cargo") {
         triples.push(args[args.indexOf("--target") + 1]);
         tempDirs.push(args[args.indexOf("--target-dir") + 1]);
+        assert.equal(options.env.CARGO_BUILD_BUILD_DIR, tempDirs.at(-1), "no reused intermediates");
       } else if (args[0] === "--hello") helloPaths.push(command);
       return fakeCompiler(command, args, options);
     },

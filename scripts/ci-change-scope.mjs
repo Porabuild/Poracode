@@ -33,14 +33,14 @@ const NATIVE_IRRELEVANT_PATH =
   /^(?:branding\/|chrome-extension\/|src\/renderer\/|src\/main\/|website\/|tui\/|native\/locked-computer-use\/|public\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vercel\.json$|\.vercelignore$|vitest\.browser\.config\.ts$)/u;
 const NATIVE_ANDROID_SHARED_PATH =
   /^(?:protocol\/remote\/v3\/|package\.json$|tests\/native-e2e\/harness\/|scripts\/(?:generate-android-themes|generate-native-custom-themes|native-e2e\.mjs$|ci-android-)|\.github\/workflows\/native-ci\.yml$)/u;
-// On merge-queue preflight PRs, `package.json`-only changes (for example adding
-// an npm script) defer Android Compose build/lint to the merge queue while real
-// Android, protocol, theme-generator, and harness changes keep instant PR feedback.
+// On PRs, `package.json`-only changes (for example adding an npm script) defer
+// Android Compose build/lint to the post-merge master run while real Android,
+// protocol, theme-generator, and harness changes keep instant PR feedback.
 const NATIVE_ANDROID_PREFLIGHT_PATH =
   /^(?:android\/|protocol\/remote\/v3\/|tests\/native-e2e\/harness\/|scripts\/(?:generate-android-themes|generate-native-custom-themes|native-e2e\.mjs$|ci-android-)|\.github\/workflows\/native-ci\.yml$)/u;
 // Surfaces that directly own or configure the native wire/real-host foundation
-// suite. On merge-queue preflight PRs, broader host/supervisor/script changes
-// defer the 7+ minute foundation run to the merge queue.
+// suite. On PRs, broader host/supervisor/script changes defer the 7+ minute
+// foundation run to the post-merge master run.
 const NATIVE_FOUNDATION_DIRECT_PATH =
   /^(?:tests\/native-e2e\/|scripts\/native-(?:foundation|e2e)|protocol\/remote\/v3\/|\.github\/workflows\/native-ci\.yml$)/u;
 // Renderer, shared UI, build/style config, and browser-test workflow surfaces
@@ -55,7 +55,7 @@ function isDocumentation(path) {
 }
 
 function classifyKnownChanges(changed) {
-  // The integration gate and unqueued PRs cover the complete Linux suite.
+  // Integration runs and PRs with an unknown diff cover the complete Linux suite.
   const core = changed.some((path) => !isDocumentation(path));
   const rustWorkspace = changed.some((path) => RUST_SHARED_BUILD_PATH.test(path));
   const rustHelper = rustWorkspace || changed.some((path) => RUST_HELPER_PATH.test(path));
@@ -221,8 +221,7 @@ function draftScope() {
   };
 }
 
-function readEventPaths() {
-  const base = process.env.CI_BASE_SHA;
+function readEventPaths(base) {
   const head = process.env.CI_HEAD_SHA;
   if (![base, head].every((sha) => /^[0-9a-f]{40}$/u.test(sha ?? "") && sha !== "0".repeat(40))) {
     console.warn("::warning::Using the full change scope because the commit range is unavailable.");
@@ -251,9 +250,8 @@ function readEventPaths() {
 }
 
 function helperRunners(changed, crateDirectories, preflight = false) {
-  // With the All-Green Merge Queue on master, PR preflight runs fast Linux-only
-  // Rust verification; Windows and macOS Rust matrices run in merge_group and on
-  // master pushes (as well as unqueued PRs when preflight is false).
+  // PR preflight runs fast Linux-only Rust verification. Windows and macOS Rust
+  // matrices run on the master push after merge (and in merge_group runs).
   if (preflight) return ["ubuntu-latest"];
   const crates = Array.isArray(crateDirectories) ? crateDirectories : [crateDirectories];
   // The host integration tests use the Linux-built binary. Rust source and CI changes
@@ -277,7 +275,8 @@ function helperRunners(changed, crateDirectories, preflight = false) {
 const ANDROID_PEER_PATH =
   /^(?:src\/(?:host\/remote|shared\/remote|supervisor\/(?:pty|git)|backend|server)\/|native\/(?:execd|git-helper)\/|bun\.lock$)/u;
 // Surfaces that can break the standalone server tarball, CLI launcher, installer,
-// or bundled Windows execd/service launcher — gated pre-merge in the merge queue.
+// or bundled Windows execd/service launcher — the narrower set that full
+// pre-merge runs qualify.
 const SERVER_PACKAGING_PATH =
   /^(?:src\/(?:server|build)\/|src\/shared\/(?:execdArtifact|ptyJobOwnerArtifact|serverServiceLauncherArtifact|runtimeResourceInventory|contracts\/(?:execd(?:Artifact)?|serverServiceLauncher))\.ts$|native\/(?:execd|pty-job-owner|server-service-launcher)\/|native\/(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/)|packages\/poracode-cli\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
 // Broader host/supervisor/helper surfaces that also run full 5-target server
@@ -311,16 +310,16 @@ function nativeJobs(
   { preMerge = false, preflight = false } = {},
 ) {
   const serverMatcher = preMerge ? affectsServerPackaging : affectsServerInstall;
-  const deferToQueue = preflight && Boolean(changed);
+  const deferToMaster = preflight && Boolean(changed);
   return {
     nativeShared:
       scope.nativeShared &&
-      (!deferToQueue || changed.some((path) => NATIVE_FOUNDATION_DIRECT_PATH.test(path))),
+      (!deferToMaster || changed.some((path) => NATIVE_FOUNDATION_DIRECT_PATH.test(path))),
     nativeContract: scope.nativeContract,
     nativeAndroid:
       qualification !== "ios" &&
       scope.nativeAndroid &&
-      (!deferToQueue || changed.some((path) => NATIVE_ANDROID_PREFLIGHT_PATH.test(path))),
+      (!deferToMaster || changed.some((path) => NATIVE_ANDROID_PREFLIGHT_PATH.test(path))),
     nativeIos: scope.nativeIos && qualification !== "android",
     nativeServerInstall:
       full &&
@@ -363,7 +362,7 @@ function checkScope(changed, preflight) {
     const renderer = sources.every((path) => path.startsWith("src/renderer/"));
     // Host/backend/supervisor, non-hostd Rust crates, workflows, and non-vite
     // scripts do not feed renderer JSDOM tests or TUI, so preflight scopes
-    // Vitest shards to `node` and defers renderer/TUI checks to the merge queue.
+    // Vitest shards to `node` and defers renderer/TUI checks to the master run.
     const nodeOnly = sources.every(
       (path) =>
         !JS_TOOLCHAIN_PATH.test(path) &&
@@ -414,6 +413,7 @@ async function main() {
     throw new Error(`Unknown native qualification target: ${qualification}`);
   }
   const branchPush = event === "push" && ref.startsWith("refs/heads/");
+  const masterPush = event === "push" && ref === "refs/heads/master";
   const mergeGroup = event === "merge_group";
   // Reusable workflows inherit the caller's event, including mobile release tag pushes.
   const explicitQualification =
@@ -432,26 +432,31 @@ async function main() {
     writeOutputs(draftScope());
     return;
   }
+  let base = process.env.CI_BASE_SHA;
+  if (masterPush && workflow && !explicitQualification && process.env.GITHUB_TOKEN) {
+    // Several merges can share one master run. Without a green run to start from,
+    // the base is unknown and everything runs.
+    const { lastGreenMaster } = await import("./ci-pr-evidence.mjs");
+    base = await lastGreenMaster(
+      {
+        repository: process.env.GITHUB_REPOSITORY,
+        workflow,
+        runNumber: process.env.GITHUB_RUN_NUMBER,
+      },
+      process.env.GITHUB_TOKEN,
+    );
+  }
   const changed =
     !explicitQualification && (branchPush || event === "pull_request" || mergeGroup)
-      ? readEventPaths()
+      ? readEventPaths(base)
       : null;
-  let preflight = false;
-  if (
-    event === "pull_request" &&
-    changed &&
-    process.env.GITHUB_TOKEN &&
-    process.env.GITHUB_REPOSITORY
-  ) {
-    const { requiresMergeQueue } = await import("./ci-pr-evidence.mjs");
-    preflight = await requiresMergeQueue(process.env.GITHUB_REPOSITORY, process.env.GITHUB_TOKEN);
-  }
+  // PRs always get the fast tier so merges stay quick. The master push then runs
+  // the full matrix on the combined tree, and breakage there is fixed forward.
+  // An unknown diff (or a change to this classifier) still runs everything.
+  const preflight = event === "pull_request" && Boolean(changed);
   const scope = checkScope(changed, preflight);
   const nativeFull =
-    explicitQualification ||
-    mergeGroup ||
-    (event === "pull_request" && !preflight) ||
-    (branchPush && ref === "refs/heads/master");
+    explicitQualification || mergeGroup || (event === "pull_request" && !preflight) || masterPush;
   const preMerge = event === "pull_request" || mergeGroup;
   const native = nativeJobs(changed, scope, nativeFull, qualification, {
     preMerge,
@@ -461,8 +466,8 @@ async function main() {
   // Android emulators nor the iOS simulator can be satisfied by a PR.
   // Host/peer changes (ANDROID_PEER_PATH) exercise the real host inside the
   // Android emulator on master pushes/releases without forcing static Kotlin
-  // build/lint on unrelated PRs or merge-queue entries.
-  const runDevices = explicitQualification || (branchPush && ref === "refs/heads/master");
+  // build/lint on unrelated PRs.
+  const runDevices = explicitQualification || masterPush;
   const androidPeerAffected =
     qualification !== "ios" &&
     (native.nativeAndroid || Boolean(changed?.some((path) => ANDROID_PEER_PATH.test(path))));
@@ -475,8 +480,7 @@ async function main() {
     appendFileSync(process.env.GITHUB_OUTPUT, `tree=${tree}\n`);
     if (
       changed &&
-      branchPush &&
-      ref === "refs/heads/master" &&
+      masterPush &&
       process.env.GITHUB_TOKEN &&
       process.env.CI_HEAD_SHA === process.env.GITHUB_SHA &&
       (workflow === "native-ci"
@@ -489,7 +493,7 @@ async function main() {
         {
           workflow,
           repository,
-          before: process.env.CI_BASE_SHA,
+          before: base,
           after: process.env.CI_HEAD_SHA,
           tree,
         },

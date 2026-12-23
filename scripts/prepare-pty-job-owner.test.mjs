@@ -30,9 +30,11 @@ after(() => {
   }
 });
 
-function compilerArtifact(args) {
+function compilerArtifact(args, { env }) {
+  const targetDirectory = args[args.indexOf("--target-dir") + 1];
+  assert.equal(env.CARGO_BUILD_BUILD_DIR, targetDirectory, "no reused intermediates");
   return join(
-    args[args.indexOf("--target-dir") + 1],
+    targetDirectory,
     args[args.indexOf("--target") + 1],
     "launcher",
     "poracode-pty-job-owner.exe",
@@ -64,7 +66,7 @@ function fakeCompiler(command, args, options) {
   assert(args.includes("warnings"));
   assert.equal(options.windowsHide, true);
   assert.equal(options.cwd, resolve("native"));
-  const compiled = compilerArtifact(args);
+  const compiled = compilerArtifact(args, options);
   mkdirSync(dirname(compiled), { recursive: true });
   writeFileSync(compiled, guiBytes(args[args.indexOf("--target") + 1]));
 }
@@ -239,7 +241,8 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
           hostOnly: true,
           run: (command, args, options) => {
             const value = fakeCompiler(command, args, options);
-            if (command === "cargo") writeFileSync(compilerArtifact(args), "not a GUI executable");
+            if (command === "cargo")
+              writeFileSync(compilerArtifact(args, options), "not a GUI executable");
             return value;
           },
         }),
@@ -256,7 +259,7 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
       run: (command, args, options) => {
         const result = fakeCompiler(command, args, options);
         if (command === "cargo") {
-          sidecar = `${compilerArtifact(args)}.pdb`;
+          sidecar = `${compilerArtifact(args, options)}.pdb`;
           writeFileSync(sidecar, "retained compiler debug data");
         }
         return result;

@@ -1,18 +1,18 @@
 ---
 name: verify
-description: Runs Poracode's canonical fast local pre-push check gate (`bun run check:changed`) and reports exact commands and results. Use when asked to "verify", "run the checks", "make CI green", "fix all checks", "is this ready to push", or before committing, pushing, or marking a PR ready. Full multi-suite and cross-OS verification is owned by GitHub CI and the merge queue; `bun run verify` and `ci:local` are opt-in only. Not for driving the live app (use interactive-testing) or reviewing code quality (use a review skill).
+description: Runs Poracode's canonical fast local pre-push check gate (`bun run check:changed`) and reports exact commands and results. Use when asked to "verify", "run the checks", "make CI green", "fix all checks", "is this ready to push", or before committing, pushing, or marking a PR ready. Full multi-suite and cross-OS verification is owned by GitHub CI; `bun run verify` and `ci:local` are opt-in only. Not for driving the live app (use interactive-testing) or reviewing code quality (use a review skill).
 ---
 
 # Verify
 
-Keep local verification fast, host-OS-only, and diff-scoped so parallel git worktrees can edit and ship code without saturating the machine. GitHub CI and the All-Green Merge Queue on `master` own full 6-shard Vitest runs, cross-OS Rust matrices, Chromium browser layout, native foundation, and real WSL2 qualification.
+Keep local verification fast, host-OS-only, and diff-scoped so parallel git worktrees can edit and ship code without saturating the machine. GitHub CI (affected checks on the PR, the full matrix on the `master` push) owns full 6-shard Vitest runs, cross-OS Rust matrices, Chromium browser layout, native foundation, and real WSL2 qualification.
 
 ## Rules
 
 - Never weaken a check to get green: no skipping or deleting tests, no `.skip`/`.only`, no disabling lint rules, no loosening types, no raising timeouts or thresholds. If a check is wrong, say so and fix it in a separate, explained change.
 - A syntax-only or compile-only pass is not verification of behavior; run the tests that exercise the change.
 - **One check command at a time per worktree:** run verification steps sequentially inside a checkout. Never run `cargo clippy`, `cargo test`, and `vitest` concurrently in the same worktree.
-- **Host-OS only locally (never run WSL2/Linux VMs on your own):** do NOT run WSL2 (`wsl.exe` tests/builds), Linux VMs, SwiftVM, or cross-platform `ci:local` checks locally unless the user explicitly asks — even when the diff touches WSL code (`native/wslfs/`, `native/wslexec/`, `native/hostd/src/native_supervisor/wsl.rs`) or `native/`. Always defer Linux/WSL2/macOS verification to GitHub CI and the merge queue, and diagnose foreign-OS CI failures from GitHub Actions logs.
+- **Host-OS only locally (never run WSL2/Linux VMs on your own):** do NOT run WSL2 (`wsl.exe` tests/builds), Linux VMs, SwiftVM, or cross-platform `ci:local` checks locally unless the user explicitly asks — even when the diff touches WSL code (`native/wslfs/`, `native/wslexec/`, `native/hostd/src/native_supervisor/wsl.rs`) or `native/`. Always defer Linux/WSL2/macOS verification to GitHub CI, and diagnose foreign-OS CI failures from GitHub Actions logs.
 - **No blanket full-suite runs by default:** do NOT run `bun run verify`, `bun run test:all`, `bun run test:browser`, `bun run verify:foundation`, `cargo test --workspace`, or `CARGO_INCREMENTAL=0` locally for ordinary tasks or `Finalize`. Reserve them for explicit user requests or release qualification.
 - A failure you did not cause is still reported. Confirm it also fails on `origin/master` before calling it pre-existing.
 - Report every command with its result (pass/fail, test and file counts). State what you did not run (CI-owned suites and foreign-OS targets) and why.
@@ -34,11 +34,11 @@ What `bun run check:changed` runs automatically:
    - Turbo-cached `bun run typecheck` ONLY when root TS/JS/config files changed (skipped for Rust-only, docs-only, mobile-only, or script-only diffs).
    - Lightweight `scripts/provider-isolation-audit.mjs` on `src/` diffs; full `bun run architecture:check` when agent docs, `package.json`, or audit scripts changed; `bun run protocol:remote:v3:check` and `bun run typecheck:website` when relevant files changed.
 2. **Affected `node --test` files** (direct, sibling, and doc/workflow/smoke-script mappings) plus advisory `node scripts/rust-review.mjs` on `.rs` diffs.
-3. **Heavy lane (`PORACODE_HEAVY_GATE_SLOTS`, default 1)** — serialized across worktrees with capped local Vitest workers and `CARGO_BUILD_JOBS`:
+3. **Heavy lane (`PORACODE_HEAVY_GATE_SLOTS`, default 1, plus a second run when the machine has 12+ logical CPUs and 20 GB of allocatable memory)** — shared across worktrees with capped local Vitest workers and `CARGO_BUILD_JOBS`:
    - Direct + sibling Vitest unit tests (`foo.ts` -> `foo.test.ts(x)` plus explicit static-asset consumers), NEVER transitive `vitest related` fan-out and NEVER `test:all`.
    - Affected TUI typecheck/tests when `tui/` changed.
    - Host-OS-only Rust checks when `native/` changed: `cargo clippy --locked -p <touched_crates> --all-targets -- -D warnings` and `cargo test --locked -p <touched_crates>` (debug profile, incremental ON; skips foreign-OS-only crates like `poracode-wslfs`/`poracode-wslexec` on Windows/macOS and `poracode-pty-job-owner`/`poracode-service-launcher` on Linux/macOS).
-4. Prints a `CI also runs: ...` summary listing the full-suite and cross-OS checks GitHub CI and the merge queue will execute.
+4. Prints a `CI also runs: ...` summary listing the full-suite and cross-OS checks GitHub CI will execute on the PR or after merge.
 
 If your change modifies behavior covered by an existing test outside the sibling naming convention (for example, a direct caller in another folder or a hostd JS bridge test), run that specific test file with `bun run vitest run <path>` (setting `PORACODE_HOSTD_BIN=native/target/debug/poracode-hostd` or `.exe` for debug hostd tests instead of building a release `prepare:hostd`).
 
@@ -114,15 +114,15 @@ Add only the lightweight local checks that match the change (heavy cross-OS and 
 - **Visible UI or app-shell behavior**: a mock smoke run via the `interactive-testing` skill (`bun run smoke:integration` wraps its runner). Skip for backend/Rust-only, script, test, or doc diffs.
 - **Perf-sensitive paths** (only when explicitly benchmarking perf work): `bun run test:perf:cli-hook` or `bun run test:perf:remote`.
 - **Provider runtime behavior** (only when provider CLIs are available and requested): `bun run test:integration:providers`; otherwise report it as not run.
-- **Opt-in heavy local gates** (CI runs these automatically on PRs/merge queue; run locally only when explicitly requested or reproducing a CI failure): `bun run test:browser`, `bun run verify:foundation --affected`, `node scripts/prepare-execd.mjs --host-only` + `cargo --config execd/.cargo/config.toml test --locked -p poracode-execd --test windows`.
+- **Opt-in heavy local gates** (CI runs these automatically on PRs or `master`; run locally only when explicitly requested or reproducing a CI failure): `bun run test:browser`, `bun run verify:foundation --affected`, `node scripts/prepare-execd.mjs --host-only` + `cargo --config execd/.cargo/config.toml test --locked -p poracode-execd --test windows`.
 
 ## CI map
 
-The PR and merge-queue workflows use `scripts/ci-change-scope.mjs`. With the required All-Green Merge Queue on `master`, CI runs in two tiers:
+The PR and `master` workflows use `scripts/ci-change-scope.mjs`. CI runs in two tiers, so a PR merges on fast checks and the full matrix runs after it lands:
 
 - **Draft PRs**: skip heavy CI lanes (`Format` + `actionlint` + gate validation only) until marked ready for review (`ready_for_review` automatically triggers the PR preflight).
 - **Ready PR preflight**: fast Linux-only Rust matrices, layer-scoped Vitest shards (`renderer` / `node` / `all`) with read-only Vitest `.vitest-cache` restoration, Chromium `browser_layout` only when renderer/shared/UI-config files change, and `Native wire and real-host foundation` only when `tests/native-e2e/`, `protocol/remote/v3/`, or native-e2e scripts change.
-- **Merge queue (`merge_group`) & `master` pushes**: run the full combined-tree verification before landing — all 6 Vitest shards (`all`), full 3-OS (Linux/Windows/macOS) Rust matrices, Chromium `browser_layout`, canonical `build:web`, perf suites, `Native wire and real-host foundation`, Android/iOS builds, and server package qualification. Every `master` push also refreshes the read-only caches (Bun, Rust, Vitest `.vitest-cache`) and runs the complete Linux suite for nightly publication.
+- **`master` pushes**: one run at a time per workflow. When several PRs land during a run, only the newest push waits, and it covers every commit since the last green run. Each run does the full combined-tree verification after landing — all 6 Vitest shards (`all`), full 3-OS (Linux/Windows/macOS) Rust matrices, Chromium `browser_layout`, canonical `build:web`, perf suites, `Native wire and real-host foundation`, Android/iOS builds, and server package qualification. Every `master` push also refreshes the read-only caches (Bun, Rust, Vitest `.vitest-cache`) and runs the complete Linux suite for nightly publication.
 
 - Typecheck: `bun run typecheck` (Bun, all available cores; `bun run typecheck:tsc` is available for compiler comparison).
 - Lint: `bun run lint`, `bun run architecture:check`, smoke-harness and release/qualification script tests, and the native-e2e `managedAppSession` and `operationMap` locks.
@@ -136,11 +136,11 @@ The PR and merge-queue workflows use `scripts/ci-change-scope.mjs`. With the req
 - Real WSL2 qualification: `.github/workflows/windows-wsl-qualification.yml`.
 - Native CI (`.github/workflows/native-ci.yml`): contract tests, native foundation, Android and iOS builds, and server package qualification.
 
-### Merge queue rollout
+### Merge rules
 
-Only change repository settings when explicitly authorized. Check the effective rules with `gh api repos/Porabuild/Poracode/rules/branches/master`. Before enabling the queue, confirm that `ci.yml` and `native-ci.yml` on `master` both handle `merge_group` and report the existing required checks.
+`master` has no merge queue and does not require branches to be up to date, so a green PR merges directly. The full matrix then runs on the `master` push. A break there that only appears once PRs combine, or only on Windows or macOS, is expected now and then: fix it forward in one small PR, or revert when the fix is not quick.
 
-In the active default-branch ruleset, enable the all-green squash queue and turn off strict branch updates together. Start with two concurrent builds, one PR per merge, and a 180-minute check timeout. Preserve all required checks, review settings, and bypass actors. Verify the effective rules and the first real queue entry through merge. If rolling back, drain the queue, restore strict updates in the same edit that removes the queue, and require fresh full PR checks for outstanding preflights.
+Only change repository settings when explicitly authorized. Check the effective rules with `gh api repos/Porabuild/Poracode/rules/branches/master`. `ci.yml` and `native-ci.yml` still handle `merge_group` with the full matrix, so an all-green queue rule can be added back without a workflow change.
 
 ## Done when
 

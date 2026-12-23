@@ -405,8 +405,8 @@ void test("quality checks cover the models, their production code and the compil
   assert.equal(pullRequestScope(["src/renderer/app.tsx"]).rustQuality, false);
 });
 
-void test("merge-queue preflight keeps PR checks fast and Linux-only while preserving full merge-group coverage", () => {
-  // Rust crate edits run Linux-only on preflight PRs and full 3-OS when not preflighting (merge_group / unqueued PRs).
+void test("PR preflight keeps checks fast and Linux-only while integration runs keep full coverage", () => {
+  // Rust crate edits run Linux-only on preflight PRs and full 3-OS on integration runs.
   const execdPreflight = pullRequestScope(["native/execd/src/windows_runtime.rs"], true);
   assert.equal(execdPreflight.preflight, true);
   assert.equal(execdPreflight.rustHelper, true);
@@ -427,7 +427,7 @@ void test("merge-queue preflight keeps PR checks fast and Linux-only while prese
   assert.equal(execdFull.testProjects, "all");
 
   // hostd changes still run all unit-test projects so renderer loopback tests run,
-  // while keeping Rust matrix Linux-only and deferring browser layout + foundation to the queue.
+  // while keeping Rust matrix Linux-only and deferring browser layout + foundation to master.
   const hostdPreflight = pullRequestScope(["native/hostd/src/http.rs"], true);
   assert.equal(hostdPreflight.hostServices, true);
   assert.deepEqual(hostdPreflight.hostServicesRunners, ["ubuntu-latest"]);
@@ -449,7 +449,7 @@ void test("merge-queue preflight keeps PR checks fast and Linux-only while prese
   assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeShared, true);
   assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeAndroid, true);
 
-  // package.json-only edits defer Android Compose and nativeShared to the merge queue on preflight PRs,
+  // package.json-only edits defer Android Compose and nativeShared to master on preflight PRs,
   // while android/ edits still run Android Compose immediately on PRs.
   const pkgPreflight = pullRequestScope(["package.json"], true);
   assert.equal(pkgPreflight.nativeAndroid, false);

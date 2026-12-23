@@ -25,12 +25,12 @@ void test("the browser layout check runs real Chromium for core changes and ever
     assert.ok(ci.on[trigger].branches.includes("master"));
   }
 
-  // Each master push proves its own commit, so pushes never share a
-  // concurrency group (a queued push would otherwise be cancelled by the
-  // next one); superseded pull request runs still cancel.
+  // Master pushes share one group: the running check finishes and only the newest
+  // waiting push is kept (it covers everything since the last green run). A manual
+  // run has its own group; superseded pull request runs still cancel.
   assert.equal(
     ci.concurrency.group,
-    "${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}",
+    "${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}",
   );
   assert.equal(ci.concurrency["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}");
 

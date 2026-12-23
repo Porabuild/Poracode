@@ -14,7 +14,7 @@
  *   builds ON, and capped `CARGO_BUILD_JOBS` — never WSL2, never cross-OS,
  *   never `--workspace`, and never ThinLTO release `prepare:hostd`.
  * - Prints a clear `CI also runs:` summary for the full regression and
- *   cross-platform checks owned by GitHub CI and the All-Green Merge Queue.
+ *   cross-platform checks owned by GitHub CI (PR checks and the post-merge master run).
  *
  * Usage:
  *   bun run check:changed [--since <ref>] [--reuse-passed] [--dry-run] [--format]
@@ -25,6 +25,7 @@ import fs from "node:fs";
 import { basename, delimiter, dirname, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { localCargoEnv, withHeavyGate } from "./heavy-run-gate.mjs";
+import { seedNativeBuild } from "./lib/native-build-seed.mjs";
 import { changeBase, collectChanges, gitRoot, runCommand, UsageError } from "./test-local.mjs";
 
 const VITEST_ENTRY = ["node_modules", "vitest", "vitest.mjs"];
@@ -444,7 +445,7 @@ export function planChangedChecks(
   };
 
   // Build explicit `CI also runs:` summary so agents know full cross-OS and
-  // broad regression gates belong to GitHub Actions + the merge queue.
+  // broad regression gates belong to GitHub Actions.
   const ciAlsoRuns = [];
   if (allPaths.length > 0) {
     if (runTypecheck || vitestFiles.length > 0 || allPaths.some((p) => p.startsWith("src/"))) {
@@ -939,6 +940,11 @@ export async function executePlan(root, plan, bunBin) {
 
       const nativeDir = join(root, "native");
       const cargoEnv = localCargoEnv({ ...process.env, ...gateEnv });
+      if (plan.rust.packages.length > 0 || plan.rust.checkFallbackPackage) {
+        const seeded = seedNativeBuild(nativeDir);
+        if (seeded)
+          console.log(`Reused ${seeded.units} compiled dependencies from ${seeded.donor}`);
+      }
 
       if (plan.rust.packages.length > 0) {
         const pkgArgs = plan.rust.packages.flatMap((pkg) => ["-p", pkg]);

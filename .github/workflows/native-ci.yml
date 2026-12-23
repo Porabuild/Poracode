@@ -21,8 +21,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer branch push has its own diff and cannot replace a pending check for an older one.
-  group: native-${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # Master runs never overlap. A newer push replaces the one still waiting, and the
+  # classifier covers every commit since the last green run, so no merge goes untested.
+  group: native-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -64,7 +65,7 @@ jobs:
           CI_HEAD_SHA: ${{ github.sha }}
           CI_WORKFLOW: native-ci
           CI_PR_DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
-          GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.token || '' }}
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.token || '' }}
           CI_QUALIFICATION: ${{ inputs.qualification }}
         run: node scripts/ci-change-scope.mjs
 

@@ -93,6 +93,22 @@ release profile uses unwinding for computer-use's per-job panic recovery, so
 the Git and MCP helpers unwind too. Computer-use shares the workspace's full
 LTO setting.
 
+`native/.cargo/config.toml` applies to every Cargo command run from `native/` or
+below it. Its `build-dir` keeps intermediates and incremental state in the
+checkout's own `native/target`, even with a machine-wide `CARGO_TARGET_DIR`.
+Never point two checkouts at one build directory: Cargo identifies workspace
+crates by relative path and file time, so it can link the other checkout's code.
+The first gated build in a new worktree copies compiled third-party crates from
+a sibling checkout (`scripts/lib/native-build-seed.mjs`), never workspace crates.
+Final binaries still follow `CARGO_TARGET_DIR`; leave it unset when several
+worktrees build at once. The same file holds the 7-day dependency cooldown.
+
+Local `dev` and `ci-release` helper builds are incremental and skip the
+per-helper clean.
+Set `PORACODE_NATIVE_SKIP_CLEAN=0` to force one, for example after restoring
+sources with old file times. Dev builds carry line tables only; set
+`CARGO_PROFILE_DEV_DEBUG=full` to inspect variables in a debugger.
+
 Run a helper's Cargo commands from its crate directory, or pass its
 `.cargo/config.toml` to Cargo explicitly, to retain the MSVC static-CRT flags.
 The shared preparation driver fingerprints the native workspace, prepare

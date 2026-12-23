@@ -1,0 +1,4 @@
+# Commands run from this directory, such as `cargo clean`, must not touch the
+# main workspace's `native/target`.
+[build]
+build-dir = "target"
