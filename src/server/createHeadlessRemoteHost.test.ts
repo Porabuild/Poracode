@@ -84,29 +84,69 @@ describe("createHeadlessRemoteHost", () => {
     }
   });
 
-  async function hostdSpawn(overrides: Partial<HeadlessRemoteHostOptions>) {
+  async function hostdSpawn(options: HeadlessRemoteHostOptions) {
     vi.stubEnv("PORACODE_HOSTD_BIN", process.execPath);
     vi.mocked(childProcess.spawn).mockClear();
     vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
       throw new Error("synthetic spawn failure");
     });
-    await expect(
-      createHeadlessRemoteHost(baseOptions(scratchProfile(), overrides)),
-    ).rejects.toThrow("synthetic spawn failure");
+    await expect(createHeadlessRemoteHost(options)).rejects.toThrow("synthetic spawn failure");
     const [, args = [], spawnOptions] = vi.mocked(childProcess.spawn).mock.calls[0] ?? [];
     return { args: [...args], env: spawnOptions?.env ?? {} };
   }
 
   it("hands the relay URL to hostd and keeps the secret out of its arguments", async () => {
     try {
-      const { args, env } = await hostdSpawn({
-        relayUrl: "wss://relay.example/host",
-        relaySecret: "relay-secret-value",
-      });
+      const { args, env } = await hostdSpawn(
+        baseOptions(scratchProfile(), {
+          relayUrl: "wss://relay.example/host",
+          relaySecret: "relay-secret-value",
+        }),
+      );
       expect(args[args.indexOf("--relay-url") + 1]).toBe("wss://relay.example/host");
       expect(args).not.toContain("--relay-addr");
       expect(args).not.toContain("relay-secret-value");
       expect(env.PORACODE_REMOTE_RELAY_SECRET).toBe("relay-secret-value");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  /** No configured address: the launch decides from the environment. */
+  function unconfiguredOptions(): HeadlessRemoteHostOptions {
+    for (const name of ["HOST", "PORT", "ADVERTISED_HOST"]) {
+      vi.stubEnv(`PORACODE_REMOTE_ACCESS_${name}`, "");
+    }
+    vi.stubEnv("PORACODE_REMOTE_BIND_MODE", "");
+    vi.stubEnv("PORACODE_ALLOW_PLAINTEXT_LAN", "");
+    return {
+      appVersion: "9.9.9-test",
+      baseDir: scratchProfile(),
+      supervisorPath: "/fixture/supervisor.cjs",
+      wslHelpersDir: "/fixture/wsl",
+      environmentKey: Buffer.alloc(32, 7).toString("base64"),
+    };
+  }
+
+  it("lets hostd return to its remembered port when none is configured", async () => {
+    try {
+      const { args } = await hostdSpawn(unconfiguredOptions());
+      expect(args).not.toContain("--port");
+      expect(args).toContain("--server-banner");
+      expect(args[args.indexOf("--host") + 1]).toBe("127.0.0.1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("binds according to the bind mode and refuses a plaintext LAN", async () => {
+    try {
+      const options = unconfiguredOptions();
+      vi.stubEnv("PORACODE_REMOTE_BIND_MODE", "lan");
+      await expect(createHeadlessRemoteHost(options)).rejects.toThrow(/TLS/u);
+      vi.stubEnv("PORACODE_ALLOW_PLAINTEXT_LAN", "1");
+      const { args } = await hostdSpawn(options);
+      expect(args[args.indexOf("--host") + 1]).toBe("0.0.0.0");
     } finally {
       vi.unstubAllEnvs();
     }

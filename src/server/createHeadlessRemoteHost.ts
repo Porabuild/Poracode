@@ -5,6 +5,11 @@ import { join } from "node:path";
 import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
 import { resolveBundledWebClientDir } from "@/shared/host/remote/bundledWebClient";
 import {
+  remoteAccessAdvertisedHost,
+  remoteAccessHost,
+  remoteAccessPort,
+} from "@/shared/host/remote/config";
+import {
   HOST_ADMIN_PAIRING_DEFAULT_TTL_MS,
   hostAdminRequest,
   type HostAdminCommand,
@@ -92,20 +97,9 @@ export interface HeadlessRemoteHost {
 
 let activeHeadlessHost = false;
 
-function parseRemotePortEnv(raw: string | undefined): number | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed || !/^\d+$/u.test(trimmed)) return undefined;
-  const parsed = Number(trimmed);
-  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535 ? parsed : undefined;
-}
-
 function buildHostdServeArgs(paths: HostRootPaths, options: HeadlessRemoteHostOptions): string[] {
-  const host = options.localAdministrationOnly
-    ? "127.0.0.1"
-    : (options.host ?? (process.env.PORACODE_REMOTE_ACCESS_HOST?.trim() || "127.0.0.1"));
-  const port = options.localAdministrationOnly
-    ? 0
-    : (options.port ?? parseRemotePortEnv(process.env.PORACODE_REMOTE_ACCESS_PORT) ?? 0);
+  const host = options.localAdministrationOnly ? "127.0.0.1" : (options.host ?? remoteAccessHost());
+  const port = options.localAdministrationOnly ? 0 : (options.port ?? remoteAccessPort());
   const args = [
     "--serve",
     "--root",
@@ -116,8 +110,9 @@ function buildHostdServeArgs(paths: HostRootPaths, options: HeadlessRemoteHostOp
     join(paths.dataRoot, "state.sqlite"),
     "--host",
     host,
-    "--port",
-    String(port),
+    // Paired clients store the whole endpoint. Without a configured port,
+    // --server-banner makes hostd return to the one it used last.
+    ...(port === undefined ? ["--server-banner"] : ["--port", String(port)]),
     "--host-control",
     "--exit-on-stdin-eof",
     "--supervisor-executable",
@@ -149,18 +144,16 @@ function buildHostdServeArgs(paths: HostRootPaths, options: HeadlessRemoteHostOp
 function buildInfo(
   host: string,
   port: number,
+  tlsEnabled: boolean,
   options: HeadlessRemoteHostOptions,
 ): HeadlessServerInfo {
+  const scheme = tlsEnabled ? "https" : "http";
   const hostPart = host.includes(":") ? `[${host}]` : host;
   const loopbackHost =
     host === "0.0.0.0" || host === "::" || host === "::0" ? "127.0.0.1" : hostPart;
-  const localHttpBaseUrl = `http://${loopbackHost}:${port}`;
-  const advertisedHost =
-    options.advertisedHost ??
-    (process.env.PORACODE_REMOTE_ACCESS_ADVERTISED_HOST?.trim() || undefined);
-  const advertised = advertisedHost
-    ? `http://${advertisedHost.includes(":") ? `[${advertisedHost}]` : advertisedHost}:${port}`
-    : `http://${hostPart}:${port}`;
+  const localHttpBaseUrl = `${scheme}://${loopbackHost}:${port}`;
+  const advertisedHost = options.advertisedHost ?? remoteAccessAdvertisedHost({ bindHost: host });
+  const advertised = `${scheme}://${advertisedHost.includes(":") ? `[${advertisedHost}]` : advertisedHost}:${port}`;
   const wsBaseUrl = advertised.replace(/^http/u, "ws");
   return {
     host,
@@ -169,7 +162,7 @@ function buildInfo(
     wsBaseUrl,
     localHttpBaseUrl,
     loopbackHttpBaseUrl: localHttpBaseUrl,
-    tlsEnabled: false,
+    tlsEnabled,
   };
 }
 
@@ -225,6 +218,10 @@ export async function createHeadlessRemoteHost(
       ? { PORACODE_COMPUTER_USE_HELPER_ROOT: options.computerUseHelperRoot }
       : {}),
     ...(options.relaySecret ? { PORACODE_REMOTE_RELAY_SECRET: options.relaySecret } : {}),
+    // The host only answers to names it knows, so it needs the advertised one.
+    ...(options.advertisedHost
+      ? { PORACODE_REMOTE_ACCESS_ADVERTISED_HOST: options.advertisedHost }
+      : {}),
   };
 
   const cleanupChild = async (): Promise<void> => {
@@ -342,6 +339,7 @@ export async function createHeadlessRemoteHost(
                 host?: string;
                 port?: number;
                 ownerGeneration?: string;
+                tls?: boolean;
               };
               if (msg.type === "staging") {
                 finishResolve({
@@ -350,7 +348,7 @@ export async function createHeadlessRemoteHost(
                 });
               } else if (msg.type === "ready" && msg.host && typeof msg.port === "number") {
                 stderrTail = "";
-                readyInfo = buildInfo(msg.host, msg.port, options);
+                readyInfo = buildInfo(msg.host, msg.port, msg.tls === true, options);
                 readyPromise.resolve(readyInfo);
                 finishResolve({
                   ownerGeneration: msg.ownerGeneration ?? randomUUID(),
