@@ -141,6 +141,14 @@ describe("Streamdown block-only splitter compatibility", () => {
     }
   });
 
+  it("keeps every growing blank-line run on the preceding paragraph", () => {
+    const text = "First 🌍\r\nNext\r\n\r\n\r\nAnother\n\n\n\nTail\n\n\n";
+    for (let i = 1; i <= text.length; i++) {
+      const prefix = text.slice(0, i);
+      expect(splitStreamdownMarkdownBlocks(prefix)).toEqual(parseMarkdownIntoBlocks(prefix));
+    }
+  });
+
   it("uses the same block pass as Streamdown without draining inline tokens", () => {
     const blockPass = vi.spyOn(Lexer.prototype, "blockTokens");
     const inlinePass = vi.spyOn(Lexer.prototype, "inlineTokens");

@@ -5,12 +5,7 @@ import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
-import {
-  buildActiveProjectsKey,
-  buildBranchPrPrefetchThreadKeys,
-  buildWorktreeWatchThreadKeys,
-  diffProjectKeys,
-} from "@/renderer/state/projectKeys";
+import { buildActiveProjectsKey, diffGitThreadInputs } from "@/renderer/state/projectKeys";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { refreshWatchedFiles } from "@/renderer/state/fileEditorStore";
 import { useGitStore } from "@/renderer/state/gitStore";
@@ -58,11 +53,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
   // Subscribe only to the active-project identity/location key so draft config
   // writes do not invalidate the whole shell.
   const activeProjectsKey = useAppStore((state) =>
-    buildActiveProjectsKey(
-      scopeProjectId
-        ? state.projects.filter((project) => project.id === scopeProjectId)
-        : state.projects,
-    ),
+    buildActiveProjectsKey(state.projects, scopeProjectId),
   );
   useEffect(() => {
     // `activeProjectsKey` is this run's request identity: the project set
@@ -367,31 +358,18 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
         syncPendingPrRefreshProjects(activeProjects);
       }
     });
-    const unsubActiveWorktreeApp = useAppStore.subscribe((state, prev) => {
-      if (state.view !== prev.view || state.projects !== prev.projects) {
-        syncActiveWorktrees();
-        return;
-      }
-      if (state.threads === prev.threads) return;
-      const changedProjects = diffProjectKeys(
-        buildWorktreeWatchThreadKeys(prev.threads),
-        buildWorktreeWatchThreadKeys(state.threads),
-      );
-      if (changedProjects.size > 0) syncActiveWorktrees();
-    });
-    const unsubBranchPrPrefetchApp = useAppStore.subscribe((state, prev) => {
+    const unsubGitInputs = useAppStore.subscribe((state, prev) => {
       if (state.projects !== prev.projects) {
+        syncActiveWorktrees();
         prefetchVisibleBranchPrData();
         return;
       }
-      if (state.threads === prev.threads) return;
+      const changes =
+        state.threads === prev.threads ? null : diffGitThreadInputs(prev.threads, state.threads);
+      if (state.view !== prev.view || changes?.watchesChanged) syncActiveWorktrees();
       // Only projects whose PR-relevant thread fields changed: a turn ending in
       // one project must not spawn `gh pr list` for every other project.
-      const changedProjectIds = diffProjectKeys(
-        buildBranchPrPrefetchThreadKeys(prev.threads),
-        buildBranchPrPrefetchThreadKeys(state.threads),
-      );
-      if (changedProjectIds.size > 0) prefetchVisibleBranchPrData(changedProjectIds);
+      if (changes?.prefetch.size) prefetchVisibleBranchPrData(changes.prefetch);
     });
     const unsubThreadWindows = subscribeToFieldChanges(
       useAuxiliaryThreadWindows.subscribe,
@@ -539,8 +517,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
       watcherDetailTimers.clear();
       unsubRemoteReachability();
       unsubPendingPrRefresh();
-      unsubActiveWorktreeApp();
-      unsubBranchPrPrefetchApp();
+      unsubGitInputs();
       unsubThreadWindows();
       unsubActiveWorktreeExperiments();
       unsubActiveWorktreePanel();
