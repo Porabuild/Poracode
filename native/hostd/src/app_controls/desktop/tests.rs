@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::app_controls::McpThreadIdentity;
-use crate::app_controls::tests::test_mcp;
+use crate::app_controls::tests::{seed_project, seed_thread, test_mcp};
 
 fn call(mcp: &AppControlsMcpServer, name: &str, args: Value) -> Result<Value, String> {
     mcp.dispatch_tool(name, &args, &McpThreadIdentity::default())
@@ -91,4 +91,90 @@ fn an_incomplete_or_protected_listener_is_never_sent() {
         );
     }
     assert!(sent.lock().unwrap().is_empty());
+}
+
+/// A desktop that answers every request with `reply`.
+fn answering(
+    mcp: &mut AppControlsMcpServer,
+    reply: Result<Value, String>,
+) -> Arc<Mutex<Vec<(String, Value)>>> {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&sent);
+    mcp.desktop = Some(DesktopLink::answering(move |operation, payload| {
+        record.lock().unwrap().push((operation.to_owned(), payload));
+        reply.clone()
+    }));
+    sent
+}
+
+fn seed(mcp: &AppControlsMcpServer) {
+    seed_project(mcp, "p", json!({ "kind": "posix", "path": "/p" }));
+    seed_thread(mcp, "t", json!({}));
+}
+
+#[test]
+fn opening_a_thread_and_notifying_reach_the_desktop() {
+    let (_dir, mut mcp) = test_mcp();
+    seed(&mcp);
+    let sent = answering(&mut mcp, Ok(json!(true)));
+    let identity = McpThreadIdentity {
+        thread_id: Some("caller".to_owned()),
+        ..McpThreadIdentity::default()
+    };
+
+    let opened = call(&mcp, "open_thread", json!({ "threadId": "t" })).unwrap();
+    assert_eq!(opened, json!({ "threadId": "t", "opened": true }));
+    let shown = mcp
+        .dispatch_tool("notify_user", &json!({ "title": " Done " }), &identity)
+        .unwrap();
+    assert_eq!(shown, json!({ "delivered": true }));
+
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec![
+            ("open-thread".to_owned(), json!({ "threadId": "t" })),
+            (
+                "notify-user".to_owned(),
+                json!({ "title": "Done", "body": "", "threadId": "caller" }),
+            ),
+        ]
+    );
+    assert!(call(&mcp, "open_thread", json!({ "threadId": "missing" })).is_err());
+    assert!(call(&mcp, "notify_user", json!({ "title": "  " })).is_err());
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn nothing_is_reported_opened_or_shown_without_a_desktop_saying_so() {
+    let (_dir, mut mcp) = test_mcp();
+    seed(&mcp);
+    let open =
+        |mcp: &AppControlsMcpServer| call(mcp, "open_thread", json!({ "threadId": "t" })).unwrap();
+    let notify = |mcp: &AppControlsMcpServer| {
+        call(mcp, "notify_user", json!({ "title": "Done", "body": "b" })).unwrap()
+    };
+
+    assert_eq!(open(&mcp)["opened"], false);
+    assert_eq!(open(&mcp)["note"], NO_DESKTOP_WINDOW);
+    assert_eq!(
+        notify(&mcp),
+        json!({ "delivered": false, "note": NO_DESKTOP_NOTIFICATION })
+    );
+
+    answering(&mut mcp, Ok(json!(false)));
+    assert_eq!(open(&mcp)["opened"], false);
+    assert_eq!(notify(&mcp)["note"], NOTIFICATION_NOT_SHOWN);
+
+    answering(
+        &mut mcp,
+        Err("Desktop IPC channel is not attached.".to_owned()),
+    );
+    for reply in [open(&mcp), notify(&mcp)] {
+        assert!(
+            reply["note"].as_str().unwrap().contains("not attached"),
+            "{reply}"
+        );
+    }
+    assert_eq!(open(&mcp)["opened"], false);
+    assert_eq!(notify(&mcp)["delivered"], false);
 }

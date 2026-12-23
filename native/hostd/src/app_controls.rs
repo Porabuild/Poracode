@@ -30,6 +30,7 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 
 mod agents;
 mod desktop;
+mod devices;
 mod git;
 mod git_remote;
 mod git_text;
@@ -55,6 +56,7 @@ mod thread_launch;
 mod thread_lifecycle;
 mod thread_runtime;
 mod threads;
+mod transfer;
 pub(crate) use threads::WAIT_MAX_SECONDS as THREAD_WAIT_MAX_SECONDS;
 mod workspaces;
 mod worktrees;
@@ -89,6 +91,12 @@ const MAX_MCP_BODY_BYTES: usize = 1024 * 1024;
 /// Maximum `/mcp` request head size (32 KiB).
 const MAX_MCP_HEAD_BYTES: usize = 32 * 1024;
 
+/// Where the host keeps its data, and who its clients are.
+struct HostRoot {
+    base_dir: std::path::PathBuf,
+    auth: Arc<crate::auth::AuthStore>,
+}
+
 /// Native Streamable HTTP `/mcp` server & `app-controls` tool router.
 pub struct AppControlsMcpServer {
     token: String,
@@ -102,6 +110,7 @@ pub struct AppControlsMcpServer {
     oauth_waits: Arc<mcp_servers::OauthWaits>,
     project_actions: project_actions::ProjectActionRuns,
     desktop: Option<desktop::DesktopLink>,
+    host: Option<HostRoot>,
     tools: Vec<ToolSpec>,
     tools_by_name: HashMap<&'static str, usize>,
     stop: Arc<AtomicBool>,
@@ -162,6 +171,7 @@ impl AppControlsMcpServer {
             oauth_waits: Arc::default(),
             project_actions: Default::default(),
             desktop: None,
+            host: None,
             tools,
             tools_by_name,
             stop: Arc::new(AtomicBool::new(false)),

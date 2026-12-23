@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use crate::native_supervisor::binary_exec::hidden_command;
-use crate::native_supervisor::wsl_launch::WslTarget;
 use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
+use crate::native_supervisor::wsl_launch::WslTarget;
 
 mod antigravity;
 pub(super) use antigravity::antigravity_model_args;

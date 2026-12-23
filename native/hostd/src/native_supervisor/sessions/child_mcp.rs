@@ -88,7 +88,13 @@ impl ThreadSessionService {
                     &parent.cwd,
                 )?
             {
-                mcp.relay_into_wsl(&target.distro, &target.cwd, &plan.provider_id);
+                mcp.relay_into_wsl(
+                    &target.distro,
+                    &target.cwd,
+                    false,
+                    &plan.provider_id,
+                    "chat",
+                );
             }
         }
         let grants = ChildGrants {

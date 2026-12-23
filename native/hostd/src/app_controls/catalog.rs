@@ -183,6 +183,8 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(provider_auth::specs());
     tools.extend(provider_settings::specs());
     tools.extend(desktop::specs());
+    tools.extend(devices::specs());
+    tools.extend(transfer::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());
     tools.extend(reviews::specs());

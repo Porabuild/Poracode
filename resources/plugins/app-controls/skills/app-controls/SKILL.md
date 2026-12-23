@@ -134,13 +134,23 @@ The host chooses transcript access or transfers context using the app's
 handoff rules. If context preparation fails, ask before continuing with
 `withoutContext: true`. Reuse the same `operationKey` after a lost response.
 
-Move to another machine is done in the app. There is no tool for it.
-
 `manage_provider_hooks` reports and changes the CLI status hooks of a provider.
 `status` takes `agentKind` and `envs`. Call `install` or `uninstall` only when
 the user asks, with one `env`: installing can edit the provider's hook settings
 in the user's home directory. Some providers get their hooks with every launch
 and have nothing to install or remove.
+
+Use `thread_transfer` for Move to another machine from the desktop that owns
+the source thread. List `destinations` for its paired projects, then
+`preview` the selected project. Confirm the destination and any interruption
+with the user before `move`. Choose a provider and model from the preview and
+pass the target provider's composer settings
+and an optional `continuePrompt`. Use `stopFirst: true` only when the user
+authorized interrupting the current run. Reuse the same `operationKey` after
+a lost response. The retry checks the original destination for the saved
+thread and returns its ID when confirmed. A recovered result reports
+whether the source is archived. Check the destination conversation before
+repeating any follow-up prompt.
 
 Use `reorder_project` and `reorder_thread` for the sidebar's manual order.
 Pass the row to move, the reference row and where to place it, `before` or

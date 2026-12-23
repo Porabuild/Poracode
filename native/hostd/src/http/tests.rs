@@ -2942,6 +2942,33 @@ fn only_a_progressing_upload_outlives_the_request_deadline() {
 }
 
 #[test]
+fn the_mcp_app_sandbox_is_served_instead_of_the_web_app() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("index.html"), "the app").expect("index");
+    let state = state().with_web(Arc::new(StaticWeb::new(dir.path()).expect("web")));
+    let csp = "%7B%22connectDomains%22%3A%5B%22https%3A%2F%2Fapi.example.com%22%5D%7D";
+    let head = format!("GET /mcp-apps/sandbox/v1?csp={csp} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let request = parse_request(head.as_bytes(), Vec::new());
+    let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), &state) else {
+        panic!("a response");
+    };
+
+    assert_eq!(response.status, 200);
+    assert_eq!(response.cache_control.as_deref(), Some("no-store"));
+    assert!(body_text(&response).contains("ui/notifications/sandbox-proxy-ready"));
+    let policy = response
+        .headers
+        .iter()
+        .find(|(name, _)| name == "Content-Security-Policy")
+        .map(|(_, value)| value.as_str())
+        .expect("policy");
+    assert!(
+        policy.contains("connect-src https://api.example.com"),
+        "{policy}"
+    );
+}
+
+#[test]
 fn the_web_app_is_served_like_a_hosted_build() {
     let dir = tempfile::tempdir().expect("tempdir");
     let write = |name: &str, body: &str| {
