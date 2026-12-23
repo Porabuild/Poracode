@@ -9,8 +9,9 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
 use windows::Win32::Foundation::{
     CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS,
-    ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-    SetHandleInformation, SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, GetLastError, HANDLE,
+    HANDLE_FLAG_INHERIT, SetHandleInformation, SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    WIN32_ERROR,
 };
 use windows::Win32::Globalization::{
     CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
@@ -587,25 +588,43 @@ pub(super) fn reconcile(
         },
         None => None,
     };
+    let mut reused = false;
     let live = if let Some(process) = &process {
         let live = process_exit(process.0)?.is_none();
         if live {
             let expected = record.creation.as_ref().ok_or(())?;
-            if creation_time(process.0).as_ref() != Some(expected) {
-                return Err(());
-            }
+            reused = creation_time(process.0).ok_or(())? != *expected;
         }
         live
     } else {
         false
     };
     let name = wide(&record.job);
-    // A job's name can disappear when its last handle closes while members are
-    // still terminating, so an unavailable job never proves retirement.
     // JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, limited to the persisted name.
-    let job = Owned(
-        unsafe { OpenJobObjectW(0x0004 | 0x0008, false, PCWSTR(name.as_ptr())) }.map_err(|_| ())?,
-    );
+    let job = match unsafe { OpenJobObjectW(0x0004 | 0x0008, false, PCWSTR(name.as_ptr())) } {
+        Ok(job) => Owned(job),
+        // The name goes away only when the last handle closes. Every launch sets
+        // kill-on-close before its process joins the job, so that close ended the
+        // whole tree. It ends asynchronously: also wait for the recorded root.
+        Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => {
+            if record.pid.is_none() || record.creation.is_none() {
+                return Err(());
+            }
+            return match process {
+                // A process with another start time only reuses the root's PID.
+                // One stuck root must not use up the time of the records after it.
+                Some(process) if live && !reused => wait_exit(
+                    process.0,
+                    deadline.min(std::time::Instant::now() + ROOT_EXIT_LIMIT),
+                ),
+                _ => Ok(()),
+            };
+        }
+        Err(_) => return Err(()),
+    };
+    if reused {
+        return Err(());
+    }
     let mut known = None;
     if let Some(process) = &process
         && creation_time(process.0).as_ref() == record.creation.as_ref()
@@ -794,6 +813,19 @@ fn terminate_job_with_capture(
     unsafe { TerminateJobObject(job, 1).map_err(|_| ())? };
     capture
 }
+/// How long a root may still take to end after its job closed.
+const ROOT_EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn wait_exit(process: HANDLE, deadline: std::time::Instant) -> Result<(), ()> {
+    while process_exit(process)?.is_none() {
+        if std::time::Instant::now() >= deadline {
+            return Err(());
+        }
+        std::thread::sleep(super::POLL);
+    }
+    Ok(())
+}
+
 pub(crate) fn process_exit(process: HANDLE) -> Result<Option<u32>, ()> {
     let status = unsafe { WaitForSingleObject(process, 0) };
     if status != WAIT_OBJECT_0 {
@@ -992,10 +1024,7 @@ mod reconciliation_tests {
         drop(job);
         let error =
             unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide_name.as_ptr())) }.unwrap_err();
-        assert_eq!(
-            error.code(),
-            windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult()
-        );
+        assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult());
         assert!(child.0.try_wait().unwrap().is_none());
 
         // Reusing the name creates a different job, not a handle to the old one.
@@ -1004,26 +1033,9 @@ mod reconciliation_tests {
         assert!(!member.as_bool());
     }
 
-    #[test]
-    fn missing_same_boot_job_never_proves_retirement() {
-        let session = session_identity().unwrap();
+    fn record_for(job: &str, pid: Option<u32>, creation: Option<String>) -> Record {
         let id = Uuid::new_v4().to_string();
-        let name = format!("Local\\poracode-execd-absent-{id}");
-        let wide_name = wide(&name);
-        let error =
-            unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide_name.as_ptr())) }.unwrap_err();
-        assert_eq!(
-            error.code(),
-            windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult()
-        );
-        let mut child = ChildGuard(
-            Command::new("ping.exe")
-                .args(["-n", "30", "127.0.0.1"])
-                .spawn()
-                .unwrap(),
-        );
-        let child_handle = HANDLE(child.0.as_raw_handle());
-        let mut record = Record {
+        Record {
             execution: Execution {
                 operation_id: id.clone(),
                 operation_seq: 1,
@@ -1033,28 +1045,125 @@ mod reconciliation_tests {
             },
             scope: "scope".into(),
             state: "running".into(),
-            pid: Some(child.0.id()),
-            creation: Some(creation_time(child_handle).unwrap()),
-            job: name,
-            session: session.clone(),
+            pid,
+            creation,
+            job: job.into(),
+            session: session_identity().unwrap(),
             proof: false,
             exit_code: None,
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        assert!(reconcile(&record, &session, deadline).is_err());
+        }
+    }
+
+    #[test]
+    fn missing_same_boot_job_proves_retirement_only_after_the_recorded_root_ends() {
+        let name = format!("Local\\poracode-execd-absent-{}", Uuid::new_v4());
+        let wide_name = wide(&name);
+        let error =
+            unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide_name.as_ptr())) }.unwrap_err();
+        assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult());
+        let mut child = ChildGuard(
+            Command::new("ping.exe")
+                .args(["-n", "30", "127.0.0.1"])
+                .spawn()
+                .unwrap(),
+        );
+        let child_handle = HANDLE(child.0.as_raw_handle());
+        let creation = creation_time(child_handle).unwrap();
+        let mut record = record_for(&name, Some(child.0.id()), Some(creation.clone()));
+        let session = record.session.clone();
+        let soon = || Instant::now() + Duration::from_millis(200);
+
+        // The recorded root still runs, so its tree is not gone.
+        assert!(reconcile(&record, &session, soon()).is_err());
+        assert!(child.0.try_wait().unwrap().is_none());
+        // Another process that got the root's PID is neither waited for nor touched.
+        record.creation = Some("1".into());
+        assert!(reconcile(&record, &session, soon()).is_ok());
+        assert!(child.0.try_wait().unwrap().is_none());
+
+        record.creation = Some(creation);
         child.0.kill().unwrap();
         child.0.wait().unwrap();
-        assert!(process_exit(child_handle).unwrap().is_some());
-        assert_eq!(creation_time(child_handle), record.creation);
-        let deadline = Instant::now() + Duration::from_secs(5);
         for state in ["running", "exited", "retiring", "unresolved"] {
             record.state = state.into();
-            assert!(reconcile(&record, &session, deadline).is_err(), "{state}");
+            assert!(reconcile(&record, &session, soon()).is_ok(), "{state}");
         }
+        // Another logon has another namespace, where the job may still exist.
+        record.session = format!("{session}1");
+        assert!(reconcile(&record, &session, soon()).is_err());
+        record.session = session.clone();
+        // Without a recorded root nothing shows that a created process ended.
         record.state = "starting".into();
         record.pid = None;
         record.creation = None;
-        assert!(reconcile(&record, &session, deadline).is_err());
+        assert!(reconcile(&record, &session, soon()).is_err());
+    }
+
+    /// The evidence `reconcile` relies on: once a kill-on-close job's name is
+    /// gone, closing it ended every member, not only the root.
+    #[test]
+    fn closing_the_last_kill_on_close_handle_ends_the_whole_tree() {
+        for _ in 0..10 {
+            let name = format!("Local\\poracode-execd-test-{}", Uuid::new_v4());
+            let job = create_job(&name).unwrap();
+            let running = launch(
+                Start {
+                    command: "cmd.exe".into(),
+                    args: [
+                        "/d",
+                        "/c",
+                        "start /b ping -n 60 127.0.0.1 & start /b ping -n 60 127.0.0.1 & ping -n 60 127.0.0.1",
+                    ]
+                    .map(str::to_owned)
+                    .into(),
+                    cwd: std::env::temp_dir().to_str().unwrap().into(),
+                    env: std::env::vars().collect(),
+                    cols: 80,
+                    rows: 24,
+                    mode: StartMode::Pipe,
+                },
+                job,
+                &LaunchGate::default(),
+            )
+            .map_err(|_| "launch")
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let members = loop {
+                let ids = job_process_ids(running.job.0).unwrap();
+                if ids.len() >= 4 {
+                    break ids
+                        .into_iter()
+                        .map(|pid| unsafe {
+                            Owned(
+                                OpenProcess(
+                                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                                    false,
+                                    pid,
+                                )
+                                .unwrap(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                }
+                assert!(Instant::now() < deadline, "the tree never started");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let record = record_for(&name, Some(running.pid), running.creation.clone());
+            let session = record.session.clone();
+            drop(running);
+            // Not the path that opens the job and terminates it.
+            let wide_name = wide(&name);
+            let error =
+                unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide_name.as_ptr())) }.unwrap_err();
+            assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult());
+            reconcile(&record, &session, Instant::now() + Duration::from_secs(5)).unwrap();
+            for member in &members {
+                assert_eq!(
+                    unsafe { WaitForSingleObject(member.0, 1000) },
+                    WAIT_OBJECT_0
+                );
+            }
+        }
     }
 
     #[test]

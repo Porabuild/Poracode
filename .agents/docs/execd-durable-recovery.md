@@ -330,6 +330,15 @@ timeout, or executor exit is not proof. If the executor died and its
 kill-on-close jobs should have retired children, the replacement still validates
 kernel state before marking claims retired.
 
+On Windows that validation has two parts, both within the recorded boot and logon
+session. The execution's named job no longer exists, and the recorded root process
+(PID and creation time) has ended. Each launch sets kill-on-close before its process
+joins the job, so losing the last handle ends every member. A descendant runs no more
+code by then, but Windows may still be tearing it down. A live root
+keeps the claim unresolved, and so does a launch whose root was never recorded. A job
+that still opens is terminated and must prove itself empty, as before. POSIX has no such object, so there a claim from
+a dead executor stays unresolved until the computer restarts.
+
 ## Reset and shutdown integration
 
 Current desktop and standalone reset paths assume supervisor exit means work is

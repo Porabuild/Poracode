@@ -47,7 +47,10 @@ struct Host {
 
 impl Host {
     fn start(binary: PathBuf) -> Result<Self, String> {
-        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        Self::start_in(binary, tempfile::tempdir().map_err(|e| e.to_string())?)
+    }
+
+    fn start_in(binary: PathBuf, temp: tempfile::TempDir) -> Result<Self, String> {
         let root = temp.path();
         let database = root.join("state.sqlite");
         let lease = OwnerLease::acquire(root).map_err(|e| e.to_string())?;
@@ -119,9 +122,15 @@ impl Host {
 
     fn stop(self) -> Result<(), String> {
         self.client.clean_shutdown()?;
+        self.into_root();
+        Ok(())
+    }
+
+    /// Ends the host and keeps its data for the next one.
+    fn into_root(self) -> tempfile::TempDir {
         drop(self.client);
         self.db.clean_shutdown();
-        Ok(())
+        self.temp
     }
 }
 
@@ -180,16 +189,77 @@ fn a_killed_executor_is_replaced_by_the_next_launch() -> Result<(), String> {
         host.journal::<i64>("SELECT root_epoch FROM execution_authority")?,
         2
     );
-    // The new executor cannot prove that the dead one's process is gone, so
-    // custody keeps that one scope, as it does after a host restart.
-    assert!(!host.client.thread_scopes_clear("loss"));
-    assert_eq!(first.close(), Ok(false));
-    assert_eq!(
-        host.launch("codex:loss", host.root()).map(|_| ()),
-        Err("error: Execution scope is already claimed".to_owned())
-    );
+    // On Windows the dead executor's kill-on-close job took its processes along,
+    // and the new one proves it. Elsewhere it cannot, so custody keeps that one
+    // scope, as it does after a host restart.
+    if cfg!(windows) {
+        assert_eq!(first.close(), Ok(true));
+        assert!(host.client.thread_scopes_clear("loss"));
+        let (again, again_exit) = host.launch("codex:loss", host.root())?;
+        assert_eq!(again_exit.recv_timeout(WAIT), Ok(Some(0)));
+        assert_eq!(again.close(), Ok(true));
+    } else {
+        assert!(!host.client.thread_scopes_clear("loss"));
+        assert_eq!(first.close(), Ok(false));
+        assert_eq!(
+            host.launch("codex:loss", host.root()).map(|_| ()),
+            Err("error: Execution scope is already claimed".to_owned())
+        );
+    }
     drop((first, second));
     host.stop()
+}
+
+/// `blocked_before`: an older build already gave up on this thread, in the
+/// executor's store and in the host's journal.
+#[cfg(windows)]
+fn restart_after_a_killed_executor(blocked_before: bool) -> Result<(), String> {
+    let Some(binary) = executor() else {
+        return Ok(());
+    };
+    let host = Host::start(binary.clone())?;
+    let (first, first_exit) = host.launch("codex:loss", host.root())?;
+    kill(host.journal::<u32>("SELECT pid FROM executor_instances")?)?;
+    assert_eq!(first_exit.recv_timeout(WAIT), Ok(None));
+    drop(first);
+    let temp = host.into_root();
+    if blocked_before {
+        for (path, sql) in [
+            (
+                "execd-state/custody.sqlite3",
+                "UPDATE executions SET state='unresolved'",
+            ),
+            (
+                "execution-custody.sqlite",
+                "UPDATE execution_claims SET state='unresolved'",
+            ),
+        ] {
+            let db =
+                rusqlite::Connection::open(temp.path().join(path)).map_err(|e| e.to_string())?;
+            assert_eq!(db.execute(sql, []).map_err(|e| e.to_string())?, 1);
+        }
+    }
+
+    let host = Host::start_in(binary, temp)?;
+    assert!(host.client.thread_scopes_clear("loss"));
+    host.finish()?;
+    let (again, again_exit) = host.launch("codex:loss", host.root())?;
+    assert_eq!(again_exit.recv_timeout(WAIT), Ok(Some(0)));
+    assert_eq!(again.close(), Ok(true));
+    drop(again);
+    host.stop()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_restarted_host_frees_threads_of_a_killed_executor() -> Result<(), String> {
+    restart_after_a_killed_executor(false)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_restarted_host_frees_threads_an_older_build_left_blocked() -> Result<(), String> {
+    restart_after_a_killed_executor(true)
 }
 
 /// A connection can fail while the executor lives, as after a protocol error.

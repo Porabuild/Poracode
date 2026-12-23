@@ -3502,7 +3502,7 @@ fn live_prior_service_identity_blocks_inventory_without_signalling_it() {
 }
 
 #[test]
-fn crash_with_absent_job_and_exited_root_stays_unresolved() {
+fn crash_with_absent_job_and_exited_root_frees_the_scope() {
     let dir = Dir::new();
     let mut s = Service::new(&dir, "create");
     s.open(1);
@@ -3560,20 +3560,23 @@ fn crash_with_absent_job_and_exited_root_stays_unresolved() {
             barrier["items"][0]["creationTicks"],
             started["creationTicks"]
         );
-        assert_eq!(barrier["items"][0]["state"], "unresolved");
-        assert!(barrier["items"][0]["proof"].is_null());
+        assert_eq!(barrier["items"][0]["state"], "retired");
+        assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
     }
     replacement.shutdown();
     drop(replacement);
     let mut reopened = Service::new(&dir, "open");
     let barrier = reopened.open(1);
-    assert_eq!(barrier["items"][0]["state"], "unresolved");
-    assert!(barrier["items"][0]["proof"].is_null());
+    assert_eq!(barrier["items"][0]["state"], "retired");
     reopened.start(&execution(2), "scope", "exit 0");
-    let error = reopened.next();
-    assert_eq!(error["type"], "error");
-    assert_eq!(error["code"], "protocol");
-    assert!(!reopened.wait().success());
+    loop {
+        let frame = reopened.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "retired" {
+            break;
+        }
+    }
+    reopened.shutdown();
     unsafe {
         CloseHandle(process).unwrap();
     }
@@ -3620,7 +3623,7 @@ fn close_reports_retirement_only_after_root_process_is_signaled() {
 }
 
 #[test]
-fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
+fn earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends() {
     let dir = Dir::new();
     let mut service = Service::new(&dir, "create");
     service.open(1);
@@ -3750,11 +3753,19 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
     assert!(inventory["items"][0]["proof"].is_null());
     service.shutdown();
     drop(service);
-    drop(job);
+    // While anyone holds the job, it still cannot account for every member.
     let mut replacement = Service::new(&dir, "open");
     let barrier = replacement.open(1);
     assert_eq!(barrier["items"][0]["state"], "unresolved");
     assert!(barrier["items"][0]["proof"].is_null());
+    replacement.shutdown();
+    drop(replacement);
+    // Closing it for good ended every member, known or not.
+    drop(job);
+    let mut replacement = Service::new(&dir, "open");
+    let barrier = replacement.open(1);
+    assert_eq!(barrier["items"][0]["state"], "retired");
+    assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
     replacement.shutdown();
 }
 
