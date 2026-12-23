@@ -780,7 +780,8 @@ pub(super) fn spawn_opencode_server(
                 match buf.read_line(&mut line) {
                     Ok(0) => {
                         let mut message =
-                            "opencode serve exited before reporting ready URL".to_owned();
+                            "opencode serve exited before reporting its URL and password"
+                                .to_owned();
                         for line in &tail {
                             message.push('\n');
                             message.push_str(line);
@@ -826,12 +827,13 @@ pub(super) fn spawn_opencode_server(
     let mut ready_url: Option<String> = None;
     let mut ready_password: Option<String> = config.env.get("OPENCODE_SERVER_PASSWORD").cloned();
 
-    while ready_url.is_none() {
+    // The password follows the address; every request without it is refused.
+    while ready_url.is_none() || ready_password.is_none() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             let _ = writer.close();
             let _ = stdout_thread.join();
-            return Err("timed out waiting for opencode serve ready URL".to_owned());
+            return Err("timed out waiting for the opencode serve URL and password".to_owned());
         }
         match ready_rx.recv_timeout(remaining) {
             Ok(OpenCodeReadyLine::Url(url)) => ready_url = Some(url),
@@ -844,15 +846,9 @@ pub(super) fn spawn_opencode_server(
             Err(_) => {
                 let _ = writer.close();
                 let _ = stdout_thread.join();
-                return Err("timed out waiting for opencode serve ready URL".to_owned());
+                return Err("timed out waiting for the opencode serve URL and password".to_owned());
             }
         }
-    }
-
-    if ready_password.is_none()
-        && let Ok(OpenCodeReadyLine::Password(pw)) = ready_rx.recv_timeout(OPENCODE_PASSWORD_GRACE)
-    {
-        ready_password = Some(pw);
     }
 
     let Some(url) = ready_url else {

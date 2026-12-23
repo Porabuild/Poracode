@@ -223,7 +223,6 @@ use worker::*;
 const DEFAULT_PIPE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const PIPE_BACKPRESSURE_WAIT: Duration = Duration::from_millis(250);
 const OPENCODE_READY_TIMEOUT: Duration = Duration::from_secs(15);
-const OPENCODE_PASSWORD_GRACE: Duration = Duration::from_millis(60);
 const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(86_400);
 const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 512 * 1024;
 const MAX_ACP_TERMINALS_PER_SESSION: usize = 32;
